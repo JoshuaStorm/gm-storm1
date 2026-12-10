@@ -7,6 +7,12 @@ license.workspace = true
 [lib]
 crate-type = ["staticlib", "rlib"]
 
+[[bin]]
+name = "gm1-payload"
+path = "src/main.rs"
+test = false
+bench = false
+
 [dependencies]
 gm1-hal = { workspace = true }
 gm1-lut = { workspace = true }

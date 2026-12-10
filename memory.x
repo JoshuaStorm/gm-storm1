@@ -1,11 +1,48 @@
 /*
- * Panasonic Lumix DMC-GM1 (GM1__V11.bin) placeholder memory layout.
- * Exact code-cave and arena addresses will be populated from
- * build/gm1_v11_symbols.json during Phase 1 reverse engineering.
+ * Panasonic Lumix DMC-GM1 (GM1__V11.bin / 03_armcode.decoded.bin) memory layout.
+ * Verified against decoded GM1 v1.1 03_armcode.decoded.bin:
+ *   - 0x002d148b..0x00340000 is 442 KiB of contiguous zero-filled free space.
+ *   - 0x002d2000..0x00340000 (440 KiB, 4 KiB-aligned) is reserved for GM-STORM1 payload.
+ *   - 0x13000000..0x13200000 is native pool10 arena (separate from movie pool1 at 0x13200000..0x18600000).
  */
 MEMORY
 {
-    /* Placeholder code-cave & RAM arena bounds (1 MB LUT arena budget) */
-    CODE_CAVE (rx) : ORIGIN = 0x40740000, LENGTH = 64K
+    CODE_CAVE (rx) : ORIGIN = 0x002d2000, LENGTH = 440K
     LUT_ARENA (rw) : ORIGIN = 0x13000000, LENGTH = 1024K
+}
+
+ENTRY(gm1_storm1_entry)
+
+SECTIONS
+{
+    .text : ALIGN(4)
+    {
+        KEEP(*(.text.gm1_storm1_entry))
+        KEEP(*(.text.gm1_clean_dcache_range))
+        *(.text .text.*)
+    } > CODE_CAVE
+
+    .rodata : ALIGN(4)
+    {
+        *(.rodata .rodata.*)
+    } > CODE_CAVE
+
+    .data : ALIGN(4)
+    {
+        *(.data .data.*)
+    } > LUT_ARENA AT > CODE_CAVE
+
+    .bss (NOLOAD) : ALIGN(4)
+    {
+        *(.bss .bss.*)
+        *(COMMON)
+    } > LUT_ARENA
+
+    /DISCARD/ :
+    {
+        *(.ARM.exidx*)
+        *(.ARM.extab*)
+        *(.comment)
+        *(.note*)
+    }
 }

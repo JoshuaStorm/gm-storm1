@@ -1,0 +1,10 @@
+#![cfg_attr(target_os = "none", no_std)]
+#![cfg_attr(target_os = "none", no_main)]
+
+// Re-export C-ABI hooks so the linked payload retains them.
+pub use gm1_firmware::{gm1_clean_dcache_range, gm1_storm1_entry};
+
+#[cfg(not(target_os = "none"))]
+fn main() {
+    println!("gm1-payload host stub: magic=0x{:08x}", gm1_storm1_entry());
+}

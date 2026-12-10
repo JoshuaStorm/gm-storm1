@@ -1,5 +1,7 @@
 [target.armv7a-none-eabi]
+linker = "rust-lld"
 rustflags = [
-    "-C", "target-feature=+neon,+vfp3",
+    "-C", "linker-flavor=ld.lld",
+    "-C", "target-cpu=cortex-a9",
     "-C", "link-arg=-Tmemory.x",
 ]
