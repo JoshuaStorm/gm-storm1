@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""GM-STORM1 Firmware Patcher & Panasonic v2 Container Packager (`GM1__V11.bin`).
+
+Pipeline:
+1. Build `gm1-firmware` (`--target armv7a-none-eabi --release --bin gm1-payload`) and extract
+   stripped flat binary via `llvm-objcopy`.
+2. Verify payload fits strictly within the verified `03_armcode.decoded.bin` code-cave bounds
+   from `build/gm1_v11_symbols.json` and that target cave bytes are 0x00.
+3. Reconstruct base GM1 v0.2.14 LUT components (`program` bank-preserving 0x880000 prefix,
+   `guires`, `program2`) via `vendor/lumix-firmware-research/tools/lumix_lut_components.py`.
+4. Inject `gm1-payload.bin` into `03_armcode.decoded.bin` at `0x002d2000`.
+5. Encrypt all 4 components with `panasonic-aes5 --encrypt`, assemble a CRC32- & SHA-256-verified
+   Panasonic v2 container at `build/dist/GM1__V11.bin`, and verify round-trip integrity.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+ROOT = Path(__file__).resolve().parents[2]
+VENDOR = ROOT / "vendor" / "lumix-firmware-research"
+OFFICIAL_FW = ROOT / "firmware" / "official-gm1-v11" / "GM1__V11.bin"
+DECODED_DIR = ROOT / "build" / "gm1-v11-decoded"
+SYMBOLS_JSON = ROOT / "build" / "gm1_v11_symbols.json"
+AES5_BIN = ROOT / "build" / "panasonic-aes5"
+DEFAULT_OUT_DIR = ROOT / "build" / "dist"
+
+OFFICIAL_SHA256 = "3e8b4aab23f79db160cd016af0e466011f047add07bb7441c642f6b70df30d90"
+GM1_AES5_KEY = "350481b566d22d5b89dc46775e644622"
+BANK_PRESERVING_PREFIX = 0x880000
+PAYLOAD_START = 0x1000
+TABLE_OFFSET = 0x2EC
+ENTRY_SIZE = 92
+ADVERTISED_VERSION = 0x0110
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def find_llvm_objcopy() -> Path:
+    sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    vv = subprocess.check_output(["rustc", "-vV"], text=True)
+    host = next(line.split(":", 1)[1].strip() for line in vv.splitlines() if line.startswith("host:"))
+    objcopy = Path(sysroot) / "lib" / "rustlib" / host / "bin" / "llvm-objcopy"
+    if not objcopy.is_file():
+        raise FileNotFoundError(f"llvm-objcopy not found at {objcopy}")
+    return objcopy
+
+
+def build_arm_payload(out_bin: Path) -> bytes:
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "-p",
+            "gm1-firmware",
+            "--target",
+            "armv7a-none-eabi",
+            "--release",
+            "--bin",
+            "gm1-payload",
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    elf = ROOT / "target" / "armv7a-none-eabi" / "release" / "gm1-payload"
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([str(find_llvm_objcopy()), "-O", "binary", str(elf), str(out_bin)], check=True)
+    payload = out_bin.read_bytes()
+    if len(payload) < 16 or struct.unpack_from("<I", payload, 0)[0] != 0x53545231:
+        raise ValueError("gm1-payload.bin missing STR1 dispatch magic header")
+    return payload
+
+
+def inject_payload_into_armcode(
+    armcode_plain: bytes,
+    payload: bytes,
+    symbols: dict,
+) -> tuple[bytes, int, int]:
+    caves = symbols["code_caves"]["armcode_03"]
+    if not caves:
+        raise ValueError("No code caves documented in gm1_v11_symbols.json for armcode_03")
+    cave = caves[0]
+    inject_offset = int(cave["aligned_start"], 16)
+    max_bytes = int(cave["aligned_bytes"])
+    if len(payload) > max_bytes:
+        raise ValueError(
+            f"Payload size {len(payload)} bytes exceeds code cave limit {max_bytes} bytes"
+        )
+    end = inject_offset + len(payload)
+    if end > len(armcode_plain):
+        raise ValueError("Injection range exceeds 03_armcode.decoded.bin length")
+    if any(armcode_plain[inject_offset:end]):
+        raise ValueError(
+            f"Target code cave 0x{inject_offset:08x}..0x{end:08x} is not zero-filled!"
+        )
+    patched = bytearray(armcode_plain)
+    patched[inject_offset:end] = payload
+    return bytes(patched), inject_offset, max_bytes
+
+
+def parse_official_directory(raw: bytes) -> dict[str, dict]:
+    sys.path.insert(0, str(VENDOR / "tools"))
+    from panasonic_upd import parse  # type: ignore
+
+    entries = parse(raw, expected_model="GM1")
+    return {e["name"]: e for e in entries}
+
+
+def encrypt_component(plain: bytes, iv_hex: str, tmp_dir: Path, name: str) -> bytes:
+    in_path = tmp_dir / f"{name}.plain.bin"
+    out_path = tmp_dir / f"{name}.enc.bin"
+    in_path.write_bytes(plain)
+    if out_path.exists():
+        out_path.unlink()
+    subprocess.run(
+        [
+            str(AES5_BIN),
+            "--encrypt",
+            str(in_path),
+            str(out_path),
+            GM1_AES5_KEY,
+            iv_hex,
+            "0",
+            str(len(plain)),
+        ],
+        check=True,
+    )
+    enc = out_path.read_bytes()
+    if len(enc) != len(plain):
+        raise ValueError(f"Encrypted length mismatch for {name}")
+    return enc
+
+
+def verify_container(
+    container: bytes,
+    expected_plains: dict[str, bytes],
+    tmp_dir: Path,
+) -> None:
+    # 1. Verify outer IEEE CRC32 at offset 0x40 over body 0x200..
+    stored_crc = struct.unpack_from("<I", container, 0x40)[0]
+    calc_crc = zlib.crc32(container[0x200:]) & 0xFFFFFFFF
+    if stored_crc != calc_crc:
+        raise ValueError(f"Outer CRC32 mismatch: stored=0x{stored_crc:08x} calc=0x{calc_crc:08x}")
+
+    # 2. Verify inner unsigned marker & directory entries
+    sys.path.insert(0, str(VENDOR / "tools"))
+    from panasonic_upd import parse  # type: ignore
+
+    entries = parse(container, expected_model="GM1", allow_unsigned=True)
+    if len(entries) != len(expected_plains):
+        raise ValueError(f"Expected {len(expected_plains)} components, found {len(entries)}")
+
+    for entry in entries:
+        name = entry["name"]
+        plain = expected_plains[name]
+        if entry["size"] != len(plain) or entry["field32_hex"] != sha256_hex(plain):
+            raise ValueError(f"Directory metadata/SHA-256 mismatch for {name}")
+
+    # 3. Round-trip decrypt armcode from the packaged container and verify bit-exact match
+    arm_entry = next(e for e in entries if e["name"] == "armcode")
+    fw_tmp = tmp_dir / "verify_fw.bin"
+    dec_tmp = tmp_dir / "verify_armcode.dec.bin"
+    fw_tmp.write_bytes(container)
+    if dec_tmp.exists():
+        dec_tmp.unlink()
+    subprocess.run(
+        [
+            str(AES5_BIN),
+            str(fw_tmp),
+            str(dec_tmp),
+            GM1_AES5_KEY,
+            arm_entry["field16_hex"],
+            str(arm_entry["file_offset"]),
+            str(arm_entry["size"]),
+        ],
+        check=True,
+    )
+    if dec_tmp.read_bytes() != expected_plains["armcode"]:
+        raise ValueError("Round-trip armcode decryption failed to match injected plaintext!")
+
+
+def build_firmware(out_dir: Path, skip_cargo_build: bool = False) -> dict:
+    if not OFFICIAL_FW.is_file():
+        raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
+    official_raw = OFFICIAL_FW.read_bytes()
+    if sha256_hex(official_raw) != OFFICIAL_SHA256:
+        raise ValueError("Official GM1__V11.bin SHA-256 mismatch")
+    if not AES5_BIN.is_file():
+        raise FileNotFoundError(f"Missing {AES5_BIN}; compile tools/panasonic_aes5.c first")
+
+    symbols = json.loads(SYMBOLS_JSON.read_text())
+    payload_bin = ROOT / "build" / "gm1-payload.bin"
+    payload = payload_bin.read_bytes() if (skip_cargo_build and payload_bin.is_file()) else build_arm_payload(payload_bin)
+
+    # Reconstruct verified base GM1 v0.2.14 LUT components (program, guires, program2)
+    with tempfile.TemporaryDirectory(prefix="gm1-storm1-fw-") as td:
+        tmp = Path(td)
+        base_out = tmp / "base-luts"
+        subprocess.run(
+            [
+                sys.executable,
+                str(VENDOR / "tools" / "lumix_lut_components.py"),
+                "--recipe",
+                str(VENDOR / "recipes" / "gm1-v11-luts.json"),
+                "--program",
+                str(DECODED_DIR / "00_program.decoded.bin"),
+                "--guires",
+                str(DECODED_DIR / "01_guires.decoded.bin"),
+                "--program2",
+                str(DECODED_DIR / "02_program2.decoded.bin"),
+                "--out",
+                str(base_out),
+            ],
+            check=True,
+        )
+
+        # Preserve NOR saved LUT banks by truncating program at 0x880000
+        program_full = (base_out / "program.bin").read_bytes()
+        if any(b != 0xFF for b in program_full[BANK_PRESERVING_PREFIX:]):
+            raise ValueError("program.bin tail above 0x880000 is not erased 0xFF")
+        program_prefix = program_full[:BANK_PRESERVING_PREFIX]
+        guires_plain = (base_out / "guires.bin").read_bytes()
+        program2_plain = (base_out / "program2.bin").read_bytes()
+
+        # Inject GM-STORM1 ARMv7-A payload into 03_armcode.decoded.bin
+        armcode_orig = (DECODED_DIR / "03_armcode.decoded.bin").read_bytes()
+        armcode_patched, inject_offset, cave_max = inject_payload_into_armcode(
+            armcode_orig, payload, symbols
+        )
+
+        official_dir = parse_official_directory(official_raw)
+        ordered_plains = {
+            "program": program_prefix,
+            "guires": guires_plain,
+            "program2": program2_plain,
+            "armcode": armcode_patched,
+        }
+
+        raw = bytearray(official_raw[:PAYLOAD_START])
+        raw[0x200] = 0  # Unsigned policy marker (\0anasonic\0\0\0)
+        raw[0x220:0x260] = bytes(64)
+        struct.pack_into("<HH", raw, 0x1C, ADVERTISED_VERSION, ADVERTISED_VERSION)
+        struct.pack_into("<I", raw, 0x2E8, len(ordered_plains))
+        raw[TABLE_OFFSET:PAYLOAD_START] = bytes(PAYLOAD_START - TABLE_OFFSET)
+
+        for idx, (name, plain) in enumerate(ordered_plains.items()):
+            entry = official_dir[name]
+            enc = encrypt_component(plain, entry["field16_hex"], tmp, name)
+            struct.pack_into(
+                "<12s4I32s16s16s",
+                raw,
+                TABLE_OFFSET + idx * ENTRY_SIZE,
+                name.encode("ascii"),
+                len(raw) - 0x200,
+                len(plain),
+                entry["destination_offset_candidate"],
+                3,
+                bytes.fromhex(sha256_hex(plain)),
+                bytes.fromhex(entry["field16_hex"]),
+                bytes.fromhex(entry["reserved16_hex"]),
+            )
+            raw.extend(enc)
+
+        struct.pack_into("<I", raw, 0x3C, len(raw) - 0x200)
+        raw[0x2A0:0x2E0] = raw[:0x40]
+        outer_crc = zlib.crc32(raw[0x200:]) & 0xFFFFFFFF
+        struct.pack_into("<I", raw, 0x40, outer_crc)
+
+        container = bytes(raw)
+        verify_container(container, ordered_plains, tmp)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fw_out = out_dir / "GM1__V11.bin"
+    fw_out.write_bytes(container)
+
+    manifest = {
+        "model": "DMC-GM1",
+        "output_file": str(fw_out),
+        "output_bytes": len(container),
+        "output_sha256": sha256_hex(container),
+        "outer_crc32": f"0x{outer_crc:08x}",
+        "arm_payload": {
+            "bytes": len(payload),
+            "inject_offset": f"0x{inject_offset:08x}",
+            "code_cave_max_bytes": cave_max,
+            "utilization_pct": round(100.0 * len(payload) / cave_max, 3),
+            "sha256": sha256_hex(payload),
+        },
+        "components": {
+            name: {"bytes": len(data), "sha256": sha256_hex(data)}
+            for name, data in ordered_plains.items()
+        },
+    }
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(
+        f"[build_fw] Built {fw_out} ({len(container):,} bytes, CRC32=0x{outer_crc:08x}, "
+        f"payload={len(payload)}/{cave_max} B)"
+    )
+    return manifest
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build GM-STORM1 GM1__V11.bin firmware package")
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument("--skip-cargo-build", action="store_true")
+    args = parser.parse_args()
+    build_firmware(args.out_dir, skip_cargo_build=args.skip_cargo_build)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
