@@ -1,9 +1,21 @@
 #![no_std]
 
-//! `#![no_std]` 3D `.cube` parser, 1D + hardware residual solver, and NEON Q12 tetrahedral interpolator.
+//! `#![no_std]` 3D `.cube` parser, 1D+10³ Hybrid ISP solver, and NEON Q12 tetrahedral interpolator.
+
+pub mod cube;
+pub mod pipeline;
+
+pub use cube::{parse_cube_header, parse_cube_into_33, serialize_cube_33, CubeHeader};
+pub use pipeline::{
+    bake_working_lut, HybridIspLut, LutParams, LutPipeline, Q12_MAX, Q12_ONE, SHAPER_LEN,
+};
 
 /// Default static LUT arena budget (1 MiB), zero dynamic heap allocation.
 pub const MAX_LUT_ARENA_BYTES: usize = 1_048_576;
+
+/// Working 3D LUT grid dimension (33×33×33 = 35,937 RGB triplets = 215,622 bytes in Q12).
+pub const WORKING_LUT_SIZE: usize = 33;
+pub const WORKING_LUT_ENTRIES: usize = WORKING_LUT_SIZE * WORKING_LUT_SIZE * WORKING_LUT_SIZE;
 
 /// Selectable LUT processing mode.
 #[allow(non_camel_case_types)]
@@ -13,4 +25,107 @@ pub enum LutEngineMode {
     ModeB_SoftwareNeon,
     #[default]
     ModeC_DualPipeline,
+}
+
+/// Errors returned by zero-allocation LUT parsing, arena allocation, and serialization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LutError {
+    ArenaExhausted,
+    UnsupportedSize(usize),
+    MissingSize,
+    InvalidDomain,
+    MalformedLine(usize),
+    EntryCountMismatch { expected: usize, found: usize },
+    BufferTooSmall,
+}
+
+/// Static zero-allocation bump arena backed by a caller-supplied byte slice.
+pub struct LutArena<'a> {
+    buf: &'a mut [u8],
+    offset: usize,
+}
+
+impl<'a> LutArena<'a> {
+    /// Creates a new bump arena over `buf`.
+    pub fn new(buf: &'a mut [u8]) -> Self {
+        Self { buf, offset: 0 }
+    }
+
+    /// Bytes currently allocated from the arena.
+    pub fn used_bytes(&self) -> usize {
+        self.offset
+    }
+
+    /// Remaining free bytes in the arena.
+    pub fn remaining_bytes(&self) -> usize {
+        self.buf.len().saturating_sub(self.offset)
+    }
+
+    /// Resets the bump cursor to zero.
+    pub fn reset(&mut self) {
+        self.offset = 0;
+    }
+
+    /// Allocates an aligned slice of `[u16; 3]` LUT entries from the static arena.
+    pub fn alloc_rgb_q12(&mut self, count: usize) -> Result<&mut [[u16; 3]], LutError> {
+        let align = core::mem::align_of::<[u16; 3]>();
+        let start = (self.offset + align - 1) & !(align - 1);
+        let bytes = count
+            .checked_mul(core::mem::size_of::<[u16; 3]>())
+            .ok_or(LutError::ArenaExhausted)?;
+        let end = start.checked_add(bytes).ok_or(LutError::ArenaExhausted)?;
+        if end > self.buf.len() {
+            return Err(LutError::ArenaExhausted);
+        }
+        self.offset = end;
+        let ptr = self.buf[start..end].as_mut_ptr() as *mut [u16; 3];
+        // SAFETY: `start` is aligned to `align_of::<[u16; 3]>()`, `[start..end]` is
+        // uniquely borrowed from `self.buf`, and `[u16; 3]` has no invalid bit patterns.
+        let slice = unsafe { core::slice::from_raw_parts_mut(ptr, count) };
+        Ok(slice)
+    }
+}
+
+/// Fixed-point Q12 3D LUT stored in a caller/arena-owned slice.
+/// Layout follows Adobe `.cube` convention: R varies fastest, then G, then B:
+/// `index(r, g, b) = (b * size + g) * size + r`.
+#[derive(Debug)]
+pub struct Lut3DQ12<'a> {
+    pub size: usize,
+    pub domain_min: [f32; 3],
+    pub domain_max: [f32; 3],
+    pub data: &'a mut [[u16; 3]],
+}
+
+impl<'a> Lut3DQ12<'a> {
+    /// Initializes an identity 3D LUT of `size` (17 or 33) in `data`.
+    pub fn init_identity(size: usize, data: &'a mut [[u16; 3]]) -> Result<Self, LutError> {
+        let expected = size * size * size;
+        if data.len() < expected {
+            return Err(LutError::BufferTooSmall);
+        }
+        let max_idx = (size - 1) as u32;
+        for b in 0..size {
+            let bv = ((b as u32 * Q12_ONE as u32 + max_idx / 2) / max_idx) as u16;
+            for g in 0..size {
+                let gv = ((g as u32 * Q12_ONE as u32 + max_idx / 2) / max_idx) as u16;
+                for r in 0..size {
+                    let rv = ((r as u32 * Q12_ONE as u32 + max_idx / 2) / max_idx) as u16;
+                    let idx = (b * size + g) * size + r;
+                    data[idx] = [rv, gv, bv];
+                }
+            }
+        }
+        Ok(Self {
+            size,
+            domain_min: [0.0, 0.0, 0.0],
+            domain_max: [1.0, 1.0, 1.0],
+            data: &mut data[..expected],
+        })
+    }
+
+    #[inline]
+    pub fn get(&self, r: usize, g: usize, b: usize) -> [u16; 3] {
+        self.data[(b * self.size + g) * self.size + r]
+    }
 }

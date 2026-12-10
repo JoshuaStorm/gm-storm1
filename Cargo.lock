@@ -21,6 +21,7 @@ name = "gm1-lut"
 version = "0.1.0"
 dependencies = [
  "gm1-hal",
+ "libm",
 ]
 
 [[package]]
@@ -46,3 +47,9 @@ version = "0.1.0"
 dependencies = [
  "gm1-ui-core",
 ]
+
+[[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"

@@ -1,0 +1,1176 @@
+//! Core LUT evaluation pipelines:
+//! - `ModeA_HybridIsp`: 1D 256-entry shaper curves + 10×10×10 residual 3D core (+ 9×9×9 GM1 packer)
+//! - `ModeB_SoftwareNeon`: Fixed-point Q12 tetrahedral interpolation (ARM NEON + scalar fallback)
+//! - `ModeC_DualPipeline`: ModeA for 60fps live preview + ModeB for pre-JPEG YUV baking
+//! - In-camera LUT parameter stack (Opacity, Contrast, Highlights, Shadows, Sat, Hue, WB, Dual-LUT)
+
+use gm1_hal::CacheControl;
+use libm::{cosf, powf, sinf};
+
+use crate::{LutEngineMode, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
+
+/// Q12 fixed-point unit (`1.0` == `4096`, `>> 12` normalization).
+pub const Q12_ONE: u16 = 4096;
+pub const Q12_MAX: u16 = 4096;
+pub const SHAPER_LEN: usize = 256;
+pub const RESIDUAL_SIZE: usize = 10;
+pub const GM1_ISP_9X9X9_BYTES: usize = 2188;
+
+/// Converts an 8-bit channel (`0..=255`) to Q12 (`0..=4096`).
+#[inline]
+pub fn u8_to_q12(v: u8) -> u16 {
+    ((v as u32 * Q12_ONE as u32 + 127) / 255) as u16
+}
+
+/// Converts a Q12 channel (`0..=4096`) to 8-bit (`0..=255`).
+#[inline]
+pub fn q12_to_u8(v: u16) -> u8 {
+    let clamped = v.min(Q12_MAX) as u32;
+    ((clamped * 255 + 2048) >> 12).min(255) as u8
+}
+
+/// Fixed-point Q12 Sakamoto 6-tetrahedra 3D LUT interpolation.
+/// `data` has `size³` entries in R-fastest order: `(b * size + g) * size + r`.
+#[inline]
+pub fn tetrahedral_sample_q12(data: &[[u16; 3]], size: usize, rgb: [u16; 3]) -> [u16; 3] {
+    let max_idx = (size - 1) as u32;
+
+    // Scale Q12 [0..=4096] into [0 .. (size-1)*4096]
+    let sr = (rgb[0].min(Q12_MAX) as u32) * max_idx;
+    let sg = (rgb[1].min(Q12_MAX) as u32) * max_idx;
+    let sb = (rgb[2].min(Q12_MAX) as u32) * max_idx;
+
+    let r0 = ((sr >> 12) as usize).min(size - 1);
+    let g0 = ((sg >> 12) as usize).min(size - 1);
+    let b0 = ((sb >> 12) as usize).min(size - 1);
+
+    let r1 = (r0 + 1).min(size - 1);
+    let g1 = (g0 + 1).min(size - 1);
+    let b1 = (b0 + 1).min(size - 1);
+
+    let fr = if r0 == size - 1 {
+        0
+    } else {
+        (sr & 0xFFF) as i32
+    };
+    let fg = if g0 == size - 1 {
+        0
+    } else {
+        (sg & 0xFFF) as i32
+    };
+    let fb = if b0 == size - 1 {
+        0
+    } else {
+        (sb & 0xFFF) as i32
+    };
+
+    let stride_g = size;
+    let stride_b = size * size;
+    let idx = |r: usize, g: usize, b: usize| b * stride_b + g * stride_g + r;
+
+    let c000 = data[idx(r0, g0, b0)];
+    let c111 = data[idx(r1, g1, b1)];
+
+    // Select one of the 6 Sakamoto tetrahedra based on (fr, fg, fb) ordering
+    let (v1, v2, w1, w2, w3) = if fr >= fg {
+        if fg >= fb {
+            // T1: fr >= fg >= fb -> (1,0,0), (1,1,0)
+            (
+                data[idx(r1, g0, b0)],
+                data[idx(r1, g1, b0)],
+                fr - fg,
+                fg - fb,
+                fb,
+            )
+        } else if fr >= fb {
+            // T2: fr >= fb > fg -> (1,0,0), (1,0,1)
+            (
+                data[idx(r1, g0, b0)],
+                data[idx(r1, g0, b1)],
+                fr - fb,
+                fb - fg,
+                fg,
+            )
+        } else {
+            // T3: fb > fr >= fg -> (0,0,1), (1,0,1)
+            (
+                data[idx(r0, g0, b1)],
+                data[idx(r1, g0, b1)],
+                fb - fr,
+                fr - fg,
+                fg,
+            )
+        }
+    } else if fb > fg {
+        // T4: fb > fg > fr -> (0,0,1), (0,1,1)
+        (
+            data[idx(r0, g0, b1)],
+            data[idx(r0, g1, b1)],
+            fb - fg,
+            fg - fr,
+            fr,
+        )
+    } else if fb > fr {
+        // T5: fg >= fb > fr -> (0,1,0), (0,1,1)
+        (
+            data[idx(r0, g1, b0)],
+            data[idx(r0, g1, b1)],
+            fg - fb,
+            fb - fr,
+            fr,
+        )
+    } else {
+        // T6: fg > fr >= fb -> (0,1,0), (1,1,0)
+        (
+            data[idx(r0, g1, b0)],
+            data[idx(r1, g1, b0)],
+            fg - fr,
+            fr - fb,
+            fb,
+        )
+    };
+
+    let w0 = 4096 - w1 - w2 - w3;
+    let mut out = [0u16; 3];
+    for c in 0..3 {
+        let acc = w0 * (c000[c] as i32)
+            + w1 * (v1[c] as i32)
+            + w2 * (v2[c] as i32)
+            + w3 * (c111[c] as i32);
+        out[c] = ((acc + 2048) >> 12).clamp(0, Q12_MAX as i32) as u16;
+    }
+    out
+}
+
+/// Converts BT.601 full-range YUV (8-bit Y, U, V) to Q12 RGB.
+#[inline]
+pub fn yuv8_to_rgb_q12(y: u8, u: u8, v: u8) -> [u16; 3] {
+    let yi = (y as i32) << 4; // 0..4080
+    let ui = (u as i32) - 128;
+    let vi = (v as i32) - 128;
+
+    // BT.601 coefficients scaled by 16 * 1024 -> shift 10
+    let r = yi + ((1436 * vi * 16 + 512) >> 10);
+    let g = yi - (((352 * ui + 731 * vi) * 16 + 512) >> 10);
+    let b = yi + ((1815 * ui * 16 + 512) >> 10);
+
+    [
+        ((r * 4096 + 2040) / 4080).clamp(0, Q12_MAX as i32) as u16,
+        ((g * 4096 + 2040) / 4080).clamp(0, Q12_MAX as i32) as u16,
+        ((b * 4096 + 2040) / 4080).clamp(0, Q12_MAX as i32) as u16,
+    ]
+}
+
+/// Converts Q12 RGB to BT.601 full-range 8-bit YUV.
+#[inline]
+pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
+    let r = q12_to_u8(rgb[0]) as i32;
+    let g = q12_to_u8(rgb[1]) as i32;
+    let b = q12_to_u8(rgb[2]) as i32;
+
+    let y = ((306 * r + 601 * g + 117 * b + 512) >> 10).clamp(0, 255) as u8;
+    let u = (((-173 * r - 339 * g + 512 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
+    let v = (((512 * r - 429 * g - 83 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
+    [y, u, v]
+}
+
+/// Processes an interleaved RGB888 buffer in-place using `ModeB_SoftwareNeon` Q12 tetrahedral interpolation.
+/// On ARMv7-A with NEON, uses SIMD-assisted 4-pixel batch quantization; on host targets, uses scalar fallback.
+pub fn apply_mode_b_rgb8(lut_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
+    #[cfg(all(target_arch = "arm", target_feature = "neon"))]
+    {
+        apply_mode_b_rgb8_arm_neon(lut_33, pixels_rgb);
+        return;
+    }
+    #[cfg(not(all(target_arch = "arm", target_feature = "neon")))]
+    {
+        for chunk in pixels_rgb.chunks_exact_mut(3) {
+            let q = [
+                u8_to_q12(chunk[0]),
+                u8_to_q12(chunk[1]),
+                u8_to_q12(chunk[2]),
+            ];
+            let out = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, q);
+            chunk[0] = q12_to_u8(out[0]);
+            chunk[1] = q12_to_u8(out[1]);
+            chunk[2] = q12_to_u8(out[2]);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "arm", target_feature = "neon"))]
+fn apply_mode_b_rgb8_arm_neon(lut_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
+    use core::arch::arm::{
+        vaddq_u16, vdupq_n_u16, vgetq_lane_u16, vld1_u8, vmovl_u8, vmulq_u16, vshrq_n_u16,
+    };
+
+    let mut i = 0;
+    // Process 2 pixels (6 bytes) + 2 padding bytes when 8 bytes remain, using NEON u8->u16 widening.
+    while i + 8 <= pixels_rgb.len() {
+        // SAFETY: `i + 8 <= pixels_rgb.len()`, unaligned `vld1_u8` is valid on ARMv7-A NEON.
+        let (q0, q1) = unsafe {
+            let v8 = vld1_u8(pixels_rgb.as_ptr().add(i));
+            let v16 = vmovl_u8(v8);
+            // Approximate u8 -> Q12: (v * 16) + (v >> 4) is exact to within 0..1 across 0..255
+            let scaled = vaddq_u16(vmulq_u16(v16, vdupq_n_u16(16)), vshrq_n_u16(v16, 4));
+            (
+                [
+                    vgetq_lane_u16(scaled, 0),
+                    vgetq_lane_u16(scaled, 1),
+                    vgetq_lane_u16(scaled, 2),
+                ],
+                [
+                    vgetq_lane_u16(scaled, 3),
+                    vgetq_lane_u16(scaled, 4),
+                    vgetq_lane_u16(scaled, 5),
+                ],
+            )
+        };
+        let o0 = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, q0);
+        let o1 = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, q1);
+        pixels_rgb[i] = q12_to_u8(o0[0]);
+        pixels_rgb[i + 1] = q12_to_u8(o0[1]);
+        pixels_rgb[i + 2] = q12_to_u8(o0[2]);
+        pixels_rgb[i + 3] = q12_to_u8(o1[0]);
+        pixels_rgb[i + 4] = q12_to_u8(o1[1]);
+        pixels_rgb[i + 5] = q12_to_u8(o1[2]);
+        i += 6;
+    }
+    for chunk in pixels_rgb[i..].chunks_exact_mut(3) {
+        let q = [
+            u8_to_q12(chunk[0]),
+            u8_to_q12(chunk[1]),
+            u8_to_q12(chunk[2]),
+        ];
+        let out = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, q);
+        chunk[0] = q12_to_u8(out[0]);
+        chunk[1] = q12_to_u8(out[1]);
+        chunk[2] = q12_to_u8(out[2]);
+    }
+}
+
+/// Processes a packed YUYV (YUV422) buffer in-place using `ModeB_SoftwareNeon` Q12 tetrahedral interpolation.
+pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
+    for chunk in yuyv.chunks_exact_mut(4) {
+        let y0 = chunk[0];
+        let u = chunk[1];
+        let y1 = chunk[2];
+        let v = chunk[3];
+
+        let rgb0 = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, yuv8_to_rgb_q12(y0, u, v));
+        let rgb1 = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, yuv8_to_rgb_q12(y1, u, v));
+
+        let out0 = rgb_q12_to_yuv8(rgb0);
+        let out1 = rgb_q12_to_yuv8(rgb1);
+
+        chunk[0] = out0[0];
+        chunk[1] = ((out0[1] as u16 + out1[1] as u16 + 1) >> 1) as u8;
+        chunk[2] = out1[0];
+        chunk[3] = ((out0[2] as u16 + out1[2] as u16 + 1) >> 1) as u8;
+    }
+}
+
+/// `ModeA_HybridIsp`: Three 256-entry 1D shaper curves + a 10×10×10 residual 3D core.
+#[derive(Clone)]
+pub struct HybridIspLut {
+    pub shaper: [[u16; SHAPER_LEN]; 3],
+    pub residual_10: [[[[u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE],
+}
+
+impl HybridIspLut {
+    /// Identity hybrid ISP LUT.
+    pub fn identity() -> Self {
+        let mut shaper = [[0u16; SHAPER_LEN]; 3];
+        for i in 0..SHAPER_LEN {
+            let v = ((i as u32 * Q12_ONE as u32 + 127) / 255) as u16;
+            for ch in &mut shaper {
+                ch[i] = v;
+            }
+        }
+        let mut residual_10 = [[[[0u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE];
+        for (b, plane) in residual_10.iter_mut().enumerate() {
+            let bv = ((b as u32 * Q12_ONE as u32 + 4) / 9) as u16;
+            for (g, row) in plane.iter_mut().enumerate() {
+                let gv = ((g as u32 * Q12_ONE as u32 + 4) / 9) as u16;
+                for (r, cell) in row.iter_mut().enumerate() {
+                    let rv = ((r as u32 * Q12_ONE as u32 + 4) / 9) as u16;
+                    *cell = [rv, gv, bv];
+                }
+            }
+        }
+        Self {
+            shaper,
+            residual_10,
+        }
+    }
+
+    /// Decomposes a `33³` Q12 LUT into 3 × 256-entry 1D shaper curves + a 10×10×10 residual 3D core.
+    ///
+    /// The 1D shaper captures non-linear tone/contrast/lift/shoulder roll-off along each channel
+    /// (regularized with a small identity blend so it remains strictly monotonic and invertible),
+    /// and the 10³ residual core samples the original 33³ LUT through the inverse shaper so
+    /// `residual(shaper(x)) ≈ lut(x)`.
+    pub fn solve_from_33(lut_33: &[[u16; 3]]) -> Self {
+        let mut shaper_f = [[0.0f32; SHAPER_LEN]; 3];
+
+        // Step 1: Sample marginal + neutral diagonal response across 256 levels.
+        for i in 0..SHAPER_LEN {
+            let t = ((i as u32 * Q12_ONE as u32 + 127) / 255) as u16;
+            let diag = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, [t, t, t]);
+            let mid = Q12_ONE / 2;
+            let mr = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, [t, mid, mid])[0];
+            let mg = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, [mid, t, mid])[1];
+            let mb = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, [mid, mid, t])[2];
+
+            let marg = [mr, mg, mb];
+            for (c, ch_curve) in shaper_f.iter_mut().enumerate() {
+                // Blend 65% neutral diagonal + 25% mid-slice marginal + 10% identity for stability.
+                let v = 0.65 * (diag[c] as f32 / Q12_ONE as f32)
+                    + 0.25 * (marg[c] as f32 / Q12_ONE as f32)
+                    + 0.10 * (i as f32 / 255.0);
+                ch_curve[i] = v.clamp(0.0, 1.0);
+            }
+        }
+
+        // Step 2: Normalize to full [0, 1] range and enforce strict monotonicity so inverse is well-defined.
+        let mut shaper = [[0u16; SHAPER_LEN]; 3];
+        for c in 0..3 {
+            let lo = shaper_f[c][0];
+            let hi = shaper_f[c][SHAPER_LEN - 1];
+            let span = (hi - lo).max(0.05);
+            shaper_f[c][0] = 0.0;
+            for i in 1..SHAPER_LEN {
+                let norm = ((shaper_f[c][i] - lo) / span).clamp(0.0, 1.0);
+                // Enforce minimum positive slope of 0.15 / 255 so every bin is invertible.
+                let min_step = shaper_f[c][i - 1] + (0.15 / 255.0);
+                shaper_f[c][i] = norm.max(min_step);
+            }
+            let max_v = shaper_f[c][SHAPER_LEN - 1].max(1e-5);
+            for i in 0..SHAPER_LEN {
+                let v = (shaper_f[c][i] / max_v).clamp(0.0, 1.0);
+                shaper_f[c][i] = v;
+                shaper[c][i] = ((v * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16;
+            }
+            shaper[c][0] = 0;
+            shaper[c][SHAPER_LEN - 1] = Q12_ONE;
+        }
+
+        // Step 3: Invert each 1D shaper at the 10 lattice nodes and sample the 33³ LUT.
+        let mut inv_nodes = [[0u16; RESIDUAL_SIZE]; 3];
+        for (c, nodes) in inv_nodes.iter_mut().enumerate() {
+            for (k, node) in nodes.iter_mut().enumerate() {
+                let target = k as f32 / (RESIDUAL_SIZE - 1) as f32;
+                let x = invert_monotonic_curve(&shaper_f[c], target);
+                *node = ((x * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16;
+            }
+        }
+
+        let mut residual_10 = [[[[0u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE];
+        for b in 0..RESIDUAL_SIZE {
+            for g in 0..RESIDUAL_SIZE {
+                for r in 0..RESIDUAL_SIZE {
+                    let src_rgb = [inv_nodes[0][r], inv_nodes[1][g], inv_nodes[2][b]];
+                    residual_10[b][g][r] =
+                        tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, src_rgb);
+                }
+            }
+        }
+
+        Self {
+            shaper,
+            residual_10,
+        }
+    }
+
+    /// Evaluates the hybrid ISP pipeline (`1D shaper -> 10³ residual tetrahedral`).
+    #[inline]
+    pub fn eval_q12(&self, rgb: [u16; 3]) -> [u16; 3] {
+        let shaped = [
+            eval_shaper_q12(&self.shaper[0], rgb[0]),
+            eval_shaper_q12(&self.shaper[1], rgb[1]),
+            eval_shaper_q12(&self.shaper[2], rgb[2]),
+        ];
+        // Flatten 10×10×10 slice view without copying.
+        let flat: &[[u16; 3]] = unsafe {
+            core::slice::from_raw_parts(
+                self.residual_10.as_ptr() as *const [u16; 3],
+                RESIDUAL_SIZE * RESIDUAL_SIZE * RESIDUAL_SIZE,
+            )
+        };
+        tetrahedral_sample_q12(flat, RESIDUAL_SIZE, shaped)
+    }
+
+    /// Evaluates an RGB888 buffer in-place using `ModeA_HybridIsp`.
+    pub fn apply_rgb8(&self, pixels_rgb: &mut [u8]) {
+        for chunk in pixels_rgb.chunks_exact_mut(3) {
+            let q = [
+                u8_to_q12(chunk[0]),
+                u8_to_q12(chunk[1]),
+                u8_to_q12(chunk[2]),
+            ];
+            let out = self.eval_q12(q);
+            chunk[0] = q12_to_u8(out[0]);
+            chunk[1] = q12_to_u8(out[1]);
+            chunk[2] = q12_to_u8(out[2]);
+        }
+    }
+
+    /// Packs the residual table into the GM1's native 9×9×9 6-bit ISP hardware format (2,188 bytes).
+    pub fn pack_gm1_isp_9x9x9(&self, out: &mut [u8; GM1_ISP_9X9X9_BYTES]) {
+        let mut idx = 0usize;
+        let mut checksum: u8 = 0;
+        for b in 0..9 {
+            let bq = ((b as u32 * Q12_ONE as u32 + 4) / 8) as u16;
+            for g in 0..9 {
+                let gq = ((g as u32 * Q12_ONE as u32 + 4) / 8) as u16;
+                for r in 0..9 {
+                    let rq = ((r as u32 * Q12_ONE as u32 + 4) / 8) as u16;
+                    let rgb = self.eval_q12([rq, gq, bq]);
+                    for &ch in &rgb {
+                        // Quantize Q12 [0..=4096] -> 6-bit [0..=63]
+                        let v6 = (((ch as u32) * 63 + 2048) >> 12).min(63) as u8;
+                        out[idx] = v6;
+                        checksum = checksum.wrapping_add(v6);
+                        idx += 1;
+                    }
+                }
+            }
+        }
+        out[GM1_ISP_9X9X9_BYTES - 1] = checksum;
+    }
+
+    /// Uploads shaper curves and 10³ residual buffer to ISP memory and flushes ARMv7 D-cache
+    /// (`DCCMVAC` + `DSB` + `ISB`) to eliminate DMA colored-line artifacts.
+    ///
+    /// # Safety
+    /// `dst_shaper` and `dst_residual` must point to valid DMA-accessible ISP RAM regions.
+    pub unsafe fn upload_to_isp<C: CacheControl>(
+        &self,
+        cache: &C,
+        dst_shaper: &mut [[u16; SHAPER_LEN]; 3],
+        dst_residual: &mut [[[[u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE],
+    ) {
+        *dst_shaper = self.shaper;
+        *dst_residual = self.residual_10;
+        cache.clean_dcache_range(
+            dst_shaper.as_ptr() as *const u8,
+            core::mem::size_of_val(dst_shaper),
+        );
+        cache.clean_dcache_range(
+            dst_residual.as_ptr() as *const u8,
+            core::mem::size_of_val(dst_residual),
+        );
+    }
+}
+
+#[inline]
+fn eval_shaper_q12(curve: &[u16; SHAPER_LEN], x: u16) -> u16 {
+    let sx = (x.min(Q12_MAX) as u32) * ((SHAPER_LEN - 1) as u32);
+    let idx = ((sx >> 12) as usize).min(SHAPER_LEN - 1);
+    let next = (idx + 1).min(SHAPER_LEN - 1);
+    let frac = sx & 0xFFF;
+    let y0 = curve[idx] as u32;
+    let y1 = curve[next] as u32;
+    ((y0 * (4096 - frac) + y1 * frac + 2048) >> 12).min(Q12_MAX as u32) as u16
+}
+
+fn invert_monotonic_curve(curve: &[f32; SHAPER_LEN], target_y: f32) -> f32 {
+    if target_y <= curve[0] {
+        return 0.0;
+    }
+    if target_y >= curve[SHAPER_LEN - 1] {
+        return 1.0;
+    }
+    let mut lo = 0usize;
+    let mut hi = SHAPER_LEN - 1;
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if curve[mid] <= target_y {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let y0 = curve[lo];
+    let y1 = curve[hi];
+    let frac = if y1 > y0 {
+        ((target_y - y0) / (y1 - y0)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (lo as f32 + frac) / ((SHAPER_LEN - 1) as f32)
+}
+
+/// In-camera LUT adjustment parameters (Lumix L10-inspired editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LutParams {
+    /// LUT Opacity / Intensity (`0..=100` in `5%` increments).
+    pub opacity_pct: u8,
+    /// Contrast (`-100..=100`).
+    pub contrast: i8,
+    /// Highlights (`-100..=100`).
+    pub highlights: i8,
+    /// Shadows (`-100..=100`).
+    pub shadows: i8,
+    /// Saturation (`-100..=100`).
+    pub saturation: i8,
+    /// Hue Shift in degrees (`-180..=180`).
+    pub hue_shift_deg: i16,
+    /// White Balance Temperature offset (`-100..=100`, negative = cooler, positive = warmer).
+    pub wb_temp: i8,
+    /// White Balance Tint offset (`-100..=100`, negative = green, positive = magenta).
+    pub wb_tint: i8,
+    /// Dual-LUT A/B Blend ratio (`0..=100`, 0 = 100% LUT A, 100 = 100% LUT B).
+    pub dual_blend_pct: u8,
+}
+
+impl Default for LutParams {
+    fn default() -> Self {
+        Self {
+            opacity_pct: 100,
+            contrast: 0,
+            highlights: 0,
+            shadows: 0,
+            saturation: 0,
+            hue_shift_deg: 0,
+            wb_temp: 0,
+            wb_tint: 0,
+            dual_blend_pct: 0,
+        }
+    }
+}
+
+impl LutParams {
+    /// Clamps all fields to their valid specification bounds (opacity snapped to 5% steps).
+    pub fn clamp(&mut self) {
+        self.opacity_pct = ((self.opacity_pct.min(100) + 2) / 5) * 5;
+        self.contrast = self.contrast.clamp(-100, 100);
+        self.highlights = self.highlights.clamp(-100, 100);
+        self.shadows = self.shadows.clamp(-100, 100);
+        self.saturation = self.saturation.clamp(-100, 100);
+        self.hue_shift_deg = self.hue_shift_deg.clamp(-180, 180);
+        self.wb_temp = self.wb_temp.clamp(-100, 100);
+        self.wb_tint = self.wb_tint.clamp(-100, 100);
+        self.dual_blend_pct = self.dual_blend_pct.min(100);
+    }
+}
+
+/// Applies `LutParams` (Dual-LUT A/B blend, Opacity, WB, Contrast, Highlights/Shadows, Sat, Hue)
+/// to produce a baked `33³` Q12 working LUT with zero heap allocation.
+pub fn bake_working_lut(
+    base_a: &[[u16; 3]],
+    base_b: Option<&[[u16; 3]]>,
+    params: &LutParams,
+    out_33: &mut [[u16; 3]],
+) {
+    debug_assert!(base_a.len() >= WORKING_LUT_ENTRIES);
+    debug_assert!(out_33.len() >= WORKING_LUT_ENTRIES);
+
+    let opacity = (params.opacity_pct.min(100) as f32) * 0.01;
+    let dual_b = if base_b.is_some() {
+        (params.dual_blend_pct.min(100) as f32) * 0.01
+    } else {
+        0.0
+    };
+    let contrast_k = 1.0 + (params.contrast as f32) * 0.008;
+    let hi_amt = (params.highlights as f32) * 0.004;
+    let sh_amt = (params.shadows as f32) * 0.004;
+    let sat_k = 1.0 + (params.saturation as f32) * 0.01;
+    let hue_rad = (params.hue_shift_deg as f32) * (core::f32::consts::PI / 180.0);
+    let cos_h = cosf(hue_rad);
+    let sin_h = sinf(hue_rad);
+    let wb_r = 1.0 + (params.wb_temp as f32) * 0.0025 + (params.wb_tint as f32) * 0.0015;
+    let wb_g = 1.0 - (params.wb_tint as f32) * 0.0020;
+    let wb_b = 1.0 - (params.wb_temp as f32) * 0.0025 + (params.wb_tint as f32) * 0.0015;
+
+    let inv_q12 = 1.0f32 / (Q12_ONE as f32);
+    let inv_32 = 1.0f32 / 32.0;
+
+    for ib in 0..WORKING_LUT_SIZE {
+        let id_b = ib as f32 * inv_32;
+        for ig in 0..WORKING_LUT_SIZE {
+            let id_g = ig as f32 * inv_32;
+            for ir in 0..WORKING_LUT_SIZE {
+                let id_r = ir as f32 * inv_32;
+                let idx = (ib * WORKING_LUT_SIZE + ig) * WORKING_LUT_SIZE + ir;
+
+                let a = base_a[idx];
+                let mut r = a[0] as f32 * inv_q12;
+                let mut g = a[1] as f32 * inv_q12;
+                let mut b = a[2] as f32 * inv_q12;
+
+                if let Some(bb) = base_b {
+                    if dual_b > 0.0 {
+                        let bv = bb[idx];
+                        r = r * (1.0 - dual_b) + (bv[0] as f32 * inv_q12) * dual_b;
+                        g = g * (1.0 - dual_b) + (bv[1] as f32 * inv_q12) * dual_b;
+                        b = b * (1.0 - dual_b) + (bv[2] as f32 * inv_q12) * dual_b;
+                    }
+                }
+
+                // Opacity blend against identity
+                r = id_r * (1.0 - opacity) + r * opacity;
+                g = id_g * (1.0 - opacity) + g * opacity;
+                b = id_b * (1.0 - opacity) + b * opacity;
+
+                // White balance temp/tint
+                r *= wb_r;
+                g *= wb_g;
+                b *= wb_b;
+
+                // Contrast around midpoint 0.5
+                if params.contrast != 0 {
+                    r = (r - 0.5) * contrast_k + 0.5;
+                    g = (g - 0.5) * contrast_k + 0.5;
+                    b = (b - 0.5) * contrast_k + 0.5;
+                }
+
+                // Highlights / Shadows smooth tone curves
+                if params.highlights != 0 || params.shadows != 0 {
+                    let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
+                    let hi_mask = luma * luma;
+                    let sh_mask = (1.0 - luma) * (1.0 - luma);
+                    let delta = hi_amt * hi_mask + sh_amt * sh_mask;
+                    r += delta;
+                    g += delta;
+                    b += delta;
+                }
+
+                // Saturation
+                if params.saturation != 0 {
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    r = luma + (r - luma) * sat_k;
+                    g = luma + (g - luma) * sat_k;
+                    b = luma + (b - luma) * sat_k;
+                }
+
+                // Hue rotation around (1,1,1) luminance axis
+                if params.hue_shift_deg != 0 {
+                    let k = (1.0 - cos_h) / 3.0;
+                    let s = sin_h * 0.577_350_26; // 1 / sqrt(3)
+                    let nr = r * (cos_h + k) + g * (k - s) + b * (k + s);
+                    let ng = r * (k + s) + g * (cos_h + k) + b * (k - s);
+                    let nb = r * (k - s) + g * (k + s) + b * (cos_h + k);
+                    r = nr;
+                    g = ng;
+                    b = nb;
+                }
+
+                out_33[idx] = [
+                    ((r.clamp(0.0, 1.0) * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16,
+                    ((g.clamp(0.0, 1.0) * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16,
+                    ((b.clamp(0.0, 1.0) * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16,
+                ];
+            }
+        }
+    }
+}
+
+/// High-level LUT execution controller supporting `ModeA`, `ModeB`, and `ModeC_DualPipeline`.
+pub struct LutPipeline {
+    pub mode: LutEngineMode,
+    pub hybrid: HybridIspLut,
+}
+
+impl LutPipeline {
+    pub fn from_working_33(mode: LutEngineMode, working_33: &[[u16; 3]]) -> Self {
+        let hybrid = HybridIspLut::solve_from_33(working_33);
+        Self { mode, hybrid }
+    }
+
+    /// Processes a live-view preview RGB888 buffer according to `self.mode`.
+    pub fn process_live_preview_rgb8(&self, working_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
+        match self.mode {
+            LutEngineMode::ModeA_HybridIsp | LutEngineMode::ModeC_DualPipeline => {
+                self.hybrid.apply_rgb8(pixels_rgb);
+            }
+            LutEngineMode::ModeB_SoftwareNeon => {
+                apply_mode_b_rgb8(working_33, pixels_rgb);
+            }
+        }
+    }
+
+    /// Processes a pre-JPEG still-capture YUYV buffer according to `self.mode`.
+    pub fn process_still_capture_yuyv(&self, working_33: &[[u16; 3]], yuyv: &mut [u8]) {
+        match self.mode {
+            LutEngineMode::ModeA_HybridIsp => {
+                for chunk in yuyv.chunks_exact_mut(4) {
+                    let y0 = chunk[0];
+                    let u = chunk[1];
+                    let y1 = chunk[2];
+                    let v = chunk[3];
+                    let o0 = rgb_q12_to_yuv8(self.hybrid.eval_q12(yuv8_to_rgb_q12(y0, u, v)));
+                    let o1 = rgb_q12_to_yuv8(self.hybrid.eval_q12(yuv8_to_rgb_q12(y1, u, v)));
+                    chunk[0] = o0[0];
+                    chunk[1] = ((o0[1] as u16 + o1[1] as u16 + 1) >> 1) as u8;
+                    chunk[2] = o1[0];
+                    chunk[3] = ((o0[2] as u16 + o1[2] as u16 + 1) >> 1) as u8;
+                }
+            }
+            LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => {
+                apply_mode_b_yuyv(working_33, yuyv);
+            }
+        }
+    }
+}
+
+/// Generates a synthetic filmic S-curve + subtle warm/teal split-tone `33³` LUT for tests & simulator demos.
+pub fn generate_filmic_demo_lut_33(out: &mut [[u16; 3]]) {
+    for ib in 0..WORKING_LUT_SIZE {
+        let bf = ib as f32 / 32.0;
+        for ig in 0..WORKING_LUT_SIZE {
+            let gf = ig as f32 / 32.0;
+            for ir in 0..WORKING_LUT_SIZE {
+                let rf = ir as f32 / 32.0;
+                // Filmic S-curve (gamma/lift/shoulder) + gentle warm highlights / cool shadows
+                let curve = |x: f32| -> f32 {
+                    let s = x * x * (3.0 - 2.0 * x);
+                    (0.65 * x + 0.35 * s).clamp(0.0, 1.0)
+                };
+                let mut r = powf(curve(rf), 0.96);
+                let mut g = curve(gf);
+                let mut b = powf(curve(bf), 1.04);
+
+                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                // Warm highlights, subtle teal shadows
+                r = (r + 0.025 * luma - 0.015 * (1.0 - luma)).clamp(0.0, 1.0);
+                g = (g + 0.008 * luma).clamp(0.0, 1.0);
+                b = (b - 0.020 * luma + 0.025 * (1.0 - luma)).clamp(0.0, 1.0);
+
+                let idx = (ib * WORKING_LUT_SIZE + ig) * WORKING_LUT_SIZE + ir;
+                out[idx] = [
+                    ((r * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16,
+                    ((g * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16,
+                    ((b * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16,
+                ];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::string::String;
+    use std::vec;
+
+    use super::*;
+    use crate::{
+        parse_cube_into_33, serialize_cube_33, Lut3DQ12, LutArena, LutError, MAX_LUT_ARENA_BYTES,
+    };
+
+    /// 24 standard Macbeth ColorChecker sRGB patches (0..=255).
+    const MACBETH_24_SRGB: [[u8; 3]; 24] = [
+        [115, 82, 68],   // Dark Skin
+        [194, 150, 130], // Light Skin
+        [98, 122, 157],  // Blue Sky
+        [87, 108, 67],   // Foliage
+        [133, 128, 177], // Blue Flower
+        [103, 189, 170], // Bluish Green
+        [214, 126, 44],  // Orange
+        [80, 91, 166],   // Purplish Blue
+        [193, 90, 99],   // Moderate Red
+        [94, 60, 108],   // Purple
+        [157, 188, 64],  // Yellow Green
+        [224, 163, 46],  // Orange Yellow
+        [56, 61, 150],   // Blue
+        [70, 148, 73],   // Green
+        [175, 54, 60],   // Red
+        [231, 199, 31],  // Yellow
+        [187, 86, 149],  // Magenta
+        [8, 133, 161],   // Cyan
+        [243, 243, 242], // White 9.5
+        [200, 200, 200], // Neutral 8
+        [160, 160, 160], // Neutral 6.5
+        [122, 122, 121], // Neutral 5
+        [85, 85, 85],    // Neutral 3.5
+        [52, 52, 52],    // Black 2
+    ];
+
+    /// Reference `f64` tetrahedral 3D LUT interpolation.
+    fn tetrahedral_sample_f64(data: &[[u16; 3]], size: usize, rgb: [f64; 3]) -> [f64; 3] {
+        let max_i = (size - 1) as f64;
+        let sx = rgb[0].clamp(0.0, 1.0) * max_i;
+        let sy = rgb[1].clamp(0.0, 1.0) * max_i;
+        let sz = rgb[2].clamp(0.0, 1.0) * max_i;
+
+        let r0 = (sx.floor() as usize).min(size - 1);
+        let g0 = (sy.floor() as usize).min(size - 1);
+        let b0 = (sz.floor() as usize).min(size - 1);
+        let r1 = (r0 + 1).min(size - 1);
+        let g1 = (g0 + 1).min(size - 1);
+        let b1 = (b0 + 1).min(size - 1);
+
+        let fr = sx - r0 as f64;
+        let fg = sy - g0 as f64;
+        let fb = sz - b0 as f64;
+
+        let get = |r: usize, g: usize, b: usize| -> [f64; 3] {
+            let v = data[(b * size + g) * size + r];
+            [
+                v[0] as f64 / Q12_ONE as f64,
+                v[1] as f64 / Q12_ONE as f64,
+                v[2] as f64 / Q12_ONE as f64,
+            ]
+        };
+
+        let c000 = get(r0, g0, b0);
+        let c111 = get(r1, g1, b1);
+
+        let (v1, v2, w1, w2, w3) = if fr >= fg {
+            if fg >= fb {
+                (get(r1, g0, b0), get(r1, g1, b0), fr - fg, fg - fb, fb)
+            } else if fr >= fb {
+                (get(r1, g0, b0), get(r1, g0, b1), fr - fb, fb - fg, fg)
+            } else {
+                (get(r0, g0, b1), get(r1, g0, b1), fb - fr, fr - fg, fg)
+            }
+        } else if fb > fg {
+            (get(r0, g0, b1), get(r0, g1, b1), fb - fg, fg - fr, fr)
+        } else if fb > fr {
+            (get(r0, g1, b0), get(r0, g1, b1), fg - fb, fb - fr, fr)
+        } else {
+            (get(r0, g1, b0), get(r1, g1, b0), fg - fr, fr - fb, fb)
+        };
+        let w0 = 1.0 - w1 - w2 - w3;
+        [
+            w0 * c000[0] + w1 * v1[0] + w2 * v2[0] + w3 * c111[0],
+            w0 * c000[1] + w1 * v1[1] + w2 * v2[1] + w3 * c111[1],
+            w0 * c000[2] + w1 * v1[2] + w2 * v2[2] + w3 * c111[2],
+        ]
+    }
+
+    fn srgb_to_lab(rgb: [f64; 3]) -> [f64; 3] {
+        let lin = |c: f64| -> f64 {
+            let c = c.clamp(0.0, 1.0);
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let r = lin(rgb[0]);
+        let g = lin(rgb[1]);
+        let b = lin(rgb[2]);
+
+        // sRGB D65 -> XYZ
+        let x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047;
+        let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
+        let z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883;
+
+        let f = |t: f64| -> f64 {
+            if t > 0.008856 {
+                t.cbrt()
+            } else {
+                7.787 * t + 16.0 / 116.0
+            }
+        };
+        let fx = f(x);
+        let fy = f(y);
+        let fz = f(z);
+        [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+    }
+
+    /// Standard CIEDE2000 (ΔE00) color difference formula.
+    fn delta_e_2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
+        let (l1, a1, b1) = (lab1[0], lab1[1], lab1[2]);
+        let (l2, a2, b2) = (lab2[0], lab2[1], lab2[2]);
+
+        let c1 = (a1 * a1 + b1 * b1).sqrt();
+        let c2 = (a2 * a2 + b2 * b2).sqrt();
+        let c_bar = 0.5 * (c1 + c2);
+        let c_bar7 = c_bar.powi(7);
+        let g = 0.5 * (1.0 - (c_bar7 / (c_bar7 + 25.0_f64.powi(7))).sqrt());
+
+        let a1p = (1.0 + g) * a1;
+        let a2p = (1.0 + g) * a2;
+        let c1p = (a1p * a1p + b1 * b1).sqrt();
+        let c2p = (a2p * a2p + b2 * b2).sqrt();
+
+        let hp = |b: f64, ap: f64| -> f64 {
+            if b == 0.0 && ap == 0.0 {
+                0.0
+            } else {
+                let deg = b.atan2(ap).to_degrees();
+                if deg < 0.0 {
+                    deg + 360.0
+                } else {
+                    deg
+                }
+            }
+        };
+        let h1p = hp(b1, a1p);
+        let h2p = hp(b2, a2p);
+
+        let dlp = l2 - l1;
+        let dcp = c2p - c1p;
+        let dhp = if c1p * c2p == 0.0 {
+            0.0
+        } else if (h2p - h1p).abs() <= 180.0 {
+            h2p - h1p
+        } else if h2p - h1p > 180.0 {
+            h2p - h1p - 360.0
+        } else {
+            h2p - h1p + 360.0
+        };
+        let d_big_hp = 2.0 * (c1p * c2p).sqrt() * (dhp * 0.5).to_radians().sin();
+
+        let l_bar_p = 0.5 * (l1 + l2);
+        let c_bar_p = 0.5 * (c1p + c2p);
+        let h_bar_p = if c1p * c2p == 0.0 {
+            h1p + h2p
+        } else if (h1p - h2p).abs() <= 180.0 {
+            0.5 * (h1p + h2p)
+        } else if h1p + h2p < 360.0 {
+            0.5 * (h1p + h2p + 360.0)
+        } else {
+            0.5 * (h1p + h2p - 360.0)
+        };
+
+        let t = 1.0 - 0.17 * (h_bar_p - 30.0).to_radians().cos()
+            + 0.24 * (2.0 * h_bar_p).to_radians().cos()
+            + 0.32 * (3.0 * h_bar_p + 6.0).to_radians().cos()
+            - 0.20 * (4.0 * h_bar_p - 63.0).to_radians().cos();
+
+        let d_theta = 30.0 * (-(((h_bar_p - 275.0) / 25.0).powi(2))).exp();
+        let c_bar_p7 = c_bar_p.powi(7);
+        let r_c = 2.0 * (c_bar_p7 / (c_bar_p7 + 25.0_f64.powi(7))).sqrt();
+        let l50 = (l_bar_p - 50.0).powi(2);
+        let s_l = 1.0 + (0.015 * l50) / (20.0 + l50).sqrt();
+        let s_c = 1.0 + 0.045 * c_bar_p;
+        let s_h = 1.0 + 0.015 * c_bar_p * t;
+        let r_t = -(2.0 * d_theta).to_radians().sin() * r_c;
+
+        let term_l = dlp / s_l;
+        let term_c = dcp / s_c;
+        let term_h = d_big_hp / s_h;
+        (term_l * term_l + term_c * term_c + term_h * term_h + r_t * term_c * term_h).sqrt()
+    }
+
+    #[test]
+    fn test_arena_zero_alloc_budget() {
+        let mut backing = vec![0u8; MAX_LUT_ARENA_BYTES];
+        let mut arena = LutArena::new(&mut backing);
+        let _a = arena.alloc_rgb_q12(WORKING_LUT_ENTRIES).unwrap();
+        let _b = arena.alloc_rgb_q12(WORKING_LUT_ENTRIES).unwrap();
+        let _c = arena.alloc_rgb_q12(WORKING_LUT_ENTRIES).unwrap();
+        let _d = arena.alloc_rgb_q12(WORKING_LUT_ENTRIES).unwrap();
+        assert!(arena.used_bytes() <= MAX_LUT_ARENA_BYTES);
+        assert_eq!(
+            arena.alloc_rgb_q12(WORKING_LUT_ENTRIES).unwrap_err(),
+            LutError::ArenaExhausted
+        );
+    }
+
+    #[test]
+    fn test_cube_parse_17_33_65_and_serialize_roundtrip() {
+        // Build a valid 17³ .cube string
+        let mut cube17 = String::from("# Test 17^3\nTITLE \"Test17\"\nLUT_3D_SIZE 17\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n");
+        for b in 0..17 {
+            for g in 0..17 {
+                for r in 0..17 {
+                    let _ = core::fmt::Write::write_fmt(
+                        &mut cube17,
+                        format_args!(
+                            "{:.6} {:.6} {:.6}\n",
+                            r as f32 / 16.0,
+                            g as f32 / 16.0,
+                            b as f32 / 16.0
+                        ),
+                    );
+                }
+            }
+        }
+        let mut buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        let lut = parse_cube_into_33(&cube17, &mut buf).unwrap();
+        assert_eq!(lut.size, 33);
+        assert_eq!(lut.get(0, 0, 0), [0, 0, 0]);
+        assert_eq!(lut.get(32, 32, 32), [Q12_ONE, Q12_ONE, Q12_ONE]);
+        assert!((lut.get(16, 16, 16)[0] as i32 - 2048).abs() <= 1);
+
+        // Serialize 33³ and re-parse
+        let mut cube33 = String::new();
+        serialize_cube_33(&lut, "RoundTrip33", &mut cube33).unwrap();
+        let mut buf2 = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        let lut2 = parse_cube_into_33(&cube33, &mut buf2).unwrap();
+        assert_eq!(lut2.data, lut.data);
+
+        // Reject unsupported size
+        let bad = "LUT_3D_SIZE 16\n0 0 0\n";
+        assert_eq!(
+            parse_cube_into_33(bad, &mut buf2).unwrap_err(),
+            LutError::UnsupportedSize(16)
+        );
+
+        // Verify 65³ streaming decimation into 33³ without extra heap/arena
+        let mut cube65 = String::from("LUT_3D_SIZE 65\n");
+        for b in 0..65 {
+            for g in 0..65 {
+                for r in 0..65 {
+                    let _ = core::fmt::Write::write_fmt(
+                        &mut cube65,
+                        format_args!(
+                            "{:.5} {:.5} {:.5}\n",
+                            r as f32 / 64.0,
+                            g as f32 / 64.0,
+                            b as f32 / 64.0
+                        ),
+                    );
+                }
+            }
+        }
+        let lut65 = parse_cube_into_33(&cube65, &mut buf2).unwrap();
+        assert_eq!(lut65.size, 33);
+        assert_eq!(lut65.get(0, 0, 0), [0, 0, 0]);
+        assert_eq!(lut65.get(16, 16, 16), [2048, 2048, 2048]);
+        assert_eq!(lut65.get(32, 32, 32), [Q12_ONE, Q12_ONE, Q12_ONE]);
+    }
+
+    #[test]
+    fn test_mode_c_dual_pipeline_preview_and_yuyv_capture() {
+        let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        generate_filmic_demo_lut_33(&mut lut);
+        let pipe = LutPipeline::from_working_33(LutEngineMode::ModeC_DualPipeline, &lut);
+
+        let mut rgb = [128u8, 128, 128, 200, 100, 50];
+        pipe.process_live_preview_rgb8(&lut, &mut rgb);
+        assert_ne!(rgb, [128, 128, 128, 200, 100, 50]);
+
+        let mut yuyv = [128u8, 128, 180, 128];
+        pipe.process_still_capture_yuyv(&lut, &mut yuyv);
+        assert!(yuyv[2] > yuyv[0]);
+    }
+
+    #[test]
+    fn test_mode_b_q12_parity_within_1_lsb_of_f64() {
+        let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        generate_filmic_demo_lut_33(&mut lut);
+
+        let mut max_err_lsb = 0i32;
+        for patch in MACBETH_24_SRGB {
+            let q_in = [
+                u8_to_q12(patch[0]),
+                u8_to_q12(patch[1]),
+                u8_to_q12(patch[2]),
+            ];
+            let f_in = [
+                q_in[0] as f64 / Q12_ONE as f64,
+                q_in[1] as f64 / Q12_ONE as f64,
+                q_in[2] as f64 / Q12_ONE as f64,
+            ];
+            let got = tetrahedral_sample_q12(&lut, WORKING_LUT_SIZE, q_in);
+            let expected = tetrahedral_sample_f64(&lut, WORKING_LUT_SIZE, f_in);
+            for c in 0..3 {
+                let exp_q12 = (expected[c] * Q12_ONE as f64).round() as i32;
+                let err = (got[c] as i32 - exp_q12).abs();
+                if err > max_err_lsb {
+                    max_err_lsb = err;
+                }
+            }
+        }
+        assert!(
+            max_err_lsb <= 1,
+            "ModeB Q12 max error {} LSB exceeds +-1 LSB spec",
+            max_err_lsb
+        );
+    }
+
+    #[test]
+    fn test_mode_a_hybrid_isp_delta_e_00_under_1_5() {
+        let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        generate_filmic_demo_lut_33(&mut lut);
+
+        let hybrid = HybridIspLut::solve_from_33(&lut);
+        let mut sum_de = 0.0f64;
+        for patch in MACBETH_24_SRGB {
+            let q_in = [
+                u8_to_q12(patch[0]),
+                u8_to_q12(patch[1]),
+                u8_to_q12(patch[2]),
+            ];
+            let f_in = [
+                q_in[0] as f64 / Q12_ONE as f64,
+                q_in[1] as f64 / Q12_ONE as f64,
+                q_in[2] as f64 / Q12_ONE as f64,
+            ];
+            let got_q12 = hybrid.eval_q12(q_in);
+            let got_f64 = [
+                got_q12[0] as f64 / Q12_ONE as f64,
+                got_q12[1] as f64 / Q12_ONE as f64,
+                got_q12[2] as f64 / Q12_ONE as f64,
+            ];
+            let ref_f64 = tetrahedral_sample_f64(&lut, WORKING_LUT_SIZE, f_in);
+            let de = delta_e_2000(srgb_to_lab(ref_f64), srgb_to_lab(got_f64));
+            sum_de += de;
+        }
+        let mean_de = sum_de / 24.0;
+        assert!(
+            mean_de < 1.5,
+            "ModeA_HybridIsp mean Delta-E00 = {:.4} exceeds 1.5 spec",
+            mean_de
+        );
+    }
+
+    #[test]
+    fn test_isp_upload_invokes_cache_clean_and_9x9x9_packer() {
+        use core::cell::Cell;
+
+        struct MockCache {
+            calls: Cell<usize>,
+            total_bytes: Cell<usize>,
+        }
+        impl CacheControl for MockCache {
+            unsafe fn clean_dcache_range(&self, _addr: *const u8, len: usize) {
+                self.calls.set(self.calls.get() + 1);
+                self.total_bytes.set(self.total_bytes.get() + len);
+            }
+        }
+
+        let hybrid = HybridIspLut::identity();
+        let mut dst_shaper = [[0u16; SHAPER_LEN]; 3];
+        let mut dst_res = [[[[0u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE];
+        let mock = MockCache {
+            calls: Cell::new(0),
+            total_bytes: Cell::new(0),
+        };
+        unsafe {
+            hybrid.upload_to_isp(&mock, &mut dst_shaper, &mut dst_res);
+        }
+        assert_eq!(mock.calls.get(), 2);
+        assert_eq!(
+            mock.total_bytes.get(),
+            core::mem::size_of_val(&dst_shaper) + core::mem::size_of_val(&dst_res)
+        );
+
+        let mut isp_buf = [0u8; GM1_ISP_9X9X9_BYTES];
+        hybrid.pack_gm1_isp_9x9x9(&mut isp_buf);
+        assert_eq!(isp_buf[0], 0);
+        assert_eq!(isp_buf[729 * 3 - 1], 63);
+    }
+
+    #[test]
+    fn test_lut_params_opacity_and_dual_blend() {
+        let mut id_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        let _id = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut id_buf).unwrap();
+        let mut filmic = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        generate_filmic_demo_lut_33(&mut filmic);
+
+        let mut out = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        let params_zero = LutParams {
+            opacity_pct: 0,
+            ..LutParams::default()
+        };
+        bake_working_lut(&filmic, None, &params_zero, &mut out);
+        assert_eq!(out, id_buf);
+
+        let params_half = LutParams {
+            opacity_pct: 100,
+            dual_blend_pct: 50,
+            ..LutParams::default()
+        };
+        bake_working_lut(&id_buf, Some(&filmic), &params_half, &mut out);
+        let mid_idx = (16 * 33 + 16) * 33 + 16;
+        let expected = ((id_buf[mid_idx][0] as i32 + filmic[mid_idx][0] as i32) / 2) as i32;
+        assert!((out[mid_idx][0] as i32 - expected).abs() <= 2);
+    }
+}
