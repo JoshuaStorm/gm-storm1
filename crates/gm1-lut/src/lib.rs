@@ -3,9 +3,13 @@
 //! `#![no_std]` 3D `.cube` parser, 1D+10³ Hybrid ISP solver, and NEON Q12 tetrahedral interpolator.
 
 pub mod cube;
+pub mod grain;
 pub mod pipeline;
 
 pub use cube::{parse_cube_header, parse_cube_into_33, serialize_cube_33, CubeHeader};
+pub use grain::{
+    apply_grain_rgb8, apply_grain_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength,
+};
 pub use pipeline::{
     bake_working_lut, generate_filmic_demo_lut_33, HybridIspLut, LutParams, LutPipeline, Q12_MAX,
     Q12_ONE, SHAPER_LEN,

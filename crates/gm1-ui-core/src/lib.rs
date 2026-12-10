@@ -7,7 +7,7 @@ pub mod input;
 pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalButton};
 
 use gm1_hal::CameraExposureState;
-use gm1_lut::{LutEngineMode, LutParams};
+use gm1_lut::{GrainAlgorithm, GrainSize, GrainStrength, LutEngineMode, LutParams};
 
 /// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
 pub const MAX_CATALOG_LUTS: usize = 16;
@@ -72,12 +72,15 @@ pub enum LutEditorField {
     WbTemp,
     WbTint,
     DualBlend,
+    GrainAlgo,
+    GrainStrength,
+    GrainSize,
     EngineMode,
     SaveCustomSlot,
 }
 
 impl LutEditorField {
-    pub const ALL: [LutEditorField; 12] = [
+    pub const ALL: [LutEditorField; 15] = [
         Self::BaseLut,
         Self::Opacity,
         Self::Contrast,
@@ -88,6 +91,9 @@ impl LutEditorField {
         Self::WbTemp,
         Self::WbTint,
         Self::DualBlend,
+        Self::GrainAlgo,
+        Self::GrainStrength,
+        Self::GrainSize,
         Self::EngineMode,
         Self::SaveCustomSlot,
     ];
@@ -112,6 +118,9 @@ impl LutEditorField {
             Self::WbTemp => "WB TEMP",
             Self::WbTint => "WB TINT",
             Self::DualBlend => "DUAL BLEND",
+            Self::GrainAlgo => "GRAIN ALGO",
+            Self::GrainStrength => "GRAIN STR",
+            Self::GrainSize => "GRAIN SIZE",
             Self::EngineMode => "ENGINE",
             Self::SaveCustomSlot => "SAVE TO SD",
         }
@@ -227,6 +236,9 @@ impl StormConfig {
                 LutEngineMode::ModeC_DualPipeline => 2,
             };
             buf[p + 11] = slot.lut_b_index;
+            buf[p + 12] = slot.params.grain_algo as u8;
+            buf[p + 13] = (slot.params.grain_strength as u8 & 0x0F)
+                | ((slot.params.grain_size as u8 & 0x0F) << 4);
             pos += 40;
         }
 
@@ -278,6 +290,9 @@ impl StormConfig {
                 wb_temp: buf[p + 7] as i8,
                 wb_tint: buf[p + 8] as i8,
                 dual_blend_pct: buf[p + 9],
+                grain_algo: GrainAlgorithm::from_u8(buf[p + 12]),
+                grain_strength: GrainStrength::from_u8(buf[p + 13] & 0x0F),
+                grain_size: GrainSize::from_u8((buf[p + 13] >> 4) & 0x0F),
             };
             params.clamp();
             slot.params = params;
@@ -684,6 +699,24 @@ impl UiController {
             LutEditorField::DualBlend => {
                 let p = &mut self.active_slot_mut().params;
                 p.dual_blend_pct = (p.dual_blend_pct as i32 + d * 5).clamp(0, 100) as u8;
+            }
+            LutEditorField::GrainAlgo => {
+                let p = &mut self.active_slot_mut().params;
+                let next = (p.grain_algo as i32 + d).rem_euclid(4) as u8;
+                p.grain_algo = GrainAlgorithm::from_u8(next);
+                if p.grain_algo != GrainAlgorithm::Off && p.grain_strength == GrainStrength::Off {
+                    p.grain_strength = GrainStrength::Weak;
+                }
+            }
+            LutEditorField::GrainStrength => {
+                let p = &mut self.active_slot_mut().params;
+                let next = (p.grain_strength as i32 + d).rem_euclid(3) as u8;
+                p.grain_strength = GrainStrength::from_u8(next);
+            }
+            LutEditorField::GrainSize => {
+                let p = &mut self.active_slot_mut().params;
+                let next = (p.grain_size as i32 + d).rem_euclid(2) as u8;
+                p.grain_size = GrainSize::from_u8(next);
             }
             LutEditorField::EngineMode => {
                 let slot = self.active_slot_mut();

@@ -7,6 +7,7 @@
 use gm1_hal::CacheControl;
 use libm::{cosf, powf, sinf};
 
+use crate::grain::{GrainAlgorithm, GrainSize, GrainStrength};
 use crate::{LutEngineMode, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
 
 /// Q12 fixed-point unit (`1.0` == `4096`, `>> 12` normalization).
@@ -522,6 +523,12 @@ pub struct LutParams {
     pub wb_tint: i8,
     /// Dual-LUT A/B Blend ratio (`0..=100`, 0 = 100% LUT A, 100 = 100% LUT B).
     pub dual_blend_pct: u8,
+    /// Film grain simulation algorithm.
+    pub grain_algo: GrainAlgorithm,
+    /// Fuji-style film grain strength (`Off`, `Weak`, `Strong`).
+    pub grain_strength: GrainStrength,
+    /// Fuji-style film grain particle size (`Small`, `Large`).
+    pub grain_size: GrainSize,
 }
 
 impl Default for LutParams {
@@ -536,6 +543,9 @@ impl Default for LutParams {
             wb_temp: 0,
             wb_tint: 0,
             dual_blend_pct: 0,
+            grain_algo: GrainAlgorithm::Off,
+            grain_strength: GrainStrength::Off,
+            grain_size: GrainSize::Small,
         }
     }
 }

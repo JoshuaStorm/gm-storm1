@@ -25,6 +25,7 @@ SECTIONS
         KEEP(*(.text.gm1_render_osd_frame))
         KEEP(*(.text.gm1_process_yuv_capture))
         KEEP(*(.text.gm1_benchmark_slider_rebake))
+        KEEP(*(.text.gm1_apply_grain_yuyv))
         *(.text .text.*)
     } > CODE_CAVE
 

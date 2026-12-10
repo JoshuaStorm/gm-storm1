@@ -12,8 +12,9 @@ use embedded_graphics_core::{
 };
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
-    bake_working_lut, generate_filmic_demo_lut_33, parse_cube_into_33, serialize_cube_33, Lut3DQ12,
-    LutPipeline, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    apply_grain_rgb8, bake_working_lut, generate_filmic_demo_lut_33, parse_cube_into_33,
+    serialize_cube_33, GrainAlgorithm, GrainConfig, GrainStrength, Lut3DQ12, LutPipeline,
+    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -441,6 +442,21 @@ impl SimHarness {
         self.pipeline
             .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
 
+        let params = self.ui.active_slot().params;
+        if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
+            apply_grain_rgb8(
+                &mut self.frame.rgb,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+                GrainConfig {
+                    algo: params.grain_algo,
+                    strength: params.grain_strength,
+                    size: params.grain_size,
+                    seed: 0x1337,
+                },
+            );
+        }
+
         // Update 16-bin luma histogram from graded live-view image
         let mut counts = [0u32; 16];
         let mut shadow_clip = false;
@@ -588,10 +604,10 @@ impl SimHarness {
             emit(self, 7)?;
         }
 
-        // Navigate to Save to SD and press MenuSet
-        for _ in 0..2 {
+        // Navigate to Save to SD (from DualBlend index 9 -> SaveCustomSlot index 14 = 5 steps)
+        for _ in 0..5 {
             self.press_button(PhysicalButton::DpadDown);
-            emit(self, 8)?;
+            emit(self, 6)?;
         }
         self.press_button(PhysicalButton::MenuSet);
         emit(self, 26)?;
@@ -684,8 +700,8 @@ mod tests {
         sim.press_button(PhysicalButton::DpadDown); // Contrast
         sim.rotate_dial(5); // 0 -> +25
 
-        // Navigate down to SaveCustomSlot (index 11; currently at index 2 -> 9 steps)
-        for _ in 0..9 {
+        // Navigate down to SaveCustomSlot (index 14; currently at index 2 -> 12 steps)
+        for _ in 0..12 {
             sim.press_button(PhysicalButton::DpadDown);
         }
         sim.press_button(PhysicalButton::MenuSet); // Save custom .cube + STORM1_CFG.BIN
@@ -766,5 +782,42 @@ mod tests {
         sim.press_button(PhysicalButton::Playback); // Back to Live View
         let hash_blended = sim.framebuffer().pixel_hash();
         assert_ne!(hash_a_only, hash_blended);
+    }
+
+    #[test]
+    fn e2e_journey_5_fuji_film_grain_algorithms_and_persistence() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let hash_clean = sim.framebuffer().pixel_hash();
+
+        // Open LUT Editor -> navigate to GrainAlgo (index 10) -> OrganicHalide + Strong + Large
+        sim.press_button(PhysicalButton::DpadLeft);
+        for _ in 0..10 {
+            sim.press_button(PhysicalButton::DpadDown);
+        }
+        sim.rotate_dial(2); // Off -> FastHashLuma -> OrganicHalide
+        sim.press_button(PhysicalButton::DpadDown); // GrainStrength
+        sim.rotate_dial(1); // Weak -> Strong
+        sim.press_button(PhysicalButton::DpadDown); // GrainSize
+        sim.rotate_dial(1); // Small -> Large
+
+        // Save to SD (index 14; currently at 12 -> 2 steps)
+        for _ in 0..2 {
+            sim.press_button(PhysicalButton::DpadDown);
+        }
+        sim.press_button(PhysicalButton::MenuSet);
+        sim.press_button(PhysicalButton::Playback);
+
+        let hash_grain = sim.framebuffer().pixel_hash();
+        assert_ne!(hash_clean, hash_grain);
+
+        // Reboot and verify grain settings persisted in STORM1_CFG.BIN
+        sim.reboot();
+        let p = sim.view_model().lut_params;
+        assert_eq!(p.grain_algo, GrainAlgorithm::OrganicHalide);
+        assert_eq!(p.grain_strength, GrainStrength::Strong);
+        assert_eq!(p.grain_size, gm1_lut::GrainSize::Large);
     }
 }

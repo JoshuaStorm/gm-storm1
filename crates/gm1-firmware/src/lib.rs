@@ -24,7 +24,10 @@ use gm1_hal::CacheControl;
 use gm1_lut::pipeline::{
     apply_mode_b_yuyv, bake_working_lut, HybridIspLut, LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
-use gm1_lut::{Lut3DQ12, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
+use gm1_lut::{
+    apply_grain_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, Lut3DQ12,
+    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+};
 use gm1_ui_core::{
     ActiveScreen, HardwareEvent, PhysicalButton, ShellMode, UiController, UiSideEffect,
 };
@@ -47,6 +50,7 @@ pub struct DispatchTable {
     pub render_osd_frame: unsafe extern "C" fn(*mut u32) -> u32,
     pub process_yuv_capture: unsafe extern "C" fn(*mut u8, usize) -> u32,
     pub benchmark_slider_rebake: unsafe extern "C" fn(*mut u16, *mut u16, u8, i8) -> u32,
+    pub apply_grain_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
 }
 
 #[no_mangle]
@@ -60,6 +64,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     render_osd_frame: gm1_render_osd_frame,
     process_yuv_capture: gm1_process_yuv_capture,
     benchmark_slider_rebake: gm1_benchmark_slider_rebake,
+    apply_grain_yuyv: gm1_apply_grain_yuyv,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -329,6 +334,37 @@ pub unsafe extern "C" fn gm1_benchmark_slider_rebake(
     let residual_ref =
         &mut *(dst_residual as *mut [[[[u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE]);
     hybrid.upload_to_isp(&Armv7CacheControl, shaper_ref, residual_ref);
+    0
+}
+
+/// Applies Fuji-style film grain in-place to a YUYV buffer and cleans D-cache.
+///
+/// `packed_cfg`: bits `[0..7]` = `GrainAlgorithm`, `[8..15]` = `GrainStrength`,
+/// `[16..23]` = `GrainSize`, `[24..31]` = seed.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_grain_yuyv")]
+pub unsafe extern "C" fn gm1_apply_grain_yuyv(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+    packed_cfg: u32,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 2 || height == 0 {
+        return 1;
+    }
+    let len = width.saturating_mul(height).saturating_mul(2);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    let cfg = GrainConfig {
+        algo: GrainAlgorithm::from_u8((packed_cfg & 0xFF) as u8),
+        strength: GrainStrength::from_u8(((packed_cfg >> 8) & 0xFF) as u8),
+        size: GrainSize::from_u8(((packed_cfg >> 16) & 0xFF) as u8),
+        seed: (packed_cfg >> 24) & 0xFF,
+    };
+    apply_grain_yuyv(buf, width, height, cfg);
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     0
 }
 

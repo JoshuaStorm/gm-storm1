@@ -21,7 +21,8 @@ This enforces five layers:
    ```
 4. **ARMv7-A Cross-Compilation & Unicorn Emulation (`tests/e2e/test_unicorn_arm_payload.py`):**
    - Compiles `gm1-firmware` (`--target armv7a-none-eabi --release --bin gm1-payload`), extracts flat `build/gm1-payload.bin`, verifies code-cave fit, and executes C-ABI hooks in Unicorn (`UC_ARCH_ARM`, `UC_MODE_ARM`) asserting OSD render, ISP shaper/10³ writes, YUYV capture, and `DCCMVAC` + `DSB` + `ISB` cache cleans.
-5. **Patcher & Symbol Verification (`tests/test_patcher.py`, `tests/test_symbols.py`):** Enforces code-cave bounds, outer IEEE CRC32, directory SHA-256 digests, and round-trip 5-round AES-128-CBC decryption.
+5. **Patcher, Symbol & Perf Budget Verification (`tests/test_patcher.py`, `tests/test_symbols.py`, `tests/e2e/test_perf_budgets.py`):** Enforces code-cave bounds, outer IEEE CRC32, directory SHA-256 digests, round-trip 5-round AES-128-CBC decryption, and ARMv7-A workflow instruction-count budgets.
+6. **Pre-Commit Performance Logging (`tools/perf_bench.py`, `tools/install_hooks.sh`):** `.git/hooks/pre-commit` runs `./tools/ci.sh` and appends one section per commit (one line per metric) to append-only `notes/PERF_LOG.md`.
 
 ## Iterative Cleanup & Workflow Rules
 - **Commit after every phase/milestone** (or more often) only when `./tools/ci.sh` is green.

@@ -65,7 +65,7 @@ class ArmProfiler:
         if not payload_path.is_file():
             raise FileNotFoundError(f"Missing {payload_path}; build gm1-payload first")
         self.payload = payload_path.read_bytes()
-        header_words = struct.unpack_from("<8I", self.payload, 0)
+        header_words = struct.unpack_from("<9I", self.payload, 0)
         if header_words[0] != 0x53545231:
             raise ValueError("Invalid GM1_DISPATCH magic")
         (
@@ -77,6 +77,7 @@ class ArmProfiler:
             self.fn_render_osd,
             self.fn_process_yuv,
             self.fn_slider_rebake,
+            self.fn_apply_grain,
         ) = header_words
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -232,6 +233,40 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         "ms_cons": still_mc,
         "ms_opt": still_mo,
     })
+
+    # 7. Fuji-style film grain simulation benchmarks (3 algos x Small/Large on 64x32 = 2,048 px tile)
+    gw, gh = 64, 32
+    g_px = gw * gh
+    g_bytes = g_px * 2
+    g_tile = bytes([128] * g_bytes)
+    grain_cases = [
+        ("fast_hash_small", 1, 2, 0),
+        ("fast_hash_large", 1, 2, 1),
+        ("organic_halide_small", 2, 2, 0),
+        ("organic_halide_large", 2, 2, 1),
+        ("blue_noise_small", 3, 2, 0),
+        ("blue_noise_large", 3, 2, 1),
+    ]
+    for g_name, algo, strength, size in grain_cases:
+        prof.mu.mem_write(MOCK_YUYV_ADDR, g_tile)
+        packed_cfg = (algo & 0xFF) | ((strength & 0xFF) << 8) | ((size & 0xFF) << 16) | (0x42 << 24)
+        rc, g_insns, _ = prof.profile_call(prof.fn_apply_grain, MOCK_YUYV_ADDR, gw, gh, packed_cfg)
+        assert rc == 0
+        ipp = g_insns / g_px
+        live_i = int(ipp * GM1_OSD_PIXELS)
+        still_i = int(ipp * GM1_STILL_16MP_PIXELS)
+        l_mc, l_mo = estimate_ms(live_i, (GM1_OSD_PIXELS * 2) // 32)
+        s_mc, s_mo = estimate_ms(still_i, (GM1_STILL_16MP_PIXELS * 2) // 32)
+        metrics.append({
+            "name": f"grain_{g_name}",
+            "value": (
+                f"{ipp:.1f} insns/px | 720x480: {l_mo:.1f}-{l_mc:.1f} ms | "
+                f"16MP: {s_mo:.0f}-{s_mc:.0f} ms"
+            ),
+            "insns": live_i,
+            "ms_cons": l_mc,
+            "ms_opt": l_mo,
+        })
 
     return metrics
 

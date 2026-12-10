@@ -353,7 +353,7 @@ impl MinimalHighContrastTheme {
         Self::draw_text(target, 376, 28, Self::ACCENT_CYAN, hdr.as_str())?;
 
         for (i, &field) in LutEditorField::ALL.iter().enumerate() {
-            let y = 42 + (i as i32) * 35;
+            let y = 38 + (i as i32) * 29;
             let selected = field == vm.editor_field;
             if selected {
                 Self::draw_box(
@@ -361,7 +361,7 @@ impl MinimalHighContrastTheme {
                     370,
                     y,
                     340,
-                    32,
+                    27,
                     Self::BG_BAR,
                     Some(Self::ACCENT_AMBER),
                 )?;
@@ -371,7 +371,7 @@ impl MinimalHighContrastTheme {
             } else {
                 Self::TEXT_WHITE
             };
-            Self::draw_text(target, 380, y + 22, color, field.label())?;
+            Self::draw_text(target, 380, y + 20, color, field.label())?;
 
             let mut val = StackStr::<20>::new();
             match field {
@@ -405,6 +405,15 @@ impl MinimalHighContrastTheme {
                 LutEditorField::DualBlend => {
                     let _ = write!(val, "{}%", vm.lut_params.dual_blend_pct);
                 }
+                LutEditorField::GrainAlgo => {
+                    let _ = write!(val, "{}", vm.lut_params.grain_algo.label());
+                }
+                LutEditorField::GrainStrength => {
+                    let _ = write!(val, "{}", vm.lut_params.grain_strength.label());
+                }
+                LutEditorField::GrainSize => {
+                    let _ = write!(val, "{}", vm.lut_params.grain_size.label());
+                }
                 LutEditorField::EngineMode => {
                     let tag = match vm.engine_mode {
                         LutEngineMode::ModeA_HybridIsp => "MODE A",
@@ -417,7 +426,7 @@ impl MinimalHighContrastTheme {
                     let _ = write!(val, "[SAVE C{}]", vm.active_slot + 1);
                 }
             }
-            Self::draw_text(target, 540, y + 22, color, val.as_str())?;
+            Self::draw_text(target, 540, y + 20, color, val.as_str())?;
         }
         Ok(())
     }
