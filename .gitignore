@@ -1,0 +1,24 @@
+# Build artifacts & Rust target
+/target/
+/build/
+**/*.rs.bk
+
+# Vendor upstream reference & downloaded official firmware
+/vendor/
+/firmware/
+
+# Python virtual environments & caches
+/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Ghidra project files
+*.gpr
+*.rep/
+
+# macOS & IDE noise
+.DS_Store
+.vscode/
+.idea/
+*.swp

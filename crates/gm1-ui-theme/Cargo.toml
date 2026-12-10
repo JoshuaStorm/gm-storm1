@@ -1,0 +1,8 @@
+[package]
+name = "gm1-ui-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gm1-ui-core = { workspace = true }

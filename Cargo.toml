@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gm1-hal",
+    "crates/gm1-lut",
+    "crates/gm1-ui-core",
+    "crates/gm1-ui-theme",
+    "crates/gm1-firmware",
+    "crates/gm1-sim",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+gm1-hal = { path = "crates/gm1-hal" }
+gm1-lut = { path = "crates/gm1-lut" }
+gm1-ui-core = { path = "crates/gm1-ui-core" }
+gm1-ui-theme = { path = "crates/gm1-ui-theme" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
