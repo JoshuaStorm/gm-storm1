@@ -429,7 +429,15 @@ impl SimHarness {
     }
 
     pub fn render_frame(&mut self) {
-        self.frame.rgb.copy_from_slice(&self.source_rgb);
+        let ev_thirds = self.ui.exposure.ev_thirds;
+        if ev_thirds == 0 {
+            self.frame.rgb.copy_from_slice(&self.source_rgb);
+        } else {
+            let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);
+            for (dst, &src) in self.frame.rgb.iter_mut().zip(self.source_rgb.iter()) {
+                *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
+            }
+        }
         self.pipeline
             .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
 
@@ -465,6 +473,139 @@ impl SimHarness {
 
     pub fn framebuffer(&self) -> &SimFramebuffer {
         &self.frame
+    }
+
+    /// Runs a scripted interactive camera demo and writes raw 720×480 RGB24 frames
+    /// (30 fps) to `out_path` for encoding with ffmpeg.
+    pub fn record_demo_rgb24(&mut self, out_path: &Path) -> Result<usize, String> {
+        use std::io::{BufWriter, Write};
+
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let file = std::fs::File::create(out_path).map_err(|e| e.to_string())?;
+        let mut writer = BufWriter::new(file);
+        let mut total_frames = 0usize;
+
+        let mut emit = |sim: &SimHarness, count: usize| -> Result<(), String> {
+            let bytes = &sim.framebuffer().rgb;
+            for _ in 0..count {
+                writer.write_all(bytes).map_err(|e| e.to_string())?;
+                total_frames += 1;
+            }
+            Ok(())
+        };
+
+        // 1. Boot LiveViewHud (1.2s)
+        emit(self, 36)?;
+
+        // 2. 1-button direct ISO + rear dial (200 -> 400 -> 800 -> 1600 -> 400)
+        self.press_button(PhysicalButton::DpadUp);
+        emit(self, 18)?;
+        for step in [1, 1, 1, -1, -1] {
+            self.rotate_dial(step);
+            emit(self, 12)?;
+        }
+
+        // 3. 1-button direct Aperture + rear dial (f/2.8 -> f/2.0 -> f/1.7)
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 18)?;
+        for step in [-1, -1] {
+            self.rotate_dial(step);
+            emit(self, 15)?;
+        }
+
+        // 4. 1-button direct Exposure Comp + rear dial (0.0 -> +1.0 -> +0.3 EV)
+        self.press_button(PhysicalButton::DpadRight);
+        emit(self, 18)?;
+        for step in [1, 1, 1, -1, -1] {
+            self.rotate_dial(step);
+            emit(self, 14)?;
+        }
+
+        // 5. Open L10 Quick Menu (Mode 1 split view) and browse LUTs live
+        self.press_button(PhysicalButton::Fn2QMenu);
+        emit(self, 28)?;
+        self.rotate_dial(1); // MONO_SILVER
+        emit(self, 32)?;
+        self.rotate_dial(1); // STANDARD
+        emit(self, 28)?;
+        self.rotate_dial(-2); // KODAK_2383
+        emit(self, 26)?;
+
+        // 6. Toggle L10 Quick Menu Mode 2 (compact top bar)
+        self.press_button(PhysicalButton::Display);
+        emit(self, 36)?;
+
+        // 7. Enter LUT Editor & adjust Opacity, Contrast, Saturation, WB Temp, Dual Blend
+        self.select_secondary_lut(1); // MONO_SILVER as LUT B
+        self.press_button(PhysicalButton::MenuSet);
+        emit(self, 22)?;
+
+        // Opacity: 100% -> 70% -> 85%
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 10)?;
+        for step in [-2, -2, -2, 1, 2] {
+            self.rotate_dial(step);
+            emit(self, 9)?;
+        }
+
+        // Contrast: 0 -> +25
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 10)?;
+        for _ in 0..5 {
+            self.rotate_dial(1);
+            emit(self, 8)?;
+        }
+
+        // Skip Highlights, Shadows -> Saturation: 0 -> +20
+        for _ in 0..3 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 6)?;
+        }
+        for _ in 0..4 {
+            self.rotate_dial(1);
+            emit(self, 8)?;
+        }
+
+        // Skip Hue -> WB Temp: 0 -> +25
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 6)?;
+        }
+        for _ in 0..5 {
+            self.rotate_dial(1);
+            emit(self, 8)?;
+        }
+
+        // Skip WB Tint -> Dual Blend: 0% -> 35%
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 6)?;
+        }
+        for _ in 0..7 {
+            self.rotate_dial(1);
+            emit(self, 7)?;
+        }
+
+        // Navigate to Save to SD and press MenuSet
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 8)?;
+        }
+        self.press_button(PhysicalButton::MenuSet);
+        emit(self, 26)?;
+
+        // 8. Back to Live View -> toggle StockFallbackMode -> restore GM-STORM1
+        self.press_button(PhysicalButton::Playback);
+        emit(self, 26)?;
+        self.hold_button(PhysicalButton::Fn1); // StockFallbackMode
+        emit(self, 36)?;
+        self.hold_button(PhysicalButton::Fn1); // CustomShellActive
+        emit(self, 36)?;
+
+        writer.flush().map_err(|e| e.to_string())?;
+        Ok(total_frames)
     }
 }
 

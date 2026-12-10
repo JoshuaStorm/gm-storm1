@@ -10,6 +10,10 @@ use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let headless = args.iter().any(|a| a == "--headless");
+    let record_demo = args
+        .windows(2)
+        .find(|w| w[0] == "--record-demo")
+        .map(|w| PathBuf::from(&w[1]));
     let img_path = args
         .windows(2)
         .find(|w| w[0] == "--image")
@@ -27,6 +31,17 @@ fn main() {
     };
 
     let mut sim = SimHarness::new(source_rgb, VirtualSdCard::with_default_luts());
+
+    if let Some(ref out_raw) = record_demo {
+        let frames = sim
+            .record_demo_rgb24(out_raw)
+            .expect("failed to record demo frames");
+        println!(
+            "Recorded {frames} frames (720x480 RGB24) to {}",
+            out_raw.display()
+        );
+        return;
+    }
 
     if headless {
         println!(
