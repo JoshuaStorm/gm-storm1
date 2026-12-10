@@ -2,10 +2,839 @@
 
 //! `#![no_std]` headless UI state machine, input remapper, and Lumix L10-inspired LUT editor model.
 
+pub mod input;
+
+pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalButton};
+
+use gm1_hal::CameraExposureState;
+use gm1_lut::{LutEngineMode, LutParams};
+
+/// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
+pub const MAX_CATALOG_LUTS: usize = 16;
+/// Fixed ASCII name length for LUT entries and custom slots.
+pub const LUT_NAME_LEN: usize = 24;
+/// Number of Lumix-style Custom Mode slots (`C1`–`C5`).
+pub const CUSTOM_SLOT_COUNT: usize = 5;
+/// Binary config file size (`STORM1_CFG.BIN`).
+pub const STORM_CFG_BYTES: usize = 256;
+
+const ISO_STEPS: [u16; 10] = [100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 25600];
+const APERTURE_STEPS: [u16; 11] = [14, 17, 20, 28, 35, 40, 56, 80, 110, 160, 220];
+
 /// Top-level UI shell mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShellMode {
     #[default]
     CustomShellActive,
     StockFallbackMode,
+}
+
+/// Active screen within `CustomShellActive`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveScreen {
+    #[default]
+    LiveViewHud,
+    LutQuickMenu,
+    LutEditorScreen,
+}
+
+/// Lumix L10-inspired dual Quick Menu layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuickMenuMode {
+    /// Live image preview on the left, parameter/LUT grid on the right.
+    #[default]
+    Mode1SplitPreviewGrid,
+    /// Compact top bar leaving live view unobstructed.
+    Mode2CompactTopBar,
+}
+
+/// Active 1-button direct Exposure Triangle target in `LiveViewHud`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DirectControlFocus {
+    #[default]
+    None,
+    ExposureComp,
+    Aperture,
+    Iso,
+}
+
+/// Editable fields in `LutEditorScreen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LutEditorField {
+    #[default]
+    BaseLut,
+    Opacity,
+    Contrast,
+    Highlights,
+    Shadows,
+    Saturation,
+    HueShift,
+    WbTemp,
+    WbTint,
+    DualBlend,
+    EngineMode,
+    SaveCustomSlot,
+}
+
+impl LutEditorField {
+    pub const ALL: [LutEditorField; 12] = [
+        Self::BaseLut,
+        Self::Opacity,
+        Self::Contrast,
+        Self::Highlights,
+        Self::Shadows,
+        Self::Saturation,
+        Self::HueShift,
+        Self::WbTemp,
+        Self::WbTint,
+        Self::DualBlend,
+        Self::EngineMode,
+        Self::SaveCustomSlot,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&f| f == self).unwrap_or(0)
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        Self::ALL[idx % Self::ALL.len()]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BaseLut => "BASE LUT",
+            Self::Opacity => "OPACITY",
+            Self::Contrast => "CONTRAST",
+            Self::Highlights => "HIGHLIGHTS",
+            Self::Shadows => "SHADOWS",
+            Self::Saturation => "SATURATION",
+            Self::HueShift => "HUE SHIFT",
+            Self::WbTemp => "WB TEMP",
+            Self::WbTint => "WB TINT",
+            Self::DualBlend => "DUAL BLEND",
+            Self::EngineMode => "ENGINE",
+            Self::SaveCustomSlot => "SAVE TO SD",
+        }
+    }
+}
+
+/// Fixed-capacity ASCII label for `#![no_std]` LUT names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedName {
+    pub bytes: [u8; LUT_NAME_LEN],
+    pub len: u8,
+}
+
+impl Default for FixedName {
+    fn default() -> Self {
+        Self::new("NONE")
+    }
+}
+
+impl FixedName {
+    pub fn new(s: &str) -> Self {
+        let mut bytes = [0u8; LUT_NAME_LEN];
+        let raw = s.as_bytes();
+        let len = raw.len().min(LUT_NAME_LEN);
+        bytes[..len].copy_from_slice(&raw[..len]);
+        Self {
+            bytes,
+            len: len as u8,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        let n = (self.len as usize).min(LUT_NAME_LEN);
+        core::str::from_utf8(&self.bytes[..n]).unwrap_or("")
+    }
+}
+
+/// Persisted Custom Mode (`C1`–`C5`) recipe assignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CustomSlot {
+    pub lut_index: u8,
+    pub lut_name: FixedName,
+    pub params: LutParams,
+    pub engine_mode: LutEngineMode,
+}
+
+impl Default for CustomSlot {
+    fn default() -> Self {
+        Self {
+            lut_index: 0,
+            lut_name: FixedName::new("STANDARD"),
+            params: LutParams::default(),
+            engine_mode: LutEngineMode::ModeC_DualPipeline,
+        }
+    }
+}
+
+/// Binary configuration persisted to `STORM1_CFG.BIN` on the SD card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StormConfig {
+    pub active_slot: u8,
+    pub quick_menu_mode: QuickMenuMode,
+    pub slots: [CustomSlot; CUSTOM_SLOT_COUNT],
+}
+
+impl Default for StormConfig {
+    fn default() -> Self {
+        Self {
+            active_slot: 0,
+            quick_menu_mode: QuickMenuMode::Mode1SplitPreviewGrid,
+            slots: [CustomSlot::default(); CUSTOM_SLOT_COUNT],
+        }
+    }
+}
+
+impl StormConfig {
+    const MAGIC: [u8; 4] = *b"STM1";
+    const VERSION: u8 = 1;
+
+    /// Serializes `StormConfig` into a fixed 256-byte binary buffer with CRC32 integrity check.
+    pub fn encode(&self) -> [u8; STORM_CFG_BYTES] {
+        let mut buf = [0u8; STORM_CFG_BYTES];
+        buf[0..4].copy_from_slice(&Self::MAGIC);
+        buf[4] = Self::VERSION;
+        buf[5] = self.active_slot.min((CUSTOM_SLOT_COUNT - 1) as u8);
+        buf[6] = match self.quick_menu_mode {
+            QuickMenuMode::Mode1SplitPreviewGrid => 0,
+            QuickMenuMode::Mode2CompactTopBar => 1,
+        };
+
+        let mut pos = 16usize;
+        for slot in &self.slots {
+            buf[pos] = slot.lut_index;
+            buf[pos + 1] = slot.lut_name.len;
+            buf[pos + 2..pos + 2 + LUT_NAME_LEN].copy_from_slice(&slot.lut_name.bytes);
+            let p = pos + 2 + LUT_NAME_LEN;
+            buf[p] = slot.params.opacity_pct;
+            buf[p + 1] = slot.params.contrast as u8;
+            buf[p + 2] = slot.params.highlights as u8;
+            buf[p + 3] = slot.params.shadows as u8;
+            buf[p + 4] = slot.params.saturation as u8;
+            let hue = slot.params.hue_shift_deg.to_le_bytes();
+            buf[p + 5] = hue[0];
+            buf[p + 6] = hue[1];
+            buf[p + 7] = slot.params.wb_temp as u8;
+            buf[p + 8] = slot.params.wb_tint as u8;
+            buf[p + 9] = slot.params.dual_blend_pct;
+            buf[p + 10] = match slot.engine_mode {
+                LutEngineMode::ModeA_HybridIsp => 0,
+                LutEngineMode::ModeB_SoftwareNeon => 1,
+                LutEngineMode::ModeC_DualPipeline => 2,
+            };
+            pos += 40;
+        }
+
+        let crc = crc32_ieee(&buf[..STORM_CFG_BYTES - 4]);
+        buf[STORM_CFG_BYTES - 4..].copy_from_slice(&crc.to_le_bytes());
+        buf
+    }
+
+    /// Decodes `STORM1_CFG.BIN`, returning `None` if magic, version, or CRC32 fails.
+    pub fn decode(buf: &[u8]) -> Option<Self> {
+        if buf.len() < STORM_CFG_BYTES {
+            return None;
+        }
+        if buf[0..4] != Self::MAGIC || buf[4] != Self::VERSION {
+            return None;
+        }
+        let stored_crc = u32::from_le_bytes([
+            buf[STORM_CFG_BYTES - 4],
+            buf[STORM_CFG_BYTES - 3],
+            buf[STORM_CFG_BYTES - 2],
+            buf[STORM_CFG_BYTES - 1],
+        ]);
+        if crc32_ieee(&buf[..STORM_CFG_BYTES - 4]) != stored_crc {
+            return None;
+        }
+
+        let active_slot = buf[5].min((CUSTOM_SLOT_COUNT - 1) as u8);
+        let quick_menu_mode = match buf[6] {
+            1 => QuickMenuMode::Mode2CompactTopBar,
+            _ => QuickMenuMode::Mode1SplitPreviewGrid,
+        };
+
+        let mut slots = [CustomSlot::default(); CUSTOM_SLOT_COUNT];
+        let mut pos = 16usize;
+        for slot in &mut slots {
+            slot.lut_index = buf[pos];
+            let len = buf[pos + 1].min(LUT_NAME_LEN as u8);
+            let mut bytes = [0u8; LUT_NAME_LEN];
+            bytes.copy_from_slice(&buf[pos + 2..pos + 2 + LUT_NAME_LEN]);
+            slot.lut_name = FixedName { bytes, len };
+            let p = pos + 2 + LUT_NAME_LEN;
+            let mut params = LutParams {
+                opacity_pct: buf[p],
+                contrast: buf[p + 1] as i8,
+                highlights: buf[p + 2] as i8,
+                shadows: buf[p + 3] as i8,
+                saturation: buf[p + 4] as i8,
+                hue_shift_deg: i16::from_le_bytes([buf[p + 5], buf[p + 6]]),
+                wb_temp: buf[p + 7] as i8,
+                wb_tint: buf[p + 8] as i8,
+                dual_blend_pct: buf[p + 9],
+            };
+            params.clamp();
+            slot.params = params;
+            slot.engine_mode = match buf[p + 10] {
+                0 => LutEngineMode::ModeA_HybridIsp,
+                1 => LutEngineMode::ModeB_SoftwareNeon,
+                _ => LutEngineMode::ModeC_DualPipeline,
+            };
+            pos += 40;
+        }
+
+        Some(Self {
+            active_slot,
+            quick_menu_mode,
+            slots,
+        })
+    }
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Side effect emitted by `UiController` for firmware/simulator host execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiSideEffect {
+    None,
+    SetStockOsdSuppressed(bool),
+    LutSelectionChanged { index: usize },
+    LutParamsChanged,
+    SaveCustomLutAndConfig { slot: u8 },
+}
+
+/// Pure, immutable frame snapshot passed to `gm1-ui-theme::ThemeRenderer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiViewModel {
+    pub shell_mode: ShellMode,
+    pub active_screen: ActiveScreen,
+    pub quick_menu_mode: QuickMenuMode,
+    pub exposure: CameraExposureState,
+    pub direct_focus: DirectControlFocus,
+    pub active_slot: u8,
+    pub active_lut_index: usize,
+    pub active_lut_name: FixedName,
+    pub lut_params: LutParams,
+    pub engine_mode: LutEngineMode,
+    pub editor_field: LutEditorField,
+    pub catalog_count: usize,
+    pub catalog_names: [FixedName; MAX_CATALOG_LUTS],
+    pub histogram_bins: [u8; 16],
+    pub highlight_clipping: bool,
+    pub shadow_clipping: bool,
+    pub status_toast: FixedName,
+}
+
+/// Headless `#![no_std]` UI state machine.
+pub struct UiController {
+    pub mapper: InputMapper,
+    pub shell_mode: ShellMode,
+    pub active_screen: ActiveScreen,
+    pub exposure: CameraExposureState,
+    pub direct_focus: DirectControlFocus,
+    pub config: StormConfig,
+    pub editor_field: LutEditorField,
+    pub catalog_count: usize,
+    pub catalog_names: [FixedName; MAX_CATALOG_LUTS],
+    pub histogram_bins: [u8; 16],
+    pub highlight_clipping: bool,
+    pub shadow_clipping: bool,
+    pub status_toast: FixedName,
+}
+
+impl Default for UiController {
+    fn default() -> Self {
+        Self::new(InputMapper::default())
+    }
+}
+
+impl UiController {
+    pub fn new(mapper: InputMapper) -> Self {
+        let mut catalog_names = [FixedName::default(); MAX_CATALOG_LUTS];
+        catalog_names[0] = FixedName::new("STANDARD");
+        Self {
+            mapper,
+            shell_mode: ShellMode::CustomShellActive,
+            active_screen: ActiveScreen::LiveViewHud,
+            exposure: CameraExposureState::default(),
+            direct_focus: DirectControlFocus::None,
+            config: StormConfig::default(),
+            editor_field: LutEditorField::BaseLut,
+            catalog_count: 1,
+            catalog_names,
+            histogram_bins: [4, 8, 14, 22, 32, 46, 58, 64, 56, 42, 30, 22, 16, 12, 8, 4],
+            highlight_clipping: false,
+            shadow_clipping: false,
+            status_toast: FixedName::new("GM-STORM1 READY"),
+        }
+    }
+
+    /// Populates the available `.cube` catalog discovered under `/PRIVATE/LUMIX/LUTS/`.
+    pub fn set_catalog(&mut self, names: &[&str]) {
+        let count = names.len().clamp(1, MAX_CATALOG_LUTS);
+        self.catalog_count = count;
+        for (i, &name) in names.iter().take(MAX_CATALOG_LUTS).enumerate() {
+            self.catalog_names[i] = FixedName::new(name);
+        }
+        let idx = if (self.active_slot().lut_index as usize) >= count {
+            0
+        } else {
+            self.active_slot().lut_index as usize
+        };
+        let name = self.catalog_names[idx];
+        let slot = self.active_slot_mut();
+        slot.lut_index = idx as u8;
+        slot.lut_name = name;
+    }
+
+    /// Restores persisted `STORM1_CFG.BIN` state (e.g. after boot/reboot).
+    pub fn load_config(&mut self, cfg: StormConfig) {
+        self.config = cfg;
+        let idx = (self.active_slot().lut_index as usize).min(self.catalog_count.saturating_sub(1));
+        self.active_slot_mut().lut_index = idx as u8;
+        self.status_toast = FixedName::new("CFG RESTORED");
+    }
+
+    /// Updates live histogram telemetry from the current frame buffer.
+    pub fn update_histogram(&mut self, bins: [u8; 16], shadow_clip: bool, highlight_clip: bool) {
+        self.histogram_bins = bins;
+        self.shadow_clipping = shadow_clip;
+        self.highlight_clipping = highlight_clip;
+    }
+
+    pub fn active_slot(&self) -> &CustomSlot {
+        let idx = (self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1);
+        &self.config.slots[idx]
+    }
+
+    pub fn active_slot_mut(&mut self) -> &mut CustomSlot {
+        let idx = (self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1);
+        &mut self.config.slots[idx]
+    }
+
+    /// Processes a raw hardware event through `InputMapper` and updates state.
+    pub fn handle_event(&mut self, event: HardwareEvent) -> UiSideEffect {
+        let in_menu = self.active_screen != ActiveScreen::LiveViewHud;
+        let action = self.mapper.map(event, in_menu);
+        self.handle_action(action)
+    }
+
+    /// Processes a semantic `CameraAction` and returns any host/firmware side effect.
+    pub fn handle_action(&mut self, action: CameraAction) -> UiSideEffect {
+        if action == CameraAction::ToggleStockFallback {
+            self.shell_mode = match self.shell_mode {
+                ShellMode::CustomShellActive => ShellMode::StockFallbackMode,
+                ShellMode::StockFallbackMode => ShellMode::CustomShellActive,
+            };
+            let suppressed = self.shell_mode == ShellMode::CustomShellActive;
+            self.status_toast = FixedName::new(if suppressed {
+                "STORM1 SHELL"
+            } else {
+                "STOCK FALLBACK"
+            });
+            return UiSideEffect::SetStockOsdSuppressed(suppressed);
+        }
+
+        if self.shell_mode == ShellMode::StockFallbackMode {
+            return UiSideEffect::None;
+        }
+
+        match self.active_screen {
+            ActiveScreen::LiveViewHud => self.handle_live_view_action(action),
+            ActiveScreen::LutQuickMenu => self.handle_quick_menu_action(action),
+            ActiveScreen::LutEditorScreen => self.handle_editor_action(action),
+        }
+    }
+
+    fn handle_live_view_action(&mut self, action: CameraAction) -> UiSideEffect {
+        match action {
+            CameraAction::AdjustIso => {
+                self.direct_focus = DirectControlFocus::Iso;
+                self.status_toast = FixedName::new("DIRECT ISO");
+            }
+            CameraAction::AdjustAperture => {
+                self.direct_focus = DirectControlFocus::Aperture;
+                self.status_toast = FixedName::new("DIRECT APERTURE");
+            }
+            CameraAction::AdjustExposureComp => {
+                self.direct_focus = DirectControlFocus::ExposureComp;
+                self.status_toast = FixedName::new("DIRECT EV COMP");
+            }
+            CameraAction::DialDelta(delta) => self.apply_exposure_dial(delta),
+            CameraAction::OpenLutQuickMenu => {
+                self.active_screen = ActiveScreen::LutQuickMenu;
+                self.direct_focus = DirectControlFocus::None;
+            }
+            CameraAction::OpenLutEditor => {
+                self.active_screen = ActiveScreen::LutEditorScreen;
+                self.direct_focus = DirectControlFocus::None;
+            }
+            CameraAction::ToggleQuickMenuMode => {
+                self.toggle_quick_menu_mode();
+            }
+            CameraAction::TouchAt { x, y } => {
+                return self.handle_live_touch(x, y);
+            }
+            CameraAction::Confirm | CameraAction::Back => {
+                self.direct_focus = DirectControlFocus::None;
+            }
+            _ => {}
+        }
+        UiSideEffect::None
+    }
+
+    fn handle_live_touch(&mut self, x: u16, y: u16) -> UiSideEffect {
+        // Bottom HUD touch targets (720×480):
+        // x in 0..160 -> Aperture, 160..320 -> ISO, 320..480 -> EV, 480..720 -> Open Quick Menu
+        if y >= 410 {
+            if x < 160 {
+                self.direct_focus = DirectControlFocus::Aperture;
+            } else if x < 320 {
+                self.direct_focus = DirectControlFocus::Iso;
+            } else if x < 480 {
+                self.direct_focus = DirectControlFocus::ExposureComp;
+            } else {
+                self.active_screen = ActiveScreen::LutQuickMenu;
+            }
+        }
+        UiSideEffect::None
+    }
+
+    fn apply_exposure_dial(&mut self, delta: i8) {
+        if delta == 0 {
+            return;
+        }
+        match self.direct_focus {
+            DirectControlFocus::Iso => {
+                let cur_idx = ISO_STEPS
+                    .iter()
+                    .position(|&v| v == self.exposure.iso)
+                    .unwrap_or(1) as i32;
+                let next = (cur_idx + delta as i32).clamp(0, (ISO_STEPS.len() - 2) as i32) as usize;
+                self.exposure.iso = ISO_STEPS[next];
+            }
+            DirectControlFocus::Aperture => {
+                let cur_idx = APERTURE_STEPS
+                    .iter()
+                    .position(|&v| v == self.exposure.aperture_tenths)
+                    .unwrap_or(3) as i32;
+                let next =
+                    (cur_idx + delta as i32).clamp(0, (APERTURE_STEPS.len() - 1) as i32) as usize;
+                self.exposure.aperture_tenths = APERTURE_STEPS[next];
+            }
+            DirectControlFocus::ExposureComp => {
+                let next = (self.exposure.ev_thirds as i32 + delta as i32).clamp(-9, 9) as i8;
+                self.exposure.ev_thirds = next;
+            }
+            DirectControlFocus::None => {
+                // Default rear dial adjusts shutter speed when no direct focus is pinned.
+                let next = if delta > 0 {
+                    self.exposure.shutter_denom.saturating_mul(2).min(4000)
+                } else {
+                    (self.exposure.shutter_denom / 2).max(15)
+                };
+                self.exposure.shutter_denom = next;
+            }
+        }
+    }
+
+    fn handle_quick_menu_action(&mut self, action: CameraAction) -> UiSideEffect {
+        match action {
+            CameraAction::Back | CameraAction::OpenLutQuickMenu => {
+                self.active_screen = ActiveScreen::LiveViewHud;
+            }
+            CameraAction::ToggleQuickMenuMode => {
+                self.toggle_quick_menu_mode();
+            }
+            CameraAction::NavigateUp | CameraAction::DialDelta(-128..=-1) => {
+                return self.step_lut_selection(-1);
+            }
+            CameraAction::NavigateDown | CameraAction::DialDelta(1..=127) => {
+                return self.step_lut_selection(1);
+            }
+            CameraAction::NavigateLeft => {
+                self.config.active_slot = (self.config.active_slot + CUSTOM_SLOT_COUNT as u8 - 1)
+                    % CUSTOM_SLOT_COUNT as u8;
+                return UiSideEffect::LutSelectionChanged {
+                    index: self.active_slot().lut_index as usize,
+                };
+            }
+            CameraAction::NavigateRight => {
+                self.config.active_slot = (self.config.active_slot + 1) % CUSTOM_SLOT_COUNT as u8;
+                return UiSideEffect::LutSelectionChanged {
+                    index: self.active_slot().lut_index as usize,
+                };
+            }
+            CameraAction::Confirm | CameraAction::OpenLutEditor => {
+                self.active_screen = ActiveScreen::LutEditorScreen;
+            }
+            CameraAction::TouchAt { x, y } if x >= 380 && y >= 80 => {
+                // Mode 1 right panel: x >= 380, rows of 40px starting at y = 80
+                let row = ((y - 80) / 40) as usize;
+                if row < self.catalog_count {
+                    let name = self.catalog_names[row];
+                    let slot = self.active_slot_mut();
+                    slot.lut_index = row as u8;
+                    slot.lut_name = name;
+                    return UiSideEffect::LutSelectionChanged { index: row };
+                }
+            }
+            _ => {}
+        }
+        UiSideEffect::None
+    }
+
+    fn handle_editor_action(&mut self, action: CameraAction) -> UiSideEffect {
+        match action {
+            CameraAction::Back => {
+                self.active_screen = ActiveScreen::LiveViewHud;
+            }
+            CameraAction::OpenLutQuickMenu => {
+                self.active_screen = ActiveScreen::LutQuickMenu;
+            }
+            CameraAction::NavigateUp => {
+                let idx = self.editor_field.index();
+                let next = (idx + LutEditorField::ALL.len() - 1) % LutEditorField::ALL.len();
+                self.editor_field = LutEditorField::from_index(next);
+            }
+            CameraAction::NavigateDown => {
+                let idx = self.editor_field.index();
+                self.editor_field = LutEditorField::from_index(idx + 1);
+            }
+            CameraAction::NavigateLeft => {
+                return self.adjust_editor_field(-1);
+            }
+            CameraAction::NavigateRight => {
+                return self.adjust_editor_field(1);
+            }
+            CameraAction::DialDelta(delta) => {
+                return self.adjust_editor_field(delta);
+            }
+            CameraAction::Confirm if self.editor_field == LutEditorField::SaveCustomSlot => {
+                self.status_toast = FixedName::new("SAVED CUSTOM LUT");
+                return UiSideEffect::SaveCustomLutAndConfig {
+                    slot: self.config.active_slot,
+                };
+            }
+            _ => {}
+        }
+        UiSideEffect::None
+    }
+
+    fn adjust_editor_field(&mut self, delta: i8) -> UiSideEffect {
+        if delta == 0 {
+            return UiSideEffect::None;
+        }
+        let d = delta as i32;
+        match self.editor_field {
+            LutEditorField::BaseLut => return self.step_lut_selection(d),
+            LutEditorField::Opacity => {
+                let p = &mut self.active_slot_mut().params;
+                let next = (p.opacity_pct as i32 + d * 5).clamp(0, 100) as u8;
+                p.opacity_pct = next;
+                p.clamp();
+            }
+            LutEditorField::Contrast => {
+                let p = &mut self.active_slot_mut().params;
+                p.contrast = (p.contrast as i32 + d * 5).clamp(-100, 100) as i8;
+            }
+            LutEditorField::Highlights => {
+                let p = &mut self.active_slot_mut().params;
+                p.highlights = (p.highlights as i32 + d * 5).clamp(-100, 100) as i8;
+            }
+            LutEditorField::Shadows => {
+                let p = &mut self.active_slot_mut().params;
+                p.shadows = (p.shadows as i32 + d * 5).clamp(-100, 100) as i8;
+            }
+            LutEditorField::Saturation => {
+                let p = &mut self.active_slot_mut().params;
+                p.saturation = (p.saturation as i32 + d * 5).clamp(-100, 100) as i8;
+            }
+            LutEditorField::HueShift => {
+                let p = &mut self.active_slot_mut().params;
+                p.hue_shift_deg = (p.hue_shift_deg as i32 + d * 5).clamp(-180, 180) as i16;
+            }
+            LutEditorField::WbTemp => {
+                let p = &mut self.active_slot_mut().params;
+                p.wb_temp = (p.wb_temp as i32 + d * 5).clamp(-100, 100) as i8;
+            }
+            LutEditorField::WbTint => {
+                let p = &mut self.active_slot_mut().params;
+                p.wb_tint = (p.wb_tint as i32 + d * 5).clamp(-100, 100) as i8;
+            }
+            LutEditorField::DualBlend => {
+                let p = &mut self.active_slot_mut().params;
+                p.dual_blend_pct = (p.dual_blend_pct as i32 + d * 5).clamp(0, 100) as u8;
+            }
+            LutEditorField::EngineMode => {
+                let slot = self.active_slot_mut();
+                slot.engine_mode = match (slot.engine_mode, d > 0) {
+                    (LutEngineMode::ModeA_HybridIsp, true) => LutEngineMode::ModeB_SoftwareNeon,
+                    (LutEngineMode::ModeB_SoftwareNeon, true) => LutEngineMode::ModeC_DualPipeline,
+                    (LutEngineMode::ModeC_DualPipeline, true) => LutEngineMode::ModeA_HybridIsp,
+                    (LutEngineMode::ModeA_HybridIsp, false) => LutEngineMode::ModeC_DualPipeline,
+                    (LutEngineMode::ModeB_SoftwareNeon, false) => LutEngineMode::ModeA_HybridIsp,
+                    (LutEngineMode::ModeC_DualPipeline, false) => LutEngineMode::ModeB_SoftwareNeon,
+                };
+            }
+            LutEditorField::SaveCustomSlot => {
+                self.config.active_slot = ((self.config.active_slot as i32 + d)
+                    .rem_euclid(CUSTOM_SLOT_COUNT as i32))
+                    as u8;
+                return UiSideEffect::None;
+            }
+        }
+        UiSideEffect::LutParamsChanged
+    }
+
+    fn step_lut_selection(&mut self, delta: i32) -> UiSideEffect {
+        let n = self.catalog_count.max(1) as i32;
+        let cur = self.active_slot().lut_index as i32;
+        let next = (cur + delta).rem_euclid(n) as usize;
+        let name = self.catalog_names[next];
+        let slot = self.active_slot_mut();
+        slot.lut_index = next as u8;
+        slot.lut_name = name;
+        UiSideEffect::LutSelectionChanged { index: next }
+    }
+
+    fn toggle_quick_menu_mode(&mut self) {
+        self.config.quick_menu_mode = match self.config.quick_menu_mode {
+            QuickMenuMode::Mode1SplitPreviewGrid => QuickMenuMode::Mode2CompactTopBar,
+            QuickMenuMode::Mode2CompactTopBar => QuickMenuMode::Mode1SplitPreviewGrid,
+        };
+    }
+
+    /// Emits a pure, immutable `UiViewModel` snapshot for the current frame.
+    pub fn view_model(&self) -> UiViewModel {
+        let slot = *self.active_slot();
+        UiViewModel {
+            shell_mode: self.shell_mode,
+            active_screen: self.active_screen,
+            quick_menu_mode: self.config.quick_menu_mode,
+            exposure: self.exposure,
+            direct_focus: self.direct_focus,
+            active_slot: self.config.active_slot,
+            active_lut_index: slot.lut_index as usize,
+            active_lut_name: slot.lut_name,
+            lut_params: slot.params,
+            engine_mode: slot.engine_mode,
+            editor_field: self.editor_field,
+            catalog_count: self.catalog_count,
+            catalog_names: self.catalog_names,
+            histogram_bins: self.histogram_bins,
+            highlight_clipping: self.highlight_clipping,
+            shadow_clipping: self.shadow_clipping,
+            status_toast: self.status_toast,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_one_button_exposure_triangle_and_dial() {
+        let mut ui = UiController::default();
+        assert_eq!(ui.exposure.iso, 200);
+        assert_eq!(ui.exposure.aperture_tenths, 28);
+        assert_eq!(ui.exposure.ev_thirds, 0);
+
+        // 1-button ISO (DpadUp) + dial +2 -> 200 -> 800
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
+        ui.handle_event(HardwareEvent::RearDial(2));
+        assert_eq!(ui.exposure.iso, 800);
+
+        // 1-button Aperture (DpadDown) + dial -1 -> f/2.8 -> f/2.0
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown));
+        ui.handle_event(HardwareEvent::RearDial(-1));
+        assert_eq!(ui.exposure.aperture_tenths, 20);
+
+        // 1-button EV Comp (DpadRight) + dial +3 -> +1.0 EV
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
+        ui.handle_event(HardwareEvent::RearDial(3));
+        assert_eq!(ui.exposure.ev_thirds, 3);
+    }
+
+    #[test]
+    fn test_keymap_remapping_without_touching_ui_logic() {
+        let keymap = KeymapTable {
+            // Remap Fn2QMenu -> AdjustIso directly
+            live_fn2_qmenu: CameraAction::AdjustIso,
+            ..Default::default()
+        };
+        let mut ui = UiController::new(InputMapper::new(keymap));
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+        assert_eq!(ui.direct_focus, DirectControlFocus::Iso);
+    }
+
+    #[test]
+    fn test_l10_quick_menu_editor_and_config_persistence_roundtrip() {
+        let mut ui = UiController::default();
+        ui.set_catalog(&["STANDARD", "KODAK_2383", "TEAL_ORANGE"]);
+
+        // Open L10 Quick Menu
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+        assert_eq!(ui.active_screen, ActiveScreen::LutQuickMenu);
+        assert_eq!(
+            ui.config.quick_menu_mode,
+            QuickMenuMode::Mode1SplitPreviewGrid
+        );
+
+        // Toggle Mode 2 top bar
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Display));
+        assert_eq!(ui.config.quick_menu_mode, QuickMenuMode::Mode2CompactTopBar);
+
+        // Select KODAK_2383
+        let eff = ui.handle_event(HardwareEvent::RearDial(1));
+        assert_eq!(eff, UiSideEffect::LutSelectionChanged { index: 1 });
+        assert_eq!(ui.view_model().active_lut_name.as_str(), "KODAK_2383");
+
+        // Enter LUT Editor, adjust opacity to 75% and contrast to +20
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet));
+        assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown)); // Opacity
+        ui.handle_event(HardwareEvent::RearDial(-5)); // 100 -> 75%
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown)); // Contrast
+        ui.handle_event(HardwareEvent::RearDial(4)); // 0 -> +20
+
+        let encoded = ui.config.encode();
+        let decoded = StormConfig::decode(&encoded).expect("valid config CRC32");
+        assert_eq!(decoded, ui.config);
+        assert_eq!(decoded.slots[0].params.opacity_pct, 75);
+        assert_eq!(decoded.slots[0].params.contrast, 20);
+    }
+
+    #[test]
+    fn test_stock_fallback_toggle_via_fn1_hold() {
+        let mut ui = UiController::default();
+        assert_eq!(ui.shell_mode, ShellMode::CustomShellActive);
+
+        let eff = ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Fn1));
+        assert_eq!(eff, UiSideEffect::SetStockOsdSuppressed(false));
+        assert_eq!(ui.shell_mode, ShellMode::StockFallbackMode);
+
+        // Inputs ignored while in stock fallback
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
+        assert_eq!(ui.direct_focus, DirectControlFocus::None);
+
+        // Hold Fn1 again to return to GM-STORM1 shell
+        let eff2 = ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Fn1));
+        assert_eq!(eff2, UiSideEffect::SetStockOsdSuppressed(true));
+        assert_eq!(ui.shell_mode, ShellMode::CustomShellActive);
+    }
 }
