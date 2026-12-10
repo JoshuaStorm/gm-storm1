@@ -14,6 +14,7 @@ import glob
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -69,6 +70,17 @@ def find_code_caves(bin_path: Path, base_addr: int, min_bytes: int = 16384) -> l
                 i += 1
     caves.sort(key=lambda c: c["bytes"], reverse=True)
     return caves
+
+
+def load_mn103_research_symbols(research_dir: Path) -> dict[str, str]:
+    syms: dict[str, str] = {}
+    if not research_dir.is_dir():
+        return syms
+    for asm_path in sorted(research_dir.glob("gm1_lut_*.S")):
+        text = asm_path.read_text(errors="replace")
+        for m in re.finditer(r"^\s*\.equ\s+([A-Za-z0-9_]+)\s*,\s*(0x[0-9a-fA-F]+)", text, re.M):
+            syms[m.group(1)] = m.group(2)
+    return dict(sorted(syms.items()))
 
 
 def load_upstream_recipe(recipe_path: Path) -> dict:
@@ -214,6 +226,9 @@ def main() -> int:
             "program_00": find_code_caves(program_bin, base_addr=0x40000000),
         },
         "upstream_lut_patch": load_upstream_recipe(args.recipe),
+        "mn103_research_symbols": load_mn103_research_symbols(
+            ROOT / "vendor" / "lumix-firmware-research" / "research"
+        ),
         "ghidra_armcode": ghidra_result,
     }
 

@@ -124,11 +124,19 @@ public class ArmcodeSymbolExtractor extends GhidraScript {
                 }
 
                 if (xrefSources.isEmpty()) {
+                    // Inline Thumb-2 ADR strings live immediately after their owning function
+                    Function inlineFn = resolveOrNearestFunction(fm, strStart);
                     Map<String, String> hit = new LinkedHashMap<>();
                     hit.put("string_addr", "0x" + strStart.toString());
-                    hit.put("xref_from", "");
-                    hit.put("function_name", "");
-                    hit.put("function_entry", "");
+                    hit.put("xref_from", inlineFn != null ? "inline_adr" : "");
+                    if (inlineFn != null) {
+                        hit.put("function_name", inlineFn.getName());
+                        hit.put("function_entry", "0x" + inlineFn.getEntryPoint().toString());
+                        funcsToDecompile.add(inlineFn);
+                    } else {
+                        hit.put("function_name", "");
+                        hit.put("function_entry", "");
+                    }
                     hits.add(hit);
                 } else {
                     for (Address fromAddr : xrefSources) {

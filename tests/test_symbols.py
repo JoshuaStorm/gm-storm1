@@ -27,7 +27,12 @@ class TestGm1Symbols(unittest.TestCase):
 
         ghidra = data["ghidra_armcode"]
         self.assertGreater(ghidra.get("function_count", 0), 1000)
-        self.assertGreaterEqual(ghidra.get("decompiled_function_count", 0), 1)
+        self.assertGreaterEqual(ghidra.get("decompiled_function_count", 0), 5)
+
+        mn103_syms = data.get("mn103_research_symbols", {})
+        self.assertGreaterEqual(len(mn103_syms), 25)
+        self.assertEqual(mn103_syms.get("BANK_A"), "0x80880000")
+        self.assertEqual(mn103_syms.get("BANK_B"), "0x808a0000")
 
 
 if __name__ == "__main__":
