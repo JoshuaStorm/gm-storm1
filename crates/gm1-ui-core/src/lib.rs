@@ -153,6 +153,7 @@ impl FixedName {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CustomSlot {
     pub lut_index: u8,
+    pub lut_b_index: u8,
     pub lut_name: FixedName,
     pub params: LutParams,
     pub engine_mode: LutEngineMode,
@@ -162,6 +163,7 @@ impl Default for CustomSlot {
     fn default() -> Self {
         Self {
             lut_index: 0,
+            lut_b_index: 0,
             lut_name: FixedName::new("STANDARD"),
             params: LutParams::default(),
             engine_mode: LutEngineMode::ModeC_DualPipeline,
@@ -224,6 +226,7 @@ impl StormConfig {
                 LutEngineMode::ModeB_SoftwareNeon => 1,
                 LutEngineMode::ModeC_DualPipeline => 2,
             };
+            buf[p + 11] = slot.lut_b_index;
             pos += 40;
         }
 
@@ -283,6 +286,7 @@ impl StormConfig {
                 1 => LutEngineMode::ModeB_SoftwareNeon,
                 _ => LutEngineMode::ModeC_DualPipeline,
             };
+            slot.lut_b_index = buf[p + 11];
             pos += 40;
         }
 
@@ -326,7 +330,9 @@ pub struct UiViewModel {
     pub direct_focus: DirectControlFocus,
     pub active_slot: u8,
     pub active_lut_index: usize,
+    pub secondary_lut_index: usize,
     pub active_lut_name: FixedName,
+    pub secondary_lut_name: FixedName,
     pub lut_params: LutParams,
     pub engine_mode: LutEngineMode,
     pub editor_field: LutEditorField,
@@ -718,9 +724,17 @@ impl UiController {
         };
     }
 
+    /// Selects the secondary LUT B index for Dual-LUT A/B blending.
+    pub fn set_secondary_lut(&mut self, index: usize) -> UiSideEffect {
+        let clamped = index.min(self.catalog_count.saturating_sub(1));
+        self.active_slot_mut().lut_b_index = clamped as u8;
+        UiSideEffect::LutSelectionChanged { index: clamped }
+    }
+
     /// Emits a pure, immutable `UiViewModel` snapshot for the current frame.
     pub fn view_model(&self) -> UiViewModel {
         let slot = *self.active_slot();
+        let sec_idx = (slot.lut_b_index as usize).min(self.catalog_count.saturating_sub(1));
         UiViewModel {
             shell_mode: self.shell_mode,
             active_screen: self.active_screen,
@@ -729,7 +743,9 @@ impl UiController {
             direct_focus: self.direct_focus,
             active_slot: self.config.active_slot,
             active_lut_index: slot.lut_index as usize,
+            secondary_lut_index: sec_idx,
             active_lut_name: slot.lut_name,
+            secondary_lut_name: self.catalog_names[sec_idx],
             lut_params: slot.params,
             engine_mode: slot.engine_mode,
             editor_field: self.editor_field,

@@ -57,6 +57,32 @@ impl VirtualSdCard {
         sd.files
             .insert(format!("{LUT_DIR}KODAK_2383.cube"), s_film.into_bytes());
 
+        // 3. Silver-gelatin Monochrome MONO_SILVER.cube (33³)
+        let mut mono_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        for ib in 0..WORKING_LUT_SIZE {
+            for ig in 0..WORKING_LUT_SIZE {
+                for ir in 0..WORKING_LUT_SIZE {
+                    let r = ir as f32 / 32.0;
+                    let g = ig as f32 / 32.0;
+                    let b = ib as f32 / 32.0;
+                    let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
+                    let q = ((luma * gm1_lut::Q12_ONE as f32 + 0.5) as u32)
+                        .min(gm1_lut::Q12_ONE as u32) as u16;
+                    mono_buf[(ib * WORKING_LUT_SIZE + ig) * WORKING_LUT_SIZE + ir] = [q, q, q];
+                }
+            }
+        }
+        let mono_lut = Lut3DQ12 {
+            size: WORKING_LUT_SIZE,
+            domain_min: [0.0; 3],
+            domain_max: [1.0; 3],
+            data: &mut mono_buf,
+        };
+        let mut s_mono = String::new();
+        serialize_cube_33(&mono_lut, "MONO_SILVER", &mut s_mono).unwrap();
+        sd.files
+            .insert(format!("{LUT_DIR}MONO_SILVER.cube"), s_mono.into_bytes());
+
         sd
     }
 
@@ -190,11 +216,57 @@ pub fn generate_test_scene_rgb() -> Vec<u8> {
     rgb
 }
 
-/// Loads a JPEG or PNG photo and resizes/crops it to `720×480` RGB888.
+/// Loads a Panasonic `.RW2` RAW file (via `rawloader`) or standard JPEG/PNG photo
+/// and scales it to `720×480` RGB888.
 pub fn load_photo_rgb(path: &Path) -> Result<Vec<u8>, String> {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if ext.eq_ignore_ascii_case("rw2") {
+            return load_rw2_rgb(path);
+        }
+    }
     let img = image::open(path).map_err(|e| e.to_string())?;
     let resized = img.resize_exact(OSD_WIDTH, OSD_HEIGHT, image::imageops::FilterType::Triangle);
     Ok(resized.to_rgb8().into_raw())
+}
+
+/// Decodes a Panasonic `.RW2` RAW file into a `720×480` sRGB preview using `rawloader`.
+pub fn load_rw2_rgb(path: &Path) -> Result<Vec<u8>, String> {
+    let raw = rawloader::decode_file(path).map_err(|e| format!("rawloader decode failed: {e}"))?;
+    let raw_data = match raw.data {
+        rawloader::RawImageData::Integer(v) => v,
+        rawloader::RawImageData::Float(v) => v
+            .into_iter()
+            .map(|x| x.clamp(0.0, 65535.0) as u16)
+            .collect(),
+    };
+    let w = raw.width;
+    let h = raw.height;
+    if w < 4 || h < 4 || raw_data.len() < w * h {
+        return Err("invalid RW2 dimensions".to_string());
+    }
+    let black = raw.blacklevels[0] as f32;
+    let white = (raw.whitelevels[0] as f32).max(black + 1.0);
+    let scale = 1.0 / (white - black);
+
+    let mut out = vec![0u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
+    for y in 0..OSD_HEIGHT {
+        let sy = ((y as usize * (h - 2)) / OSD_HEIGHT as usize) & !1;
+        for x in 0..OSD_WIDTH {
+            let sx = ((x as usize * (w - 2)) / OSD_WIDTH as usize) & !1;
+            // Simple 2×2 RGGB superpixel demosaic + sRGB gamma 1/2.2
+            let r_lin = ((raw_data[sy * w + sx] as f32 - black) * scale).clamp(0.0, 1.0);
+            let g1 = ((raw_data[sy * w + sx + 1] as f32 - black) * scale).clamp(0.0, 1.0);
+            let g2 = ((raw_data[(sy + 1) * w + sx] as f32 - black) * scale).clamp(0.0, 1.0);
+            let b_lin = ((raw_data[(sy + 1) * w + sx + 1] as f32 - black) * scale).clamp(0.0, 1.0);
+            let g_lin = 0.5 * (g1 + g2);
+
+            let idx = ((y * OSD_WIDTH + x) * 3) as usize;
+            out[idx] = (r_lin.powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
+            out[idx + 1] = (g_lin.powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
+            out[idx + 2] = (b_lin.powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
+        }
+    }
+    Ok(out)
 }
 
 /// Deterministic Playwright-style simulator harness combining `gm1-lut`, `gm1-ui-core`,
@@ -206,6 +278,7 @@ pub struct SimHarness {
     pub frame_count: usize,
     source_rgb: Vec<u8>,
     base_lut_a: Vec<[u16; 3]>,
+    base_lut_b: Vec<[u16; 3]>,
     working_lut: Vec<[u16; 3]>,
     pipeline: LutPipeline,
     theme: MinimalHighContrastTheme,
@@ -226,6 +299,7 @@ impl SimHarness {
     pub fn new(source_rgb: Vec<u8>, sd: VirtualSdCard) -> Self {
         let mut base_lut_a = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
         let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut base_lut_a);
+        let base_lut_b = base_lut_a.clone();
         let working_lut = base_lut_a.clone();
         let pipeline =
             LutPipeline::from_working_33(gm1_lut::LutEngineMode::ModeC_DualPipeline, &working_lut);
@@ -237,6 +311,7 @@ impl SimHarness {
             frame_count: 0,
             source_rgb: source_rgb.clone(),
             base_lut_a,
+            base_lut_b,
             working_lut,
             pipeline,
             theme: MinimalHighContrastTheme,
@@ -262,11 +337,17 @@ impl SimHarness {
     }
 
     fn reload_active_lut(&mut self) {
-        let lut_name = self.ui.active_slot().lut_name;
-        let path = format!("{LUT_DIR}{}.cube", lut_name.as_str());
-        if let Some(bytes) = self.sd.get_bytes(&path) {
+        let vm = self.ui.view_model();
+        let path_a = format!("{LUT_DIR}{}.cube", vm.active_lut_name.as_str());
+        if let Some(bytes) = self.sd.get_bytes(&path_a) {
             if let Ok(text) = core::str::from_utf8(bytes) {
                 let _ = parse_cube_into_33(text, &mut self.base_lut_a);
+            }
+        }
+        let path_b = format!("{LUT_DIR}{}.cube", vm.secondary_lut_name.as_str());
+        if let Some(bytes) = self.sd.get_bytes(&path_b) {
+            if let Ok(text) = core::str::from_utf8(bytes) {
+                let _ = parse_cube_into_33(text, &mut self.base_lut_b);
             }
         }
         self.rebake_lut();
@@ -274,8 +355,19 @@ impl SimHarness {
 
     fn rebake_lut(&mut self) {
         let slot = *self.ui.active_slot();
-        bake_working_lut(&self.base_lut_a, None, &slot.params, &mut self.working_lut);
+        let lut_b = if slot.params.dual_blend_pct > 0 {
+            Some(self.base_lut_b.as_slice())
+        } else {
+            None
+        };
+        bake_working_lut(&self.base_lut_a, lut_b, &slot.params, &mut self.working_lut);
         self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
+    }
+
+    pub fn select_secondary_lut(&mut self, index: usize) {
+        let _ = self.ui.set_secondary_lut(index);
+        self.reload_active_lut();
+        self.render_frame();
     }
 
     fn dispatch(&mut self, event: HardwareEvent) {
@@ -506,5 +598,32 @@ mod tests {
         assert_eq!(sim.framebuffer().pixel_hash(), fallback_hash);
         sim.hold_button(PhysicalButton::Fn1);
         assert_eq!(sim.framebuffer().pixel_hash(), restored_hash);
+    }
+
+    #[test]
+    fn e2e_journey_4_dual_lut_ab_blend() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        // Sorted catalog: 0=KODAK_2383, 1=MONO_SILVER, 2=STANDARD
+        assert_eq!(sim.view_model().active_lut_name.as_str(), "KODAK_2383");
+        let hash_a_only = sim.framebuffer().pixel_hash();
+
+        // Select MONO_SILVER as secondary LUT B and set dual_blend_pct = 50% in Editor
+        sim.select_secondary_lut(1);
+        assert_eq!(sim.view_model().secondary_lut_name.as_str(), "MONO_SILVER");
+
+        sim.press_button(PhysicalButton::DpadLeft); // Open LUT Editor
+                                                    // Navigate down 9 times to DualBlend (index 9)
+        for _ in 0..9 {
+            sim.press_button(PhysicalButton::DpadDown);
+        }
+        sim.rotate_dial(10); // 0% -> 50%
+        assert_eq!(sim.view_model().lut_params.dual_blend_pct, 50);
+
+        sim.press_button(PhysicalButton::Playback); // Back to Live View
+        let hash_blended = sim.framebuffer().pixel_hash();
+        assert_ne!(hash_a_only, hash_blended);
     }
 }

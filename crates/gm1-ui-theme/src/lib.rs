@@ -287,6 +287,16 @@ impl MinimalHighContrastTheme {
                         vm.catalog_names[i].as_str(),
                     )?;
                 }
+
+                // Bottom parameter summary card inside L10 Mode 1 panel
+                Self::draw_box(target, 396, 418, 308, 48, Self::BG_BAR, Some(Self::BORDER))?;
+                let mut sum = StackStr::<40>::new();
+                let _ = write!(
+                    sum,
+                    "OPAC:{}%  CON:{:+}  B:{}%",
+                    vm.lut_params.opacity_pct, vm.lut_params.contrast, vm.lut_params.dual_blend_pct
+                );
+                Self::draw_text(target, 408, 448, Self::ACCENT_CYAN, sum.as_str())?;
             }
             QuickMenuMode::Mode2CompactTopBar => {
                 // Compact top bar (720×92) leaving live view unobstructed below.
