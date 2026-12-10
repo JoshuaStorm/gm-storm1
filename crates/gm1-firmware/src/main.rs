@@ -3,8 +3,9 @@
 
 // Re-export dispatch table and C-ABI hooks so the linked payload retains them.
 pub use gm1_firmware::{
-    gm1_clean_dcache_range, gm1_on_input_event, gm1_process_yuv_capture, gm1_render_osd_frame,
-    gm1_storm1_entry, gm1_upload_identity_isp_lut, GM1_DISPATCH,
+    gm1_benchmark_slider_rebake, gm1_clean_dcache_range, gm1_on_input_event,
+    gm1_process_yuv_capture, gm1_render_osd_frame, gm1_storm1_entry, gm1_upload_identity_isp_lut,
+    GM1_DISPATCH,
 };
 
 #[cfg(not(target_os = "none"))]

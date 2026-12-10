@@ -21,7 +21,9 @@ use embedded_graphics_core::{
     Pixel,
 };
 use gm1_hal::CacheControl;
-use gm1_lut::pipeline::{apply_mode_b_yuyv, HybridIspLut, RESIDUAL_SIZE, SHAPER_LEN};
+use gm1_lut::pipeline::{
+    apply_mode_b_yuyv, bake_working_lut, HybridIspLut, LutParams, RESIDUAL_SIZE, SHAPER_LEN,
+};
 use gm1_lut::{Lut3DQ12, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
 use gm1_ui_core::{
     ActiveScreen, HardwareEvent, PhysicalButton, ShellMode, UiController, UiSideEffect,
@@ -44,6 +46,7 @@ pub struct DispatchTable {
     pub on_input_event: extern "C" fn(u32, i32, i32) -> u32,
     pub render_osd_frame: unsafe extern "C" fn(*mut u32) -> u32,
     pub process_yuv_capture: unsafe extern "C" fn(*mut u8, usize) -> u32,
+    pub benchmark_slider_rebake: unsafe extern "C" fn(*mut u16, *mut u16, u8, i8) -> u32,
 }
 
 #[no_mangle]
@@ -56,12 +59,14 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     on_input_event: gm1_on_input_event,
     render_osd_frame: gm1_render_osd_frame,
     process_yuv_capture: gm1_process_yuv_capture,
+    benchmark_slider_rebake: gm1_benchmark_slider_rebake,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
 struct FirmwareRuntime {
     initialized: bool,
     ui: UiController,
+    base_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES],
     working_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES],
 }
 
@@ -75,6 +80,7 @@ unsafe fn runtime_mut() -> &'static mut FirmwareRuntime {
         (*ptr)
             .ui
             .set_catalog(&["STANDARD", "KODAK_2383", "TEAL_ORANGE"]);
+        let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut (*ptr).base_lut_33);
         let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut (*ptr).working_lut_33);
         (*ptr).initialized = true;
         RUNTIME_READY = true;
@@ -291,6 +297,38 @@ pub unsafe extern "C" fn gm1_process_yuv_capture(yuyv_ptr: *mut u8, len: usize) 
     let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
     apply_mode_b_yuyv(&rt.working_lut_33, buf);
     Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
+/// Realistic LUT slider-tick workflow: re-bakes `working_lut_33` with new opacity/contrast,
+/// solves `ModeA_HybridIsp` (1D shaper + 10³ residual), uploads to ISP RAM, and cleans D-cache.
+///
+/// # Safety
+/// - `dst_shaper` must point to `3 * 256` writable `u16`s (`1,536` bytes).
+/// - `dst_residual` must point to `10 * 10 * 10 * 3` writable `u16`s (`6,000` bytes).
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_benchmark_slider_rebake")]
+pub unsafe extern "C" fn gm1_benchmark_slider_rebake(
+    dst_shaper: *mut u16,
+    dst_residual: *mut u16,
+    opacity_pct: u8,
+    contrast: i8,
+) -> u32 {
+    if dst_shaper.is_null() || dst_residual.is_null() {
+        return 1;
+    }
+    let rt = runtime_mut();
+    let params = LutParams {
+        opacity_pct,
+        contrast,
+        ..LutParams::default()
+    };
+    bake_working_lut(&rt.base_lut_33, None, &params, &mut rt.working_lut_33);
+    let hybrid = HybridIspLut::solve_from_33(&rt.working_lut_33);
+    let shaper_ref = &mut *(dst_shaper as *mut [[u16; SHAPER_LEN]; 3]);
+    let residual_ref =
+        &mut *(dst_residual as *mut [[[[u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE]);
+    hybrid.upload_to_isp(&Armv7CacheControl, shaper_ref, residual_ref);
     0
 }
 

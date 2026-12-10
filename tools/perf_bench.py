@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""ARMv7-A Unicorn instruction-count & realistic GM1 latency-budget profiler.
+
+Executes compiled `build/gm1-payload.bin` hooks under Unicorn (`UC_ARCH_ARM`, `UC_MODE_ARM`),
+counts exact ARMv7-A instructions and `DCCMVAC` cache-line cleans, and projects realistic
+execution time on DMC-GM1 hardware (conservative 150 MIPS vs. optimistic 320 MIPS + 40 ns/line
+DCCMVAC drain overhead).
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE
+from unicorn.arm_const import (
+    UC_ARM_REG_R0,
+    UC_ARM_REG_R1,
+    UC_ARM_REG_R2,
+    UC_ARM_REG_R3,
+    UC_ARM_REG_SP,
+    UC_ARM_REG_LR,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+PAYLOAD_BIN = ROOT / "build" / "gm1-payload.bin"
+DEFAULT_LOG = ROOT / "notes" / "PERF_LOG.md"
+
+CODE_BASE = 0x002D2000
+CODE_SIZE = 0x00070000
+ARENA_BASE = 0x13000000
+ARENA_SIZE = 0x00100000
+OSD_FB_BASE = 0x14000000
+OSD_FB_SIZE = 0x00200000
+SENTINEL_LR = 0x002D2FFC
+
+MOCK_SHAPER_ADDR = ARENA_BASE + 0x80000
+MOCK_RESIDUAL_ADDR = ARENA_BASE + 0x90000
+MOCK_YUYV_ADDR = ARENA_BASE + 0xA0000
+
+INSN_DCCMVAC_MASK = 0xFFFF0FFF
+INSN_DCCMVAC_VAL = 0xEE070F3A
+
+# Hardware latency projection model for Panasonic DMC-GM1 ARMv7-A coprocessor
+MIPS_CONSERVATIVE = 150.0  # ~250 MHz @ 0.6 IPC
+MIPS_OPTIMISTIC = 320.0    # ~400 MHz @ 0.8 IPC
+DCCMVAC_NS_PER_LINE = 40.0
+
+GM1_STILL_16MP_PIXELS = 4592 * 3448  # 15,833,216 px
+GM1_OSD_PIXELS = 720 * 480           # 345,600 px
+
+
+def estimate_ms(insns: int, dccmvac_lines: int = 0) -> tuple[float, float]:
+    cache_ms = (dccmvac_lines * DCCMVAC_NS_PER_LINE) / 1e6
+    ms_cons = (insns / (MIPS_CONSERVATIVE * 1e3)) + cache_ms
+    ms_opt = (insns / (MIPS_OPTIMISTIC * 1e3)) + cache_ms * 0.5
+    return ms_cons, ms_opt
+
+
+class ArmProfiler:
+    def __init__(self, payload_path: Path = PAYLOAD_BIN) -> None:
+        if not payload_path.is_file():
+            raise FileNotFoundError(f"Missing {payload_path}; build gm1-payload first")
+        self.payload = payload_path.read_bytes()
+        header_words = struct.unpack_from("<8I", self.payload, 0)
+        if header_words[0] != 0x53545231:
+            raise ValueError("Invalid GM1_DISPATCH magic")
+        (
+            self.magic,
+            self.fn_entry,
+            self.fn_clean_dcache,
+            self.fn_upload_isp,
+            self.fn_on_input,
+            self.fn_render_osd,
+            self.fn_process_yuv,
+            self.fn_slider_rebake,
+        ) = header_words
+
+        self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        self.mu.mem_map(CODE_BASE, CODE_SIZE)
+        self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
+        self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)
+        self.mu.mem_write(CODE_BASE, self.payload)
+
+        self._insns = 0
+        self._dccmvac = 0
+
+        def hook_block(_uc: Uc, _address: int, size: int, _ud: object) -> None:
+            # All code in gm1-payload.bin is 32-bit ARM mode (4 bytes/insn).
+            self._insns += size // 4
+
+        self.mu.hook_add(UC_HOOK_BLOCK, hook_block)
+
+    def profile_call(
+        self,
+        fn_addr: int,
+        r0: int = 0,
+        r1: int = 0,
+        r2: int = 0,
+        r3: int = 0,
+        count_dccmvac: bool = False,
+    ) -> tuple[int, int, int]:
+        self._insns = 0
+        self._dccmvac = 0
+        code_hook = None
+        if count_dccmvac:
+            def hook_code(uc: Uc, address: int, size: int, _ud: object) -> None:
+                if size == 4:
+                    word = struct.unpack("<I", uc.mem_read(address, 4))[0]
+                    if (word & INSN_DCCMVAC_MASK) == (INSN_DCCMVAC_VAL & INSN_DCCMVAC_MASK):
+                        self._dccmvac += 1
+            code_hook = self.mu.hook_add(UC_HOOK_CODE, hook_code)
+        self.mu.reg_write(UC_ARM_REG_SP, ARENA_BASE + ARENA_SIZE - 0x100)
+        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_LR)
+        self.mu.reg_write(UC_ARM_REG_R0, r0)
+        self.mu.reg_write(UC_ARM_REG_R1, r1)
+        self.mu.reg_write(UC_ARM_REG_R2, r2)
+        self.mu.reg_write(UC_ARM_REG_R3, r3)
+        self.mu.emu_start(fn_addr, SENTINEL_LR)
+        if code_hook is not None:
+            self.mu.hook_del(code_hook)
+        ret = int(self.mu.reg_read(UC_ARM_REG_R0))
+        return ret, self._insns, self._dccmvac
+
+
+def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
+    prof = ArmProfiler(payload_path)
+    metrics: list[dict] = []
+
+    metrics.append({
+        "name": "payload_size_bytes",
+        "value": f"{len(prof.payload)} B ({len(prof.payload) * 100.0 / (440 * 1024):.2f}% of 440 KiB cave)",
+        "insns": 0,
+        "ms_cons": 0.0,
+        "ms_opt": 0.0,
+    })
+
+    # 1. Boot init
+    rc, insns, _ = prof.profile_call(prof.fn_entry)
+    assert rc == 0x53545231
+    mc, mo = estimate_ms(insns)
+    metrics.append({
+        "name": "workflow_boot_init",
+        "value": f"{insns:,} insns | est {mo:.2f}-{mc:.2f} ms",
+        "insns": insns,
+        "ms_cons": mc,
+        "ms_opt": mo,
+    })
+
+    # 2. Direct ISO button + rear dial tick
+    _, i1, _ = prof.profile_call(prof.fn_on_input, 0, 0, 0)
+    _, i2, _ = prof.profile_call(prof.fn_on_input, 2, 1, 0)
+    insns = i1 + i2
+    mc, mo = estimate_ms(insns)
+    metrics.append({
+        "name": "workflow_1btn_iso_dial_tick",
+        "value": f"{insns:,} insns | est {mo:.4f}-{mc:.4f} ms",
+        "insns": insns,
+        "ms_cons": mc,
+        "ms_opt": mo,
+    })
+
+    # 3. Full 720x480 LiveViewHud OSD render + DCCMVAC
+    drawn, insns, _ = prof.profile_call(prof.fn_render_osd, OSD_FB_BASE)
+    assert drawn > 50_000
+    dcc_lines = (GM1_OSD_PIXELS * 4) // 32
+    mc, mo = estimate_ms(insns, dcc_lines)
+    metrics.append({
+        "name": "workflow_hud_render_720x480",
+        "value": f"{insns:,} insns ({drawn:,} px, {dcc_lines:,} DCCMVAC) | est {mo:.2f}-{mc:.2f} ms",
+        "insns": insns,
+        "ms_cons": mc,
+        "ms_opt": mo,
+    })
+
+    # 4. ISP 1D shaper + 10x10x10 residual upload + DCCMVAC
+    rc, insns, dcc = prof.profile_call(
+        prof.fn_upload_isp, MOCK_SHAPER_ADDR, MOCK_RESIDUAL_ADDR, count_dccmvac=True
+    )
+    assert rc == 0
+    mc, mo = estimate_ms(insns, dcc)
+    metrics.append({
+        "name": "workflow_isp_lut_upload_10x10x10",
+        "value": f"{insns:,} insns ({dcc} DCCMVAC) | est {mo:.3f}-{mc:.3f} ms",
+        "insns": insns,
+        "ms_cons": mc,
+        "ms_opt": mo,
+    })
+
+    # 5. LUT Editor slider tick: full 33^3 bake + HybridIsp solve + ISP upload
+    rc, insns, _ = prof.profile_call(
+        prof.fn_slider_rebake, MOCK_SHAPER_ADDR, MOCK_RESIDUAL_ADDR, 80, 15
+    )
+    assert rc == 0
+    mc, mo = estimate_ms(insns, 236)
+    metrics.append({
+        "name": "workflow_slider_rebake_33_and_solve",
+        "value": f"{insns:,} insns | est {mo:.2f}-{mc:.2f} ms",
+        "insns": insns,
+        "ms_cons": mc,
+        "ms_opt": mo,
+    })
+
+    # 6. ModeB_SoftwareNeon YUYV tile (1,024 px = 2,048 B) -> extrapolated to 720x480 & 16MP still
+    tile_px = 1024
+    tile_bytes = tile_px * 2
+    tile = bytes([(i * 37) & 0xFF for i in range(tile_bytes)])
+    prof.mu.mem_write(MOCK_YUYV_ADDR, tile)
+    rc, insns, _ = prof.profile_call(prof.fn_process_yuv, MOCK_YUYV_ADDR, tile_bytes)
+    assert rc == 0
+    insns_per_px = insns / tile_px
+
+    live_insns = int(insns_per_px * GM1_OSD_PIXELS)
+    live_mc, live_mo = estimate_ms(live_insns, (GM1_OSD_PIXELS * 2) // 32)
+    metrics.append({
+        "name": "workflow_mode_b_yuyv_720x480_est",
+        "value": f"{insns_per_px:.1f} insns/px ({live_insns:,} insns) | est {live_mo:.1f}-{live_mc:.1f} ms",
+        "insns": live_insns,
+        "ms_cons": live_mc,
+        "ms_opt": live_mo,
+    })
+
+    still_insns = int(insns_per_px * GM1_STILL_16MP_PIXELS)
+    still_mc, still_mo = estimate_ms(still_insns, (GM1_STILL_16MP_PIXELS * 2) // 32)
+    metrics.append({
+        "name": "workflow_mode_b_still_16mp_est",
+        "value": f"{insns_per_px:.1f} insns/px ({still_insns:,} insns) | est {still_mo:.0f}-{still_mc:.0f} ms",
+        "insns": still_insns,
+        "ms_cons": still_mc,
+        "ms_opt": still_mo,
+    })
+
+    return metrics
+
+
+def git_short_rev() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+    except Exception:
+        return "uncommitted"
+
+
+def append_perf_log(log_path: Path, metrics: list[dict], label: str) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if not log_path.exists():
+        log_path.write_text(
+            "# GM-STORM1 ARMv7-A Performance Log (Append-Only)\n\n"
+            "Measured via Unicorn ARMv7-A instruction counts on compiled `gm1-payload.bin`.\n"
+            "Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MIPS` (~250 MHz @ 0.6 IPC) + `40 ns/line` `DCCMVAC`.\n\n"
+        )
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M")
+    rev = git_short_rev()
+    lines = [f"## {ts} — `{rev}` ({label})\n"]
+    for m in metrics:
+        lines.append(f"- `{m['name']}`: {m['value']}\n")
+    lines.append("\n")
+    with log_path.open("a", encoding="utf-8") as f:
+        f.writelines(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run GM1 ARMv7-A Unicorn performance benchmarks")
+    parser.add_argument("--payload", type=Path, default=PAYLOAD_BIN)
+    parser.add_argument("--append-log", type=Path, default=None)
+    parser.add_argument("--label", type=str, default="pre-commit")
+    args = parser.parse_args()
+
+    metrics = run_all_benchmarks(args.payload)
+    for m in metrics:
+        print(f"  {m['name']:<38} {m['value']}")
+    if args.append_log is not None:
+        append_perf_log(args.append_log, metrics, args.label)
+        print(f"[perf_bench] Appended section to {args.append_log}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
