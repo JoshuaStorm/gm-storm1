@@ -7,7 +7,8 @@ pub mod pipeline;
 
 pub use cube::{parse_cube_header, parse_cube_into_33, serialize_cube_33, CubeHeader};
 pub use pipeline::{
-    bake_working_lut, HybridIspLut, LutParams, LutPipeline, Q12_MAX, Q12_ONE, SHAPER_LEN,
+    bake_working_lut, generate_filmic_demo_lut_33, HybridIspLut, LutParams, LutPipeline, Q12_MAX,
+    Q12_ONE, SHAPER_LEN,
 };
 
 /// Default static LUT arena budget (1 MiB), zero dynamic heap allocation.

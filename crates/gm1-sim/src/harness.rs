@@ -1,0 +1,510 @@
+//! Deterministic Playwright-style headless E2E test harness & virtual SD card for GM-STORM1.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use embedded_graphics_core::{
+    draw_target::DrawTarget,
+    geometry::{OriginDimensions, Size},
+    pixelcolor::Rgb888,
+    prelude::RgbColor,
+    Pixel,
+};
+use gm1_hal::{OsdSuppression, StorageDriver};
+use gm1_lut::{
+    bake_working_lut, generate_filmic_demo_lut_33, parse_cube_into_33, serialize_cube_33, Lut3DQ12,
+    LutPipeline, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+};
+use gm1_ui_core::{
+    HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
+};
+use gm1_ui_theme::{MinimalHighContrastTheme, ThemeRenderer, OSD_HEIGHT, OSD_WIDTH};
+use image::{ImageBuffer, Rgb};
+
+pub const CFG_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN";
+pub const LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/";
+pub const CUSTOM_LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/CUSTOM/";
+
+/// In-memory virtual SD card backing `/PRIVATE/LUMIX/LUTS/` and `STORM1_CFG.BIN`.
+#[derive(Default, Clone)]
+pub struct VirtualSdCard {
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl VirtualSdCard {
+    pub fn with_default_luts() -> Self {
+        let mut sd = Self::default();
+
+        // 1. Identity STANDARD.cube (33³)
+        let mut id_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        let id_lut = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut id_buf).unwrap();
+        let mut s_id = String::new();
+        serialize_cube_33(&id_lut, "STANDARD", &mut s_id).unwrap();
+        sd.files
+            .insert(format!("{LUT_DIR}STANDARD.cube"), s_id.into_bytes());
+
+        // 2. Filmic KODAK_2383.cube (33³)
+        let mut film_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        generate_filmic_demo_lut_33(&mut film_buf);
+        let film_lut = Lut3DQ12 {
+            size: WORKING_LUT_SIZE,
+            domain_min: [0.0; 3],
+            domain_max: [1.0; 3],
+            data: &mut film_buf,
+        };
+        let mut s_film = String::new();
+        serialize_cube_33(&film_lut, "KODAK_2383", &mut s_film).unwrap();
+        sd.files
+            .insert(format!("{LUT_DIR}KODAK_2383.cube"), s_film.into_bytes());
+
+        sd
+    }
+
+    pub fn list_cube_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for path in self.files.keys() {
+            if let Some(rest) = path.strip_prefix(LUT_DIR) {
+                if !rest.contains('/') && rest.ends_with(".cube") {
+                    names.push(rest.trim_end_matches(".cube").to_string());
+                }
+            }
+        }
+        names
+    }
+
+    pub fn get_bytes(&self, path: &str) -> Option<&[u8]> {
+        self.files.get(path).map(|v| v.as_slice())
+    }
+}
+
+impl StorageDriver for VirtualSdCard {
+    type Error = &'static str;
+
+    fn read_file(&self, path: &str, out: &mut [u8]) -> Result<usize, Self::Error> {
+        let data = self.files.get(path).ok_or("file not found")?;
+        if out.len() < data.len() {
+            return Err("buffer too small");
+        }
+        out[..data.len()].copy_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), Self::Error> {
+        self.files.insert(path.to_string(), data.to_vec());
+        Ok(())
+    }
+}
+
+/// `720×480` RGB888 framebuffer implementing `embedded-graphics` `DrawTarget`.
+pub struct SimFramebuffer {
+    pub rgb: Vec<u8>,
+}
+
+impl SimFramebuffer {
+    pub fn from_rgb(rgb: Vec<u8>) -> Self {
+        assert_eq!(rgb.len(), (OSD_WIDTH * OSD_HEIGHT * 3) as usize);
+        Self { rgb }
+    }
+
+    /// Converts RGB888 into packed `0x00RRGGBB` u32 pixels for `minifb`.
+    pub fn to_argb32(&self) -> Vec<u32> {
+        self.rgb
+            .chunks_exact(3)
+            .map(|p| ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | (p[2] as u32))
+            .collect()
+    }
+
+    /// Deterministic FNV-1a 64-bit hash over the full `720×480` RGB888 frame.
+    pub fn pixel_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in &self.rgb {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    pub fn save_png(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let img: ImageBuffer<Rgb<u8>, _> =
+            ImageBuffer::from_raw(OSD_WIDTH, OSD_HEIGHT, self.rgb.clone())
+                .ok_or_else(|| "invalid framebuffer dimensions".to_string())?;
+        img.save(path).map_err(|e| e.to_string())
+    }
+}
+
+impl OriginDimensions for SimFramebuffer {
+    fn size(&self) -> Size {
+        Size::new(OSD_WIDTH, OSD_HEIGHT)
+    }
+}
+
+impl DrawTarget for SimFramebuffer {
+    type Color = Rgb888;
+    type Error = core::convert::Infallible;
+
+    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+    where
+        I: IntoIterator<Item = Pixel<Self::Color>>,
+    {
+        for Pixel(pt, c) in pixels {
+            if pt.x >= 0 && pt.y >= 0 && (pt.x as u32) < OSD_WIDTH && (pt.y as u32) < OSD_HEIGHT {
+                let idx = ((pt.y as u32 * OSD_WIDTH + pt.x as u32) * 3) as usize;
+                self.rgb[idx] = c.r();
+                self.rgb[idx + 1] = c.g();
+                self.rgb[idx + 2] = c.b();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Generates a deterministic `720×480` ColorChecker + gradient studio test image.
+pub fn generate_test_scene_rgb() -> Vec<u8> {
+    let mut rgb = vec![0u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
+    for y in 0..OSD_HEIGHT {
+        for x in 0..OSD_WIDTH {
+            let idx = ((y * OSD_WIDTH + x) * 3) as usize;
+            let gx = (x * 255 / (OSD_WIDTH - 1)) as u8;
+            let gy = (y * 255 / (OSD_HEIGHT - 1)) as u8;
+            // Sky-to-earth gradient background with a central 6×4 color patch grid
+            let (mut r, mut g, mut b) = (
+                gx / 2 + 40,
+                (255 - gy) / 2 + 50,
+                ((gx as u16 + (255 - gy) as u16) / 2) as u8,
+            );
+            if (60..340).contains(&x) && (120..360).contains(&y) {
+                let col = (x - 60) / 47;
+                let row = (y - 120) / 60;
+                r = ((col * 45 + 30) & 0xFF) as u8;
+                g = ((row * 60 + 40) & 0xFF) as u8;
+                b = (((5 - col) * 40 + 35) & 0xFF) as u8;
+            }
+            rgb[idx] = r;
+            rgb[idx + 1] = g;
+            rgb[idx + 2] = b;
+        }
+    }
+    rgb
+}
+
+/// Loads a JPEG or PNG photo and resizes/crops it to `720×480` RGB888.
+pub fn load_photo_rgb(path: &Path) -> Result<Vec<u8>, String> {
+    let img = image::open(path).map_err(|e| e.to_string())?;
+    let resized = img.resize_exact(OSD_WIDTH, OSD_HEIGHT, image::imageops::FilterType::Triangle);
+    Ok(resized.to_rgb8().into_raw())
+}
+
+/// Deterministic Playwright-style simulator harness combining `gm1-lut`, `gm1-ui-core`,
+/// `gm1-ui-theme`, and `VirtualSdCard`.
+pub struct SimHarness {
+    pub ui: UiController,
+    pub sd: VirtualSdCard,
+    pub stock_osd_suppressed: bool,
+    pub frame_count: usize,
+    source_rgb: Vec<u8>,
+    base_lut_a: Vec<[u16; 3]>,
+    working_lut: Vec<[u16; 3]>,
+    pipeline: LutPipeline,
+    theme: MinimalHighContrastTheme,
+    frame: SimFramebuffer,
+}
+
+impl OsdSuppression for SimHarness {
+    fn set_stock_osd_suppressed(&mut self, suppressed: bool) {
+        self.stock_osd_suppressed = suppressed;
+    }
+
+    fn is_stock_osd_suppressed(&self) -> bool {
+        self.stock_osd_suppressed
+    }
+}
+
+impl SimHarness {
+    pub fn new(source_rgb: Vec<u8>, sd: VirtualSdCard) -> Self {
+        let mut base_lut_a = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut base_lut_a);
+        let working_lut = base_lut_a.clone();
+        let pipeline =
+            LutPipeline::from_working_33(gm1_lut::LutEngineMode::ModeC_DualPipeline, &working_lut);
+
+        let mut harness = Self {
+            ui: UiController::default(),
+            sd,
+            stock_osd_suppressed: true,
+            frame_count: 0,
+            source_rgb: source_rgb.clone(),
+            base_lut_a,
+            working_lut,
+            pipeline,
+            theme: MinimalHighContrastTheme,
+            frame: SimFramebuffer::from_rgb(source_rgb),
+        };
+        harness.boot_from_sd();
+        harness.render_frame();
+        harness
+    }
+
+    fn boot_from_sd(&mut self) {
+        let names = self.sd.list_cube_names();
+        let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        if !refs.is_empty() {
+            self.ui.set_catalog(&refs);
+        }
+        if let Some(cfg_bytes) = self.sd.get_bytes(CFG_PATH) {
+            if let Some(cfg) = StormConfig::decode(cfg_bytes) {
+                self.ui.load_config(cfg);
+            }
+        }
+        self.reload_active_lut();
+    }
+
+    fn reload_active_lut(&mut self) {
+        let lut_name = self.ui.active_slot().lut_name;
+        let path = format!("{LUT_DIR}{}.cube", lut_name.as_str());
+        if let Some(bytes) = self.sd.get_bytes(&path) {
+            if let Ok(text) = core::str::from_utf8(bytes) {
+                let _ = parse_cube_into_33(text, &mut self.base_lut_a);
+            }
+        }
+        self.rebake_lut();
+    }
+
+    fn rebake_lut(&mut self) {
+        let slot = *self.ui.active_slot();
+        bake_working_lut(&self.base_lut_a, None, &slot.params, &mut self.working_lut);
+        self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
+    }
+
+    fn dispatch(&mut self, event: HardwareEvent) {
+        let effect = self.ui.handle_event(event);
+        match effect {
+            UiSideEffect::None => {}
+            UiSideEffect::SetStockOsdSuppressed(s) => self.set_stock_osd_suppressed(s),
+            UiSideEffect::LutSelectionChanged { .. } => self.reload_active_lut(),
+            UiSideEffect::LutParamsChanged => self.rebake_lut(),
+            UiSideEffect::SaveCustomLutAndConfig { slot } => {
+                // Persist baked custom .cube and STORM1_CFG.BIN
+                let mut cube_text = String::new();
+                let mut copy = self.working_lut.clone();
+                let lut = Lut3DQ12 {
+                    size: WORKING_LUT_SIZE,
+                    domain_min: [0.0; 3],
+                    domain_max: [1.0; 3],
+                    data: &mut copy,
+                };
+                let title = format!("CUSTOM_C{}", slot + 1);
+                let _ = serialize_cube_33(&lut, &title, &mut cube_text);
+                let custom_path = format!("{CUSTOM_LUT_DIR}{title}.cube");
+                let _ = self.sd.write_file(&custom_path, cube_text.as_bytes());
+                let cfg_bytes = self.ui.config.encode();
+                let _ = self.sd.write_file(CFG_PATH, &cfg_bytes);
+            }
+        }
+        self.render_frame();
+    }
+
+    pub fn press_button(&mut self, btn: PhysicalButton) {
+        self.dispatch(HardwareEvent::ButtonPress(btn));
+    }
+
+    pub fn hold_button(&mut self, btn: PhysicalButton) {
+        self.dispatch(HardwareEvent::ButtonHold(btn));
+    }
+
+    pub fn rotate_dial(&mut self, steps: i8) {
+        self.dispatch(HardwareEvent::RearDial(steps));
+    }
+
+    pub fn tap(&mut self, x: u16, y: u16) {
+        self.dispatch(HardwareEvent::TouchPoint { x, y });
+    }
+
+    pub fn wait_frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.render_frame();
+        }
+    }
+
+    /// Simulates a full camera power-cycle, preserving only `VirtualSdCard`.
+    pub fn reboot(&mut self) {
+        self.ui = UiController::default();
+        self.stock_osd_suppressed = true;
+        self.boot_from_sd();
+        self.render_frame();
+    }
+
+    pub fn render_frame(&mut self) {
+        self.frame.rgb.copy_from_slice(&self.source_rgb);
+        self.pipeline
+            .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
+
+        // Update 16-bin luma histogram from graded live-view image
+        let mut counts = [0u32; 16];
+        let mut shadow_clip = false;
+        let mut highlight_clip = false;
+        for px in self.frame.rgb.chunks_exact(3).step_by(8) {
+            let luma = ((px[0] as u16 * 54 + px[1] as u16 * 183 + px[2] as u16 * 19) >> 8) as u8;
+            if luma <= 2 {
+                shadow_clip = true;
+            }
+            if luma >= 253 {
+                highlight_clip = true;
+            }
+            counts[(luma >> 4) as usize] += 1;
+        }
+        let max_c = counts.iter().copied().max().unwrap_or(1).max(1);
+        let mut bins = [0u8; 16];
+        for (i, &c) in counts.iter().enumerate() {
+            bins[i] = ((c * 64) / max_c).min(64) as u8;
+        }
+        self.ui.update_histogram(bins, shadow_clip, highlight_clip);
+
+        let vm = self.ui.view_model();
+        let _ = self.theme.render(&vm, &mut self.frame);
+        self.frame_count += 1;
+    }
+
+    pub fn view_model(&self) -> UiViewModel {
+        self.ui.view_model()
+    }
+
+    pub fn framebuffer(&self) -> &SimFramebuffer {
+        &self.frame
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gm1_ui_core::{ActiveScreen, DirectControlFocus, ShellMode};
+    use std::path::PathBuf;
+
+    fn e2e_out_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/e2e_screenshots")
+    }
+
+    #[test]
+    fn e2e_journey_1_boot_and_direct_exposure_triangle() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        assert_eq!(sim.view_model().shell_mode, ShellMode::CustomShellActive);
+        assert!(sim.is_stock_osd_suppressed());
+        let boot_hash = sim.framebuffer().pixel_hash();
+
+        // 1-button ISO -> dial +2 (200 -> 800)
+        sim.press_button(PhysicalButton::DpadUp);
+        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
+        sim.rotate_dial(2);
+        assert_eq!(sim.view_model().exposure.iso, 800);
+
+        // 1-button Aperture -> dial -1 (f/2.8 -> f/2.0)
+        sim.press_button(PhysicalButton::DpadDown);
+        sim.rotate_dial(-1);
+        assert_eq!(sim.view_model().exposure.aperture_tenths, 20);
+
+        // 1-button EV Comp -> dial +3 (+1.0 EV)
+        sim.press_button(PhysicalButton::DpadRight);
+        sim.rotate_dial(3);
+        assert_eq!(sim.view_model().exposure.ev_thirds, 3);
+
+        sim.wait_frames(2);
+        let updated_hash = sim.framebuffer().pixel_hash();
+        assert_ne!(boot_hash, updated_hash);
+
+        let png = e2e_out_dir().join("journey1_hud.png");
+        sim.framebuffer().save_png(&png).unwrap();
+        assert!(png.is_file());
+    }
+
+    #[test]
+    fn e2e_journey_2_l10_quick_menu_editor_sd_save_and_reboot() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+
+        // Open L10 Quick Menu
+        sim.press_button(PhysicalButton::Fn2QMenu);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
+
+        // Browse & select KODAK_2383 (index 0 in sorted BTreeMap: KODAK_2383, STANDARD)
+        sim.tap(420, 88);
+        assert_eq!(sim.view_model().active_lut_name.as_str(), "KODAK_2383");
+        sim.framebuffer()
+            .save_png(&e2e_out_dir().join("journey2_qmenu.png"))
+            .unwrap();
+
+        // Enter LUT Editor -> Opacity 75%, Contrast +25 -> Save to SD
+        sim.press_button(PhysicalButton::MenuSet);
+        assert_eq!(
+            sim.view_model().active_screen,
+            ActiveScreen::LutEditorScreen
+        );
+
+        sim.press_button(PhysicalButton::DpadDown); // Opacity
+        sim.rotate_dial(-5); // 100 -> 75%
+        sim.press_button(PhysicalButton::DpadDown); // Contrast
+        sim.rotate_dial(5); // 0 -> +25
+
+        // Navigate down to SaveCustomSlot (index 11; currently at index 2 -> 9 steps)
+        for _ in 0..9 {
+            sim.press_button(PhysicalButton::DpadDown);
+        }
+        sim.press_button(PhysicalButton::MenuSet); // Save custom .cube + STORM1_CFG.BIN
+        sim.framebuffer()
+            .save_png(&e2e_out_dir().join("journey2_editor.png"))
+            .unwrap();
+
+        assert!(sim.sd.get_bytes(CFG_PATH).is_some());
+        assert!(sim
+            .sd
+            .get_bytes("/PRIVATE/LUMIX/LUTS/CUSTOM/CUSTOM_C1.cube")
+            .is_some());
+
+        // Return to Live View and capture baseline hash
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
+
+        // Simulated reboot -> verify persisted LUT, opacity, and contrast reload cleanly
+        sim.reboot();
+        let vm = sim.view_model();
+        assert_eq!(vm.active_lut_name.as_str(), "KODAK_2383");
+        assert_eq!(vm.lut_params.opacity_pct, 75);
+        assert_eq!(vm.lut_params.contrast, 25);
+    }
+
+    #[test]
+    fn e2e_journey_3_stock_fallback_toggle_lifts_osd_cleanly() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let custom_hud_hash = sim.framebuffer().pixel_hash();
+        assert!(sim.is_stock_osd_suppressed());
+
+        // Hold Fn1 -> StockFallbackMode lifts OSD suppression
+        sim.hold_button(PhysicalButton::Fn1);
+        assert_eq!(sim.view_model().shell_mode, ShellMode::StockFallbackMode);
+        assert!(!sim.is_stock_osd_suppressed());
+        let fallback_hash = sim.framebuffer().pixel_hash();
+        assert_ne!(custom_hud_hash, fallback_hash);
+
+        // Hold Fn1 again -> returns cleanly to GM-STORM1 shell
+        sim.hold_button(PhysicalButton::Fn1);
+        assert_eq!(sim.view_model().shell_mode, ShellMode::CustomShellActive);
+        assert!(sim.is_stock_osd_suppressed());
+        let restored_hash = sim.framebuffer().pixel_hash();
+        assert_ne!(restored_hash, fallback_hash);
+
+        // Second toggle round-trip is pixel-identical
+        sim.hold_button(PhysicalButton::Fn1);
+        assert_eq!(sim.framebuffer().pixel_hash(), fallback_hash);
+        sim.hold_button(PhysicalButton::Fn1);
+        assert_eq!(sim.framebuffer().pixel_hash(), restored_hash);
+    }
+}

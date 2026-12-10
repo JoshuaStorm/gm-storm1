@@ -1,8 +1,10 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
-// Re-export C-ABI hooks so the linked payload retains them.
-pub use gm1_firmware::{gm1_clean_dcache_range, gm1_storm1_entry};
+// Re-export dispatch table and C-ABI hooks so the linked payload retains them.
+pub use gm1_firmware::{
+    gm1_clean_dcache_range, gm1_storm1_entry, gm1_upload_identity_isp_lut, GM1_DISPATCH,
+};
 
 #[cfg(not(target_os = "none"))]
 fn main() {

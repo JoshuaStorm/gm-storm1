@@ -17,8 +17,10 @@ SECTIONS
 {
     .text : ALIGN(4)
     {
+        KEEP(*(.rodata.gm1_dispatch))
         KEEP(*(.text.gm1_storm1_entry))
         KEEP(*(.text.gm1_clean_dcache_range))
+        KEEP(*(.text.gm1_upload_identity_isp_lut))
         *(.text .text.*)
     } > CODE_CAVE
 
