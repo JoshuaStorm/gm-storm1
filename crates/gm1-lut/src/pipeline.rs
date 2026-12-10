@@ -1041,6 +1041,169 @@ mod tests {
         assert!(yuyv[2] > yuyv[0]);
     }
 
+    fn assert_lut_accuracy(name: &str, lut: &[[u16; 3]]) {
+        let hybrid = HybridIspLut::solve_from_33(lut);
+        let mut sum_de = 0.0f64;
+        let mut max_q12_err = 0i32;
+
+        for patch in MACBETH_24_SRGB {
+            let q_in = [
+                u8_to_q12(patch[0]),
+                u8_to_q12(patch[1]),
+                u8_to_q12(patch[2]),
+            ];
+            let f_in = [
+                q_in[0] as f64 / Q12_ONE as f64,
+                q_in[1] as f64 / Q12_ONE as f64,
+                q_in[2] as f64 / Q12_ONE as f64,
+            ];
+            let ref_f64 = tetrahedral_sample_f64(lut, WORKING_LUT_SIZE, f_in);
+
+            // ModeB Q12 parity check (<= 1 LSB)
+            let got_b = tetrahedral_sample_q12(lut, WORKING_LUT_SIZE, q_in);
+            for c in 0..3 {
+                let exp_q12 = (ref_f64[c] * Q12_ONE as f64).round() as i32;
+                let err = (got_b[c] as i32 - exp_q12).abs();
+                if err > max_q12_err {
+                    max_q12_err = err;
+                }
+            }
+
+            // ModeA HybridIsp CIEDE2000 check (< 1.5)
+            let got_a = hybrid.eval_q12(q_in);
+            let got_a_f64 = [
+                got_a[0] as f64 / Q12_ONE as f64,
+                got_a[1] as f64 / Q12_ONE as f64,
+                got_a[2] as f64 / Q12_ONE as f64,
+            ];
+            sum_de += delta_e_2000(srgb_to_lab(ref_f64), srgb_to_lab(got_a_f64));
+        }
+
+        let mean_de = sum_de / 24.0;
+        assert!(
+            max_q12_err <= 1,
+            "[{name}] ModeB max Q12 error {max_q12_err} exceeds +-1 LSB"
+        );
+        assert!(
+            mean_de < 1.5,
+            "[{name}] ModeA mean Delta-E00 = {mean_de:.4} exceeds 1.5"
+        );
+    }
+
+    #[test]
+    fn test_torture_mode_a_and_b_across_diverse_luts() {
+        let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+
+        // 1. Strong S-curve + shadow lift + highlight roll-off
+        for ib in 0..WORKING_LUT_SIZE {
+            for ig in 0..WORKING_LUT_SIZE {
+                for ir in 0..WORKING_LUT_SIZE {
+                    let s = |x: f32| {
+                        let lift = 0.04 + 0.92 * x;
+                        let sc = lift * lift * (3.0 - 2.0 * lift);
+                        (0.35 * lift + 0.65 * sc).clamp(0.0, 1.0)
+                    };
+                    let idx = (ib * WORKING_LUT_SIZE + ig) * WORKING_LUT_SIZE + ir;
+                    lut[idx] = [
+                        ((s(ir as f32 / 32.0) * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32)
+                            as u16,
+                        ((s(ig as f32 / 32.0) * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32)
+                            as u16,
+                        ((s(ib as f32 / 32.0) * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32)
+                            as u16,
+                    ];
+                }
+            }
+        }
+        assert_lut_accuracy("strong_s_curve_lift", &lut);
+
+        // 2. High-contrast silver-gelatin monochrome (B&W)
+        for ib in 0..WORKING_LUT_SIZE {
+            for ig in 0..WORKING_LUT_SIZE {
+                for ir in 0..WORKING_LUT_SIZE {
+                    let y = (0.299 * (ir as f32 / 32.0)
+                        + 0.587 * (ig as f32 / 32.0)
+                        + 0.114 * (ib as f32 / 32.0))
+                        .clamp(0.0, 1.0);
+                    let sc = (0.4 * y + 0.6 * y * y * (3.0 - 2.0 * y)).clamp(0.0, 1.0);
+                    let q = ((sc * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16;
+                    lut[(ib * WORKING_LUT_SIZE + ig) * WORKING_LUT_SIZE + ir] = [q, q, q];
+                }
+            }
+        }
+        assert_lut_accuracy("silver_monochrome", &lut);
+
+        // 3. Saturation boost (+25) + Hue rotation (+15 deg) + Warm WB (+20)
+        let mut id = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut id).unwrap();
+        let params = LutParams {
+            opacity_pct: 100,
+            contrast: 15,
+            saturation: 25,
+            hue_shift_deg: 15,
+            wb_temp: 20,
+            wb_tint: -10,
+            ..LutParams::default()
+        };
+        bake_working_lut(&id, None, &params, &mut lut);
+        assert_lut_accuracy("sat_hue_wb_grade", &lut);
+    }
+
+    #[test]
+    fn test_cube_parser_strict_error_and_domain_torture() {
+        let mut buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+
+        assert_eq!(
+            parse_cube_into_33("DOMAIN_MIN 0 0 0\n0 0 0\n", &mut buf).unwrap_err(),
+            LutError::MissingSize
+        );
+        assert_eq!(
+            parse_cube_into_33(
+                "LUT_3D_SIZE 17\nDOMAIN_MIN 1.0 0.0 0.0\nDOMAIN_MAX 0.5 1.0 1.0\n",
+                &mut buf
+            )
+            .unwrap_err(),
+            LutError::InvalidDomain
+        );
+        assert_eq!(
+            parse_cube_into_33("LUT_3D_SIZE 17\nNaN 0.0 0.0\n", &mut buf).unwrap_err(),
+            LutError::MalformedLine(2)
+        );
+        assert_eq!(
+            parse_cube_into_33("LUT_3D_SIZE 17\ninf 0.0 0.0\n", &mut buf).unwrap_err(),
+            LutError::MalformedLine(2)
+        );
+        assert_eq!(
+            parse_cube_into_33("LUT_3D_SIZE 17\n0.0 0.0 0.0\n", &mut buf).unwrap_err(),
+            LutError::EntryCountMismatch {
+                expected: 4913,
+                found: 1,
+            }
+        );
+
+        // Non-default valid domain bounds preserved
+        let mut custom =
+            String::from("LUT_3D_SIZE 17\nDOMAIN_MIN -0.1 -0.1 -0.1\nDOMAIN_MAX 1.2 1.2 1.2\n");
+        for b in 0..17 {
+            for g in 0..17 {
+                for r in 0..17 {
+                    let _ = core::fmt::Write::write_fmt(
+                        &mut custom,
+                        format_args!(
+                            "{:.4} {:.4} {:.4}\n",
+                            r as f32 / 16.0,
+                            g as f32 / 16.0,
+                            b as f32 / 16.0
+                        ),
+                    );
+                }
+            }
+        }
+        let parsed = parse_cube_into_33(&custom, &mut buf).unwrap();
+        assert_eq!(parsed.domain_min, [-0.1, -0.1, -0.1]);
+        assert_eq!(parsed.domain_max, [1.2, 1.2, 1.2]);
+    }
+
     #[test]
     fn test_mode_b_q12_parity_within_1_lsb_of_f64() {
         let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
