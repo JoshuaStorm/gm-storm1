@@ -21,6 +21,9 @@ SECTIONS
         KEEP(*(.text.gm1_storm1_entry))
         KEEP(*(.text.gm1_clean_dcache_range))
         KEEP(*(.text.gm1_upload_identity_isp_lut))
+        KEEP(*(.text.gm1_on_input_event))
+        KEEP(*(.text.gm1_render_osd_frame))
+        KEEP(*(.text.gm1_process_yuv_capture))
         *(.text .text.*)
     } > CODE_CAVE
 

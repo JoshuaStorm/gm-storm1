@@ -6,20 +6,29 @@ import struct
 import unittest
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP, UC_ARM_REG_LR
+from unicorn.arm_const import (
+    UC_ARM_REG_R0,
+    UC_ARM_REG_R1,
+    UC_ARM_REG_R2,
+    UC_ARM_REG_SP,
+    UC_ARM_REG_LR,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 PAYLOAD_BIN = ROOT / "build" / "gm1-payload.bin"
 
 CODE_BASE = 0x002D2000
-CODE_SIZE = 0x00070000  # 448 KiB mapped
+CODE_SIZE = 0x00070000      # 448 KiB mapped
 ARENA_BASE = 0x13000000
-ARENA_SIZE = 0x00100000  # 1 MiB
+ARENA_SIZE = 0x00100000     # 1 MiB (.bss + stack)
+OSD_FB_BASE = 0x14000000
+OSD_FB_SIZE = 0x00200000    # 2 MiB (720 * 480 * 4 = 1,382,400 bytes)
 SENTINEL_LR = 0x002D2FFC
 
-# Simulated ISP RAM buffers inside pool10 arena
-MOCK_SHAPER_ADDR = ARENA_BASE + 0x10000     # 3 * 256 * 2 = 1,536 bytes
-MOCK_RESIDUAL_ADDR = ARENA_BASE + 0x20000   # 10 * 10 * 10 * 3 * 2 = 6,000 bytes
+# Simulated ISP RAM & YUV buffers inside high pool10 arena (well above ~225 KiB .bss)
+MOCK_SHAPER_ADDR = ARENA_BASE + 0x80000     # 3 * 256 * 2 = 1,536 bytes
+MOCK_RESIDUAL_ADDR = ARENA_BASE + 0x90000   # 10 * 10 * 10 * 3 * 2 = 6,000 bytes
+MOCK_YUYV_ADDR = ARENA_BASE + 0xA0000
 
 # ARMv7-A instruction encodings
 INSN_DCCMVAC_MASK = 0xFFFF0FFF  # mcr p15, #0, rX, c7, c10, #1
@@ -34,22 +43,35 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.payload = PAYLOAD_BIN.read_bytes()
         self.assertLessEqual(len(self.payload), 440 * 1024, "Payload exceeds 440 KiB code cave")
 
-        # Parse 16-byte DispatchTable at CODE_BASE
-        self.magic, self.fn_entry, self.fn_clean_dcache, self.fn_upload_isp = struct.unpack_from(
-            "<IIII", self.payload, 0
-        )
+        # Parse 28-byte DispatchTable at CODE_BASE
+        (
+            self.magic,
+            self.fn_entry,
+            self.fn_clean_dcache,
+            self.fn_upload_isp,
+            self.fn_on_input,
+            self.fn_render_osd,
+            self.fn_process_yuv,
+        ) = struct.unpack_from("<7I", self.payload, 0)
         self.assertEqual(self.magic, 0x53545231)
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.mu.mem_map(CODE_BASE, CODE_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
+        self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)
         self.mu.mem_write(CODE_BASE, self.payload)
 
-    def test_entry_returns_magic(self) -> None:
+    def _call(self, fn_addr: int, r0: int = 0, r1: int = 0, r2: int = 0) -> int:
         self.mu.reg_write(UC_ARM_REG_SP, ARENA_BASE + ARENA_SIZE - 0x100)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_LR)
-        self.mu.emu_start(self.fn_entry, SENTINEL_LR)
-        self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0), 0x53545231)
+        self.mu.reg_write(UC_ARM_REG_R0, r0)
+        self.mu.reg_write(UC_ARM_REG_R1, r1)
+        self.mu.reg_write(UC_ARM_REG_R2, r2)
+        self.mu.emu_start(fn_addr, SENTINEL_LR)
+        return int(self.mu.reg_read(UC_ARM_REG_R0))
+
+    def test_entry_returns_magic(self) -> None:
+        self.assertEqual(self._call(self.fn_entry), 0x53545231)
 
     def test_clean_dcache_range_executes_dccmvac_dsb_isb(self) -> None:
         dccmvac_count = 0
@@ -68,12 +90,7 @@ class TestUnicornArmPayload(unittest.TestCase):
                     isb_seen = True
 
         self.mu.hook_add(UC_HOOK_CODE, hook_code)
-        self.mu.reg_write(UC_ARM_REG_SP, ARENA_BASE + ARENA_SIZE - 0x100)
-        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_LR)
-        self.mu.reg_write(UC_ARM_REG_R0, ARENA_BASE)
-        self.mu.reg_write(UC_ARM_REG_R1, 128)  # 4 cache lines (32B each)
-
-        self.mu.emu_start(self.fn_clean_dcache, SENTINEL_LR)
+        self._call(self.fn_clean_dcache, ARENA_BASE, 128)  # 4 cache lines (32B each)
 
         self.assertEqual(dccmvac_count, 4)
         self.assertTrue(dsb_seen)
@@ -96,13 +113,8 @@ class TestUnicornArmPayload(unittest.TestCase):
                     isb_count += 1
 
         self.mu.hook_add(UC_HOOK_CODE, hook_code)
-        self.mu.reg_write(UC_ARM_REG_SP, ARENA_BASE + ARENA_SIZE - 0x100)
-        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_LR)
-        self.mu.reg_write(UC_ARM_REG_R0, MOCK_SHAPER_ADDR)
-        self.mu.reg_write(UC_ARM_REG_R1, MOCK_RESIDUAL_ADDR)
-
-        self.mu.emu_start(self.fn_upload_isp, SENTINEL_LR)
-        self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0), 0)
+        rc = self._call(self.fn_upload_isp, MOCK_SHAPER_ADDR, MOCK_RESIDUAL_ADDR)
+        self.assertEqual(rc, 0)
 
         # Verify 1D shaper registers (3 * 256 u16): [0]=0, [255]=4096 for all 3 channels
         shaper_bytes = bytes(self.mu.mem_read(MOCK_SHAPER_ADDR, 3 * 256 * 2))
@@ -121,6 +133,40 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertGreaterEqual(dccmvac_count, 48 + 188)
         self.assertGreaterEqual(dsb_count, 2)
         self.assertGreaterEqual(isb_count, 2)
+
+    def test_full_e2e_arm_ui_osd_render_fallback_and_yuv_capture(self) -> None:
+        # 1. Boot GM-STORM1 runtime on ARMv7-A
+        self.assertEqual(self._call(self.fn_entry), 0x53545231)
+
+        # 2. Render LiveViewHud into 720x480 ARGB8888 OSD buffer
+        drawn_hud = self._call(self.fn_render_osd, OSD_FB_BASE)
+        self.assertGreater(drawn_hud, 50_000)
+
+        # 3. 1-button direct ISO (ButtonPress DpadUp=0) + RearDial(+2) -> ISO 200 -> 800
+        self._call(self.fn_on_input, 0, 0, 0)
+        state = self._call(self.fn_on_input, 2, 2, 0)
+        iso = (state >> 16) & 0xFFFF
+        self.assertEqual(iso, 800)
+
+        # 4. Open L10 Quick Menu (ButtonPress Fn2QMenu=8) -> active_screen == 1
+        state_q = self._call(self.fn_on_input, 0, 8, 0)
+        self.assertEqual((state_q >> 2) & 0x3, 1)
+
+        # 5. Hold Fn1 (event_kind=1, btn=7) -> StockFallbackMode -> 0 OSD pixels drawn
+        state_fb = self._call(self.fn_on_input, 1, 7, 0)
+        self.assertEqual(state_fb & 0x3, 1)          # StockFallbackMode
+        self.assertEqual((state_fb >> 8) & 0xFF, 1)  # SetStockOsdSuppressed(false)
+        drawn_fb = self._call(self.fn_render_osd, OSD_FB_BASE)
+        self.assertEqual(drawn_fb, 0)
+
+        # 6. Pre-JPEG YUYV capture via ModeB_SoftwareNeon on ARMv7-A
+        yuyv_in = bytes([64, 128, 200, 128, 120, 110, 180, 140])
+        self.mu.mem_write(MOCK_YUYV_ADDR, yuyv_in)
+        rc = self._call(self.fn_process_yuv, MOCK_YUYV_ADDR, len(yuyv_in))
+        self.assertEqual(rc, 0)
+        yuyv_out = bytes(self.mu.mem_read(MOCK_YUYV_ADDR, len(yuyv_in)))
+        # Identity LUT preserves luma ordering (y1 > y0)
+        self.assertGreater(yuyv_out[2], yuyv_out[0])
 
 
 if __name__ == "__main__":

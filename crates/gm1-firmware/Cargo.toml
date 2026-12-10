@@ -14,6 +14,7 @@ test = false
 bench = false
 
 [dependencies]
+embedded-graphics-core = "0.4"
 gm1-hal = { workspace = true }
 gm1-lut = { workspace = true }
 gm1-ui-core = { workspace = true }

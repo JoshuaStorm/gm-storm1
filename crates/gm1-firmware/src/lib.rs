@@ -1,6 +1,6 @@
 #![cfg_attr(target_os = "none", no_std)]
 
-//! `#![no_std]` ARMv7-A C-ABI entry points, cache flush, and ISP LUT upload hooks for DMC-GM1.
+//! `#![no_std]` ARMv7-A C-ABI entry points, cache flush, OSD renderer, and LUT runtime for DMC-GM1.
 
 #[cfg(target_os = "none")]
 #[panic_handler]
@@ -10,8 +10,23 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     }
 }
 
+use core::mem::MaybeUninit;
+use core::ptr::addr_of_mut;
+
+use embedded_graphics_core::{
+    draw_target::DrawTarget,
+    geometry::{OriginDimensions, Size},
+    pixelcolor::Rgb888,
+    prelude::RgbColor,
+    Pixel,
+};
 use gm1_hal::CacheControl;
-use gm1_lut::pipeline::{HybridIspLut, RESIDUAL_SIZE, SHAPER_LEN};
+use gm1_lut::pipeline::{apply_mode_b_yuyv, HybridIspLut, RESIDUAL_SIZE, SHAPER_LEN};
+use gm1_lut::{Lut3DQ12, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
+use gm1_ui_core::{
+    ActiveScreen, HardwareEvent, PhysicalButton, ShellMode, UiController, UiSideEffect,
+};
+use gm1_ui_theme::{MinimalHighContrastTheme, ThemeRenderer, OSD_HEIGHT, OSD_WIDTH};
 
 /// ARMv7-A cache line size (32 bytes on Cortex-A9 / ARMv7-A).
 pub const DCACHE_LINE_BYTES: usize = 32;
@@ -26,6 +41,9 @@ pub struct DispatchTable {
     pub entry: extern "C" fn() -> u32,
     pub clean_dcache: unsafe extern "C" fn(*const u8, usize),
     pub upload_identity_isp_lut: unsafe extern "C" fn(*mut u16, *mut u16) -> u32,
+    pub on_input_event: extern "C" fn(u32, i32, i32) -> u32,
+    pub render_osd_frame: unsafe extern "C" fn(*mut u32) -> u32,
+    pub process_yuv_capture: unsafe extern "C" fn(*mut u8, usize) -> u32,
 }
 
 #[no_mangle]
@@ -35,7 +53,34 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     entry: gm1_storm1_entry,
     clean_dcache: gm1_clean_dcache_range,
     upload_identity_isp_lut: gm1_upload_identity_isp_lut,
+    on_input_event: gm1_on_input_event,
+    render_osd_frame: gm1_render_osd_frame,
+    process_yuv_capture: gm1_process_yuv_capture,
 };
+
+/// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
+struct FirmwareRuntime {
+    initialized: bool,
+    ui: UiController,
+    working_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES],
+}
+
+static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
+static mut RUNTIME_READY: bool = false;
+
+unsafe fn runtime_mut() -> &'static mut FirmwareRuntime {
+    if !RUNTIME_READY {
+        let ptr = addr_of_mut!(RUNTIME) as *mut FirmwareRuntime;
+        (*ptr).ui = UiController::default();
+        (*ptr)
+            .ui
+            .set_catalog(&["STANDARD", "KODAK_2383", "TEAL_ORANGE"]);
+        let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut (*ptr).working_lut_33);
+        (*ptr).initialized = true;
+        RUNTIME_READY = true;
+    }
+    &mut *(addr_of_mut!(RUNTIME) as *mut FirmwareRuntime)
+}
 
 /// ARMv7-A hardware cache controller using `DCCMVAC` + `DSB` + `ISB`.
 pub struct Armv7CacheControl;
@@ -65,6 +110,55 @@ impl CacheControl for Armv7CacheControl {
         {
             let _ = (addr, len);
         }
+    }
+}
+
+/// Zero-allocation `embedded-graphics` `DrawTarget` over a `720×480` ARGB8888 OSD framebuffer.
+struct OsdArgb8888Target<'a> {
+    fb: &'a mut [u32],
+    drawn_pixels: u32,
+}
+
+impl OriginDimensions for OsdArgb8888Target<'_> {
+    fn size(&self) -> Size {
+        Size::new(OSD_WIDTH, OSD_HEIGHT)
+    }
+}
+
+impl DrawTarget for OsdArgb8888Target<'_> {
+    type Color = Rgb888;
+    type Error = core::convert::Infallible;
+
+    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+    where
+        I: IntoIterator<Item = Pixel<Self::Color>>,
+    {
+        for Pixel(pt, c) in pixels {
+            if pt.x >= 0 && pt.y >= 0 && (pt.x as u32) < OSD_WIDTH && (pt.y as u32) < OSD_HEIGHT {
+                let idx = (pt.y as u32 * OSD_WIDTH + pt.x as u32) as usize;
+                let argb =
+                    0xFF00_0000 | ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | (c.b() as u32);
+                self.fb[idx] = argb;
+                self.drawn_pixels = self.drawn_pixels.saturating_add(1);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn decode_button(code: i32) -> Option<PhysicalButton> {
+    match code {
+        0 => Some(PhysicalButton::DpadUp),
+        1 => Some(PhysicalButton::DpadDown),
+        2 => Some(PhysicalButton::DpadLeft),
+        3 => Some(PhysicalButton::DpadRight),
+        4 => Some(PhysicalButton::MenuSet),
+        5 => Some(PhysicalButton::Display),
+        6 => Some(PhysicalButton::Playback),
+        7 => Some(PhysicalButton::Fn1),
+        8 => Some(PhysicalButton::Fn2QMenu),
+        9 => Some(PhysicalButton::RearDialPush),
+        _ => None,
     }
 }
 
@@ -101,9 +195,110 @@ pub unsafe extern "C" fn gm1_upload_identity_isp_lut(
     0
 }
 
-/// C-ABI entry hook invoked from firmware trampoline.
+/// C-ABI input event router invoked from the GM1 button/dial/touch RTOS message queue.
+///
+/// - `event_kind`: `0` = ButtonPress(arg0), `1` = ButtonHold(arg0), `2` = RearDial(arg0),
+///   `3` = TouchPoint(arg0=x, arg1=y).
+///
+/// Returns packed state word:
+/// - bits `[0..1]`: shell_mode (`0` = CustomShellActive, `1` = StockFallbackMode)
+/// - bits `[2..3]`: active_screen (`0` = LiveViewHud, `1` = LutQuickMenu, `2` = LutEditorScreen)
+/// - bits `[8..15]`: side_effect code (`0` = None, `1` = OSD unsuppressed, `2` = OSD suppressed, `3` = LUT changed, `4` = Save)
+/// - bits `[16..31]`: current ISO value
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_on_input_event")]
+pub extern "C" fn gm1_on_input_event(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
+    let event = match event_kind {
+        0 => match decode_button(arg0) {
+            Some(b) => HardwareEvent::ButtonPress(b),
+            None => return 0xFFFF_FFFF,
+        },
+        1 => match decode_button(arg0) {
+            Some(b) => HardwareEvent::ButtonHold(b),
+            None => return 0xFFFF_FFFF,
+        },
+        2 => HardwareEvent::RearDial(arg0.clamp(-128, 127) as i8),
+        3 => HardwareEvent::TouchPoint {
+            x: arg0.clamp(0, OSD_WIDTH as i32) as u16,
+            y: arg1.clamp(0, OSD_HEIGHT as i32) as u16,
+        },
+        _ => return 0xFFFF_FFFF,
+    };
+
+    // SAFETY: Single-threaded RTOS UI hook / deterministic Unicorn execution.
+    let rt = unsafe { runtime_mut() };
+    let eff = rt.ui.handle_event(event);
+
+    let shell_bits: u32 = match rt.ui.shell_mode {
+        ShellMode::CustomShellActive => 0,
+        ShellMode::StockFallbackMode => 1,
+    };
+    let screen_bits: u32 = match rt.ui.active_screen {
+        ActiveScreen::LiveViewHud => 0,
+        ActiveScreen::LutQuickMenu => 1,
+        ActiveScreen::LutEditorScreen => 2,
+    };
+    let eff_bits: u32 = match eff {
+        UiSideEffect::None => 0,
+        UiSideEffect::SetStockOsdSuppressed(false) => 1,
+        UiSideEffect::SetStockOsdSuppressed(true) => 2,
+        UiSideEffect::LutSelectionChanged { .. } | UiSideEffect::LutParamsChanged => 3,
+        UiSideEffect::SaveCustomLutAndConfig { .. } => 4,
+    };
+    let iso_bits = rt.ui.exposure.iso as u32;
+
+    shell_bits | (screen_bits << 2) | (eff_bits << 8) | (iso_bits << 16)
+}
+
+/// Renders the current `UiViewModel` into a `720×480` ARGB8888 OSD framebuffer and cleans D-cache.
+/// Returns the number of drawn OSD pixels (`0` when `StockFallbackMode` is active).
+///
+/// # Safety
+/// `fb_argb8888` must point to `720 * 480` writable `u32` pixels (`1,382,400` bytes).
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_render_osd_frame")]
+pub unsafe extern "C" fn gm1_render_osd_frame(fb_argb8888: *mut u32) -> u32 {
+    if fb_argb8888.is_null() {
+        return 0;
+    }
+    let rt = runtime_mut();
+    let vm = rt.ui.view_model();
+    let len = (OSD_WIDTH * OSD_HEIGHT) as usize;
+    let fb = core::slice::from_raw_parts_mut(fb_argb8888, len);
+    let mut target = OsdArgb8888Target {
+        fb,
+        drawn_pixels: 0,
+    };
+    let _ = MinimalHighContrastTheme.render(&vm, &mut target);
+    if target.drawn_pixels > 0 {
+        Armv7CacheControl.clean_dcache_range(fb_argb8888 as *const u8, len * 4);
+    }
+    target.drawn_pixels
+}
+
+/// Runs `ModeB_SoftwareNeon` Q12 tetrahedral interpolation in-place on a pre-JPEG YUYV buffer
+/// and cleans D-cache.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `len` writable bytes (multiple of 4).
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_process_yuv_capture")]
+pub unsafe extern "C" fn gm1_process_yuv_capture(yuyv_ptr: *mut u8, len: usize) -> u32 {
+    if yuyv_ptr.is_null() || len < 4 {
+        return 1;
+    }
+    let rt = runtime_mut();
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    apply_mode_b_yuyv(&rt.working_lut_33, buf);
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
+/// C-ABI entry hook invoked from firmware trampoline. Initializes static runtime state.
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".text.gm1_storm1_entry")]
 pub extern "C" fn gm1_storm1_entry() -> u32 {
+    // SAFETY: Single-threaded initialization entry point.
+    let _ = unsafe { runtime_mut() };
     DISPATCH_MAGIC
 }

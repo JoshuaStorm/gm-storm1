@@ -273,6 +273,7 @@ dependencies = [
 name = "gm1-firmware"
 version = "0.1.0"
 dependencies = [
+ "embedded-graphics-core",
  "gm1-hal",
  "gm1-lut",
  "gm1-ui-core",
