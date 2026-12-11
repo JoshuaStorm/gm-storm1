@@ -162,6 +162,32 @@ public class ArmcodeSymbolExtractor extends GhidraScript {
             println("[GM1] Needle '" + needle + "': " + hits.size() + " hit(s)");
         }
 
+        // Trace 1-hop callers & callees for each anchor function
+        Map<String, Map<String, Object>> callGraph = new LinkedHashMap<>();
+        Set<Function> allDecompileTargets = new LinkedHashSet<>(funcsToDecompile);
+        for (Function anchor : funcsToDecompile) {
+            List<String> callers = new ArrayList<>();
+            for (Function c : anchor.getCallingFunctions(monitor)) {
+                callers.add(c.getName() + "@0x" + c.getEntryPoint().toString());
+                if (allDecompileTargets.size() < 40) {
+                    allDecompileTargets.add(c);
+                }
+            }
+            List<String> callees = new ArrayList<>();
+            for (Function c : anchor.getCalledFunctions(monitor)) {
+                callees.add(c.getName() + "@0x" + c.getEntryPoint().toString());
+            }
+            Collections.sort(callers);
+            Collections.sort(callees);
+            Map<String, Object> node = new LinkedHashMap<>();
+            node.put("entry", "0x" + anchor.getEntryPoint().toString());
+            node.put("callers", callers);
+            node.put("callees", callees);
+            callGraph.put(anchor.getName(), node);
+            println("[GM1] CallGraph " + anchor.getName() + ": " + callers.size()
+                    + " caller(s), " + callees.size() + " callee(s)");
+        }
+
         // Write JSON report
         File outJson = new File(outJsonPath);
         if (outJson.getParentFile() != null) outJson.getParentFile().mkdirs();
@@ -172,7 +198,7 @@ public class ArmcodeSymbolExtractor extends GhidraScript {
             pw.println("  \"min_address\": \"0x" + currentProgram.getMinAddress().toString() + "\",");
             pw.println("  \"max_address\": \"0x" + currentProgram.getMaxAddress().toString() + "\",");
             pw.println("  \"function_count\": " + totalFunctions + ",");
-            pw.println("  \"decompiled_function_count\": " + funcsToDecompile.size() + ",");
+            pw.println("  \"decompiled_function_count\": " + allDecompileTargets.size() + ",");
             pw.println("  \"string_xrefs\": {");
             int kIdx = 0;
             for (Map.Entry<String, List<Map<String, String>>> entry : findings.entrySet()) {
@@ -190,19 +216,42 @@ public class ArmcodeSymbolExtractor extends GhidraScript {
                 if (++kIdx < findings.size()) pw.println(",");
                 else pw.println();
             }
+            pw.println("  },");
+            pw.println("  \"call_graph\": {");
+            int cgIdx = 0;
+            for (Map.Entry<String, Map<String, Object>> entry : callGraph.entrySet()) {
+                Map<String, Object> node = entry.getValue();
+                @SuppressWarnings("unchecked")
+                List<String> callers = (List<String>) node.get("callers");
+                @SuppressWarnings("unchecked")
+                List<String> callees = (List<String>) node.get("callees");
+                pw.print("    \"" + escapeJson(entry.getKey()) + "\": {\"entry\": \"" + node.get("entry") + "\", \"callers\": [");
+                for (int i = 0; i < callers.size(); i++) {
+                    pw.print("\"" + escapeJson(callers.get(i)) + "\"");
+                    if (i + 1 < callers.size()) pw.print(", ");
+                }
+                pw.print("], \"callees\": [");
+                for (int i = 0; i < callees.size(); i++) {
+                    pw.print("\"" + escapeJson(callees.get(i)) + "\"");
+                    if (i + 1 < callees.size()) pw.print(", ");
+                }
+                pw.print("]}");
+                if (++cgIdx < callGraph.size()) pw.println(",");
+                else pw.println();
+            }
             pw.println("  }");
             pw.println("}");
         }
 
-        // Decompile discovered functions to C
+        // Decompile discovered anchor functions + callers to C
         File outDecomp = new File(outDecompPath);
         if (outDecomp.getParentFile() != null) outDecomp.getParentFile().mkdirs();
         DecompInterface decomp = new DecompInterface();
         decomp.openProgram(currentProgram);
         try (PrintWriter cw = new PrintWriter(new FileWriter(outDecomp))) {
-            cw.println("/* Auto-decompiled DMC-GM1 03_armcode.decoded.bin candidate functions */");
-            cw.println("/* Functions decompiled: " + funcsToDecompile.size() + " */\n");
-            for (Function fn : funcsToDecompile) {
+            cw.println("/* Auto-decompiled DMC-GM1 03_armcode.decoded.bin candidate functions & callers */");
+            cw.println("/* Functions decompiled: " + allDecompileTargets.size() + " */\n");
+            for (Function fn : allDecompileTargets) {
                 DecompileResults res = decomp.decompileFunction(fn, 30, monitor);
                 cw.println("// ============================================================");
                 cw.println("// Function: " + fn.getName() + " @ 0x" + fn.getEntryPoint().toString());
@@ -217,6 +266,6 @@ public class ArmcodeSymbolExtractor extends GhidraScript {
         } finally {
             decomp.dispose();
         }
-        println("[GM1] Wrote " + outJsonPath + " and " + outDecompPath + " (" + funcsToDecompile.size() + " decompiled functions)");
+        println("[GM1] Wrote " + outJsonPath + " and " + outDecompPath + " (" + allDecompileTargets.size() + " decompiled functions)");
     }
 }
