@@ -24,6 +24,8 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["grain_fast_hash_large"]["insns"], 2_500_000)
         self.assertLess(metrics["grain_blue_noise_large"]["insns"], 2_500_000)
         self.assertLess(metrics["grain_organic_halide_large"]["insns"], 2_500_000)
+        self.assertLess(metrics["grain_halide_coprime_large"]["insns"], 4_500_000)
+        self.assertLess(metrics["grain_color_dye_cloud_large"]["insns"], 8_000_000)
 
 
 if __name__ == "__main__":

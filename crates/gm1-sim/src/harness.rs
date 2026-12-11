@@ -660,16 +660,17 @@ impl SimHarness {
 
         let tile_w = 360u32;
         let tile_h = 240u32;
-        let sheet_w = tile_w * 5;
-        let sheet_h = tile_h * 3;
-        let mut sheet_full = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(sheet_w, sheet_h);
-        let mut sheet_crop = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(sheet_w, sheet_h);
-
         let algos = [
             (GrainAlgorithm::FastHashLuma, "FAST HASH"),
             (GrainAlgorithm::OrganicHalide, "ORGANIC HALIDE"),
             (GrainAlgorithm::BlueNoiseDither, "BLUE NOISE"),
+            (GrainAlgorithm::HalideCoprime, "HALIDE+ (COPRIME)"),
+            (GrainAlgorithm::ColorDyeCloud, "DYECLOUD (3-LAYER)"),
         ];
+        let sheet_w = tile_w * 5;
+        let sheet_h = tile_h * algos.len() as u32;
+        let mut sheet_full = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(sheet_w, sheet_h);
+        let mut sheet_crop = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(sheet_w, sheet_h);
         let cols = [
             (GrainStrength::Off, GrainSize::Small, "CLEAN (OFF)"),
             (GrainStrength::Weak, GrainSize::Small, "WEAK / SMALL"),

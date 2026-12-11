@@ -267,6 +267,10 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         ("organic_halide_large", 2, 2, 1),
         ("blue_noise_small", 3, 2, 0),
         ("blue_noise_large", 3, 2, 1),
+        ("halide_coprime_small", 4, 2, 0),
+        ("halide_coprime_large", 4, 2, 1),
+        ("color_dye_cloud_small", 5, 2, 0),
+        ("color_dye_cloud_large", 5, 2, 1),
     ]
     for g_name, algo, strength, size in grain_cases:
         packed_cfg = (algo & 0xFF) | ((strength & 0xFF) << 8) | ((size & 0xFF) << 16) | (0x42 << 24)

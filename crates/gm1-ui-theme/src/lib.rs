@@ -150,6 +150,8 @@ impl MinimalHighContrastTheme {
                 GrainAlgorithm::FastHashLuma => " G:HASH",
                 GrainAlgorithm::OrganicHalide => " G:HALIDE",
                 GrainAlgorithm::BlueNoiseDither => " G:BLUE",
+                GrainAlgorithm::HalideCoprime => " G:HALIDE+",
+                GrainAlgorithm::ColorDyeCloud => " G:DYE",
                 GrainAlgorithm::Off => "",
             }
         } else {

@@ -835,7 +835,7 @@ impl UiController {
             }
             LutEditorField::GrainAlgo => {
                 let p = &mut self.active_slot_mut().params;
-                let next = (p.grain_algo as i32 + d).rem_euclid(4) as u8;
+                let next = (p.grain_algo as i32 + d).rem_euclid(6) as u8;
                 p.grain_algo = GrainAlgorithm::from_u8(next);
                 if p.grain_algo != GrainAlgorithm::Off && p.grain_strength == GrainStrength::Off {
                     p.grain_strength = GrainStrength::Weak;
