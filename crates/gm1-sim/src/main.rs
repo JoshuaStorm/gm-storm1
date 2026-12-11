@@ -23,9 +23,9 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--export-sd")
         .map(|w| PathBuf::from(&w[1]));
-    let load_cubes: Vec<PathBuf> = args
+    let load_luts: Vec<PathBuf> = args
         .windows(2)
-        .filter(|w| w[0] == "--load-cube")
+        .filter(|w| matches!(w[0].as_str(), "--load-cube" | "--load-lut" | "--load-hald"))
         .map(|w| PathBuf::from(&w[1]))
         .collect();
     let img_path = args
@@ -47,10 +47,10 @@ fn main() {
     let mut sim = SimHarness::new(source_rgb, VirtualSdCard::with_default_luts());
     sim.simulate_gm1_latency = sim_latency;
 
-    for cube_path in &load_cubes {
-        match sim.import_cube_file(cube_path) {
-            Ok(name) => println!("Loaded .cube recipe '{name}' from {}", cube_path.display()),
-            Err(e) => eprintln!("Failed to load .cube {}: {e}", cube_path.display()),
+    for lut_path in &load_luts {
+        match sim.import_lut_file(lut_path) {
+            Ok(name) => println!("Loaded LUT '{name}' from {}", lut_path.display()),
+            Err(e) => eprintln!("Failed to load LUT {}: {e}", lut_path.display()),
         }
     }
 

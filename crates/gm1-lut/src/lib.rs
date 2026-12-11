@@ -7,7 +7,10 @@ pub mod grain;
 pub mod pipeline;
 pub mod recipes;
 
-pub use cube::{parse_cube_header, parse_cube_into_33, serialize_cube_33, CubeHeader};
+pub use cube::{
+    parse_3dl_into_33, parse_any_lut_into_33, parse_cube_header, parse_cube_into_33,
+    parse_vlt_into_33, serialize_cube_33, CubeHeader,
+};
 pub use grain::{
     apply_grain_rgb8, apply_grain_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength,
 };

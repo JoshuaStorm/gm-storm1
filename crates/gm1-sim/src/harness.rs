@@ -12,9 +12,9 @@ use embedded_graphics_core::{
 };
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
-    apply_grain_rgb8, bake_working_lut, generate_recipe_lut_33, parse_cube_into_33,
-    serialize_cube_33, FilmRecipe, GrainAlgorithm, GrainConfig, GrainStrength, Lut3DQ12,
-    LutPipeline, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    apply_grain_rgb8, bake_working_lut, generate_recipe_lut_33, parse_any_lut_into_33,
+    parse_cube_into_33, serialize_cube_33, FilmRecipe, GrainAlgorithm, GrainConfig, GrainStrength,
+    Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -500,14 +500,15 @@ impl SimHarness {
         self.render_frame();
     }
 
-    /// Imports an external `.cube` file from disk, validates it through the `#![no_std]` parser,
-    /// adds it to `VirtualSdCard`, refreshes the catalog, and activates it live.
-    pub fn import_cube_file(&mut self, path: &Path) -> Result<String, String> {
-        let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let mut parse_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
-        parse_cube_into_33(&content, &mut parse_buf)
-            .map_err(|e| format!("Invalid .cube {}: {e:?}", path.display()))?;
-
+    /// Imports an external `.cube` (3D or 1D), Panasonic `.vlt`, Autodesk `.3dl`, or
+    /// HaldCLUT `.png` file from disk, normalizes it to a GM1-ready `33³` `.cube` in
+    /// `VirtualSdCard`, refreshes the catalog, and activates it live.
+    pub fn import_lut_file(&mut self, path: &Path) -> Result<String, String> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("cube")
+            .to_ascii_lowercase();
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -516,9 +517,65 @@ impl SimHarness {
             .chars()
             .take(18)
             .collect::<String>();
+
+        let mut parse_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        if ext == "png" {
+            let img = image::open(path)
+                .map_err(|e| format!("Failed to open HaldCLUT PNG {}: {e}", path.display()))?
+                .to_rgb8();
+            let (w, h) = img.dimensions();
+            if w != h {
+                return Err(format!("HaldCLUT PNG must be square (got {w}x{h})"));
+            }
+            // Standard HaldCLUT has width = level³ (e.g. level 4 -> 64×64 = 16³, level 8 -> 512×512 = 64³)
+            let mut level = 0u32;
+            for l in 2u32..=16 {
+                if l * l * l == w {
+                    level = l;
+                    break;
+                }
+            }
+            if level == 0 {
+                return Err(format!(
+                    "Unsupported HaldCLUT dimension {w}x{h} (expected level^3, e.g. 64, 216, 512)"
+                ));
+            }
+            let n = (level * level) as usize;
+            let raw = img.as_raw();
+            for ib in 0..WORKING_LUT_SIZE {
+                let sb = (ib * (n - 1) + 16) / 32;
+                for ig in 0..WORKING_LUT_SIZE {
+                    let sg = (ig * (n - 1) + 16) / 32;
+                    for ir in 0..WORKING_LUT_SIZE {
+                        let sr = (ir * (n - 1) + 16) / 32;
+                        let flat = (sb * n + sg) * n + sr;
+                        let px = flat * 3;
+                        parse_buf[(ib * WORKING_LUT_SIZE + ig) * WORKING_LUT_SIZE + ir] = [
+                            ((raw[px] as u32 * 4096 + 127) / 255) as u16,
+                            ((raw[px + 1] as u32 * 4096 + 127) / 255) as u16,
+                            ((raw[px + 2] as u32 * 4096 + 127) / 255) as u16,
+                        ];
+                    }
+                }
+            }
+        } else {
+            let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            parse_any_lut_into_33(&ext, &content, &mut parse_buf)
+                .map_err(|e| format!("Invalid LUT {}: {e:?}", path.display()))?;
+        }
+
+        // Normalize into standard 33³ .cube in VirtualSdCard so SD export is universally GM1-ready
+        let lut = Lut3DQ12 {
+            size: WORKING_LUT_SIZE,
+            domain_min: [0.0; 3],
+            domain_max: [1.0; 3],
+            data: &mut parse_buf,
+        };
+        let mut normalized = String::with_capacity(1024 * 1024);
+        serialize_cube_33(&lut, &stem, &mut normalized).map_err(|e| format!("{e:?}"))?;
         let rel_path = format!("{LUT_DIR}{stem}.cube");
         self.sd
-            .write_file(&rel_path, content.as_bytes())
+            .write_file(&rel_path, normalized.as_bytes())
             .map_err(|e| e.to_string())?;
 
         let names = self.sd.list_cube_names();
@@ -531,6 +588,11 @@ impl SimHarness {
             self.render_frame();
         }
         Ok(stem)
+    }
+
+    /// Backwards-compatible alias for `import_lut_file`.
+    pub fn import_cube_file(&mut self, path: &Path) -> Result<String, String> {
+        self.import_lut_file(path)
     }
 
     /// Exports `STORM1_CFG.BIN`, all catalog `.cube` files, and the currently baked 33³ working
@@ -1100,5 +1162,81 @@ mod tests {
         assert_ne!(hash_min, hash_clean);
         sim.press_button(PhysicalButton::Display);
         assert_eq!(sim.view_model().hud_density, gm1_ui_core::HudDensity::Full);
+    }
+
+    #[test]
+    fn e2e_journey_10_broad_lut_formats_vlt_3dl_1d_and_haldclut() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let tmp = std::env::temp_dir().join("gm1_storm1_broad_luts_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Panasonic .vlt (17³)
+        let vlt_path = tmp.join("lumix_vlog.vlt");
+        let mut vlt = String::from("VLT 1\nLUT_3D_SIZE 17\n");
+        for b in 0..17 {
+            for g in 0..17 {
+                for r in 0..17 {
+                    vlt.push_str(&format!(
+                        "{} {} {}\n",
+                        (r * 4095) / 16,
+                        (g * 4095) / 16,
+                        (b * 3600) / 16
+                    ));
+                }
+            }
+        }
+        std::fs::write(&vlt_path, vlt).unwrap();
+        assert_eq!(sim.import_lut_file(&vlt_path).unwrap(), "LUMIX_VLOG");
+
+        // 2. Autodesk .3dl (17³ 10-bit)
+        let f3dl_path = tmp.join("kodak_2393.3dl");
+        let mut f3dl =
+            String::from("0 64 128 192 256 320 384 448 512 576 640 704 768 832 896 960 1023\n");
+        for b in 0..17 {
+            for g in 0..17 {
+                for r in 0..17 {
+                    f3dl.push_str(&format!(
+                        "{} {} {}\n",
+                        (r * 1023) / 16,
+                        (g * 980) / 16,
+                        (b * 900) / 16
+                    ));
+                }
+            }
+        }
+        std::fs::write(&f3dl_path, f3dl).unwrap();
+        assert_eq!(sim.import_lut_file(&f3dl_path).unwrap(), "KODAK_2393");
+
+        // 3. Level-4 HaldCLUT PNG (64×64 = 16³)
+        let hald_path = tmp.join("fuji_superia.png");
+        let mut img = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(64, 64);
+        let mut flat = 0usize;
+        for b in 0..16 {
+            for g in 0..16 {
+                for r in 0..16 {
+                    let x = (flat % 64) as u32;
+                    let y = (flat / 64) as u32;
+                    img.put_pixel(
+                        x,
+                        y,
+                        Rgb([
+                            (r * 255 / 15) as u8,
+                            (g * 255 / 15) as u8,
+                            (b * 230 / 15) as u8,
+                        ]),
+                    );
+                    flat += 1;
+                }
+            }
+        }
+        img.save(&hald_path).unwrap();
+        assert_eq!(sim.import_lut_file(&hald_path).unwrap(), "FUJI_SUPERIA");
+        assert_eq!(sim.view_model().active_lut_name.as_str(), "FUJI_SUPERIA");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -1249,11 +1249,11 @@ mod tests {
         let lut2 = parse_cube_into_33(&cube33, &mut buf2).unwrap();
         assert_eq!(lut2.data, lut.data);
 
-        // Reject unsupported size
-        let bad = "LUT_3D_SIZE 16\n0 0 0\n";
+        // Reject out-of-range size (> 65)
+        let bad = "LUT_3D_SIZE 128\n0 0 0\n";
         assert_eq!(
             parse_cube_into_33(bad, &mut buf2).unwrap_err(),
-            LutError::UnsupportedSize(16)
+            LutError::UnsupportedSize(128)
         );
 
         // Verify 65³ streaming decimation into 33³ without extra heap/arena

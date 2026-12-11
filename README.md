@@ -20,10 +20,10 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 | ![LUT Editor](docs/media/lut_editor.png) | ![Before / After Split Compare](docs/media/split_compare.png) |
 
 ## Key Features
-- **Zero-Allocation `#![no_std]` LUT Pipeline (`gm1-lut`):** Strict `.cube` (`17³`/`33³`/`65³`) parser & serializer, `ModeA_HybridIsp` (1D shaper + 10³ residual, mean $\Delta E_{00} < 1.5$), `ModeB_SoftwareNeon` (Q12 tetrahedral within $\pm 1$ LSB), `ModeC_DualPipeline`, Dual-LUT A/B blending, and mandatory ARMv7 `DCCMVAC` + `DSB` + `ISB` cache cleans.
-- **Fuji-Style Film Grain (`gm1-lut`):** `FastHashLuma`, `OrganicHalide`, and `BlueNoiseDither` algorithms with `Weak`/`Strong` strength and `Small`/`Large` particle sizes.
-- **Decoupled UI & Theme (`gm1-ui-core`, `gm1-ui-theme`):** 1-button direct Exposure Triangle (ISO / Aperture / EV Comp), Lumix L10-inspired dual Quick Menu (`Mode 1` split view, `Mode 2` top bar), `C1`–`C5` persistence (`STORM1_CFG.BIN`), data-driven `KeymapTable`, and `Fn1`-hold `StockFallbackMode`.
-- **Desktop Simulator & ARMv7-A Emulation (`gm1-sim`, `tools/`):** Interactive macOS simulator (JPEG/PNG/`.RW2` RAW), Playwright-style headless E2E journeys, Ghidra 12+ headless extractor, Unicorn ARMv7-A profiler, and Panasonic v2 `GM1__V11.bin` packager.
+- **Zero-Allocation `#![no_std]` LUT Pipeline (`gm1-lut`):** Broad LUT parser supporting Adobe `.cube` (arbitrary `2³..=65³` 3D & `2..=4096` 1D), Panasonic `.vlt` (Lumix Lab Real Time LUT), and Autodesk `.3dl`, plus `ModeA_HybridIsp` (1D shaper + 10³ residual, mean $\Delta E_{00} < 1.5$), `ModeB_SoftwareNeon` (hardware ARMv7-A NEON Q12 tetrahedral within $\pm 1$ LSB), `ModeC_DualPipeline`, Dual-LUT A/B blending, and mandatory `DCCMVAC` + `DSB` + `ISB` cache cleans.
+- **Hardware NEON Fuji-Style Film Grain (`gm1-lut`):** `FastHashLuma`, `OrganicHalide`, and `BlueNoiseDither` algorithms (`Weak`/`Strong`, `Small`/`Large`) accelerated by an 8-pixel ARMv7-A NEON YUYV kernel (`5.0–5.5 insns/px`, `< 0.6 s` @ 16 MP).
+- **Decoupled UI & Theme (`gm1-ui-core`, `gm1-ui-theme`):** 1-button direct Exposure Triangle with analog EV meter, Lumix L10-inspired dual Quick Menu, touch-tap LUT editor sliders, in-camera `[A|B]` split-compare pill, 3-stage Clean Viewfinder (`Full`/`Minimal`/`Clean`), `C1`–`C5` 1-tap cycling (`STORM1_CFG.BIN`), data-driven `KeymapTable`, and `Fn1`-hold `StockFallbackMode`.
+- **Desktop Recipe Studio & ARMv7-A Emulation (`gm1-sim`, `tools/`):** Interactive macOS simulator (JPEG/PNG/`.RW2` RAW, `.cube`/`.vlt`/`.3dl`/HaldCLUT PNG import & SD export), 10 Playwright-style headless E2E journeys, Ghidra 12+ headless extractor, Unicorn ARMv7-A profiler, and Panasonic v2 `GM1__V11.bin` packager.
 
 ## Workspace Layout
 ```text
