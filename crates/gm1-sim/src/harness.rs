@@ -12,9 +12,9 @@ use embedded_graphics_core::{
 };
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
-    apply_grain_rgb8, bake_working_lut, generate_filmic_demo_lut_33, parse_cube_into_33,
-    serialize_cube_33, GrainAlgorithm, GrainConfig, GrainStrength, Lut3DQ12, LutPipeline,
-    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    apply_grain_rgb8, bake_working_lut, generate_recipe_lut_33, parse_cube_into_33,
+    serialize_cube_33, FilmRecipe, GrainAlgorithm, GrainConfig, GrainStrength, Lut3DQ12,
+    LutPipeline, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -44,45 +44,21 @@ impl VirtualSdCard {
         sd.files
             .insert(format!("{LUT_DIR}STANDARD.cube"), s_id.into_bytes());
 
-        // 2. Filmic KODAK_2383.cube (33³)
-        let mut film_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
-        generate_filmic_demo_lut_33(&mut film_buf);
-        let film_lut = Lut3DQ12 {
-            size: WORKING_LUT_SIZE,
-            domain_min: [0.0; 3],
-            domain_max: [1.0; 3],
-            data: &mut film_buf,
-        };
-        let mut s_film = String::new();
-        serialize_cube_33(&film_lut, "KODAK_2383", &mut s_film).unwrap();
-        sd.files
-            .insert(format!("{LUT_DIR}KODAK_2383.cube"), s_film.into_bytes());
-
-        // 3. Silver-gelatin Monochrome MONO_SILVER.cube (33³)
-        let mut mono_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
-        for ib in 0..WORKING_LUT_SIZE {
-            for ig in 0..WORKING_LUT_SIZE {
-                for ir in 0..WORKING_LUT_SIZE {
-                    let r = ir as f32 / 32.0;
-                    let g = ig as f32 / 32.0;
-                    let b = ib as f32 / 32.0;
-                    let luma = (0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 1.0);
-                    let q = ((luma * gm1_lut::Q12_ONE as f32 + 0.5) as u32)
-                        .min(gm1_lut::Q12_ONE as u32) as u16;
-                    mono_buf[(ib * WORKING_LUT_SIZE + ig) * WORKING_LUT_SIZE + ir] = [q, q, q];
-                }
-            }
+        // 2..6. All 5 curated starter film recipes (33³)
+        let mut rec_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        for recipe in FilmRecipe::ALL {
+            generate_recipe_lut_33(recipe, &mut rec_buf);
+            let lut = Lut3DQ12 {
+                size: WORKING_LUT_SIZE,
+                domain_min: [0.0; 3],
+                domain_max: [1.0; 3],
+                data: &mut rec_buf,
+            };
+            let mut s = String::new();
+            serialize_cube_33(&lut, recipe.name(), &mut s).unwrap();
+            sd.files
+                .insert(format!("{LUT_DIR}{}.cube", recipe.name()), s.into_bytes());
         }
-        let mono_lut = Lut3DQ12 {
-            size: WORKING_LUT_SIZE,
-            domain_min: [0.0; 3],
-            domain_max: [1.0; 3],
-            data: &mut mono_buf,
-        };
-        let mut s_mono = String::new();
-        serialize_cube_33(&mono_lut, "MONO_SILVER", &mut s_mono).unwrap();
-        sd.files
-            .insert(format!("{LUT_DIR}MONO_SILVER.cube"), s_mono.into_bytes());
 
         sd
     }
@@ -276,6 +252,8 @@ pub struct SimHarness {
     pub ui: UiController,
     pub sd: VirtualSdCard,
     pub stock_osd_suppressed: bool,
+    pub split_compare: bool,
+    pub simulate_gm1_latency: bool,
     pub frame_count: usize,
     source_rgb: Vec<u8>,
     base_lut_a: Vec<[u16; 3]>,
@@ -309,6 +287,8 @@ impl SimHarness {
             ui: UiController::default(),
             sd,
             stock_osd_suppressed: true,
+            split_compare: false,
+            simulate_gm1_latency: false,
             frame_count: 0,
             source_rgb: source_rgb.clone(),
             base_lut_a,
@@ -376,8 +356,18 @@ impl SimHarness {
         match effect {
             UiSideEffect::None => {}
             UiSideEffect::SetStockOsdSuppressed(s) => self.set_stock_osd_suppressed(s),
-            UiSideEffect::LutSelectionChanged { .. } => self.reload_active_lut(),
-            UiSideEffect::LutParamsChanged => self.rebake_lut(),
+            UiSideEffect::LutSelectionChanged { .. } => {
+                if self.simulate_gm1_latency {
+                    std::thread::sleep(std::time::Duration::from_millis(18));
+                }
+                self.reload_active_lut();
+            }
+            UiSideEffect::LutParamsChanged => {
+                if self.simulate_gm1_latency {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                self.rebake_lut();
+            }
             UiSideEffect::SaveCustomLutAndConfig { slot } => {
                 // Persist baked custom .cube and STORM1_CFG.BIN
                 let mut cube_text = String::new();
@@ -457,6 +447,23 @@ impl SimHarness {
             );
         }
 
+        if self.split_compare {
+            // Left half: original ungraded photo; right half: graded + grain; 2px amber divider
+            let mid_x = (OSD_WIDTH / 2) as usize;
+            let row_stride = (OSD_WIDTH * 3) as usize;
+            for y in 0..(OSD_HEIGHT as usize) {
+                let row = y * row_stride;
+                let left_end = row + mid_x * 3;
+                self.frame.rgb[row..left_end].copy_from_slice(&self.source_rgb[row..left_end]);
+                for dx in 0..2 {
+                    let p = left_end + dx * 3;
+                    self.frame.rgb[p] = 255;
+                    self.frame.rgb[p + 1] = 196;
+                    self.frame.rgb[p + 2] = 36;
+                }
+            }
+        }
+
         // Update 16-bin luma histogram from graded live-view image
         let mut counts = [0u32; 16];
         let mut shadow_clip = false;
@@ -485,6 +492,11 @@ impl SimHarness {
 
     pub fn view_model(&self) -> UiViewModel {
         self.ui.view_model()
+    }
+
+    pub fn toggle_split_compare(&mut self) {
+        self.split_compare = !self.split_compare;
+        self.render_frame();
     }
 
     pub fn framebuffer(&self) -> &SimFramebuffer {
@@ -681,8 +693,8 @@ mod tests {
         sim.press_button(PhysicalButton::Fn2QMenu);
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
 
-        // Browse & select KODAK_2383 (index 0 in sorted BTreeMap: KODAK_2383, STANDARD)
-        sim.tap(420, 88);
+        // Browse & select KODAK_2383 (index 3 in sorted catalog: ACROS_MONO, CINESTILL_800T, CLASSIC_CHROME, KODAK_2383, PORTRA_400, STANDARD)
+        sim.tap(420, 80 + 3 * 40 + 10);
         assert_eq!(sim.view_model().active_lut_name.as_str(), "KODAK_2383");
         sim.framebuffer()
             .save_png(&e2e_out_dir().join("journey2_qmenu.png"))
@@ -763,16 +775,15 @@ mod tests {
             generate_test_scene_rgb(),
             VirtualSdCard::with_default_luts(),
         );
-        // Sorted catalog: 0=KODAK_2383, 1=MONO_SILVER, 2=STANDARD
-        assert_eq!(sim.view_model().active_lut_name.as_str(), "KODAK_2383");
+        // Sorted catalog: 0=ACROS_MONO, 1=CINESTILL_800T, 2=CLASSIC_CHROME, 3=KODAK_2383, 4=PORTRA_400, 5=STANDARD
+        assert_eq!(sim.view_model().active_lut_name.as_str(), "ACROS_MONO");
         let hash_a_only = sim.framebuffer().pixel_hash();
 
-        // Select MONO_SILVER as secondary LUT B and set dual_blend_pct = 50% in Editor
-        sim.select_secondary_lut(1);
-        assert_eq!(sim.view_model().secondary_lut_name.as_str(), "MONO_SILVER");
+        // Select KODAK_2383 (index 3) as secondary LUT B and set dual_blend_pct = 50% in Editor
+        sim.select_secondary_lut(3);
+        assert_eq!(sim.view_model().secondary_lut_name.as_str(), "KODAK_2383");
 
         sim.press_button(PhysicalButton::DpadLeft); // Open LUT Editor
-                                                    // Navigate down 9 times to DualBlend (index 9)
         for _ in 0..9 {
             sim.press_button(PhysicalButton::DpadDown);
         }
@@ -782,6 +793,24 @@ mod tests {
         sim.press_button(PhysicalButton::Playback); // Back to Live View
         let hash_blended = sim.framebuffer().pixel_hash();
         assert_ne!(hash_a_only, hash_blended);
+    }
+
+    #[test]
+    fn e2e_journey_6_curated_recipes_and_split_compare() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        assert_eq!(sim.view_model().catalog_count, 6);
+        let full_hash = sim.framebuffer().pixel_hash();
+
+        sim.toggle_split_compare();
+        assert!(sim.split_compare);
+        let split_hash = sim.framebuffer().pixel_hash();
+        assert_ne!(full_hash, split_hash);
+
+        sim.toggle_split_compare();
+        assert_eq!(sim.framebuffer().pixel_hash(), full_hash);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let headless = args.iter().any(|a| a == "--headless");
+    let sim_latency = args.iter().any(|a| a == "--sim-latency");
     let record_demo = args
         .windows(2)
         .find(|w| w[0] == "--record-demo")
@@ -31,6 +32,7 @@ fn main() {
     };
 
     let mut sim = SimHarness::new(source_rgb, VirtualSdCard::with_default_luts());
+    sim.simulate_gm1_latency = sim_latency;
 
     if let Some(ref out_raw) = record_demo {
         let frames = sim
@@ -53,7 +55,7 @@ fn main() {
     }
 
     let mut window = Window::new(
-        "GM-STORM1 Simulator (Arrows=D-pad, [/]=Dial, Q=QMenu, F=Fn1 Hold, D=Disp, Enter=Set)",
+        "GM-STORM1 Simulator (Arrows=D-pad, [/]=Dial, Q=QMenu, F=Fn1 Hold, D=Disp, B=Split, Enter=Set)",
         OSD_WIDTH as usize,
         OSD_HEIGHT as usize,
         WindowOptions::default(),
@@ -81,6 +83,9 @@ fn main() {
         }
         if window.is_key_pressed(Key::F, KeyRepeat::No) {
             sim.hold_button(PhysicalButton::Fn1);
+        }
+        if window.is_key_pressed(Key::B, KeyRepeat::No) {
+            sim.toggle_split_compare();
         }
         if window.is_key_pressed(Key::LeftBracket, KeyRepeat::Yes)
             || window.is_key_pressed(Key::Minus, KeyRepeat::Yes)

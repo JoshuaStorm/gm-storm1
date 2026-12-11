@@ -1370,6 +1370,12 @@ mod tests {
         };
         bake_working_lut(&id, None, &params, &mut lut);
         assert_lut_accuracy("sat_hue_wb_grade", &lut);
+
+        // 4. All 5 curated FilmRecipe profiles
+        for recipe in crate::recipes::FilmRecipe::ALL {
+            crate::recipes::generate_recipe_lut_33(recipe, &mut lut);
+            assert_lut_accuracy(recipe.name(), &lut);
+        }
     }
 
     #[test]
