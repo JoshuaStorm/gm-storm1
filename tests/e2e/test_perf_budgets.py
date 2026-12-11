@@ -17,13 +17,13 @@ class TestArmPerfBudgets(unittest.TestCase):
         # Tightened post-optimization regression ceilings (ARMv7-A instruction counts)
         self.assertLess(metrics["workflow_1btn_iso_dial_tick"]["insns"], 10_000)
         self.assertLess(metrics["workflow_hud_render_720x480"]["insns"], 2_500_000)
-        self.assertLess(metrics["workflow_isp_lut_upload_10x10x10"]["insns"], 200_000)
+        self.assertLess(metrics["workflow_isp_lut_upload_10x10x10"]["insns"], 50_000)
         self.assertLess(metrics["workflow_slider_preview_10_fast"]["insns"], 150_000)
-        self.assertLess(metrics["workflow_slider_rebake_33_and_solve"]["insns"], 5_000_000)
-        self.assertLess(metrics["workflow_mode_b_yuyv_720x480_est"]["insns"], 70_000_000)
-        self.assertLess(metrics["grain_fast_hash_large"]["insns"], 8_000_000)
-        self.assertLess(metrics["grain_blue_noise_large"]["insns"], 8_000_000)
-        self.assertLess(metrics["grain_organic_halide_large"]["insns"], 25_000_000)
+        self.assertLess(metrics["workflow_slider_rebake_33_and_solve"]["insns"], 4_000_000)
+        self.assertLess(metrics["workflow_mode_b_yuyv_720x480_est"]["insns"], 60_000_000)
+        self.assertLess(metrics["grain_fast_hash_large"]["insns"], 5_000_000)
+        self.assertLess(metrics["grain_blue_noise_large"]["insns"], 5_000_000)
+        self.assertLess(metrics["grain_organic_halide_large"]["insns"], 9_000_000)
 
 
 if __name__ == "__main__":

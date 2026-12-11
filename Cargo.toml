@@ -26,3 +26,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Hot pixel/LUT inner loops have 400+ KiB of spare code cave; optimize gm1-lut for speed!
+[profile.release.package.gm1-lut]
+opt-level = 3

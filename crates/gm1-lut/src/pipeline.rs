@@ -200,34 +200,35 @@ fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
     let fb = if db == 0 { 0 } else { (sb & 0xFFF) as i32 };
 
     let base = b0 * 1089 + g0 * 33 + r0;
+    // Differential Sakamoto 6-tetrahedra form: 3 multiplies/channel instead of 4.
     // SAFETY: `r0 <= 32, g0 <= 32, b0 <= 32`, `dr/dg/db` only step when `< 32`,
     // so `base + dr + dg + db <= 32*1089 + 32*33 + 32 = 35,936 < WORKING_LUT_ENTRIES`.
-    let (c000, c111, v1, v2, w1, w2, w3) = unsafe {
+    let (c000, v1, v2, c111, d1, d2, d3) = unsafe {
         let c000 = *data.get_unchecked(base);
         let c111 = *data.get_unchecked(base + dr + dg + db);
-        let (v1, v2, w1, w2, w3) = if fr >= fg {
+        let (v1, v2, d1, d2, d3) = if fr >= fg {
             if fg >= fb {
                 (
                     *data.get_unchecked(base + dr),
                     *data.get_unchecked(base + dr + dg),
-                    fr - fg,
-                    fg - fb,
+                    fr,
+                    fg,
                     fb,
                 )
             } else if fr >= fb {
                 (
                     *data.get_unchecked(base + dr),
                     *data.get_unchecked(base + dr + db),
-                    fr - fb,
-                    fb - fg,
+                    fr,
+                    fb,
                     fg,
                 )
             } else {
                 (
                     *data.get_unchecked(base + db),
                     *data.get_unchecked(base + dr + db),
-                    fb - fr,
-                    fr - fg,
+                    fb,
+                    fr,
                     fg,
                 )
             }
@@ -235,41 +236,50 @@ fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
             (
                 *data.get_unchecked(base + db),
                 *data.get_unchecked(base + dg + db),
-                fb - fg,
-                fg - fr,
+                fb,
+                fg,
                 fr,
             )
         } else if fb > fr {
             (
                 *data.get_unchecked(base + dg),
                 *data.get_unchecked(base + dg + db),
-                fg - fb,
-                fb - fr,
+                fg,
+                fb,
                 fr,
             )
         } else {
             (
                 *data.get_unchecked(base + dg),
                 *data.get_unchecked(base + dr + dg),
-                fg - fr,
-                fr - fb,
+                fg,
+                fr,
                 fb,
             )
         };
-        (c000, c111, v1, v2, w1, w2, w3)
+        (c000, v1, v2, c111, d1, d2, d3)
     };
 
-    let w0 = 4096 - w1 - w2 - w3;
+    // Convex combination of Q12 vertices in [0, 4095] is mathematically guaranteed in [0, 4095].
     [
-        ((w0 * c000[0] as i32 + w1 * v1[0] as i32 + w2 * v2[0] as i32 + w3 * c111[0] as i32 + 2048)
-            >> 12)
-            .clamp(0, Q12_MAX as i32) as u16,
-        ((w0 * c000[1] as i32 + w1 * v1[1] as i32 + w2 * v2[1] as i32 + w3 * c111[1] as i32 + 2048)
-            >> 12)
-            .clamp(0, Q12_MAX as i32) as u16,
-        ((w0 * c000[2] as i32 + w1 * v1[2] as i32 + w2 * v2[2] as i32 + w3 * c111[2] as i32 + 2048)
-            >> 12)
-            .clamp(0, Q12_MAX as i32) as u16,
+        (c000[0] as i32
+            + ((d1 * (v1[0] as i32 - c000[0] as i32)
+                + d2 * (v2[0] as i32 - v1[0] as i32)
+                + d3 * (c111[0] as i32 - v2[0] as i32)
+                + 2048)
+                >> 12)) as u16,
+        (c000[1] as i32
+            + ((d1 * (v1[1] as i32 - c000[1] as i32)
+                + d2 * (v2[1] as i32 - v1[1] as i32)
+                + d3 * (c111[1] as i32 - v2[1] as i32)
+                + 2048)
+                >> 12)) as u16,
+        (c000[2] as i32
+            + ((d1 * (v1[2] as i32 - c000[2] as i32)
+                + d2 * (v2[2] as i32 - v1[2] as i32)
+                + d3 * (c111[2] as i32 - v2[2] as i32)
+                + 2048)
+                >> 12)) as u16,
     ]
 }
 
@@ -366,7 +376,7 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
 
         let to_q12 = |v: i32| -> u16 {
             let c = v.clamp(0, 4080);
-            (c + (c >> 8)).min(Q12_MAX as i32) as u16
+            (c + (c >> 8)) as u16
         };
 
         let rgb0 = tetrahedral_sample_q12_33(
@@ -378,12 +388,12 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
             [to_q12(y1 + cr_r), to_q12(y1 - cb_cg), to_q12(y1 + cb_b)],
         );
 
-        let r0 = ((rgb0[0] as u32 * 255 + 2048) >> 12) as i32;
-        let g0 = ((rgb0[1] as u32 * 255 + 2048) >> 12) as i32;
-        let b0 = ((rgb0[2] as u32 * 255 + 2048) >> 12) as i32;
-        let r1 = ((rgb1[0] as u32 * 255 + 2048) >> 12) as i32;
-        let g1 = ((rgb1[1] as u32 * 255 + 2048) >> 12) as i32;
-        let b1 = ((rgb1[2] as u32 * 255 + 2048) >> 12) as i32;
+        let r0 = (rgb0[0] >> 4) as i32;
+        let g0 = (rgb0[1] >> 4) as i32;
+        let b0 = (rgb0[2] >> 4) as i32;
+        let r1 = (rgb1[0] >> 4) as i32;
+        let g1 = (rgb1[1] >> 4) as i32;
+        let b1 = (rgb1[2] >> 4) as i32;
 
         // Compute Y per pixel and averaged U/V once for the pair
         chunk[0] = ((306 * r0 + 601 * g0 + 117 * b0 + 512) >> 10).clamp(0, 255) as u8;

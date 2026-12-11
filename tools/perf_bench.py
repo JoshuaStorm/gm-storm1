@@ -250,8 +250,8 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         "ms_opt": still_mo,
     })
 
-    # 7. Fuji-style film grain simulation benchmarks (3 algos x Small/Large on 64x32 = 2,048 px tile)
-    gw, gh = 64, 32
+    # 7. Fuji-style film grain simulation benchmarks (3 algos x Small/Large on 128x64 = 8,192 px tile)
+    gw, gh = 128, 64
     g_px = gw * gh
     g_bytes = g_px * 2
     g_tile = bytes([128] * g_bytes)
