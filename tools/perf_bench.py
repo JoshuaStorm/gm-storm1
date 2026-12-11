@@ -164,10 +164,11 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         "ms_opt": mo,
     })
 
-    # 3. Full 720x480 LiveViewHud OSD render + DCCMVAC
-    drawn, insns, _ = prof.profile_call(prof.fn_render_osd, OSD_FB_BASE)
+    # 3. Full 720x480 LiveViewHud OSD render + dirty-row DCCMVAC
+    drawn, insns, dcc_lines = prof.profile_call(
+        prof.fn_render_osd, OSD_FB_BASE, count_dccmvac=True
+    )
     assert drawn > 50_000
-    dcc_lines = (GM1_OSD_PIXELS * 4) // 32
     mc, mo = estimate_ms(insns, dcc_lines)
     metrics.append({
         "name": "workflow_hud_render_720x480",

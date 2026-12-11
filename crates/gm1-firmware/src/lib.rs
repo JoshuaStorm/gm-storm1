@@ -18,6 +18,7 @@ use embedded_graphics_core::{
     geometry::{OriginDimensions, Size},
     pixelcolor::Rgb888,
     prelude::RgbColor,
+    primitives::Rectangle,
     Pixel,
 };
 use gm1_hal::CacheControl;
@@ -124,10 +125,50 @@ impl CacheControl for Armv7CacheControl {
     }
 }
 
-/// Zero-allocation `embedded-graphics` `DrawTarget` over a `720×480` ARGB8888 OSD framebuffer.
+/// Zero-allocation `embedded-graphics` `DrawTarget` over a `720×480` ARGB8888 OSD framebuffer
+/// with fast `fill_solid` row-slice fills and per-row dirty tracking for minimal `DCCMVAC` cleans.
 struct OsdArgb8888Target<'a> {
     fb: &'a mut [u32],
     drawn_pixels: u32,
+    /// 480-bit dirty-row mask (15 × 32 rows) so `DCCMVAC` only cleans modified OSD strips.
+    dirty_rows: [u32; 15],
+}
+
+impl OsdArgb8888Target<'_> {
+    #[inline(always)]
+    fn mark_row_dirty(&mut self, y: u32) {
+        let word = (y >> 5) as usize;
+        if word < self.dirty_rows.len() {
+            self.dirty_rows[word] |= 1u32 << (y & 31);
+        }
+    }
+
+    #[inline(always)]
+    fn pack_argb(c: Rgb888) -> u32 {
+        0xFF00_0000 | ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | (c.b() as u32)
+    }
+
+    unsafe fn flush_dirty_rows(&self, fb_base: *const u8) {
+        let row_bytes = (OSD_WIDTH as usize) * 4;
+        let mut y = 0usize;
+        while y < OSD_HEIGHT as usize {
+            let word = self.dirty_rows[y >> 5];
+            if word == 0 {
+                y = (y & !31) + 32;
+                continue;
+            }
+            if (word & (1u32 << (y & 31))) == 0 {
+                y += 1;
+                continue;
+            }
+            let start_y = y;
+            while y < OSD_HEIGHT as usize && (self.dirty_rows[y >> 5] & (1u32 << (y & 31))) != 0 {
+                y += 1;
+            }
+            Armv7CacheControl
+                .clean_dcache_range(fb_base.add(start_y * row_bytes), (y - start_y) * row_bytes);
+        }
+    }
 }
 
 impl OriginDimensions for OsdArgb8888Target<'_> {
@@ -146,13 +187,36 @@ impl DrawTarget for OsdArgb8888Target<'_> {
     {
         for Pixel(pt, c) in pixels {
             if pt.x >= 0 && pt.y >= 0 && (pt.x as u32) < OSD_WIDTH && (pt.y as u32) < OSD_HEIGHT {
-                let idx = (pt.y as u32 * OSD_WIDTH + pt.x as u32) as usize;
-                let argb =
-                    0xFF00_0000 | ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | (c.b() as u32);
-                self.fb[idx] = argb;
+                let y = pt.y as u32;
+                let idx = (y * OSD_WIDTH + pt.x as u32) as usize;
+                self.fb[idx] = Self::pack_argb(c);
+                self.mark_row_dirty(y);
                 self.drawn_pixels = self.drawn_pixels.saturating_add(1);
             }
         }
+        Ok(())
+    }
+
+    fn fill_solid(&mut self, area: &Rectangle, color: Self::Color) -> Result<(), Self::Error> {
+        let x0 = area.top_left.x.max(0) as u32;
+        let y0 = area.top_left.y.max(0) as u32;
+        let x1 =
+            (area.top_left.x as i64 + area.size.width as i64).clamp(0, OSD_WIDTH as i64) as u32;
+        let y1 =
+            (area.top_left.y as i64 + area.size.height as i64).clamp(0, OSD_HEIGHT as i64) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            return Ok(());
+        }
+        let argb = Self::pack_argb(color);
+        let span = (x1 - x0) as usize;
+        for y in y0..y1 {
+            let start = (y * OSD_WIDTH + x0) as usize;
+            self.fb[start..start + span].fill(argb);
+            self.mark_row_dirty(y);
+        }
+        self.drawn_pixels = self
+            .drawn_pixels
+            .saturating_add((x1 - x0).saturating_mul(y1 - y0));
         Ok(())
     }
 }
@@ -279,10 +343,11 @@ pub unsafe extern "C" fn gm1_render_osd_frame(fb_argb8888: *mut u32) -> u32 {
     let mut target = OsdArgb8888Target {
         fb,
         drawn_pixels: 0,
+        dirty_rows: [0u32; 15],
     };
     let _ = MinimalHighContrastTheme.render(&vm, &mut target);
     if target.drawn_pixels > 0 {
-        Armv7CacheControl.clean_dcache_range(fb_argb8888 as *const u8, len * 4);
+        target.flush_dirty_rows(fb_argb8888 as *const u8);
     }
     target.drawn_pixels
 }

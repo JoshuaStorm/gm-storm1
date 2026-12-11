@@ -143,27 +143,31 @@ pub fn tetrahedral_sample_q12(data: &[[u16; 3]], size: usize, rgb: [u16; 3]) -> 
     out
 }
 
-/// Converts BT.601 full-range YUV (8-bit Y, U, V) to Q12 RGB.
-#[inline]
+/// Division-free BT.601 full-range YUV (8-bit Y, U, V) to Q12 RGB.
+#[inline(always)]
 pub fn yuv8_to_rgb_q12(y: u8, u: u8, v: u8) -> [u16; 3] {
     let yi = (y as i32) << 4; // 0..4080
     let ui = (u as i32) - 128;
     let vi = (v as i32) - 128;
 
-    // BT.601 coefficients scaled by 16 * 1024 -> shift 10
-    let r = yi + ((1436 * vi * 16 + 512) >> 10);
-    let g = yi - (((352 * ui + 731 * vi) * 16 + 512) >> 10);
-    let b = yi + ((1815 * ui * 16 + 512) >> 10);
+    // BT.601 chroma deltas scaled by 16 * 1024 -> shift 6
+    let cr_r = (1436 * vi + 32) >> 6;
+    let cb_cg = (352 * ui + 731 * vi + 32) >> 6;
+    let cb_b = (1815 * ui + 32) >> 6;
 
+    // Map 0..=4080 -> 0..=4096 without division: x + (x >> 8)
+    let r = (yi + cr_r).clamp(0, 4080);
+    let g = (yi - cb_cg).clamp(0, 4080);
+    let b = (yi + cb_b).clamp(0, 4080);
     [
-        ((r * 4096 + 2040) / 4080).clamp(0, Q12_MAX as i32) as u16,
-        ((g * 4096 + 2040) / 4080).clamp(0, Q12_MAX as i32) as u16,
-        ((b * 4096 + 2040) / 4080).clamp(0, Q12_MAX as i32) as u16,
+        (r + (r >> 8)).min(Q12_MAX as i32) as u16,
+        (g + (g >> 8)).min(Q12_MAX as i32) as u16,
+        (b + (b >> 8)).min(Q12_MAX as i32) as u16,
     ]
 }
 
 /// Converts Q12 RGB to BT.601 full-range 8-bit YUV.
-#[inline]
+#[inline(always)]
 pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
     let r = q12_to_u8(rgb[0]) as i32;
     let g = q12_to_u8(rgb[1]) as i32;
@@ -173,6 +177,63 @@ pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
     let u = (((-173 * r - 339 * g + 512 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
     let v = (((512 * r - 429 * g - 83 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
     [y, u, v]
+}
+
+/// Specialized Q12 tetrahedral lookup for `33³` (`max_idx = 32 = 1 << 5`, `stride_g = 33`, `stride_b = 1089`).
+#[inline(always)]
+fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
+    let sr = (rgb[0].min(Q12_MAX) as u32) << 5;
+    let sg = (rgb[1].min(Q12_MAX) as u32) << 5;
+    let sb = (rgb[2].min(Q12_MAX) as u32) << 5;
+
+    let r0 = (sr >> 12) as usize;
+    let g0 = (sg >> 12) as usize;
+    let b0 = (sb >> 12) as usize;
+
+    let r1 = (r0 + 1).min(32);
+    let g1 = (g0 + 1).min(32);
+    let b1 = (b0 + 1).min(32);
+
+    let fr = if r0 == 32 { 0 } else { (sr & 0xFFF) as i32 };
+    let fg = if g0 == 32 { 0 } else { (sg & 0xFFF) as i32 };
+    let fb = if b0 == 32 { 0 } else { (sb & 0xFFF) as i32 };
+
+    let base = b0 * 1089 + g0 * 33 + r0;
+    let dr = r1 - r0;
+    let dg = (g1 - g0) * 33;
+    let db = (b1 - b0) * 1089;
+
+    let c000 = data[base];
+    let c111 = data[base + dr + dg + db];
+
+    let (v1, v2, w1, w2, w3) = if fr >= fg {
+        if fg >= fb {
+            (data[base + dr], data[base + dr + dg], fr - fg, fg - fb, fb)
+        } else if fr >= fb {
+            (data[base + dr], data[base + dr + db], fr - fb, fb - fg, fg)
+        } else {
+            (data[base + db], data[base + dr + db], fb - fr, fr - fg, fg)
+        }
+    } else if fb > fg {
+        (data[base + db], data[base + dg + db], fb - fg, fg - fr, fr)
+    } else if fb > fr {
+        (data[base + dg], data[base + dg + db], fg - fb, fb - fr, fr)
+    } else {
+        (data[base + dg], data[base + dr + dg], fg - fr, fr - fb, fb)
+    };
+
+    let w0 = 4096 - w1 - w2 - w3;
+    [
+        ((w0 * c000[0] as i32 + w1 * v1[0] as i32 + w2 * v2[0] as i32 + w3 * c111[0] as i32 + 2048)
+            >> 12)
+            .clamp(0, Q12_MAX as i32) as u16,
+        ((w0 * c000[1] as i32 + w1 * v1[1] as i32 + w2 * v2[1] as i32 + w3 * c111[1] as i32 + 2048)
+            >> 12)
+            .clamp(0, Q12_MAX as i32) as u16,
+        ((w0 * c000[2] as i32 + w1 * v1[2] as i32 + w2 * v2[2] as i32 + w3 * c111[2] as i32 + 2048)
+            >> 12)
+            .clamp(0, Q12_MAX as i32) as u16,
+    ]
 }
 
 /// Processes an interleaved RGB888 buffer in-place using `ModeB_SoftwareNeon` Q12 tetrahedral interpolation.
@@ -251,23 +312,52 @@ fn apply_mode_b_rgb8_arm_neon(lut_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
 }
 
 /// Processes a packed YUYV (YUV422) buffer in-place using `ModeB_SoftwareNeon` Q12 tetrahedral interpolation.
+/// Shares U/V chroma offsets across each 2-pixel YUYV pair and uses division-free Q12 math.
 pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
+    if lut_33.len() < WORKING_LUT_ENTRIES {
+        return;
+    }
     for chunk in yuyv.chunks_exact_mut(4) {
-        let y0 = chunk[0];
-        let u = chunk[1];
-        let y1 = chunk[2];
-        let v = chunk[3];
+        let y0 = (chunk[0] as i32) << 4;
+        let ui = (chunk[1] as i32) - 128;
+        let y1 = (chunk[2] as i32) << 4;
+        let vi = (chunk[3] as i32) - 128;
 
-        let rgb0 = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, yuv8_to_rgb_q12(y0, u, v));
-        let rgb1 = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, yuv8_to_rgb_q12(y1, u, v));
+        let cr_r = (1436 * vi + 32) >> 6;
+        let cb_cg = (352 * ui + 731 * vi + 32) >> 6;
+        let cb_b = (1815 * ui + 32) >> 6;
 
-        let out0 = rgb_q12_to_yuv8(rgb0);
-        let out1 = rgb_q12_to_yuv8(rgb1);
+        let to_q12 = |v: i32| -> u16 {
+            let c = v.clamp(0, 4080);
+            (c + (c >> 8)).min(Q12_MAX as i32) as u16
+        };
 
-        chunk[0] = out0[0];
-        chunk[1] = ((out0[1] as u16 + out1[1] as u16 + 1) >> 1) as u8;
-        chunk[2] = out1[0];
-        chunk[3] = ((out0[2] as u16 + out1[2] as u16 + 1) >> 1) as u8;
+        let rgb0 = tetrahedral_sample_q12_33(
+            lut_33,
+            [to_q12(y0 + cr_r), to_q12(y0 - cb_cg), to_q12(y0 + cb_b)],
+        );
+        let rgb1 = tetrahedral_sample_q12_33(
+            lut_33,
+            [to_q12(y1 + cr_r), to_q12(y1 - cb_cg), to_q12(y1 + cb_b)],
+        );
+
+        let r0 = ((rgb0[0] as u32 * 255 + 2048) >> 12) as i32;
+        let g0 = ((rgb0[1] as u32 * 255 + 2048) >> 12) as i32;
+        let b0 = ((rgb0[2] as u32 * 255 + 2048) >> 12) as i32;
+        let r1 = ((rgb1[0] as u32 * 255 + 2048) >> 12) as i32;
+        let g1 = ((rgb1[1] as u32 * 255 + 2048) >> 12) as i32;
+        let b1 = ((rgb1[2] as u32 * 255 + 2048) >> 12) as i32;
+
+        // Compute Y per pixel and averaged U/V once for the pair
+        chunk[0] = ((306 * r0 + 601 * g0 + 117 * b0 + 512) >> 10).clamp(0, 255) as u8;
+        chunk[2] = ((306 * r1 + 601 * g1 + 117 * b1 + 512) >> 10).clamp(0, 255) as u8;
+        let r_avg = r0 + r1;
+        let g_avg = g0 + g1;
+        let b_avg = b0 + b1;
+        chunk[1] =
+            (((-173 * r_avg - 339 * g_avg + 512 * b_avg + 1024) >> 11) + 128).clamp(0, 255) as u8;
+        chunk[3] =
+            (((512 * r_avg - 429 * g_avg - 83 * b_avg + 1024) >> 11) + 128).clamp(0, 255) as u8;
     }
 }
 
@@ -566,7 +656,7 @@ impl LutParams {
 }
 
 /// Applies `LutParams` (Dual-LUT A/B blend, Opacity, WB, Contrast, Highlights/Shadows, Sat, Hue)
-/// to produce a baked `33³` Q12 working LUT with zero heap allocation.
+/// to produce a baked `33³` Q12 working LUT using pure integer Q12 math (zero soft-float calls in loop).
 pub fn bake_working_lut(
     base_a: &[[u16; 3]],
     base_b: Option<&[[u16; 3]]>,
@@ -576,101 +666,131 @@ pub fn bake_working_lut(
     debug_assert!(base_a.len() >= WORKING_LUT_ENTRIES);
     debug_assert!(out_33.len() >= WORKING_LUT_ENTRIES);
 
-    let opacity = (params.opacity_pct.min(100) as f32) * 0.01;
-    let dual_b = if base_b.is_some() {
-        (params.dual_blend_pct.min(100) as f32) * 0.01
+    let opacity_q12 = ((params.opacity_pct.min(100) as i32) * 4096 + 50) / 100;
+    let inv_opacity_q12 = 4096 - opacity_q12;
+    let dual_b_q12 = if base_b.is_some() {
+        ((params.dual_blend_pct.min(100) as i32) * 4096 + 50) / 100
     } else {
-        0.0
+        0
     };
-    let contrast_k = 1.0 + (params.contrast as f32) * 0.008;
-    let hi_amt = (params.highlights as f32) * 0.004;
-    let sh_amt = (params.shadows as f32) * 0.004;
-    let sat_k = 1.0 + (params.saturation as f32) * 0.01;
-    let hue_rad = (params.hue_shift_deg as f32) * (core::f32::consts::PI / 180.0);
-    let cos_h = cosf(hue_rad);
-    let sin_h = sinf(hue_rad);
-    let wb_r = 1.0 + (params.wb_temp as f32) * 0.0025 + (params.wb_tint as f32) * 0.0015;
-    let wb_g = 1.0 - (params.wb_tint as f32) * 0.0020;
-    let wb_b = 1.0 - (params.wb_temp as f32) * 0.0025 + (params.wb_tint as f32) * 0.0015;
+    let inv_dual_b_q12 = 4096 - dual_b_q12;
 
-    let inv_q12 = 1.0f32 / (Q12_ONE as f32);
-    let inv_32 = 1.0f32 / 32.0;
+    // Precompute integer Q12 multipliers once outside the 35,937-entry loop
+    let contrast_q12 = 4096 + (params.contrast as i32 * 33); // 0.008 * 4096 ≈ 32.77
+    let hi_q12 = (params.highlights as i32 * 16) + ((params.highlights as i32 * 38) >> 7); // 0.004 * 4096 ≈ 16.38
+    let sh_q12 = (params.shadows as i32 * 16) + ((params.shadows as i32 * 38) >> 7);
+    let sat_q12 = 4096 + ((params.saturation as i32 * 4096) / 100);
+    let wb_r_q12 = 4096 + (params.wb_temp as i32 * 10) + (params.wb_tint as i32 * 6);
+    let wb_g_q12 = 4096 - (params.wb_tint as i32 * 8);
+    let wb_b_q12 = 4096 - (params.wb_temp as i32 * 10) + (params.wb_tint as i32 * 6);
 
+    let has_wb = params.wb_temp != 0 || params.wb_tint != 0;
+    let has_contrast = params.contrast != 0;
+    let has_hi_sh = params.highlights != 0 || params.shadows != 0;
+    let has_sat = params.saturation != 0;
+    let has_hue = params.hue_shift_deg != 0;
+
+    let (m00, m01, m02, m10, m11, m12, m20, m21, m22) = if has_hue {
+        let hue_rad = (params.hue_shift_deg as f32) * (core::f32::consts::PI / 180.0);
+        let cos_h = cosf(hue_rad);
+        let sin_h = sinf(hue_rad);
+        let k = (1.0 - cos_h) / 3.0;
+        let s = sin_h * 0.577_350_26;
+        let to_q = |x: f32| (x * 4096.0) as i32;
+        (
+            to_q(cos_h + k),
+            to_q(k - s),
+            to_q(k + s),
+            to_q(k + s),
+            to_q(cos_h + k),
+            to_q(k - s),
+            to_q(k - s),
+            to_q(k + s),
+            to_q(cos_h + k),
+        )
+    } else {
+        (4096, 0, 0, 0, 4096, 0, 0, 0, 4096)
+    };
+
+    let mut idx = 0usize;
     for ib in 0..WORKING_LUT_SIZE {
-        let id_b = ib as f32 * inv_32;
+        let id_b = (ib as i32) << 7; // ib * 4096 / 32 = ib * 128
         for ig in 0..WORKING_LUT_SIZE {
-            let id_g = ig as f32 * inv_32;
+            let id_g = (ig as i32) << 7;
             for ir in 0..WORKING_LUT_SIZE {
-                let id_r = ir as f32 * inv_32;
-                let idx = (ib * WORKING_LUT_SIZE + ig) * WORKING_LUT_SIZE + ir;
+                let id_r = (ir as i32) << 7;
 
                 let a = base_a[idx];
-                let mut r = a[0] as f32 * inv_q12;
-                let mut g = a[1] as f32 * inv_q12;
-                let mut b = a[2] as f32 * inv_q12;
+                let mut r = a[0] as i32;
+                let mut g = a[1] as i32;
+                let mut b = a[2] as i32;
 
                 if let Some(bb) = base_b {
-                    if dual_b > 0.0 {
+                    if dual_b_q12 > 0 {
                         let bv = bb[idx];
-                        r = r * (1.0 - dual_b) + (bv[0] as f32 * inv_q12) * dual_b;
-                        g = g * (1.0 - dual_b) + (bv[1] as f32 * inv_q12) * dual_b;
-                        b = b * (1.0 - dual_b) + (bv[2] as f32 * inv_q12) * dual_b;
+                        r = (r * inv_dual_b_q12 + bv[0] as i32 * dual_b_q12 + 2048) >> 12;
+                        g = (g * inv_dual_b_q12 + bv[1] as i32 * dual_b_q12 + 2048) >> 12;
+                        b = (b * inv_dual_b_q12 + bv[2] as i32 * dual_b_q12 + 2048) >> 12;
                     }
                 }
 
                 // Opacity blend against identity
-                r = id_r * (1.0 - opacity) + r * opacity;
-                g = id_g * (1.0 - opacity) + g * opacity;
-                b = id_b * (1.0 - opacity) + b * opacity;
+                if opacity_q12 != 4096 {
+                    r = (id_r * inv_opacity_q12 + r * opacity_q12 + 2048) >> 12;
+                    g = (id_g * inv_opacity_q12 + g * opacity_q12 + 2048) >> 12;
+                    b = (id_b * inv_opacity_q12 + b * opacity_q12 + 2048) >> 12;
+                }
 
                 // White balance temp/tint
-                r *= wb_r;
-                g *= wb_g;
-                b *= wb_b;
+                if has_wb {
+                    r = (r * wb_r_q12 + 2048) >> 12;
+                    g = (g * wb_g_q12 + 2048) >> 12;
+                    b = (b * wb_b_q12 + 2048) >> 12;
+                }
 
-                // Contrast around midpoint 0.5
-                if params.contrast != 0 {
-                    r = (r - 0.5) * contrast_k + 0.5;
-                    g = (g - 0.5) * contrast_k + 0.5;
-                    b = (b - 0.5) * contrast_k + 0.5;
+                // Contrast around midpoint 2048 (0.5 in Q12)
+                if has_contrast {
+                    r = (((r - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                    g = (((g - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                    b = (((b - 2048) * contrast_q12 + 2048) >> 12) + 2048;
                 }
 
                 // Highlights / Shadows smooth tone curves
-                if params.highlights != 0 || params.shadows != 0 {
-                    let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
-                    let hi_mask = luma * luma;
-                    let sh_mask = (1.0 - luma) * (1.0 - luma);
-                    let delta = hi_amt * hi_mask + sh_amt * sh_mask;
+                if has_hi_sh {
+                    let luma = ((871 * r + 2929 * g + 296 * b) >> 12).clamp(0, 4096);
+                    let hi_mask = (luma * luma) >> 12;
+                    let inv_l = 4096 - luma;
+                    let sh_mask = (inv_l * inv_l) >> 12;
+                    let delta = (hi_q12 * hi_mask + sh_q12 * sh_mask) >> 12;
                     r += delta;
                     g += delta;
                     b += delta;
                 }
 
                 // Saturation
-                if params.saturation != 0 {
-                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    r = luma + (r - luma) * sat_k;
-                    g = luma + (g - luma) * sat_k;
-                    b = luma + (b - luma) * sat_k;
+                if has_sat {
+                    let luma = (871 * r + 2929 * g + 296 * b) >> 12;
+                    r = luma + (((r - luma) * sat_q12 + 2048) >> 12);
+                    g = luma + (((g - luma) * sat_q12 + 2048) >> 12);
+                    b = luma + (((b - luma) * sat_q12 + 2048) >> 12);
                 }
 
                 // Hue rotation around (1,1,1) luminance axis
-                if params.hue_shift_deg != 0 {
-                    let k = (1.0 - cos_h) / 3.0;
-                    let s = sin_h * 0.577_350_26; // 1 / sqrt(3)
-                    let nr = r * (cos_h + k) + g * (k - s) + b * (k + s);
-                    let ng = r * (k + s) + g * (cos_h + k) + b * (k - s);
-                    let nb = r * (k - s) + g * (k + s) + b * (cos_h + k);
+                if has_hue {
+                    let nr = (r * m00 + g * m01 + b * m02 + 2048) >> 12;
+                    let ng = (r * m10 + g * m11 + b * m12 + 2048) >> 12;
+                    let nb = (r * m20 + g * m21 + b * m22 + 2048) >> 12;
                     r = nr;
                     g = ng;
                     b = nb;
                 }
 
                 out_33[idx] = [
-                    ((r.clamp(0.0, 1.0) * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16,
-                    ((g.clamp(0.0, 1.0) * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16,
-                    ((b.clamp(0.0, 1.0) * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16,
+                    r.clamp(0, Q12_MAX as i32) as u16,
+                    g.clamp(0, Q12_MAX as i32) as u16,
+                    b.clamp(0, Q12_MAX as i32) as u16,
                 ];
+                idx += 1;
             }
         }
     }
