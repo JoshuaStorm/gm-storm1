@@ -3,10 +3,11 @@
 
 use libm::powf;
 
+use crate::grain::{GrainAlgorithm, GrainSize, GrainStrength};
 use crate::pipeline::{generate_filmic_demo_lut_33, Q12_ONE};
 use crate::{WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
 
-/// Built-in starter film simulation recipes.
+/// Built-in curated film simulation recipes (12 classic color negative, slide, cinema, and B&W stocks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilmRecipe {
     Kodak2383,
@@ -14,15 +15,29 @@ pub enum FilmRecipe {
     Portra400,
     AcrosMono,
     Cinestill800T,
+    ClassicNeg,
+    EternaCinema,
+    KodakGold200,
+    FujiPro400H,
+    FujiVelvia50,
+    TriX400,
+    IlfordHp5,
 }
 
 impl FilmRecipe {
-    pub const ALL: [FilmRecipe; 5] = [
+    pub const ALL: [FilmRecipe; 12] = [
         Self::Kodak2383,
         Self::ClassicChrome,
         Self::Portra400,
         Self::AcrosMono,
         Self::Cinestill800T,
+        Self::ClassicNeg,
+        Self::EternaCinema,
+        Self::KodakGold200,
+        Self::FujiPro400H,
+        Self::FujiVelvia50,
+        Self::TriX400,
+        Self::IlfordHp5,
     ];
 
     pub fn name(self) -> &'static str {
@@ -32,6 +47,79 @@ impl FilmRecipe {
             Self::Portra400 => "PORTRA_400",
             Self::AcrosMono => "ACROS_MONO",
             Self::Cinestill800T => "CINESTILL_800T",
+            Self::ClassicNeg => "CLASSIC_NEG",
+            Self::EternaCinema => "ETERNA_CINEMA",
+            Self::KodakGold200 => "KODAK_GOLD_200",
+            Self::FujiPro400H => "FUJI_PRO_400H",
+            Self::FujiVelvia50 => "FUJI_VELVIA_50",
+            Self::TriX400 => "TRIX_400",
+            Self::IlfordHp5 => "ILFORD_HP5",
+        }
+    }
+
+    /// Recommended analog film grain pairing for each stock.
+    pub fn recommended_grain(self) -> (GrainAlgorithm, GrainStrength, GrainSize) {
+        match self {
+            Self::Kodak2383 => (
+                GrainAlgorithm::OrganicHalide,
+                GrainStrength::Weak,
+                GrainSize::Small,
+            ),
+            Self::ClassicChrome => (
+                GrainAlgorithm::HalideCoprime,
+                GrainStrength::Weak,
+                GrainSize::Small,
+            ),
+            Self::Portra400 => (
+                GrainAlgorithm::ColorDyeCloud,
+                GrainStrength::Weak,
+                GrainSize::Small,
+            ),
+            Self::AcrosMono => (
+                GrainAlgorithm::FastHashLuma,
+                GrainStrength::Weak,
+                GrainSize::Small,
+            ),
+            Self::Cinestill800T => (
+                GrainAlgorithm::ColorDyeCloud,
+                GrainStrength::Strong,
+                GrainSize::Large,
+            ),
+            Self::ClassicNeg => (
+                GrainAlgorithm::HalideCoprime,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Self::EternaCinema => (
+                GrainAlgorithm::BlueNoiseDither,
+                GrainStrength::Weak,
+                GrainSize::Small,
+            ),
+            Self::KodakGold200 => (
+                GrainAlgorithm::ColorDyeCloud,
+                GrainStrength::Weak,
+                GrainSize::Large,
+            ),
+            Self::FujiPro400H => (
+                GrainAlgorithm::ColorDyeCloud,
+                GrainStrength::Weak,
+                GrainSize::Small,
+            ),
+            Self::FujiVelvia50 => (
+                GrainAlgorithm::BlueNoiseDither,
+                GrainStrength::Weak,
+                GrainSize::Small,
+            ),
+            Self::TriX400 => (
+                GrainAlgorithm::HalideCoprime,
+                GrainStrength::Strong,
+                GrainSize::Large,
+            ),
+            Self::IlfordHp5 => (
+                GrainAlgorithm::HalideCoprime,
+                GrainStrength::Weak,
+                GrainSize::Large,
+            ),
         }
     }
 }
@@ -66,7 +154,6 @@ pub fn generate_recipe_lut_33(recipe: FilmRecipe, out: &mut [[u16; 3]]) {
                         };
                         let (mut r, mut g, mut b) = (tone(rf), tone(gf), tone(bf));
                         let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                        // Subtle desaturation (-15%) with slightly muted blues & greens
                         r = luma + (r - luma) * 0.90 + 0.012 * luma;
                         g = luma + (g - luma) * 0.85;
                         b = luma + (b - luma) * 0.80 - 0.012 * (1.0 - luma);
@@ -98,6 +185,75 @@ pub fn generate_recipe_lut_33(recipe: FilmRecipe, out: &mut [[u16; 3]]) {
                         g = g + 0.005 * luma + 0.006 * (1.0 - luma);
                         b = b - 0.025 * luma + 0.045 * (1.0 - luma);
                         (r, g, b)
+                    }
+                    FilmRecipe::ClassicNeg => {
+                        // Fuji Superia-inspired hard S-curve: teal-green shadows, warm copper-red highlights
+                        let sc = |x: f32| {
+                            let s = x * x * (3.0 - 2.0 * x);
+                            0.35 * x + 0.65 * s
+                        };
+                        let (mut r, mut g, mut b) = (sc(rf), sc(gf), sc(bf));
+                        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        r = luma + (r - luma) * 1.06 + 0.028 * luma - 0.018 * (1.0 - luma);
+                        g = luma + (g - luma) * 0.90 + 0.010 * (1.0 - luma);
+                        b = luma + (b - luma) * 0.88 + 0.018 * (1.0 - luma) - 0.024 * luma;
+                        (r, g, b)
+                    }
+                    FilmRecipe::EternaCinema => {
+                        // Low-contrast cinema stock: lifted blacks, rolled-off highlights, understated color
+                        let flat = |x: f32| 0.045 + 0.895 * powf(x, 0.92);
+                        let (mut r, mut g, mut b) = (flat(rf), flat(gf), flat(bf));
+                        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        r = luma + (r - luma) * 0.78 - 0.006 * (1.0 - luma);
+                        g = luma + (g - luma) * 0.82 + 0.005 * (1.0 - luma);
+                        b = luma + (b - luma) * 0.84 + 0.008 * (1.0 - luma);
+                        (r, g, b)
+                    }
+                    FilmRecipe::KodakGold200 => {
+                        // Warm sunlit consumer negative: golden highlights, rich nostalgic yellows/reds
+                        let tone = |x: f32| 0.020 + 0.960 * powf(x, 0.96);
+                        let (mut r, mut g, mut b) = (tone(rf), tone(gf), tone(bf));
+                        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        r = luma + (r - luma) * 1.08 + 0.032 * luma;
+                        g = luma + (g - luma) * 1.03 + 0.016 * luma;
+                        b = luma + (b - luma) * 0.92 - 0.028 * luma;
+                        (r, g, b)
+                    }
+                    FilmRecipe::FujiPro400H => {
+                        // Airy pastel negative: lifted shadows, luminous cyan-greens, soft skin
+                        let airy = |x: f32| 0.040 + 0.940 * powf(x, 0.93);
+                        let (mut r, mut g, mut b) = (airy(rf), airy(gf), airy(bf));
+                        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        r = luma + (r - luma) * 0.92 + 0.006 * luma;
+                        g = luma + (g - luma) * 0.96 + 0.016 * (1.0 - luma);
+                        b = luma + (b - luma) * 0.98 + 0.020 * (1.0 - luma);
+                        (r, g, b)
+                    }
+                    FilmRecipe::FujiVelvia50 => {
+                        // Vivid slide film: punchy contrast, saturated emerald greens & deep skies
+                        let sc = |x: f32| {
+                            let s = x * x * (3.0 - 2.0 * x);
+                            0.40 * x + 0.60 * s
+                        };
+                        let (mut r, mut g, mut b) = (sc(rf), sc(gf), sc(bf));
+                        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                        r = luma + (r - luma) * 1.24 + 0.012 * luma;
+                        g = luma + (g - luma) * 1.20;
+                        b = luma + (b - luma) * 1.22 + 0.010 * (1.0 - luma);
+                        (r, g, b)
+                    }
+                    FilmRecipe::TriX400 => {
+                        // Classic gritty street B&W: red-biased skin separation, deep blacks, punchy S-curve
+                        let y = (0.38 * rf + 0.52 * gf + 0.10 * bf).clamp(0.0, 1.0);
+                        let sc = y * y * (3.0 - 2.0 * y);
+                        let out_y = ((0.25 * y + 0.75 * sc) * 1.02 - 0.015).clamp(0.0, 1.0);
+                        (out_y, out_y, out_y)
+                    }
+                    FilmRecipe::IlfordHp5 => {
+                        // Wide-latitude documentary B&W: lifted matte shadows, gentle highlight roll-off
+                        let y = (0.28 * rf + 0.60 * gf + 0.12 * bf).clamp(0.0, 1.0);
+                        let out_y = (0.045 + 0.905 * powf(y, 0.94)).clamp(0.0, 1.0);
+                        (out_y, out_y, out_y)
                     }
                 };
                 out[idx] = [to_q12(r), to_q12(g), to_q12(b)];
@@ -131,6 +287,10 @@ mod tests {
                     recipe.name()
                 );
             }
+            // Verify every recipe has a non-Off recommended grain pairing
+            let (algo, strength, _size) = recipe.recommended_grain();
+            assert_ne!(algo, GrainAlgorithm::Off);
+            assert_ne!(strength, GrainStrength::Off);
         }
     }
 }

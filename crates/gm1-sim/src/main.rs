@@ -30,6 +30,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--grain-sheet")
         .map(|w| PathBuf::from(&w[1]));
+    let recipe_sheet = args
+        .windows(2)
+        .find(|w| w[0] == "--recipe-sheet")
+        .map(|w| PathBuf::from(&w[1]));
     let load_luts: Vec<PathBuf> = args
         .windows(2)
         .filter(|w| matches!(w[0].as_str(), "--load-cube" | "--load-lut" | "--load-hald"))
@@ -120,6 +124,16 @@ fn main() {
         sim.render_grain_comparison_sheet(sheet_out)
             .expect("failed to render grain comparison sheet");
         println!("Rendered grain comparison sheet to {}", sheet_out.display());
+        return;
+    }
+
+    if let Some(ref sheet_out) = recipe_sheet {
+        sim.render_recipe_contact_sheet(sheet_out)
+            .expect("failed to render recipe contact sheet");
+        println!(
+            "Rendered 12-recipe contact sheet to {}",
+            sheet_out.display()
+        );
         return;
     }
 

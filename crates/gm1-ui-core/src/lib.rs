@@ -10,7 +10,7 @@ use gm1_hal::CameraExposureState;
 use gm1_lut::{GrainAlgorithm, GrainSize, GrainStrength, LutEngineMode, LutParams};
 
 /// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
-pub const MAX_CATALOG_LUTS: usize = 16;
+pub const MAX_CATALOG_LUTS: usize = 24;
 /// Fixed ASCII name length for LUT entries and custom slots.
 pub const LUT_NAME_LEN: usize = 24;
 /// Number of Lumix-style Custom Mode slots (`C1`–`C5`).

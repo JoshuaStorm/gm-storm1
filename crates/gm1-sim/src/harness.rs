@@ -786,6 +786,102 @@ impl SimHarness {
         Ok(())
     }
 
+    /// Renders a 4×3 contact sheet (`1440×720`) showcasing all 12 curated built-in film stocks,
+    /// each paired with its recommended analog grain simulation (`HalideCoprime`, `ColorDyeCloud`,
+    /// `OrganicHalide`, `FastHashLuma`, or `BlueNoiseDither`).
+    pub fn render_recipe_contact_sheet(&mut self, out_path: &Path) -> Result<(), String> {
+        use embedded_graphics::{
+            mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+            prelude::Point,
+            text::Text,
+            Drawable,
+        };
+
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.exposure.ev_thirds = 0;
+        self.ui.split_compare = false;
+
+        let tile_w = 360u32;
+        let tile_h = 240u32;
+        let cols = 4u32;
+        let rows = (FilmRecipe::ALL.len() as u32).div_ceil(cols);
+        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * cols, tile_h * rows);
+        let names = self.sd.list_cube_names();
+
+        for (idx, recipe) in FilmRecipe::ALL.iter().enumerate() {
+            let lut_idx = names.iter().position(|n| n == recipe.name()).unwrap_or(0);
+            let (grain_algo, grain_strength, grain_size) = recipe.recommended_grain();
+            {
+                let slot = self.ui.active_slot_mut();
+                slot.lut_index = lut_idx as u8;
+                slot.lut_name = gm1_ui_core::FixedName::new(recipe.name());
+                slot.params = gm1_lut::LutParams {
+                    opacity_pct: 85,
+                    grain_algo,
+                    grain_strength,
+                    grain_size,
+                    ..gm1_lut::LutParams::default()
+                };
+            }
+            self.reload_active_lut();
+            self.render_frame();
+
+            let ox = (idx as u32 % cols) * tile_w;
+            let oy = (idx as u32 / cols) * tile_h;
+            let src = &self.frame.rgb;
+            for ty in 0..tile_h {
+                let sy = (ty * 2) as usize;
+                for tx in 0..tile_w {
+                    let sx = (tx * 2) as usize;
+                    let i = (sy * OSD_WIDTH as usize + sx) * 3;
+                    sheet.put_pixel(ox + tx, oy + ty, Rgb([src[i], src[i + 1], src[i + 2]]));
+                }
+            }
+            for ly in 0..22u32 {
+                for lx in 0..tile_w {
+                    sheet.put_pixel(ox + lx, oy + ly, Rgb([14, 16, 20]));
+                }
+            }
+            struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+            impl OriginDimensions for ImgTarget<'_> {
+                fn size(&self) -> Size {
+                    Size::new(self.0.width(), self.0.height())
+                }
+            }
+            impl DrawTarget for ImgTarget<'_> {
+                type Color = Rgb888;
+                type Error = core::convert::Infallible;
+                fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                where
+                    I: IntoIterator<Item = Pixel<Self::Color>>,
+                {
+                    for Pixel(pt, c) in pixels {
+                        if pt.x >= 0
+                            && pt.y >= 0
+                            && (pt.x as u32) < self.0.width()
+                            && (pt.y as u32) < self.0.height()
+                        {
+                            self.0
+                                .put_pixel(pt.x as u32, pt.y as u32, Rgb([c.r(), c.g(), c.b()]));
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            let caption = format!("{} | {}", recipe.name(), grain_algo.label());
+            let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 200, 50));
+            let mut dt = ImgTarget(&mut sheet);
+            let _ =
+                Text::new(&caption, Point::new(ox as i32 + 8, oy as i32 + 16), style).draw(&mut dt);
+        }
+
+        sheet.save(out_path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Runs an extensive scripted interactive camera demo and writes raw 720×480 RGB24 frames
     /// (30 fps) to `out_path` for encoding with ffmpeg. Optionally saves 4 key PNG stills to `stills_dir`.
     pub fn record_demo_rgb24(
@@ -1032,9 +1128,9 @@ mod tests {
         sim.press_button(PhysicalButton::Fn2QMenu);
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
 
-        // Browse & select KODAK_2383 (index 3 in sorted catalog: ACROS_MONO, CINESTILL_800T, CLASSIC_CHROME, KODAK_2383, PORTRA_400, STANDARD)
+        // Browse & select CLASSIC_NEG (index 3 in 13-LUT sorted catalog)
         sim.tap(420, 80 + 3 * 40 + 10);
-        assert_eq!(sim.view_model().active_lut_name.as_str(), "KODAK_2383");
+        assert_eq!(sim.view_model().active_lut_name.as_str(), "CLASSIC_NEG");
         sim.framebuffer()
             .save_png(&e2e_out_dir().join("journey2_qmenu.png"))
             .unwrap();
@@ -1073,7 +1169,7 @@ mod tests {
         // Simulated reboot -> verify persisted LUT, opacity, and contrast reload cleanly
         sim.reboot();
         let vm = sim.view_model();
-        assert_eq!(vm.active_lut_name.as_str(), "KODAK_2383");
+        assert_eq!(vm.active_lut_name.as_str(), "CLASSIC_NEG");
         assert_eq!(vm.lut_params.opacity_pct, 75);
         assert_eq!(vm.lut_params.contrast, 25);
     }
@@ -1118,9 +1214,9 @@ mod tests {
         assert_eq!(sim.view_model().active_lut_name.as_str(), "ACROS_MONO");
         let hash_a_only = sim.framebuffer().pixel_hash();
 
-        // Select KODAK_2383 (index 3) as secondary LUT B and set dual_blend_pct = 50% in Editor
+        // Select CLASSIC_NEG (index 3) as secondary LUT B and set dual_blend_pct = 50% in Editor
         sim.select_secondary_lut(3);
-        assert_eq!(sim.view_model().secondary_lut_name.as_str(), "KODAK_2383");
+        assert_eq!(sim.view_model().secondary_lut_name.as_str(), "CLASSIC_NEG");
 
         sim.press_button(PhysicalButton::DpadLeft); // Open LUT Editor
         for _ in 0..9 {
@@ -1140,7 +1236,7 @@ mod tests {
             generate_test_scene_rgb(),
             VirtualSdCard::with_default_luts(),
         );
-        assert_eq!(sim.view_model().catalog_count, 6);
+        assert_eq!(sim.view_model().catalog_count, FilmRecipe::ALL.len() + 1);
         let full_hash = sim.framebuffer().pixel_hash();
 
         sim.toggle_split_compare();
@@ -1251,7 +1347,7 @@ mod tests {
         let imported_name = sim.import_cube_file(&ext_cube).unwrap();
         assert_eq!(imported_name, "GOLD_200");
         assert_eq!(sim.view_model().active_lut_name.as_str(), "GOLD_200");
-        assert_eq!(sim.view_model().catalog_count, 7);
+        assert_eq!(sim.view_model().catalog_count, FilmRecipe::ALL.len() + 2);
 
         // Export SD card structure and verify STORM1_CFG.BIN + baked 33³ .cube
         let sd_out = tmp_dir.join("sd_export");
