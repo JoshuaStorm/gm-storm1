@@ -335,12 +335,23 @@ pub enum UiSideEffect {
     SaveCustomLutAndConfig { slot: u8 },
 }
 
+/// Live View HUD density level cycled via the `Display` button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HudDensity {
+    #[default]
+    Full,
+    Minimal,
+    Clean,
+}
+
 /// Pure, immutable frame snapshot passed to `gm1-ui-theme::ThemeRenderer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiViewModel {
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
     pub quick_menu_mode: QuickMenuMode,
+    pub hud_density: HudDensity,
+    pub split_compare: bool,
     pub exposure: CameraExposureState,
     pub direct_focus: DirectControlFocus,
     pub active_slot: u8,
@@ -364,6 +375,8 @@ pub struct UiController {
     pub mapper: InputMapper,
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
+    pub hud_density: HudDensity,
+    pub split_compare: bool,
     pub exposure: CameraExposureState,
     pub direct_focus: DirectControlFocus,
     pub config: StormConfig,
@@ -390,6 +403,8 @@ impl UiController {
             mapper,
             shell_mode: ShellMode::CustomShellActive,
             active_screen: ActiveScreen::LiveViewHud,
+            hud_density: HudDensity::Full,
+            split_compare: false,
             exposure: CameraExposureState::default(),
             direct_focus: DirectControlFocus::None,
             config: StormConfig::default(),
@@ -504,7 +519,10 @@ impl UiController {
                 self.direct_focus = DirectControlFocus::None;
             }
             CameraAction::ToggleQuickMenuMode => {
-                self.toggle_quick_menu_mode();
+                self.cycle_hud_density();
+            }
+            CameraAction::ToggleSplitCompare => {
+                self.toggle_split_compare();
             }
             CameraAction::CycleCustomSlot => {
                 return self.cycle_custom_slot(1);
@@ -520,6 +538,29 @@ impl UiController {
         UiSideEffect::None
     }
 
+    fn cycle_hud_density(&mut self) {
+        self.hud_density = match self.hud_density {
+            HudDensity::Full => HudDensity::Minimal,
+            HudDensity::Minimal => HudDensity::Clean,
+            HudDensity::Clean => HudDensity::Full,
+        };
+        self.status_toast = FixedName::new(match self.hud_density {
+            HudDensity::Full => "HUD FULL",
+            HudDensity::Minimal => "HUD MINIMAL",
+            HudDensity::Clean => "HUD CLEAN",
+        });
+    }
+
+    /// Toggles in-camera Before/After split-screen comparison.
+    pub fn toggle_split_compare(&mut self) {
+        self.split_compare = !self.split_compare;
+        self.status_toast = FixedName::new(if self.split_compare {
+            "SPLIT A|B ON"
+        } else {
+            "SPLIT A|B OFF"
+        });
+    }
+
     fn cycle_custom_slot(&mut self, delta: i8) -> UiSideEffect {
         let count = CUSTOM_SLOT_COUNT as i16;
         let next = ((self.config.active_slot as i16 + delta as i16).rem_euclid(count)) as u8;
@@ -532,6 +573,11 @@ impl UiController {
     }
 
     fn handle_live_touch(&mut self, x: u16, y: u16) -> UiSideEffect {
+        // Top-right [A|B] split-compare toggle pill
+        if y < 44 && x >= 638 {
+            self.toggle_split_compare();
+            return UiSideEffect::None;
+        }
         // Top-left LUT badge (720×480): 1-tap cycles custom slots C1..C5
         if y < 44 && x < 240 {
             return self.cycle_custom_slot(1);
@@ -661,7 +707,83 @@ impl UiController {
                     slot: self.config.active_slot,
                 };
             }
+            CameraAction::ToggleSplitCompare => {
+                self.toggle_split_compare();
+            }
+            CameraAction::TouchAt { x, y } => {
+                return self.handle_editor_touch(x, y);
+            }
             _ => {}
+        }
+        UiSideEffect::None
+    }
+
+    fn handle_editor_touch(&mut self, x: u16, y: u16) -> UiSideEffect {
+        // Top-right [A|B] split-compare pill in Editor drawer header
+        if y < 38 && x >= 638 {
+            self.toggle_split_compare();
+            return UiSideEffect::None;
+        }
+        if x < 360 || y < 38 {
+            return UiSideEffect::None;
+        }
+        let row = ((y - 38) / 29) as usize;
+        if row >= LutEditorField::ALL.len() {
+            return UiSideEffect::None;
+        }
+        let field = LutEditorField::ALL[row];
+        self.editor_field = field;
+        if field == LutEditorField::SaveCustomSlot {
+            self.status_toast = FixedName::new("SAVED CUSTOM LUT");
+            return UiSideEffect::SaveCustomLutAndConfig {
+                slot: self.config.active_slot,
+            };
+        }
+        // Direct touch-tap on slider track (x in 510..=632 maps to 514..=628)
+        if (510..=632).contains(&x) {
+            let pos = (x as i32).clamp(514, 628) - 514; // 0..=114
+            let snap5 = |v: i32| ((v + if v >= 0 { 2 } else { -2 }) / 5) * 5;
+            let p = &mut self.active_slot_mut().params;
+            match field {
+                LutEditorField::Opacity => {
+                    p.opacity_pct = snap5((pos * 100) / 114).clamp(0, 100) as u8;
+                    p.clamp();
+                    return UiSideEffect::LutParamsChanged;
+                }
+                LutEditorField::DualBlend => {
+                    p.dual_blend_pct = snap5((pos * 100) / 114).clamp(0, 100) as u8;
+                    return UiSideEffect::LutParamsChanged;
+                }
+                LutEditorField::Contrast => {
+                    p.contrast = snap5((pos * 200) / 114 - 100).clamp(-100, 100) as i8;
+                    return UiSideEffect::LutParamsChanged;
+                }
+                LutEditorField::Highlights => {
+                    p.highlights = snap5((pos * 200) / 114 - 100).clamp(-100, 100) as i8;
+                    return UiSideEffect::LutParamsChanged;
+                }
+                LutEditorField::Shadows => {
+                    p.shadows = snap5((pos * 200) / 114 - 100).clamp(-100, 100) as i8;
+                    return UiSideEffect::LutParamsChanged;
+                }
+                LutEditorField::Saturation => {
+                    p.saturation = snap5((pos * 200) / 114 - 100).clamp(-100, 100) as i8;
+                    return UiSideEffect::LutParamsChanged;
+                }
+                LutEditorField::HueShift => {
+                    p.hue_shift_deg = snap5((pos * 360) / 114 - 180).clamp(-180, 180) as i16;
+                    return UiSideEffect::LutParamsChanged;
+                }
+                LutEditorField::WbTemp => {
+                    p.wb_temp = snap5((pos * 200) / 114 - 100).clamp(-100, 100) as i8;
+                    return UiSideEffect::LutParamsChanged;
+                }
+                LutEditorField::WbTint => {
+                    p.wb_tint = snap5((pos * 200) / 114 - 100).clamp(-100, 100) as i8;
+                    return UiSideEffect::LutParamsChanged;
+                }
+                _ => {}
+            }
         }
         UiSideEffect::None
     }
@@ -783,6 +905,8 @@ impl UiController {
             shell_mode: self.shell_mode,
             active_screen: self.active_screen,
             quick_menu_mode: self.config.quick_menu_mode,
+            hud_density: self.hud_density,
+            split_compare: self.split_compare,
             exposure: self.exposure,
             direct_focus: self.direct_focus,
             active_slot: self.config.active_slot,

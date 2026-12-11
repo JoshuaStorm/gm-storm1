@@ -38,6 +38,7 @@ pub enum CameraAction {
     ToggleQuickMenuMode,
     OpenLutEditor,
     CycleCustomSlot,
+    ToggleSplitCompare,
     NavigateUp,
     NavigateDown,
     NavigateLeft,

@@ -11,9 +11,10 @@ use embedded_graphics::{
     primitives::{PrimitiveStyleBuilder, Rectangle},
     text::Text,
 };
-use gm1_lut::LutEngineMode;
+use gm1_lut::{GrainAlgorithm, GrainStrength, LutEngineMode};
 use gm1_ui_core::{
-    ActiveScreen, DirectControlFocus, LutEditorField, QuickMenuMode, ShellMode, UiViewModel,
+    ActiveScreen, DirectControlFocus, HudDensity, LutEditorField, QuickMenuMode, ShellMode,
+    UiViewModel,
 };
 
 pub const OSD_WIDTH: u32 = 720;
@@ -122,30 +123,87 @@ impl MinimalHighContrastTheme {
         Self::draw_text(target, text_x, 457, fg, label)
     }
 
-    fn render_live_view<D: DrawTarget<Color = Rgb888>>(
-        &self,
-        vm: &UiViewModel,
+    fn draw_split_pill<D: DrawTarget<Color = Rgb888>>(
         target: &mut D,
+        active: bool,
     ) -> Result<(), D::Error> {
-        // Top status bar: Slot badge, Active LUT, Engine Mode, Status Toast
-        Self::draw_box(target, 0, 0, OSD_WIDTH, 42, Self::BG_BAR, None)?;
+        let color = if active {
+            Self::ACCENT_AMBER
+        } else {
+            Self::ACCENT_CYAN
+        };
+        Self::draw_box(target, 646, 6, 62, 28, Self::PANEL_BG, Some(color))?;
+        Self::draw_text(target, 660, 25, color, "A|B")
+    }
 
-        let mut badge = StackStr::<48>::new();
+    fn format_top_badge(vm: &UiViewModel) -> StackStr<64> {
+        let mut badge = StackStr::<64>::new();
         let mode_tag = match vm.engine_mode {
             LutEngineMode::ModeA_HybridIsp => "ISP",
             LutEngineMode::ModeB_SoftwareNeon => "NEON",
             LutEngineMode::ModeC_DualPipeline => "DUAL",
         };
+        let grain_tag = if vm.lut_params.grain_algo != GrainAlgorithm::Off
+            && vm.lut_params.grain_strength != GrainStrength::Off
+        {
+            match vm.lut_params.grain_algo {
+                GrainAlgorithm::FastHashLuma => " G:HASH",
+                GrainAlgorithm::OrganicHalide => " G:HALIDE",
+                GrainAlgorithm::BlueNoiseDither => " G:BLUE",
+                GrainAlgorithm::Off => "",
+            }
+        } else {
+            ""
+        };
         let _ = write!(
             badge,
-            "C{} | {} [{}] {}%",
+            "C{} | {} [{}] {}%{}",
             vm.active_slot + 1,
             vm.active_lut_name.as_str(),
             mode_tag,
-            vm.lut_params.opacity_pct
+            vm.lut_params.opacity_pct,
+            grain_tag
         );
+        badge
+    }
+
+    fn render_live_view<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        vm: &UiViewModel,
+        target: &mut D,
+    ) -> Result<(), D::Error> {
+        if vm.hud_density == HudDensity::Clean {
+            // Pure unobstructed viewfinder
+            return Ok(());
+        }
+
+        let badge = Self::format_top_badge(vm);
+        if vm.hud_density == HudDensity::Minimal {
+            // Minimal corner-only HUD: compact top-left recipe badge + bottom-left exposure strip
+            Self::draw_box(target, 10, 8, 360, 28, Self::BG_BAR, Some(Self::BORDER))?;
+            Self::draw_text(target, 18, 27, Self::ACCENT_AMBER, badge.as_str())?;
+            if vm.split_compare {
+                Self::draw_split_pill(target, true)?;
+            }
+            Self::draw_box(target, 10, 442, 290, 28, Self::BG_BAR, Some(Self::BORDER))?;
+            let mut exp = StackStr::<32>::new();
+            let _ = write!(
+                exp,
+                "1/{}  F{}.{}  ISO {}",
+                vm.exposure.shutter_denom,
+                vm.exposure.aperture_tenths / 10,
+                vm.exposure.aperture_tenths % 10,
+                vm.exposure.iso
+            );
+            Self::draw_text(target, 20, 461, Self::TEXT_WHITE, exp.as_str())?;
+            return Ok(());
+        }
+
+        // Top status bar: Slot badge, Active LUT, Engine Mode, Grain indicator, Status Toast, [A|B] pill
+        Self::draw_box(target, 0, 0, OSD_WIDTH, 42, Self::BG_BAR, None)?;
         Self::draw_text(target, 14, 27, Self::ACCENT_AMBER, badge.as_str())?;
-        Self::draw_text(target, 510, 27, Self::TEXT_MUTED, vm.status_toast.as_str())?;
+        Self::draw_text(target, 492, 27, Self::TEXT_MUTED, vm.status_toast.as_str())?;
+        Self::draw_split_pill(target, vm.split_compare)?;
 
         // Live 16-bin histogram in top-right below status bar
         let hx = 560;
@@ -205,17 +263,44 @@ impl MinimalHighContrastTheme {
             s_iso.as_str(),
         )?;
 
+        // Leica/Fuji-style EV pill with analog -3..0..+3 meter scale
+        let ev_active = vm.direct_focus == DirectControlFocus::ExposureComp;
+        let ev_border = if ev_active {
+            Self::ACCENT_AMBER
+        } else {
+            Self::BORDER
+        };
+        let ev_fg = if ev_active {
+            Self::ACCENT_AMBER
+        } else {
+            Self::TEXT_WHITE
+        };
+        Self::draw_box(target, 424, 430, 148, 42, Self::PANEL_BG, Some(ev_border))?;
         let mut s_ev = StackStr::<16>::new();
         let sign = if vm.exposure.ev_thirds < 0 { "-" } else { "+" };
         let abs_ev = vm.exposure.ev_thirds.unsigned_abs();
         let _ = write!(s_ev, "EV {}{}.{}", sign, abs_ev / 3, (abs_ev % 3) * 3);
-        Self::draw_pill(
+        Self::draw_text(target, 456, 449, ev_fg, s_ev.as_str())?;
+        // Analog scale ticks (-3..+3 EV = 7 major ticks across x = 440..556)
+        let scale_y = 459;
+        Self::draw_box(target, 440, scale_y + 2, 116, 2, Self::BORDER, None)?;
+        for t in 0..=6 {
+            let tx = 440 + t * 19;
+            let th = if t == 3 { 8 } else { 5 };
+            let ty = if t == 3 { scale_y - 1 } else { scale_y };
+            Self::draw_box(target, tx, ty, 2, th, Self::TEXT_MUTED, None)?;
+        }
+        // Needle position for ev_thirds in -9..=+9
+        let clamped_ev = (vm.exposure.ev_thirds as i32).clamp(-9, 9);
+        let needle_x = 497 + (clamped_ev * 57) / 9;
+        Self::draw_box(
             target,
-            424,
-            148,
-            444,
-            vm.direct_focus == DirectControlFocus::ExposureComp,
-            s_ev.as_str(),
+            needle_x - 2,
+            scale_y - 2,
+            4,
+            9,
+            Self::ACCENT_AMBER,
+            None,
         )?;
 
         // Quick Menu touch trigger
@@ -390,6 +475,7 @@ impl MinimalHighContrastTheme {
         let mut hdr = StackStr::<32>::new();
         let _ = write!(hdr, "LUT EDITOR  SLOT C{}", vm.active_slot + 1);
         Self::draw_text(target, 376, 28, Self::ACCENT_CYAN, hdr.as_str())?;
+        Self::draw_split_pill(target, vm.split_compare)?;
 
         for (i, &field) in LutEditorField::ALL.iter().enumerate() {
             let y = 38 + (i as i32) * 29;

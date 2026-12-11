@@ -447,7 +447,7 @@ impl SimHarness {
             );
         }
 
-        if self.split_compare {
+        if self.ui.split_compare {
             // Left half: original ungraded photo; right half: graded + grain; 2px amber divider
             let mid_x = (OSD_WIDTH / 2) as usize;
             let row_stride = (OSD_WIDTH * 3) as usize;
@@ -495,7 +495,8 @@ impl SimHarness {
     }
 
     pub fn toggle_split_compare(&mut self) {
-        self.split_compare = !self.split_compare;
+        self.ui.toggle_split_compare();
+        self.split_compare = self.ui.split_compare;
         self.render_frame();
     }
 
@@ -744,12 +745,20 @@ impl SimHarness {
         }
         emit(self, 16)?;
 
-        // 7. Before / After Split-Screen Compare on graded + grain image
-        self.toggle_split_compare();
+        // 7. Before / After Split-Screen Compare via in-camera [A|B] pill + 3-stage Clean Viewfinder
+        self.tap(675, 20); // Toggle [A|B] ON
         emit(self, 45)?;
         save_still(self, "split_compare.png")?;
-        self.toggle_split_compare();
-        emit(self, 20)?;
+        self.tap(675, 20); // Toggle [A|B] OFF
+        emit(self, 18)?;
+
+        // Cycle Display: Full -> Minimal -> Clean -> Full
+        self.press_button(PhysicalButton::Display); // Minimal HUD
+        emit(self, 28)?;
+        self.press_button(PhysicalButton::Display); // Clean Viewfinder
+        emit(self, 28)?;
+        self.press_button(PhysicalButton::Display); // Full HUD
+        emit(self, 18)?;
 
         // 8. StockFallbackMode toggle (hold Fn1) -> restore GM-STORM1
         self.hold_button(PhysicalButton::Fn1);
@@ -935,7 +944,8 @@ mod tests {
         assert_ne!(full_hash, split_hash);
 
         sim.toggle_split_compare();
-        assert_eq!(sim.framebuffer().pixel_hash(), full_hash);
+        assert!(!sim.split_compare);
+        assert_ne!(sim.framebuffer().pixel_hash(), split_hash);
     }
 
     #[test]
@@ -1051,5 +1061,44 @@ mod tests {
         assert!(sd_out.join("PRIVATE/LUMIX/LUTS/GOLD_200.cube").is_file());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn e2e_journey_9_touch_sliders_clean_hud_and_in_camera_split() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        // 1. Open LUT Editor and tap directly on slider tracks (Opacity row 1, Contrast row 2)
+        sim.press_button(PhysicalButton::DpadLeft);
+        // Opacity row 1 (y = 38 + 29 + 14 = 81): tap midpoint x = 571 (~50%)
+        sim.tap(571, 81);
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 50);
+        // Contrast row 2 (y = 38 + 58 + 14 = 110): tap right side x = 600 (~+50)
+        sim.tap(600, 110);
+        assert!(sim.view_model().lut_params.contrast >= 45);
+
+        // 2. Return to Live View and tap [A|B] split pill (675, 20)
+        sim.press_button(PhysicalButton::Playback);
+        let hash_full = sim.framebuffer().pixel_hash();
+        sim.tap(675, 20);
+        assert!(sim.view_model().split_compare);
+        assert_ne!(sim.framebuffer().pixel_hash(), hash_full);
+        sim.tap(675, 20);
+        assert!(!sim.view_model().split_compare);
+
+        // 3. Cycle Display: Full -> Minimal -> Clean -> Full
+        sim.press_button(PhysicalButton::Display);
+        assert_eq!(
+            sim.view_model().hud_density,
+            gm1_ui_core::HudDensity::Minimal
+        );
+        let hash_min = sim.framebuffer().pixel_hash();
+        sim.press_button(PhysicalButton::Display);
+        assert_eq!(sim.view_model().hud_density, gm1_ui_core::HudDensity::Clean);
+        let hash_clean = sim.framebuffer().pixel_hash();
+        assert_ne!(hash_min, hash_clean);
+        sim.press_button(PhysicalButton::Display);
+        assert_eq!(sim.view_model().hud_density, gm1_ui_core::HudDensity::Full);
     }
 }
