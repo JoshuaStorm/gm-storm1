@@ -1,0 +1,45 @@
+# GM-STORM1 (`gm-storm1`)
+
+Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-inspired UI firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`), built on top of [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research).
+
+> **Status:** Pre-hardware development & verification complete (host color-science, Playwright-style simulator E2E, ARMv7-A Unicorn emulation, and Panasonic v2 container packaging). Physical-camera flashing tests are tracked in [`notes/`](notes/).
+> **Warning:** Flashing camera firmware carries brick risk. Always capture a Service-USB backup and verify stock restore on a fully charged battery before flashing custom builds.
+
+## Key Features
+- **Zero-Allocation `#![no_std]` LUT Pipeline (`gm1-lut`):** Strict `.cube` (`17³`/`33³`/`65³`) parser & serializer, `ModeA_HybridIsp` (1D shaper + 10³ residual, mean $\Delta E_{00} < 1.5$), `ModeB_SoftwareNeon` (Q12 tetrahedral within $\pm 1$ LSB), `ModeC_DualPipeline`, Dual-LUT A/B blending, and mandatory ARMv7 `DCCMVAC` + `DSB` + `ISB` cache cleans.
+- **Fuji-Style Film Grain (`gm1-lut`):** `FastHashLuma`, `OrganicHalide`, and `BlueNoiseDither` algorithms with `Weak`/`Strong` strength and `Small`/`Large` particle sizes.
+- **Decoupled UI & Theme (`gm1-ui-core`, `gm1-ui-theme`):** 1-button direct Exposure Triangle (ISO / Aperture / EV Comp), Lumix L10-inspired dual Quick Menu (`Mode 1` split view, `Mode 2` top bar), `C1`–`C5` persistence (`STORM1_CFG.BIN`), data-driven `KeymapTable`, and `Fn1`-hold `StockFallbackMode`.
+- **Desktop Simulator & ARMv7-A Emulation (`gm1-sim`, `tools/`):** Interactive macOS simulator (JPEG/PNG/`.RW2` RAW), Playwright-style headless E2E journeys, Ghidra 12+ headless extractor, Unicorn ARMv7-A profiler, and Panasonic v2 `GM1__V11.bin` packager.
+
+## Workspace Layout
+```text
+crates/
+├── gm1-hal/        # #![no_std] HAL traits (CacheControl, OSD, Exposure, Storage)
+├── gm1-lut/        # #![no_std] .cube parser, ModeA/B/C LUT pipelines, film grain
+├── gm1-ui-core/    # #![no_std] headless UI state machine, KeymapTable, STORM1_CFG.BIN
+├── gm1-ui-theme/   # #![no_std] embedded-graphics 720×480 MinimalHighContrastTheme
+├── gm1-firmware/   # #![no_std] ARMv7-A C-ABI payload (linked to 0x002d2000 code cave)
+└── gm1-sim/        # macOS interactive GUI simulator & headless E2E test harness
+tools/
+├── ci.sh           # Full 5-layer CI gate (fmt, clippy, tests, ARMv7 build, Unicorn)
+├── ghidra/         # Ghidra 12+ headless ARMv7-A symbol & C decompiler extractor
+├── patcher/        # Panasonic v2 GM1__V11.bin packager & CRC32/SHA-256 verifier
+└── perf_bench.py   # Unicorn ARMv7-A instruction-count & GM1 latency profiler
+```
+
+## Quickstart (macOS)
+```sh
+# 1. Run the interactive desktop simulator on a sample photo (JPEG, PNG, or .RW2)
+cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
+
+# 2. Run the full CI gate (fmt, clippy, unit/E2E tests, ARMv7-A build, Unicorn, patcher)
+./tools/ci.sh
+
+# 3. Install the pre-commit hook (runs CI + appends ARMv7-A perf metrics to notes/PERF_LOG.md)
+./tools/install_hooks.sh
+```
+
+## Documentation
+- [SPEC.md](SPEC.md) — Full engineering specification & verification checklist
+- [AGENTS.md](AGENTS.md) — Architecture boundaries, testing stack, and cleanup workflow
+- [notes/PERF_LOG.md](notes/PERF_LOG.md) — Append-only ARMv7-A instruction-count & latency log
