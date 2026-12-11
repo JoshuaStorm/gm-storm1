@@ -27,7 +27,7 @@ class TestGm1Symbols(unittest.TestCase):
 
         ghidra = data["ghidra_armcode"]
         self.assertGreater(ghidra.get("function_count", 0), 1000)
-        self.assertGreaterEqual(ghidra.get("decompiled_function_count", 0), 8)
+        self.assertGreaterEqual(ghidra.get("decompiled_function_count", 0), 25)
         call_graph = ghidra.get("call_graph", {})
         self.assertIn("FUN_00026b1a", call_graph)
         self.assertIn("FUN_0011bcc8@0x0011bcc8", call_graph["FUN_00026b1a"]["callers"])

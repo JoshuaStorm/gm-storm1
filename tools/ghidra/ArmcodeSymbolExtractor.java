@@ -162,20 +162,23 @@ public class ArmcodeSymbolExtractor extends GhidraScript {
             println("[GM1] Needle '" + needle + "': " + hits.size() + " hit(s)");
         }
 
-        // Trace 1-hop callers & callees for each anchor function
+        // Trace 1-hop callers & callees for each anchor function and queue both for decompilation
         Map<String, Map<String, Object>> callGraph = new LinkedHashMap<>();
         Set<Function> allDecompileTargets = new LinkedHashSet<>(funcsToDecompile);
         for (Function anchor : funcsToDecompile) {
             List<String> callers = new ArrayList<>();
             for (Function c : anchor.getCallingFunctions(monitor)) {
                 callers.add(c.getName() + "@0x" + c.getEntryPoint().toString());
-                if (allDecompileTargets.size() < 40) {
+                if (allDecompileTargets.size() < 48) {
                     allDecompileTargets.add(c);
                 }
             }
             List<String> callees = new ArrayList<>();
             for (Function c : anchor.getCalledFunctions(monitor)) {
                 callees.add(c.getName() + "@0x" + c.getEntryPoint().toString());
+                if (allDecompileTargets.size() < 48) {
+                    allDecompileTargets.add(c);
+                }
             }
             Collections.sort(callers);
             Collections.sort(callees);
