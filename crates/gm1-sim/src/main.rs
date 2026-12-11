@@ -1,8 +1,10 @@
 //! Interactive macOS desktop simulator and headless E2E runner for GM-STORM1.
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use gm1_sim::harness::{generate_test_scene_rgb, load_photo_rgb, SimHarness, VirtualSdCard};
+use gm1_sim::raw::{decode_raw_to_linear, is_raw_extension};
 use gm1_ui_core::PhysicalButton;
 use gm1_ui_theme::{OSD_HEIGHT, OSD_WIDTH};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
@@ -10,6 +12,7 @@ use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let headless = args.iter().any(|a| a == "--headless");
+    let bench_raw = args.iter().any(|a| a == "--bench-raw");
     let sim_latency = args.iter().any(|a| a == "--sim-latency");
     let record_demo = args
         .windows(2)
@@ -33,19 +36,61 @@ fn main() {
         .find(|w| w[0] == "--image")
         .map(|w| PathBuf::from(&w[1]));
 
-    let source_rgb = match img_path {
-        Some(ref p) => load_photo_rgb(p).unwrap_or_else(|e| {
-            eprintln!(
-                "Failed to load {}: {e}; using synthetic test chart",
-                p.display()
-            );
-            generate_test_scene_rgb()
-        }),
-        None => generate_test_scene_rgb(),
+    let t_load = Instant::now();
+    let mut sim = match img_path {
+        Some(ref p) if is_raw_extension(p) => match decode_raw_to_linear(p) {
+            Ok(lin) => {
+                if bench_raw {
+                    println!(
+                        "RAW decode+demosaic ({}) took {:.2} ms",
+                        p.display(),
+                        t_load.elapsed().as_secs_f64() * 1000.0
+                    );
+                }
+                SimHarness::new_with_raw(lin, VirtualSdCard::with_default_luts())
+            }
+            Err(e) => {
+                eprintln!(
+                    "Failed to decode RAW {}: {e}; using synthetic test chart",
+                    p.display()
+                );
+                SimHarness::new(
+                    generate_test_scene_rgb(),
+                    VirtualSdCard::with_default_luts(),
+                )
+            }
+        },
+        Some(ref p) => {
+            let rgb = load_photo_rgb(p).unwrap_or_else(|e| {
+                eprintln!(
+                    "Failed to load {}: {e}; using synthetic test chart",
+                    p.display()
+                );
+                generate_test_scene_rgb()
+            });
+            SimHarness::new(rgb, VirtualSdCard::with_default_luts())
+        }
+        None => SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        ),
     };
-
-    let mut sim = SimHarness::new(source_rgb, VirtualSdCard::with_default_luts());
     sim.simulate_gm1_latency = sim_latency;
+
+    if bench_raw {
+        let iters = 30usize;
+        let t0 = Instant::now();
+        for i in 0..iters {
+            sim.ui.exposure.ev_thirds = ((i as i8) % 7) - 3;
+            sim.render_frame();
+        }
+        let ms = (t0.elapsed().as_secs_f64() * 1000.0) / iters as f64;
+        println!(
+            "Linear RAW + LUT + HUD render_frame avg: {:.2} ms ({:.1} fps)",
+            ms,
+            1000.0 / ms
+        );
+    }
 
     for lut_path in &load_luts {
         match sim.import_lut_file(lut_path) {

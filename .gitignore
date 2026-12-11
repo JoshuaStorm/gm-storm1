@@ -6,6 +6,11 @@
 # Vendor upstream reference & downloaded official firmware
 /vendor/
 /firmware/
+/tests/raw/
+*.ARW
+*.arw
+*.RW2
+*.rw2
 
 # Python virtual environments & caches
 /.venv/

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::raw::{decode_raw_to_linear, is_raw_extension, LinearRawFrame};
 use embedded_graphics_core::{
     draw_target::DrawTarget,
     geometry::{OriginDimensions, Size},
@@ -193,61 +194,22 @@ pub fn generate_test_scene_rgb() -> Vec<u8> {
     rgb
 }
 
-/// Loads a Panasonic `.RW2` RAW file (via `rawloader`) or standard JPEG/PNG photo
-/// and scales it to `720×480` RGB888.
+/// Loads a camera RAW file (`.ARW`, `.RW2`, `.DNG`, etc.) via the full linear-light RAW pipeline
+/// or a standard JPEG/PNG photo and scales it to `720×480` RGB888.
 pub fn load_photo_rgb(path: &Path) -> Result<Vec<u8>, String> {
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        if ext.eq_ignore_ascii_case("rw2") {
-            return load_rw2_rgb(path);
-        }
+    if is_raw_extension(path) {
+        let lin = decode_raw_to_linear(path)?;
+        let mut out = vec![0u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
+        lin.develop_to_srgb8(0, &mut out);
+        return Ok(out);
     }
     let img = image::open(path).map_err(|e| e.to_string())?;
     let resized = img.resize_exact(OSD_WIDTH, OSD_HEIGHT, image::imageops::FilterType::Triangle);
     Ok(resized.to_rgb8().into_raw())
 }
 
-/// Decodes a Panasonic `.RW2` RAW file into a `720×480` sRGB preview using `rawloader`.
-pub fn load_rw2_rgb(path: &Path) -> Result<Vec<u8>, String> {
-    let raw = rawloader::decode_file(path).map_err(|e| format!("rawloader decode failed: {e}"))?;
-    let raw_data = match raw.data {
-        rawloader::RawImageData::Integer(v) => v,
-        rawloader::RawImageData::Float(v) => v
-            .into_iter()
-            .map(|x| x.clamp(0.0, 65535.0) as u16)
-            .collect(),
-    };
-    let w = raw.width;
-    let h = raw.height;
-    if w < 4 || h < 4 || raw_data.len() < w * h {
-        return Err("invalid RW2 dimensions".to_string());
-    }
-    let black = raw.blacklevels[0] as f32;
-    let white = (raw.whitelevels[0] as f32).max(black + 1.0);
-    let scale = 1.0 / (white - black);
-
-    let mut out = vec![0u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
-    for y in 0..OSD_HEIGHT {
-        let sy = ((y as usize * (h - 2)) / OSD_HEIGHT as usize) & !1;
-        for x in 0..OSD_WIDTH {
-            let sx = ((x as usize * (w - 2)) / OSD_WIDTH as usize) & !1;
-            // Simple 2×2 RGGB superpixel demosaic + sRGB gamma 1/2.2
-            let r_lin = ((raw_data[sy * w + sx] as f32 - black) * scale).clamp(0.0, 1.0);
-            let g1 = ((raw_data[sy * w + sx + 1] as f32 - black) * scale).clamp(0.0, 1.0);
-            let g2 = ((raw_data[(sy + 1) * w + sx] as f32 - black) * scale).clamp(0.0, 1.0);
-            let b_lin = ((raw_data[(sy + 1) * w + sx + 1] as f32 - black) * scale).clamp(0.0, 1.0);
-            let g_lin = 0.5 * (g1 + g2);
-
-            let idx = ((y * OSD_WIDTH + x) * 3) as usize;
-            out[idx] = (r_lin.powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
-            out[idx + 1] = (g_lin.powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
-            out[idx + 2] = (b_lin.powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
-        }
-    }
-    Ok(out)
-}
-
 /// Deterministic Playwright-style simulator harness combining `gm1-lut`, `gm1-ui-core`,
-/// `gm1-ui-theme`, and `VirtualSdCard`.
+/// `gm1-ui-theme`, linear RAW development, and `VirtualSdCard`.
 pub struct SimHarness {
     pub ui: UiController,
     pub sd: VirtualSdCard,
@@ -255,6 +217,7 @@ pub struct SimHarness {
     pub split_compare: bool,
     pub simulate_gm1_latency: bool,
     pub frame_count: usize,
+    pub linear_raw: Option<LinearRawFrame>,
     source_rgb: Vec<u8>,
     base_lut_a: Vec<[u16; 3]>,
     base_lut_b: Vec<[u16; 3]>,
@@ -276,6 +239,22 @@ impl OsdSuppression for SimHarness {
 
 impl SimHarness {
     pub fn new(source_rgb: Vec<u8>, sd: VirtualSdCard) -> Self {
+        Self::new_inner(source_rgb, None, sd)
+    }
+
+    /// Creates a simulator harness backed by a true linear-light RAW frame (`LinearRawFrame`)
+    /// so EV dial ticks perform real photographic linear-light exposure with highlight headroom.
+    pub fn new_with_raw(linear_raw: LinearRawFrame, sd: VirtualSdCard) -> Self {
+        let mut base_rgb = vec![0u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
+        linear_raw.develop_to_srgb8(0, &mut base_rgb);
+        Self::new_inner(base_rgb, Some(linear_raw), sd)
+    }
+
+    fn new_inner(
+        source_rgb: Vec<u8>,
+        linear_raw: Option<LinearRawFrame>,
+        sd: VirtualSdCard,
+    ) -> Self {
         let mut base_lut_a = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
         let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut base_lut_a);
         let base_lut_b = base_lut_a.clone();
@@ -290,6 +269,7 @@ impl SimHarness {
             split_compare: false,
             simulate_gm1_latency: false,
             frame_count: 0,
+            linear_raw,
             source_rgb: source_rgb.clone(),
             base_lut_a,
             base_lut_b,
@@ -421,7 +401,9 @@ impl SimHarness {
 
     pub fn render_frame(&mut self) {
         let ev_thirds = self.ui.exposure.ev_thirds;
-        if ev_thirds == 0 {
+        if let Some(ref raw_frame) = self.linear_raw {
+            raw_frame.develop_to_srgb8(ev_thirds, &mut self.frame.rgb);
+        } else if ev_thirds == 0 {
             self.frame.rgb.copy_from_slice(&self.source_rgb);
         } else {
             let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);

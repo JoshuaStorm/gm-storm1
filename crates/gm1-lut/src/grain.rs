@@ -142,37 +142,50 @@ fn build_luma_scale_lut(amp: i32) -> [u16; 256] {
     lut
 }
 
-/// Builds a seamless 32×32 periodic `OrganicHalide` silver-halide grain tile once per frame.
-fn build_halide_tile_32x32(size: GrainSize, seed: u32) -> [i8; 1024] {
+/// Builds a seamless 64×64 periodic `OrganicHalide` silver-halide grain tile once per frame.
+/// Precomputes the coarse clump lattice once (4× fewer hashes) and uses 64×64 (4 KiB stack)
+/// to eliminate visible macro-grid periodicity on smooth skies/gradients.
+fn build_halide_tile_64x64(size: GrainSize, seed: u32) -> [i8; 4096] {
     let shift = if size == GrainSize::Large { 1usize } else { 0 };
     let cell_shift = shift + 1;
     let mask = (1usize << cell_shift) - 1;
-    let period = 32usize >> cell_shift; // 16 for Small, 8 for Large
-    let p_mask = (period - 1) as u32;
+    let period = 64usize >> cell_shift; // 32 for Small, 16 for Large
+    let p_mask = period - 1;
     let seed_mix = seed.wrapping_mul(0xC2B2_AE3D);
     let fine_seed = (seed ^ 0x5A5A_5A5A).wrapping_mul(0xC2B2_AE3D);
 
-    let mut tile = [0i8; 1024];
-    for y in 0..32 {
-        let cy = ((y >> cell_shift) as u32) & p_mask;
+    // Precompute coarse lattice once (at most 32×32 = 1,024 hashes instead of 16,384)
+    let mut coarse = [0i16; 32 * 32];
+    for cy in 0..period {
+        let ys = (cy as u32).wrapping_mul(0x85EB_CA77).wrapping_add(seed_mix);
+        let row_off = cy * period;
+        for cx in 0..period {
+            coarse[row_off + cx] = hash_2d_i8(cx as u32, ys) as i16;
+        }
+    }
+
+    let mut tile = [0i8; 4096];
+    for y in 0..64 {
+        let cy = (y >> cell_shift) & p_mask;
         let cy1 = (cy + 1) & p_mask;
         let fy = (y & mask) as i32;
         let inv_y = (1i32 << cell_shift) - fy;
-        let ys0 = cy.wrapping_mul(0x85EB_CA77).wrapping_add(seed_mix);
-        let ys1 = cy1.wrapping_mul(0x85EB_CA77).wrapping_add(seed_mix);
+        let r0 = cy * period;
+        let r1 = cy1 * period;
         let y_fine = ((y >> shift) as u32)
             .wrapping_mul(0x85EB_CA77)
             .wrapping_add(fine_seed);
-        for x in 0..32 {
-            let cx = ((x >> cell_shift) as u32) & p_mask;
+        let t_off = y * 64;
+        for x in 0..64 {
+            let cx = (x >> cell_shift) & p_mask;
             let cx1 = (cx + 1) & p_mask;
             let fx = (x & mask) as i32;
             let inv_x = (1i32 << cell_shift) - fx;
-            let top = hash_2d_i8(cx, ys0) * inv_x + hash_2d_i8(cx1, ys0) * fx;
-            let bot = hash_2d_i8(cx, ys1) * inv_x + hash_2d_i8(cx1, ys1) * fx;
+            let top = coarse[r0 + cx] as i32 * inv_x + coarse[r0 + cx1] as i32 * fx;
+            let bot = coarse[r1 + cx] as i32 * inv_x + coarse[r1 + cx1] as i32 * fx;
             let smooth = (top * inv_y + bot * fy) >> (cell_shift * 2);
             let fine = hash_2d_i8((x >> shift) as u32, y_fine);
-            tile[y * 32 + x] = ((smooth * 3 + fine) >> 2).clamp(-128, 127) as i8;
+            tile[t_off + x] = ((smooth + fine) >> 1).clamp(-128, 127) as i8;
         }
     }
     tile
@@ -221,6 +234,41 @@ unsafe fn apply_grain_yuyv_8px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, amp
         amp = in(reg) amp,
         options(nostack),
     );
+}
+
+/// Applies a 64-byte periodic signed `i8` noise row across a YUYV scanline,
+/// using 8-pixel NEON SIMD on ARMv7-A bare-metal targets.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline]
+fn apply_periodic_64_row_yuyv_neon(
+    row: &mut [u8],
+    tile_row_64: &[i8; 64],
+    x_phase: usize,
+    amp: i32,
+) {
+    let mut doubled = [0i8; 128];
+    doubled[..64].copy_from_slice(tile_row_64);
+    doubled[64..].copy_from_slice(tile_row_64);
+
+    let mut off = 0usize;
+    let mut tx = x_phase & 63;
+    let n16 = row.len() & !15;
+    while off < n16 {
+        // SAFETY: `off + 16 <= row.len()` and `tx + 8 <= 71 < 128`.
+        unsafe {
+            apply_grain_yuyv_8px_neon(row.as_mut_ptr().add(off), doubled.as_ptr().add(tx), amp);
+        }
+        off += 16;
+        tx = (tx + 8) & 63;
+    }
+    if off < row.len() {
+        let scale_lut = build_luma_scale_lut(amp);
+        for (p, pair) in row[off..].chunks_exact_mut(4).enumerate() {
+            let i0 = (tx + p * 2) & 63;
+            pair[0] = add_delta_u8(pair[0], doubled[i0] as i32, &scale_lut);
+            pair[2] = add_delta_u8(pair[2], doubled[(i0 + 1) & 63] as i32, &scale_lut);
+        }
+    }
 }
 
 /// Applies a 32-byte periodic signed `i8` noise row across a YUYV scanline,
@@ -272,12 +320,12 @@ pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Grain
         match (cfg.algo, cfg.size) {
             (GrainAlgorithm::Off, _) => return,
             (GrainAlgorithm::OrganicHalide, size) => {
-                let tile = build_halide_tile_32x32(size, cfg.seed);
+                let tile = build_halide_tile_64x64(size, cfg.seed);
                 for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-                    let base = (y & 31) * 32;
-                    let tile_row: &[i8; 32] = (&tile[base..base + 32]).try_into().unwrap();
-                    let x_phase = ((y >> 5) * 11) & 31;
-                    apply_periodic_32_row_yuyv_neon(row, tile_row, x_phase, amp);
+                    let base = (y & 63) * 64;
+                    let tile_row: &[i8; 64] = (&tile[base..base + 64]).try_into().unwrap();
+                    let x_phase = ((y >> 6) * 23) & 63;
+                    apply_periodic_64_row_yuyv_neon(row, tile_row, x_phase, amp);
                 }
                 return;
             }
@@ -387,15 +435,14 @@ pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Grain
                 }
             }
             (GrainAlgorithm::OrganicHalide, size) => {
-                let tile = build_halide_tile_32x32(size, cfg.seed);
+                let tile = build_halide_tile_64x64(size, cfg.seed);
                 for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-                    let tile_row = &tile[(y & 31) * 32..(y & 31) * 32 + 32];
-                    // Slight horizontal phase shift every 32 rows breaks any macro-grid periodicity
-                    let x_phase = ((y >> 5) * 11) & 31;
+                    let tile_row = &tile[(y & 63) * 64..(y & 63) * 64 + 64];
+                    let x_phase = ((y >> 6) * 23) & 63;
                     for (p, pair) in row.chunks_exact_mut(4).enumerate() {
-                        let tx0 = (p * 2 + x_phase) & 31;
-                        let tx1 = (tx0 + 1) & 31;
-                        // SAFETY: `tx0, tx1` masked to `0..32`, `tile_row.len() == 32`.
+                        let tx0 = (p * 2 + x_phase) & 63;
+                        let tx1 = (tx0 + 1) & 63;
+                        // SAFETY: `tx0, tx1` masked to `0..64`, `tile_row.len() == 64`.
                         let (g0, g1) = unsafe {
                             (
                                 *tile_row.get_unchecked(tx0) as i32,
@@ -426,7 +473,7 @@ pub fn apply_grain_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: GrainC
     };
     let seed_mix = cfg.seed.wrapping_mul(0xC2B2_AE3D);
     let halide_tile = if cfg.algo == GrainAlgorithm::OrganicHalide {
-        Some(build_halide_tile_32x32(cfg.size, cfg.seed))
+        Some(build_halide_tile_64x64(cfg.size, cfg.seed))
     } else {
         None
     };
@@ -434,7 +481,7 @@ pub fn apply_grain_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: GrainC
     for (y, row) in rgb.chunks_exact_mut(row_bytes).take(height).enumerate() {
         let gy = (y >> shift) as u32;
         let y_seed = gy.wrapping_mul(0x85EB_CA77).wrapping_add(seed_mix);
-        let x_phase = ((y >> 5) * 11) & 31;
+        let x_phase = ((y >> 6) * 23) & 63;
         for (x, px) in row.chunks_exact_mut(3).enumerate() {
             let luma = ((px[0] as u16 * 54 + px[1] as u16 * 183 + px[2] as u16 * 19) >> 8) as u8;
             let gx = (x >> shift) as u32;
@@ -448,7 +495,7 @@ pub fn apply_grain_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: GrainC
                 }
                 GrainAlgorithm::OrganicHalide => {
                     let t = halide_tile.as_ref().unwrap();
-                    t[(y & 31) * 32 + ((x + x_phase) & 31)] as i32
+                    t[(y & 63) * 64 + ((x + x_phase) & 63)] as i32
                 }
             };
             let scale = scale_lut[luma as usize] as i32;

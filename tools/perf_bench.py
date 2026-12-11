@@ -255,10 +255,10 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         "ms_opt": still_mo,
     })
 
-    # 7. Fuji-style film grain simulation benchmarks (3 algos x Small/Large on 128x64 = 8,192 px tile)
-    gw, gh = 128, 64
-    g_px = gw * gh
-    g_bytes = g_px * 2
+    # 7. Fuji-style film grain simulation benchmarks (differential 128x32 vs 128x64 separates
+    #    one-time per-frame tile setup from exact per-pixel NEON throughput for 720x480 & 16MP)
+    gw, gh_lo, gh_hi = 128, 32, 64
+    g_bytes = gw * gh_hi * 2
     g_tile = bytes([128] * g_bytes)
     grain_cases = [
         ("fast_hash_small", 1, 2, 0),
@@ -269,13 +269,17 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         ("blue_noise_large", 3, 2, 1),
     ]
     for g_name, algo, strength, size in grain_cases:
-        prof.mu.mem_write(MOCK_YUYV_ADDR, g_tile)
         packed_cfg = (algo & 0xFF) | ((strength & 0xFF) << 8) | ((size & 0xFF) << 16) | (0x42 << 24)
-        rc, g_insns, _ = prof.profile_call(prof.fn_apply_grain, MOCK_YUYV_ADDR, gw, gh, packed_cfg)
-        assert rc == 0
-        ipp = g_insns / g_px
-        live_i = int(ipp * GM1_OSD_PIXELS)
-        still_i = int(ipp * GM1_STILL_16MP_PIXELS)
+        prof.mu.mem_write(MOCK_YUYV_ADDR, g_tile)
+        rc1, insns_lo, _ = prof.profile_call(prof.fn_apply_grain, MOCK_YUYV_ADDR, gw, gh_lo, packed_cfg)
+        assert rc1 == 0
+        prof.mu.mem_write(MOCK_YUYV_ADDR, g_tile)
+        rc2, insns_hi, _ = prof.profile_call(prof.fn_apply_grain, MOCK_YUYV_ADDR, gw, gh_hi, packed_cfg)
+        assert rc2 == 0
+        ipp = (insns_hi - insns_lo) / (gw * (gh_hi - gh_lo))
+        setup = max(0, 2 * insns_lo - insns_hi)
+        live_i = int(setup + ipp * GM1_OSD_PIXELS)
+        still_i = int(setup + ipp * GM1_STILL_16MP_PIXELS)
         l_mc, l_mo = estimate_ms(live_i, (GM1_OSD_PIXELS * 2) // 32)
         s_mc, s_mo = estimate_ms(still_i, (GM1_STILL_16MP_PIXELS * 2) // 32)
         metrics.append({
