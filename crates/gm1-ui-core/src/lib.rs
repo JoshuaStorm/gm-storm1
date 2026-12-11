@@ -506,6 +506,9 @@ impl UiController {
             CameraAction::ToggleQuickMenuMode => {
                 self.toggle_quick_menu_mode();
             }
+            CameraAction::CycleCustomSlot => {
+                return self.cycle_custom_slot(1);
+            }
             CameraAction::TouchAt { x, y } => {
                 return self.handle_live_touch(x, y);
             }
@@ -517,7 +520,22 @@ impl UiController {
         UiSideEffect::None
     }
 
+    fn cycle_custom_slot(&mut self, delta: i8) -> UiSideEffect {
+        let count = CUSTOM_SLOT_COUNT as i16;
+        let next = ((self.config.active_slot as i16 + delta as i16).rem_euclid(count)) as u8;
+        self.config.active_slot = next;
+        let labels = ["SLOT C1", "SLOT C2", "SLOT C3", "SLOT C4", "SLOT C5"];
+        self.status_toast = FixedName::new(labels[(next as usize).min(labels.len() - 1)]);
+        UiSideEffect::LutSelectionChanged {
+            index: self.active_slot().lut_index as usize,
+        }
+    }
+
     fn handle_live_touch(&mut self, x: u16, y: u16) -> UiSideEffect {
+        // Top-left LUT badge (720×480): 1-tap cycles custom slots C1..C5
+        if y < 44 && x < 240 {
+            return self.cycle_custom_slot(1);
+        }
         // Bottom HUD touch targets (720×480):
         // x in 0..160 -> Aperture, 160..320 -> ISO, 320..480 -> EV, 480..720 -> Open Quick Menu
         if y >= 410 {

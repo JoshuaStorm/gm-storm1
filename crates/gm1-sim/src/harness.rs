@@ -849,4 +849,38 @@ mod tests {
         assert_eq!(p.grain_strength, GrainStrength::Strong);
         assert_eq!(p.grain_size, gm1_lut::GrainSize::Large);
     }
+
+    #[test]
+    fn e2e_journey_7_live_view_slot_cycling_and_editor_sliders() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        // Configure C1 -> KODAK_2383 (index 3) + contrast +25, shadows -20
+        sim.press_button(PhysicalButton::DpadLeft); // LUT Editor
+        sim.rotate_dial(3);
+        sim.press_button(PhysicalButton::DpadDown); // Opacity
+        sim.rotate_dial(-4); // 80%
+        sim.press_button(PhysicalButton::DpadDown); // Contrast
+        sim.rotate_dial(5); // +25
+        sim.press_button(PhysicalButton::DpadDown); // Highlights
+        sim.press_button(PhysicalButton::DpadDown); // Shadows
+        sim.rotate_dial(-4); // -20
+        let shot = e2e_out_dir().join("journey7_lut_editor_sliders.png");
+        sim.framebuffer().save_png(&shot).unwrap();
+        assert!(shot.is_file());
+
+        // Return to Live View and verify 1-click RearDialPush cycles C1 -> C2
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(sim.view_model().active_slot, 0);
+        let hash_c1 = sim.framebuffer().pixel_hash();
+
+        sim.press_button(PhysicalButton::RearDialPush);
+        assert_eq!(sim.view_model().active_slot, 1);
+        assert_ne!(sim.framebuffer().pixel_hash(), hash_c1);
+
+        // Verify 1-tap on top-left LUT badge cycles C2 -> C3
+        sim.tap(60, 20);
+        assert_eq!(sim.view_model().active_slot, 2);
+    }
 }

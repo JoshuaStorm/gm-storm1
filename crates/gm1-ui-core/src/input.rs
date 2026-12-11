@@ -37,6 +37,7 @@ pub enum CameraAction {
     OpenLutQuickMenu,
     ToggleQuickMenuMode,
     OpenLutEditor,
+    CycleCustomSlot,
     NavigateUp,
     NavigateDown,
     NavigateLeft,
@@ -80,7 +81,7 @@ impl Default for KeymapTable {
             live_playback: CameraAction::Back,
             live_fn1_press: CameraAction::OpenLutQuickMenu,
             live_fn2_qmenu: CameraAction::OpenLutQuickMenu,
-            live_dial_push: CameraAction::Confirm,
+            live_dial_push: CameraAction::CycleCustomSlot,
             fn1_hold: CameraAction::ToggleStockFallback,
             display_hold: CameraAction::None,
         }

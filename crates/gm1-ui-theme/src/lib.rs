@@ -333,6 +333,48 @@ impl MinimalHighContrastTheme {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_slider_bar<D: DrawTarget<Color = Rgb888>>(
+        target: &mut D,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        val: i32,
+        min: i32,
+        max: i32,
+        bipolar: bool,
+        selected: bool,
+    ) -> Result<(), D::Error> {
+        Self::draw_box(target, x, y, w, h, Self::BORDER, None)?;
+        let fill_color = if selected {
+            Self::ACCENT_AMBER
+        } else {
+            Self::ACCENT_CYAN
+        };
+        let span = (max - min).max(1);
+        let clamped = val.clamp(min, max);
+        if bipolar {
+            let mid = x + (w / 2) as i32;
+            let half_w = (w / 2) as i32;
+            let max_abs = max.abs().max(min.abs()).max(1);
+            let mag = ((clamped.abs() * half_w) / max_abs) as u32;
+            if clamped > 0 && mag > 0 {
+                Self::draw_box(target, mid, y, mag, h, fill_color, None)?;
+            } else if clamped < 0 && mag > 0 {
+                Self::draw_box(target, mid - mag as i32, y, mag, h, fill_color, None)?;
+            }
+            // Center zero tick
+            Self::draw_box(target, mid - 1, y - 2, 2, h + 4, Self::TEXT_WHITE, None)?;
+        } else {
+            let fill_w = (((clamped - min) * w as i32) / span) as u32;
+            if fill_w > 0 {
+                Self::draw_box(target, x, y, fill_w, h, fill_color, None)?;
+            }
+        }
+        Ok(())
+    }
+
     fn render_lut_editor<D: DrawTarget<Color = Rgb888>>(
         &self,
         vm: &UiViewModel,
@@ -374,36 +416,46 @@ impl MinimalHighContrastTheme {
             Self::draw_text(target, 380, y + 20, color, field.label())?;
 
             let mut val = StackStr::<20>::new();
+            let mut slider: Option<(i32, i32, i32, bool)> = None;
             match field {
                 LutEditorField::BaseLut => {
                     let _ = write!(val, "{}", vm.active_lut_name.as_str());
                 }
                 LutEditorField::Opacity => {
                     let _ = write!(val, "{}%", vm.lut_params.opacity_pct);
+                    slider = Some((vm.lut_params.opacity_pct as i32, 0, 100, false));
                 }
                 LutEditorField::Contrast => {
                     let _ = write!(val, "{:+}", vm.lut_params.contrast);
+                    slider = Some((vm.lut_params.contrast as i32, -100, 100, true));
                 }
                 LutEditorField::Highlights => {
                     let _ = write!(val, "{:+}", vm.lut_params.highlights);
+                    slider = Some((vm.lut_params.highlights as i32, -100, 100, true));
                 }
                 LutEditorField::Shadows => {
                     let _ = write!(val, "{:+}", vm.lut_params.shadows);
+                    slider = Some((vm.lut_params.shadows as i32, -100, 100, true));
                 }
                 LutEditorField::Saturation => {
                     let _ = write!(val, "{:+}", vm.lut_params.saturation);
+                    slider = Some((vm.lut_params.saturation as i32, -100, 100, true));
                 }
                 LutEditorField::HueShift => {
                     let _ = write!(val, "{:+}d", vm.lut_params.hue_shift_deg);
+                    slider = Some((vm.lut_params.hue_shift_deg as i32, -180, 180, true));
                 }
                 LutEditorField::WbTemp => {
                     let _ = write!(val, "{:+}", vm.lut_params.wb_temp);
+                    slider = Some((vm.lut_params.wb_temp as i32, -100, 100, true));
                 }
                 LutEditorField::WbTint => {
                     let _ = write!(val, "{:+}", vm.lut_params.wb_tint);
+                    slider = Some((vm.lut_params.wb_tint as i32, -100, 100, true));
                 }
                 LutEditorField::DualBlend => {
                     let _ = write!(val, "{}%", vm.lut_params.dual_blend_pct);
+                    slider = Some((vm.lut_params.dual_blend_pct as i32, 0, 100, false));
                 }
                 LutEditorField::GrainAlgo => {
                     let _ = write!(val, "{}", vm.lut_params.grain_algo.label());
@@ -426,7 +478,12 @@ impl MinimalHighContrastTheme {
                     let _ = write!(val, "[SAVE C{}]", vm.active_slot + 1);
                 }
             }
-            Self::draw_text(target, 540, y + 20, color, val.as_str())?;
+            if let Some((v, min, max, bipolar)) = slider {
+                Self::draw_slider_bar(target, 514, y + 10, 114, 7, v, min, max, bipolar, selected)?;
+                Self::draw_text(target, 638, y + 20, color, val.as_str())?;
+            } else {
+                Self::draw_text(target, 514, y + 20, color, val.as_str())?;
+            }
         }
         Ok(())
     }
