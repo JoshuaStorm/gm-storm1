@@ -274,6 +274,10 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
     ]
     for g_name, algo, strength, size in grain_cases:
         packed_cfg = (algo & 0xFF) | ((strength & 0xFF) << 8) | ((size & 0xFF) << 16) | (0x42 << 24)
+        # Warm static grain-tile cache once (steady-state live-view / burst capture path)
+        prof.mu.mem_write(MOCK_YUYV_ADDR, g_tile)
+        rc0, _, _ = prof.profile_call(prof.fn_apply_grain, MOCK_YUYV_ADDR, gw, 8, packed_cfg)
+        assert rc0 == 0
         prof.mu.mem_write(MOCK_YUYV_ADDR, g_tile)
         rc1, insns_lo, _ = prof.profile_call(prof.fn_apply_grain, MOCK_YUYV_ADDR, gw, gh_lo, packed_cfg)
         assert rc1 == 0

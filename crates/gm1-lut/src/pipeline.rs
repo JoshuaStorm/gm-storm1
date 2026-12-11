@@ -183,14 +183,12 @@ pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
 /// `(base, o1, o2, d1, d2, d3)` for a `33³` Q12 tetrahedral lookup (`rgb[c] <= 4095`).
 #[inline(always)]
 fn select_tetrahedron_33(rgb: [u16; 3]) -> (usize, usize, usize, i32, i32, i32) {
-    let sr = (rgb[0] as u32) << 5;
-    let sg = (rgb[1] as u32) << 5;
-    let sb = (rgb[2] as u32) << 5;
-
-    let base = ((sb >> 12) as usize) * 1089 + ((sg >> 12) as usize) * 33 + ((sr >> 12) as usize);
-    let fr = (sr & 0xFFF) as i32;
-    let fg = (sg & 0xFFF) as i32;
-    let fb = (sb & 0xFFF) as i32;
+    // Since `sr = rgb[c] << 5`, `sr >> 12 == rgb[c] >> 7` and `sr & 0xFFF == (rgb[c] & 0x7F) << 5`.
+    let base =
+        ((rgb[2] >> 7) as usize) * 1089 + ((rgb[1] >> 7) as usize) * 33 + ((rgb[0] >> 7) as usize);
+    let fr = ((rgb[0] & 0x7F) as i32) << 5;
+    let fg = ((rgb[1] & 0x7F) as i32) << 5;
+    let fb = ((rgb[2] & 0x7F) as i32) << 5;
 
     let (o1, o2, d1, d2, d3) = if fr >= fg {
         if fg >= fb {
@@ -345,6 +343,21 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
         let cb_cg = (352 * ui + 731 * vi + 32) >> 6;
         let cb_b = (1815 * ui + 32) >> 6;
 
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        let to_q12 = |v: i32| -> u16 {
+            let scaled = v + (v >> 8);
+            let out: u32;
+            unsafe {
+                core::arch::asm!(
+                    "usat {o}, #12, {i}",
+                    o = out(reg) out,
+                    i = in(reg) scaled,
+                    options(pure, nomem, nostack, preserves_flags),
+                );
+            }
+            out as u16
+        };
+        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
         let to_q12 = |v: i32| -> u16 {
             let c = v.clamp(0, 4080);
             (c + (c >> 8)) as u16
@@ -470,12 +483,12 @@ impl HybridIspLut {
 
         // Step 1: Sample marginal + neutral diagonal response across 256 levels.
         for i in 0..SHAPER_LEN {
-            let t = ((i as u32 * Q12_ONE as u32 + 127) / 255) as u16;
-            let diag = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, [t, t, t]);
+            let t = u8_to_q12(i as u8);
+            let diag = tetrahedral_sample_q12_33(lut_33, [t, t, t]);
             let mid = Q12_ONE / 2;
-            let mr = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, [t, mid, mid])[0];
-            let mg = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, [mid, t, mid])[1];
-            let mb = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, [mid, mid, t])[2];
+            let mr = tetrahedral_sample_q12_33(lut_33, [t, mid, mid])[0];
+            let mg = tetrahedral_sample_q12_33(lut_33, [mid, t, mid])[1];
+            let mb = tetrahedral_sample_q12_33(lut_33, [mid, mid, t])[2];
 
             let marg = [mr, mg, mb];
             for (c, ch_curve) in shaper_f.iter_mut().enumerate() {
@@ -525,8 +538,7 @@ impl HybridIspLut {
             for g in 0..RESIDUAL_SIZE {
                 for r in 0..RESIDUAL_SIZE {
                     let src_rgb = [inv_nodes[0][r], inv_nodes[1][g], inv_nodes[2][b]];
-                    residual_10[b][g][r] =
-                        tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, src_rgb);
+                    residual_10[b][g][r] = tetrahedral_sample_q12_33(lut_33, src_rgb);
                 }
             }
         }
@@ -835,6 +847,62 @@ pub fn bake_working_lut(
     if base_a.len() < WORKING_LUT_ENTRIES || out_33.len() < WORKING_LUT_ENTRIES {
         return;
     }
+
+    #[inline(always)]
+    fn clamp_q12(v: i32) -> u16 {
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        {
+            let out: u32;
+            unsafe {
+                core::arch::asm!(
+                    "usat {o}, #12, {i}",
+                    o = out(reg) out,
+                    i = in(reg) v,
+                    options(pure, nomem, nostack, preserves_flags),
+                );
+            }
+            out as u16
+        }
+        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+        {
+            v.clamp(0, Q12_MAX as i32) as u16
+        }
+    }
+
+    // Fast branchless path for the most common live-slider adjustment (single LUT + opacity/contrast).
+    if base_b.is_none() && !has_wb && !has_hi_sh && !has_sat && !has_hue {
+        let mut idx = 0usize;
+        for ib in 0..WORKING_LUT_SIZE {
+            let id_b_inv = ((ib as i32) << 7) * inv_opacity_q12 + 2048;
+            for ig in 0..WORKING_LUT_SIZE {
+                let id_g_inv = ((ig as i32) << 7) * inv_opacity_q12 + 2048;
+                for ir in 0..WORKING_LUT_SIZE {
+                    // SAFETY: `idx < WORKING_LUT_ENTRIES <= base_a.len(), out_33.len()`.
+                    let a = unsafe { *base_a.get_unchecked(idx) };
+                    let mut r = a[0] as i32;
+                    let mut g = a[1] as i32;
+                    let mut b = a[2] as i32;
+                    if opacity_q12 != 4096 {
+                        let id_r_inv = ((ir as i32) << 7) * inv_opacity_q12 + 2048;
+                        r = (id_r_inv + r * opacity_q12) >> 12;
+                        g = (id_g_inv + g * opacity_q12) >> 12;
+                        b = (id_b_inv + b * opacity_q12) >> 12;
+                    }
+                    if has_contrast {
+                        r = (((r - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                        g = (((g - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                        b = (((b - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                    }
+                    unsafe {
+                        *out_33.get_unchecked_mut(idx) = [clamp_q12(r), clamp_q12(g), clamp_q12(b)];
+                    }
+                    idx += 1;
+                }
+            }
+        }
+        return;
+    }
+
     let mut idx = 0usize;
     for ib in 0..WORKING_LUT_SIZE {
         let id_b = (ib as i32) << 7; // ib * 4096 / 32 = ib * 128
@@ -851,7 +919,7 @@ pub fn bake_working_lut(
 
                 if let Some(bb) = base_b {
                     if dual_b_q12 > 0 {
-                        let bv = bb[idx];
+                        let bv = unsafe { *bb.get_unchecked(idx) };
                         r = (r * inv_dual_b_q12 + bv[0] as i32 * dual_b_q12 + 2048) >> 12;
                         g = (g * inv_dual_b_q12 + bv[1] as i32 * dual_b_q12 + 2048) >> 12;
                         b = (b * inv_dual_b_q12 + bv[2] as i32 * dual_b_q12 + 2048) >> 12;
@@ -909,11 +977,10 @@ pub fn bake_working_lut(
                     b = nb;
                 }
 
-                out_33[idx] = [
-                    r.clamp(0, Q12_MAX as i32) as u16,
-                    g.clamp(0, Q12_MAX as i32) as u16,
-                    b.clamp(0, Q12_MAX as i32) as u16,
-                ];
+                // SAFETY: `idx < WORKING_LUT_ENTRIES <= out_33.len()`.
+                unsafe {
+                    *out_33.get_unchecked_mut(idx) = [clamp_q12(r), clamp_q12(g), clamp_q12(b)];
+                }
                 idx += 1;
             }
         }

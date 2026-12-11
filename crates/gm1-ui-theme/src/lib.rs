@@ -8,7 +8,7 @@ use embedded_graphics::{
     mono_font::{ascii::FONT_9X18_BOLD, MonoTextStyle},
     pixelcolor::Rgb888,
     prelude::*,
-    primitives::{PrimitiveStyleBuilder, Rectangle},
+    primitives::Rectangle,
     text::Text,
 };
 use gm1_lut::{GrainAlgorithm, GrainStrength, LutEngineMode};
@@ -80,13 +80,20 @@ impl MinimalHighContrastTheme {
         fill: Rgb888,
         stroke: Option<Rgb888>,
     ) -> Result<(), D::Error> {
-        let mut builder = PrimitiveStyleBuilder::new().fill_color(fill);
         if let Some(c) = stroke {
-            builder = builder.stroke_color(c).stroke_width(2);
+            // Two contiguous `fill_solid` rectangles hit the 8-pixel NEON row-fill fast path
+            // instead of falling back to per-pixel `draw_iter` for stroked borders.
+            target.fill_solid(&Rectangle::new(Point::new(x, y), Size::new(w, h)), c)?;
+            if w > 4 && h > 4 {
+                target.fill_solid(
+                    &Rectangle::new(Point::new(x + 2, y + 2), Size::new(w - 4, h - 4)),
+                    fill,
+                )?;
+            }
+            Ok(())
+        } else {
+            target.fill_solid(&Rectangle::new(Point::new(x, y), Size::new(w, h)), fill)
         }
-        Rectangle::new(Point::new(x, y), Size::new(w, h))
-            .into_styled(builder.build())
-            .draw(target)
     }
 
     fn draw_text<D: DrawTarget<Color = Rgb888>>(

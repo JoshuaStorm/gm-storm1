@@ -595,6 +595,57 @@ unsafe fn apply_grain_yuyv_8px_dye_neon(
     );
 }
 
+/// Static `#![no_std]` grain tile cache in `.bss` (`LUT_ARENA`, `13.5 KiB`) so consecutive
+/// live-view frames with the same `(algo, size, seed)` pay zero per-frame tile setup overhead.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+struct GrainTileCache {
+    valid: bool,
+    algo: u8,
+    size: u8,
+    seed: u32,
+    tile64: [i8; 4096],
+    tile53: [i8; COPRIME_LEN],
+    chroma_u64: [i8; 4096],
+    chroma_v53: [i8; COPRIME_LEN],
+}
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+static mut GRAIN_CACHE: GrainTileCache = GrainTileCache {
+    valid: false,
+    algo: 0,
+    size: 0,
+    seed: 0,
+    tile64: [0; 4096],
+    tile53: [0; COPRIME_LEN],
+    chroma_u64: [0; 4096],
+    chroma_v53: [0; COPRIME_LEN],
+};
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+unsafe fn cached_grain_tiles(cfg: GrainConfig) -> &'static GrainTileCache {
+    let cache = &mut *core::ptr::addr_of_mut!(GRAIN_CACHE);
+    let a = cfg.algo as u8;
+    let s = cfg.size as u8;
+    if !cache.valid || cache.algo != a || cache.size != s || cache.seed != cfg.seed {
+        cache.tile64 = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
+        if matches!(
+            cfg.algo,
+            GrainAlgorithm::HalideCoprime | GrainAlgorithm::ColorDyeCloud
+        ) {
+            cache.tile53 = build_coprime_tile_53x53(cfg.size, cfg.seed);
+        }
+        if cfg.algo == GrainAlgorithm::ColorDyeCloud {
+            cache.chroma_u64 = build_dye_chroma_64x64(cfg.size, cfg.seed);
+            cache.chroma_v53 = build_dye_chroma_53x53(cfg.size, cfg.seed);
+        }
+        cache.algo = a;
+        cache.size = s;
+        cache.seed = cfg.seed;
+        cache.valid = true;
+    }
+    &*core::ptr::addr_of!(GRAIN_CACHE)
+}
+
 /// Applies dual-coprime (`64×64` + `53×53`) luma grain (and optional chroma dye clouds) to a YUYV
 /// buffer using 8-pixel ARMv7-A NEON (or scalar host path).
 fn apply_coprime_or_dye_yuyv(
@@ -609,23 +660,48 @@ fn apply_coprime_or_dye_yuyv(
     let amp_coprime = (amp * 11) >> 3;
     let amp_chroma = (amp >> 2).max(2);
 
-    let tile64 = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
-    let tile53 = build_coprime_tile_53x53(cfg.size, cfg.seed);
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    let (tile64, tile53, chroma_u64, chroma_v53) = {
+        let c = unsafe { cached_grain_tiles(cfg) };
+        (&c.tile64, &c.tile53, &c.chroma_u64, &c.chroma_v53)
+    };
+
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    let tile64_owned = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    let tile53_owned = build_coprime_tile_53x53(cfg.size, cfg.seed);
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    let (tile64, tile53) = (&tile64_owned, &tile53_owned);
 
     if is_dye {
-        let chroma_u64 = build_dye_chroma_64x64(cfg.size, cfg.seed);
-        let chroma_v53 = build_dye_chroma_53x53(cfg.size, cfg.seed);
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
         apply_dye_yuyv_inner(
             yuyv,
             row_bytes,
             height,
-            &tile64,
-            &tile53,
-            &chroma_u64,
-            &chroma_v53,
+            tile64,
+            tile53,
+            chroma_u64,
+            chroma_v53,
             amp_coprime,
             amp_chroma,
         );
+        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+        {
+            let chroma_u64 = build_dye_chroma_64x64(cfg.size, cfg.seed);
+            let chroma_v53 = build_dye_chroma_53x53(cfg.size, cfg.seed);
+            apply_dye_yuyv_inner(
+                yuyv,
+                row_bytes,
+                height,
+                tile64,
+                tile53,
+                &chroma_u64,
+                &chroma_v53,
+                amp_coprime,
+                amp_chroma,
+            );
+        }
         return;
     }
 
@@ -854,10 +930,10 @@ pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Grain
         return;
     }
     let row_bytes = width * 2;
-    let tile = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
 
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
+        let tile = &unsafe { cached_grain_tiles(cfg) }.tile64;
         for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
             let base = (y & 63) * 64;
             let tile_row: &[i8; 64] = (&tile[base..base + 64]).try_into().unwrap();
@@ -869,6 +945,7 @@ pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Grain
 
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     {
+        let tile = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
         let scale_lut = build_luma_scale_lut(amp);
         for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
             let tile_row = &tile[(y & 63) * 64..(y & 63) * 64 + 64];

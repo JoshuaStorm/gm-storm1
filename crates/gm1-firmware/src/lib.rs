@@ -18,7 +18,7 @@ use embedded_graphics_core::{
     geometry::{OriginDimensions, Size},
     pixelcolor::Rgb888,
     prelude::RgbColor,
-    primitives::Rectangle,
+    primitives::{PointsIter, Rectangle},
     Pixel,
 };
 use gm1_hal::CacheControl;
@@ -222,16 +222,64 @@ impl DrawTarget for OsdArgb8888Target<'_> {
     where
         I: IntoIterator<Item = Pixel<Self::Color>>,
     {
+        let fb_ptr = self.fb.as_mut_ptr();
+        let mut count = 0u32;
         for Pixel(pt, c) in pixels {
-            if pt.x >= 0 && pt.y >= 0 && (pt.x as u32) < OSD_WIDTH && (pt.y as u32) < OSD_HEIGHT {
-                let y = pt.y as u32;
-                let idx = (y * OSD_WIDTH + pt.x as u32) as usize;
-                self.fb[idx] = Self::pack_argb(c);
-                self.mark_row_dirty(y);
-                self.drawn_pixels = self.drawn_pixels.saturating_add(1);
+            let x = pt.x as u32;
+            let y = pt.y as u32;
+            if x < OSD_WIDTH && y < OSD_HEIGHT {
+                let idx = (y * OSD_WIDTH + x) as usize;
+                // SAFETY: `x < OSD_WIDTH` and `y < OSD_HEIGHT`, `self.fb.len() == OSD_WIDTH * OSD_HEIGHT`.
+                unsafe {
+                    *fb_ptr.add(idx) = Self::pack_argb(c);
+                }
+                self.dirty_rows[(y >> 5) as usize] |= 1u32 << (y & 31);
+                count += 1;
             }
         }
+        self.drawn_pixels = self.drawn_pixels.saturating_add(count);
         Ok(())
+    }
+
+    fn fill_contiguous<I>(&mut self, area: &Rectangle, colors: I) -> Result<(), Self::Error>
+    where
+        I: IntoIterator<Item = Self::Color>,
+    {
+        let x0 = area.top_left.x;
+        let y0 = area.top_left.y;
+        let w = area.size.width as i32;
+        let h = area.size.height as i32;
+        if x0 >= 0
+            && y0 >= 0
+            && x0 + w <= OSD_WIDTH as i32
+            && y0 + h <= OSD_HEIGHT as i32
+            && w > 0
+            && h > 0
+        {
+            let fb_ptr = self.fb.as_mut_ptr();
+            let mut iter = colors.into_iter();
+            let mut count = 0u32;
+            for dy in 0..h {
+                let y = (y0 + dy) as u32;
+                let row_base = (y * OSD_WIDTH + x0 as u32) as usize;
+                self.dirty_rows[(y >> 5) as usize] |= 1u32 << (y & 31);
+                for dx in 0..w as usize {
+                    if let Some(c) = iter.next() {
+                        // SAFETY: clipped inside `0..OSD_WIDTH` × `0..OSD_HEIGHT`.
+                        unsafe {
+                            *fb_ptr.add(row_base + dx) = Self::pack_argb(c);
+                        }
+                        count += 1;
+                    } else {
+                        self.drawn_pixels = self.drawn_pixels.saturating_add(count);
+                        return Ok(());
+                    }
+                }
+            }
+            self.drawn_pixels = self.drawn_pixels.saturating_add(count);
+            return Ok(());
+        }
+        self.draw_iter(area.points().zip(colors).map(|(pt, c)| Pixel(pt, c)))
     }
 
     fn fill_solid(&mut self, area: &Rectangle, color: Self::Color) -> Result<(), Self::Error> {
