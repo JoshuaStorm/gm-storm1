@@ -53,6 +53,8 @@ pub struct DispatchTable {
     pub benchmark_slider_rebake: unsafe extern "C" fn(*mut u16, *mut u16, u8, i8) -> u32,
     pub apply_grain_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
     pub slider_preview_10: unsafe extern "C" fn(*mut u16, *mut u16, u8, i8) -> u32,
+    pub hook_touch_hitbox: extern "C" fn(i32, i32) -> u32,
+    pub hook_pre_jpeg_yuv: unsafe extern "C" fn(*mut u8, usize) -> u32,
 }
 
 #[no_mangle]
@@ -68,6 +70,8 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     benchmark_slider_rebake: gm1_benchmark_slider_rebake,
     apply_grain_yuyv: gm1_apply_grain_yuyv,
     slider_preview_10: gm1_slider_preview_10,
+    hook_touch_hitbox: gm1_hook_touch_hitbox,
+    hook_pre_jpeg_yuv: gm1_hook_pre_jpeg_yuv,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -560,6 +564,36 @@ pub unsafe extern "C" fn gm1_slider_preview_10(
     rt.preview_hybrid
         .upload_to_isp(&Armv7CacheControl, shaper_ref, residual_ref);
     0
+}
+
+/// Trampoline hook for stock `FUN_0001371c` (`0x0001371c` Thumb-2 touch hitbox).
+/// Routes `(x, y)` to GM-STORM1 when `CustomShellActive`, or transparently evaluates the exact
+/// stock `FUN_0001371c` hitbox (`x ∈ [132, 510], y ∈ [389, 431]`) when in `StockFallbackMode`.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_hook_touch_hitbox")]
+pub extern "C" fn gm1_hook_touch_hitbox(x: i32, y: i32) -> u32 {
+    let rt = unsafe { runtime_mut() };
+    if rt.ui.shell_mode == ShellMode::StockFallbackMode {
+        return u32::from((132..=510).contains(&x) && (389..=431).contains(&y));
+    }
+    let _ = gm1_on_input_event(3, x, y);
+    1
+}
+
+/// Trampoline hook for stock `FUN_00026b1a` (`0x00026b1a` Thumb-2 `arm - make yc` pre-JPEG YUV).
+/// Applies `ModeB` LUT grading + `DCCMVAC` when `CustomShellActive`, or passes through untouched
+/// when in `StockFallbackMode`.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `len` writable bytes in the ARM SDRAM window (`0x30000000..`).
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_hook_pre_jpeg_yuv")]
+pub unsafe extern "C" fn gm1_hook_pre_jpeg_yuv(yuyv_ptr: *mut u8, len: usize) -> u32 {
+    let rt = runtime_mut();
+    if rt.ui.shell_mode == ShellMode::StockFallbackMode {
+        return 0;
+    }
+    gm1_process_yuv_capture(yuyv_ptr, len)
 }
 
 /// C-ABI entry hook invoked from firmware trampoline. Initializes static runtime state.

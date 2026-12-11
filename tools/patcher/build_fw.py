@@ -188,7 +188,11 @@ def verify_container(
         raise ValueError("Round-trip armcode decryption failed to match injected plaintext!")
 
 
-def build_firmware(out_dir: Path, skip_cargo_build: bool = False) -> dict:
+def build_firmware(
+    out_dir: Path,
+    skip_cargo_build: bool = False,
+    patch_hooks: bool = False,
+) -> dict:
     if not OFFICIAL_FW.is_file():
         raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
     official_raw = OFFICIAL_FW.read_bytes()
@@ -236,6 +240,14 @@ def build_firmware(out_dir: Path, skip_cargo_build: bool = False) -> dict:
         armcode_patched, inject_offset, cave_max = inject_payload_into_armcode(
             armcode_orig, payload, symbols
         )
+        applied_hooks: list[dict] = []
+        if patch_hooks:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import trampoline  # type: ignore
+
+            armcode_patched, applied_hooks = trampoline.apply_hook_trampolines(
+                armcode_patched, payload
+            )
 
         official_dir = parse_official_directory(official_raw)
         ordered_plains = {
@@ -295,6 +307,7 @@ def build_firmware(out_dir: Path, skip_cargo_build: bool = False) -> dict:
             "utilization_pct": round(100.0 * len(payload) / cave_max, 3),
             "sha256": sha256_hex(payload),
         },
+        "hooks": applied_hooks,
         "components": {
             name: {"bytes": len(data), "sha256": sha256_hex(data)}
             for name, data in ordered_plains.items()
@@ -303,7 +316,7 @@ def build_firmware(out_dir: Path, skip_cargo_build: bool = False) -> dict:
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(
         f"[build_fw] Built {fw_out} ({len(container):,} bytes, CRC32=0x{outer_crc:08x}, "
-        f"payload={len(payload)}/{cave_max} B)"
+        f"payload={len(payload)}/{cave_max} B, hooks={len(applied_hooks)})"
     )
     return manifest
 
@@ -312,8 +325,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build GM-STORM1 GM1__V11.bin firmware package")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--skip-cargo-build", action="store_true")
+    parser.add_argument(
+        "--patch-hooks",
+        action="store_true",
+        help="Opt-in: patch verified Thumb-2 -> ARMv7-A hook trampolines into 03_armcode",
+    )
     args = parser.parse_args()
-    build_firmware(args.out_dir, skip_cargo_build=args.skip_cargo_build)
+    build_firmware(
+        args.out_dir,
+        skip_cargo_build=args.skip_cargo_build,
+        patch_hooks=args.patch_hooks,
+    )
     return 0
 
 

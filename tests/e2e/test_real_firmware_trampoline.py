@@ -182,6 +182,53 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         for reg, val in canaries.items():
             self.assertEqual(self.mu.reg_read(reg), val, f"Callee-saved reg {reg} clobbered!")
 
+    def test_opt_in_patched_armcode_hooks_and_stock_fallback(self) -> None:
+        # Apply the production `apply_hook_trampolines` table directly to real 03_armcode.decoded.bin
+        patched_arm, records = trampoline.apply_hook_trampolines(bytes(self.armcode), self.payload)
+        self.assertEqual([r["name"] for r in records], ["touch_hitbox", "pre_jpeg_yuv"])
+        self.mu.mem_write(0x00000000, patched_arm)
+
+        fn_on_input = struct.unpack_from("<12I", self.payload, 0)[4]
+        sp_init = ARENA_BASE + ARENA_SIZE - 0x200
+
+        # 1. CustomShellActive: 0x0001371c trampoline routes touch to GM-STORM1 (returns 1)
+        self.mu.reg_write(UC_ARM_REG_SP, sp_init)
+        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+        self.mu.reg_write(UC_ARM_REG_R0, 10)
+        self.mu.reg_write(UC_ARM_REG_R1, 10)
+        self.mu.emu_start(0x0001371C | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0), 1)
+
+        # 2. Hold Fn1 (event_kind=1, button=7) -> StockFallbackMode
+        self.mu.reg_write(UC_ARM_REG_SP, sp_init)
+        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR & ~1)
+        self.mu.reg_write(UC_ARM_REG_R0, 1)
+        self.mu.reg_write(UC_ARM_REG_R1, 7)
+        self.mu.emu_start(fn_on_input, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0) & 0x3, 1)
+
+        # 3. In StockFallbackMode: 0x0001371c transparently mirrors exact stock hitbox
+        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+        self.mu.reg_write(UC_ARM_REG_R0, 10)
+        self.mu.reg_write(UC_ARM_REG_R1, 10)
+        self.mu.emu_start(0x0001371C | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0), 0)
+
+        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+        self.mu.reg_write(UC_ARM_REG_R0, 200)
+        self.mu.reg_write(UC_ARM_REG_R1, 410)
+        self.mu.emu_start(0x0001371C | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0), 1)
+
+        # 4. In StockFallbackMode: 0x00026b1a pre-JPEG YUV passes through untouched
+        arm_yuv = ARM_SDRAM_WINDOW_BASE + 0x80000
+        self.mu.mem_write(arm_yuv, bytes([128] * 64))
+        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+        self.mu.reg_write(UC_ARM_REG_R0, arm_yuv)
+        self.mu.reg_write(UC_ARM_REG_R1, 64)
+        self.mu.emu_start(0x00026B1A | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
