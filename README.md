@@ -9,11 +9,15 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 
 ![GM-STORM1 Interactive UI Demo](docs/media/demo.gif)
 
-*[Download / watch full-res 720×480 30 fps H.264 MP4](docs/media/gm1_storm1_demo.mp4)*
+*[Download / watch full-res 720×480 30 fps H.264 MP4 (30.5 s extended walkthrough)](docs/media/demo.mp4)*
 
-| Live View HUD (1-Button Exposure Triangle) | L10 Quick Menu (Mode 1 Split View) | In-Camera LUT Editor |
-| :---: | :---: | :---: |
-| ![Live View HUD](docs/media/hud_live_view.png) | ![L10 Quick Menu](docs/media/l10_quick_menu.png) | ![LUT Editor](docs/media/lut_editor.png) |
+| Live View HUD (1-Button Exposure Triangle) | L10 Quick Menu (Mode 1 Split View) |
+| :---: | :---: |
+| ![Live View HUD](docs/media/hud_live_view.png) | ![L10 Quick Menu](docs/media/qmenu_l10.png) |
+
+| In-Camera LUT Editor (Visual Sliders + Fuji Grain) | Before / After Split-Screen Compare |
+| :---: | :---: |
+| ![LUT Editor](docs/media/lut_editor.png) | ![Before / After Split Compare](docs/media/split_compare.png) |
 
 ## Key Features
 - **Zero-Allocation `#![no_std]` LUT Pipeline (`gm1-lut`):** Strict `.cube` (`17³`/`33³`/`65³`) parser & serializer, `ModeA_HybridIsp` (1D shaper + 10³ residual, mean $\Delta E_{00} < 1.5$), `ModeB_SoftwareNeon` (Q12 tetrahedral within $\pm 1$ LSB), `ModeC_DualPipeline`, Dual-LUT A/B blending, and mandatory ARMv7 `DCCMVAC` + `DSB` + `ISB` cache cleans.
@@ -39,10 +43,13 @@ tools/
 
 ## Quickstart (macOS)
 ```sh
-# 1. Run the interactive desktop simulator on a sample photo (JPEG, PNG, or .RW2)
+# 1. Run the interactive desktop Recipe Studio on a sample photo (JPEG, PNG, or .RW2)
 cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
 
-# 2. Run the full CI gate (fmt, clippy, unit/E2E tests, ARMv7-A build, Unicorn, patcher)
+#    Load a custom .cube LUT and export SD-ready STORM1_CFG.BIN + baked .cube files:
+cargo run -p gm1-sim --release -- --image tests/testImage.jpeg --load-cube my_film.cube --export-sd build/sd_export --headless
+
+# 2. Run the full CI gate (fmt, clippy, unit/E2E tests, ARMv7-A NEON build, Unicorn, patcher)
 ./tools/ci.sh
 
 # 3. Install the pre-commit hook (runs CI + appends ARMv7-A perf metrics to notes/PERF_LOG.md)
@@ -52,4 +59,5 @@ cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
 ## Documentation
 - [SPEC.md](SPEC.md) — Full engineering specification & verification checklist
 - [AGENTS.md](AGENTS.md) — Architecture boundaries, testing stack, and cleanup workflow
+- [docs/DAY1_HOOK_MAP.md](docs/DAY1_HOOK_MAP.md) — Confirmed GM1 SDRAM windows, Thumb-2 hook sites & Day-1 bring-up checklist
 - [notes/PERF_LOG.md](notes/PERF_LOG.md) — Append-only ARMv7-A instruction-count & latency log

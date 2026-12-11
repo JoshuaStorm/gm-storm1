@@ -499,17 +499,101 @@ impl SimHarness {
         self.render_frame();
     }
 
+    /// Imports an external `.cube` file from disk, validates it through the `#![no_std]` parser,
+    /// adds it to `VirtualSdCard`, refreshes the catalog, and activates it live.
+    pub fn import_cube_file(&mut self, path: &Path) -> Result<String, String> {
+        let content = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut parse_buf = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        parse_cube_into_33(&content, &mut parse_buf)
+            .map_err(|e| format!("Invalid .cube {}: {e:?}", path.display()))?;
+
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("IMPORTED")
+            .to_ascii_uppercase()
+            .chars()
+            .take(18)
+            .collect::<String>();
+        let rel_path = format!("{LUT_DIR}{stem}.cube");
+        self.sd
+            .write_file(&rel_path, content.as_bytes())
+            .map_err(|e| e.to_string())?;
+
+        let names = self.sd.list_cube_names();
+        let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        self.ui.set_catalog(&name_refs);
+        if let Some(idx) = names.iter().position(|n| n == &stem) {
+            self.ui.active_slot_mut().lut_index = idx as u8;
+            self.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new(&stem);
+            self.reload_active_lut();
+            self.render_frame();
+        }
+        Ok(stem)
+    }
+
+    /// Exports `STORM1_CFG.BIN`, all catalog `.cube` files, and the currently baked 33³ working
+    /// LUT (`BAKED_C{n}.cube`) to a host directory matching the GM1 SD card layout.
+    pub fn export_to_sd_dir(&self, sd_root: &Path) -> Result<usize, String> {
+        let luts_dir = sd_root.join("PRIVATE/LUMIX/LUTS");
+        let custom_dir = luts_dir.join("CUSTOM");
+        std::fs::create_dir_all(&custom_dir).map_err(|e| e.to_string())?;
+
+        let mut written = 0usize;
+        // 1. Write CRC32-protected STORM1_CFG.BIN
+        let cfg_bytes = self.ui.config.encode();
+        std::fs::write(custom_dir.join("STORM1_CFG.BIN"), cfg_bytes).map_err(|e| e.to_string())?;
+        written += 1;
+
+        // 2. Write all catalog .cube files from VirtualSdCard
+        for (vpath, data) in &self.sd.files {
+            if vpath.ends_with(".cube") {
+                if let Some(fname) = vpath.rsplit('/').next() {
+                    std::fs::write(luts_dir.join(fname), data).map_err(|e| e.to_string())?;
+                    written += 1;
+                }
+            }
+        }
+
+        // 3. Serialize active baked 33³ working LUT (with all slider/dual-blend adjustments)
+        let slot_num = self.ui.config.active_slot + 1;
+        let title = format!("GM_STORM1_C{slot_num}");
+        let mut working_copy = self.working_lut.clone();
+        let lut = Lut3DQ12 {
+            size: WORKING_LUT_SIZE,
+            domain_min: [0.0; 3],
+            domain_max: [1.0; 3],
+            data: &mut working_copy,
+        };
+        let mut baked_cube = String::with_capacity(1024 * 1024);
+        serialize_cube_33(&lut, &title, &mut baked_cube).map_err(|e| format!("{e:?}"))?;
+        std::fs::write(
+            custom_dir.join(format!("BAKED_C{slot_num}.cube")),
+            baked_cube.as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+        written += 1;
+        Ok(written)
+    }
+
     pub fn framebuffer(&self) -> &SimFramebuffer {
         &self.frame
     }
 
-    /// Runs a scripted interactive camera demo and writes raw 720×480 RGB24 frames
-    /// (30 fps) to `out_path` for encoding with ffmpeg.
-    pub fn record_demo_rgb24(&mut self, out_path: &Path) -> Result<usize, String> {
+    /// Runs an extensive scripted interactive camera demo and writes raw 720×480 RGB24 frames
+    /// (30 fps) to `out_path` for encoding with ffmpeg. Optionally saves 4 key PNG stills to `stills_dir`.
+    pub fn record_demo_rgb24(
+        &mut self,
+        out_path: &Path,
+        stills_dir: Option<&Path>,
+    ) -> Result<usize, String> {
         use std::io::{BufWriter, Write};
 
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if let Some(dir) = stills_dir {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let file = std::fs::File::create(out_path).map_err(|e| e.to_string())?;
         let mut writer = BufWriter::new(file);
@@ -524,113 +608,154 @@ impl SimHarness {
             Ok(())
         };
 
-        // 1. Boot LiveViewHud (1.2s)
-        emit(self, 36)?;
+        let save_still = |sim: &SimHarness, name: &str| -> Result<(), String> {
+            if let Some(dir) = stills_dir {
+                sim.framebuffer().save_png(&dir.join(name))?;
+            }
+            Ok(())
+        };
 
-        // 2. 1-button direct ISO + rear dial (200 -> 400 -> 800 -> 1600 -> 400)
-        self.press_button(PhysicalButton::DpadUp);
-        emit(self, 18)?;
-        for step in [1, 1, 1, -1, -1] {
+        // 1. Boot LiveViewHud (1.0s)
+        emit(self, 30)?;
+
+        // 2. 1-button direct Exposure Triangle: ISO -> Aperture -> EV Comp
+        self.press_button(PhysicalButton::DpadUp); // ISO
+        emit(self, 15)?;
+        for step in [1, 1, -1] {
+            self.rotate_dial(step);
+            emit(self, 10)?;
+        }
+        self.press_button(PhysicalButton::DpadDown); // Aperture
+        emit(self, 14)?;
+        for step in [-1, -1] {
             self.rotate_dial(step);
             emit(self, 12)?;
         }
-
-        // 3. 1-button direct Aperture + rear dial (f/2.8 -> f/2.0 -> f/1.7)
-        self.press_button(PhysicalButton::DpadDown);
-        emit(self, 18)?;
-        for step in [-1, -1] {
+        self.press_button(PhysicalButton::DpadRight); // EV Comp
+        emit(self, 14)?;
+        for step in [1, 1, -1] {
             self.rotate_dial(step);
-            emit(self, 15)?;
+            emit(self, 10)?;
         }
+        save_still(self, "hud_live_view.png")?;
 
-        // 4. 1-button direct Exposure Comp + rear dial (0.0 -> +1.0 -> +0.3 EV)
-        self.press_button(PhysicalButton::DpadRight);
-        emit(self, 18)?;
-        for step in [1, 1, 1, -1, -1] {
-            self.rotate_dial(step);
-            emit(self, 14)?;
-        }
-
-        // 5. Open L10 Quick Menu (Mode 1 split view) and browse LUTs live
+        // 3. Open L10 Quick Menu (Mode 1 split view) and browse all curated film recipes
         self.press_button(PhysicalButton::Fn2QMenu);
-        emit(self, 28)?;
-        self.rotate_dial(1); // MONO_SILVER
-        emit(self, 32)?;
-        self.rotate_dial(1); // STANDARD
-        emit(self, 28)?;
-        self.rotate_dial(-2); // KODAK_2383
-        emit(self, 26)?;
-
-        // 6. Toggle L10 Quick Menu Mode 2 (compact top bar)
-        self.press_button(PhysicalButton::Display);
-        emit(self, 36)?;
-
-        // 7. Enter LUT Editor & adjust Opacity, Contrast, Saturation, WB Temp, Dual Blend
-        self.select_secondary_lut(1); // MONO_SILVER as LUT B
-        self.press_button(PhysicalButton::MenuSet);
         emit(self, 22)?;
-
-        // Opacity: 100% -> 70% -> 85%
-        self.press_button(PhysicalButton::DpadDown);
-        emit(self, 10)?;
-        for step in [-2, -2, -2, 1, 2] {
-            self.rotate_dial(step);
-            emit(self, 9)?;
+        for _ in 0..5 {
+            self.rotate_dial(1);
+            emit(self, 20)?;
         }
+        // Land on KODAK_2383 (index 3 in sorted catalog)
+        self.tap(420, 80 + 3 * 40 + 10);
+        emit(self, 26)?;
+        save_still(self, "qmenu_l10.png")?;
 
+        // 4. Toggle L10 Quick Menu Mode 2 (compact top bar)
+        self.press_button(PhysicalButton::Display);
+        emit(self, 30)?;
+
+        // 5. Enter LUT Editor with visual unipolar & bipolar sliders + Dual LUT A/B + Fuji Grain
+        self.select_secondary_lut(0); // ACROS_MONO as LUT B
+        self.press_button(PhysicalButton::MenuSet);
+        emit(self, 18)?;
+
+        // Opacity: 100% -> 80%
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        for _ in 0..4 {
+            self.rotate_dial(-1);
+            emit(self, 7)?;
+        }
         // Contrast: 0 -> +25
         self.press_button(PhysicalButton::DpadDown);
-        emit(self, 10)?;
+        emit(self, 8)?;
         for _ in 0..5 {
-            self.rotate_dial(1);
-            emit(self, 8)?;
-        }
-
-        // Skip Highlights, Shadows -> Saturation: 0 -> +20
-        for _ in 0..3 {
-            self.press_button(PhysicalButton::DpadDown);
-            emit(self, 6)?;
-        }
-        for _ in 0..4 {
-            self.rotate_dial(1);
-            emit(self, 8)?;
-        }
-
-        // Skip Hue -> WB Temp: 0 -> +25
-        for _ in 0..2 {
-            self.press_button(PhysicalButton::DpadDown);
-            emit(self, 6)?;
-        }
-        for _ in 0..5 {
-            self.rotate_dial(1);
-            emit(self, 8)?;
-        }
-
-        // Skip WB Tint -> Dual Blend: 0% -> 35%
-        for _ in 0..2 {
-            self.press_button(PhysicalButton::DpadDown);
-            emit(self, 6)?;
-        }
-        for _ in 0..7 {
             self.rotate_dial(1);
             emit(self, 7)?;
         }
-
-        // Navigate to Save to SD (from DualBlend index 9 -> SaveCustomSlot index 14 = 5 steps)
+        // Highlights -> Shadows: 0 -> -20
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 5)?;
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        for _ in 0..4 {
+            self.rotate_dial(-1);
+            emit(self, 7)?;
+        }
+        // Saturation: 0 -> +15
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        for _ in 0..3 {
+            self.rotate_dial(1);
+            emit(self, 7)?;
+        }
+        // Skip Hue -> WB Temp: 0 -> +20
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 5)?;
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        for _ in 0..4 {
+            self.rotate_dial(1);
+            emit(self, 7)?;
+        }
+        // Skip WB Tint -> Dual Blend: 0% -> 25%
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 5)?;
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
         for _ in 0..5 {
-            self.press_button(PhysicalButton::DpadDown);
+            self.rotate_dial(1);
             emit(self, 6)?;
         }
-        self.press_button(PhysicalButton::MenuSet);
-        emit(self, 26)?;
+        // GrainAlgo -> OrganicHalide, GrainStrength -> Strong, GrainSize -> Large
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        self.rotate_dial(1); // FastHash
+        emit(self, 10)?;
+        self.rotate_dial(1); // OrganicHalide
+        emit(self, 14)?;
+        self.press_button(PhysicalButton::DpadDown);
+        self.rotate_dial(1); // Strong
+        emit(self, 12)?;
+        self.press_button(PhysicalButton::DpadDown);
+        self.rotate_dial(1); // Large
+        emit(self, 16)?;
+        save_still(self, "lut_editor.png")?;
 
-        // 8. Back to Live View -> toggle StockFallbackMode -> restore GM-STORM1
+        // Save C1 to SD (from GrainSize index 12 -> SaveCustomSlot index 14 = 2 steps)
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 5)?;
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        self.press_button(PhysicalButton::MenuSet);
+        emit(self, 22)?;
+
+        // 6. Back to Live View -> 1-tap C1 -> C2 slot cycling (assign ACROS_MONO to C2 first via QMenu)
         self.press_button(PhysicalButton::Playback);
-        emit(self, 26)?;
-        self.hold_button(PhysicalButton::Fn1); // StockFallbackMode
-        emit(self, 36)?;
-        self.hold_button(PhysicalButton::Fn1); // CustomShellActive
-        emit(self, 36)?;
+        emit(self, 22)?;
+        self.press_button(PhysicalButton::RearDialPush); // C1 -> C2
+        emit(self, 22)?;
+        self.tap(60, 20); // C2 -> C3
+        emit(self, 18)?;
+        for _ in 0..3 {
+            self.press_button(PhysicalButton::RearDialPush); // C3 -> C4 -> C5 -> C1
+            emit(self, 10)?;
+        }
+        emit(self, 16)?;
+
+        // 7. Before / After Split-Screen Compare on graded + grain image
+        self.toggle_split_compare();
+        emit(self, 45)?;
+        save_still(self, "split_compare.png")?;
+        self.toggle_split_compare();
+        emit(self, 20)?;
+
+        // 8. StockFallbackMode toggle (hold Fn1) -> restore GM-STORM1
+        self.hold_button(PhysicalButton::Fn1);
+        emit(self, 32)?;
+        self.hold_button(PhysicalButton::Fn1);
+        emit(self, 30)?;
 
         writer.flush().map_err(|e| e.to_string())?;
         Ok(total_frames)
@@ -882,5 +1007,49 @@ mod tests {
         // Verify 1-tap on top-left LUT badge cycles C2 -> C3
         sim.tap(60, 20);
         assert_eq!(sim.view_model().active_slot, 2);
+    }
+
+    #[test]
+    fn e2e_journey_8_cube_studio_import_and_sd_export() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let tmp_dir = std::env::temp_dir().join("gm1_storm1_cube_studio_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        // Create an external 33³ .cube file on disk and import it via Recipe Studio
+        let ext_cube = tmp_dir.join("gold_200.cube");
+        let mut data = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        generate_recipe_lut_33(FilmRecipe::Portra400, &mut data);
+        let lut = Lut3DQ12 {
+            size: WORKING_LUT_SIZE,
+            domain_min: [0.0; 3],
+            domain_max: [1.0; 3],
+            data: &mut data,
+        };
+        let mut text = String::new();
+        serialize_cube_33(&lut, "GOLD_200", &mut text).unwrap();
+        std::fs::write(&ext_cube, &text).unwrap();
+
+        let imported_name = sim.import_cube_file(&ext_cube).unwrap();
+        assert_eq!(imported_name, "GOLD_200");
+        assert_eq!(sim.view_model().active_lut_name.as_str(), "GOLD_200");
+        assert_eq!(sim.view_model().catalog_count, 7);
+
+        // Export SD card structure and verify STORM1_CFG.BIN + baked 33³ .cube
+        let sd_out = tmp_dir.join("sd_export");
+        let files_written = sim.export_to_sd_dir(&sd_out).unwrap();
+        assert!(files_written >= 9);
+        assert!(sd_out
+            .join("PRIVATE/LUMIX/LUTS/CUSTOM/STORM1_CFG.BIN")
+            .is_file());
+        assert!(sd_out
+            .join("PRIVATE/LUMIX/LUTS/CUSTOM/BAKED_C1.cube")
+            .is_file());
+        assert!(sd_out.join("PRIVATE/LUMIX/LUTS/GOLD_200.cube").is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -15,6 +15,19 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--record-demo")
         .map(|w| PathBuf::from(&w[1]));
+    let export_stills = args
+        .windows(2)
+        .find(|w| w[0] == "--export-stills")
+        .map(|w| PathBuf::from(&w[1]));
+    let export_sd = args
+        .windows(2)
+        .find(|w| w[0] == "--export-sd")
+        .map(|w| PathBuf::from(&w[1]));
+    let load_cubes: Vec<PathBuf> = args
+        .windows(2)
+        .filter(|w| w[0] == "--load-cube")
+        .map(|w| PathBuf::from(&w[1]))
+        .collect();
     let img_path = args
         .windows(2)
         .find(|w| w[0] == "--image")
@@ -34,9 +47,29 @@ fn main() {
     let mut sim = SimHarness::new(source_rgb, VirtualSdCard::with_default_luts());
     sim.simulate_gm1_latency = sim_latency;
 
+    for cube_path in &load_cubes {
+        match sim.import_cube_file(cube_path) {
+            Ok(name) => println!("Loaded .cube recipe '{name}' from {}", cube_path.display()),
+            Err(e) => eprintln!("Failed to load .cube {}: {e}", cube_path.display()),
+        }
+    }
+
+    if let Some(ref sd_dir) = export_sd {
+        let count = sim
+            .export_to_sd_dir(sd_dir)
+            .expect("failed to export SD card LUT package");
+        println!(
+            "Exported {count} files (STORM1_CFG.BIN + .cube LUTs) to {}",
+            sd_dir.display()
+        );
+        if headless && record_demo.is_none() {
+            return;
+        }
+    }
+
     if let Some(ref out_raw) = record_demo {
         let frames = sim
-            .record_demo_rgb24(out_raw)
+            .record_demo_rgb24(out_raw, export_stills.as_deref())
             .expect("failed to record demo frames");
         println!(
             "Recorded {frames} frames (720x480 RGB24) to {}",
@@ -55,7 +88,7 @@ fn main() {
     }
 
     let mut window = Window::new(
-        "GM-STORM1 Simulator (Arrows=D-pad, [/]=Dial, Q=QMenu, F=Fn1 Hold, D=Disp, B=Split, Enter=Set)",
+        "GM-STORM1 Studio (Arrows=D-pad, [/]=Dial, Q=QMenu, S=Slot, F=Fn1 Hold, D=Disp, B=Split, E=Export SD)",
         OSD_WIDTH as usize,
         OSD_HEIGHT as usize,
         WindowOptions::default(),
@@ -73,6 +106,7 @@ fn main() {
             (Key::Enter, PhysicalButton::MenuSet),
             (Key::Q, PhysicalButton::Fn2QMenu),
             (Key::D, PhysicalButton::Display),
+            (Key::S, PhysicalButton::RearDialPush),
             (Key::Backspace, PhysicalButton::Playback),
             (Key::Escape, PhysicalButton::Playback),
         ];
@@ -86,6 +120,13 @@ fn main() {
         }
         if window.is_key_pressed(Key::B, KeyRepeat::No) {
             sim.toggle_split_compare();
+        }
+        if window.is_key_pressed(Key::E, KeyRepeat::No) {
+            let out = PathBuf::from("build/sd_export");
+            match sim.export_to_sd_dir(&out) {
+                Ok(n) => println!("Exported {n} SD files to {}", out.display()),
+                Err(e) => eprintln!("SD export failed: {e}"),
+            }
         }
         if window.is_key_pressed(Key::LeftBracket, KeyRepeat::Yes)
             || window.is_key_pressed(Key::Minus, KeyRepeat::Yes)
