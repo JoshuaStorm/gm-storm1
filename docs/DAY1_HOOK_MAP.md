@@ -22,6 +22,10 @@ This document summarizes every firmware symbol, SDRAM address window, and Thumb-
 | **JPEG Memory Arrange** (`Arrange JPEG memory OK!`) | `0x000130e8` | Thumb-2 (4B aligned) | Calls 11 helpers (`FUN_000112fc`..`FUN_00027c66`); also logs `TOUCH RELEASE`, `TOUCH FLICK`, `KEY RELEASED`. | 8 B (`LDR.W PC`) |
 | **Touch Hitbox Check** | `0x0001371c` | Thumb-2 (4B aligned) | Checks `x ∈ [132, 510], y ∈ [389, 431]` on `720×480` panel; called by `FUN_0001197a` & `FUN_00012330`. Verified live with `gm1_storm1_entry`. | 8 B (`LDR.W PC`) |
 | **ARM UI / Tile Event Loop** | `0x0011e2cc` | Thumb-2 (4B aligned) | Iterates `0x13c` (316) UI/tile slots (`DAT_0011e3cc`), logs `TOUCH RELEASE`/`FLICK` & `LEFT`/`RIGHT`/`KEY RELEASED`. | 8 B (`LDR.W PC`) |
+| **SD / File Open & Read** (`netmw_wlv_dlna_file_open` / `_data`) | `0x000285b4` | Thumb-2 (4B aligned) | 10 callees (`FUN_000284f2`, `FUN_0010c49c`, `FUN_00110154`, etc.); ARM-side SD file open/read path paired with `arm - init sdcard` in `FUN_00026b1a`. | 8 B (`LDR.W PC`) |
+| **Display Mode Controller** (`netmw_clear_wlv_disp_mode`) | `0x001144ca` | Thumb-2 (2B aligned) | Called by `FUN_000249e0` & `FUN_00024a32`; fans out to 27 display/OSD helpers (`FUN_00104dbc`..`FUN_0011868e`). | 10 B (`NOP` + `LDR.W PC`) |
+| **Screen Startup Dispatcher** (`startup screen %d`) | `0x00013bfe` | Thumb-2 (2B aligned) | Called by `FUN_000273ac`; dispatches screen init (`FUN_001a76ac`, `thunk_FUN_00015424`). | 10 B (`NOP` + `LDR.W PC`) |
+| **IPC Message Receiver** (`recv msg=0x%x`) | `0x00049224` | Thumb-2 (4B aligned) | Called by `FUN_0003702e`; receives MN103 ↔ ARM IPC command words. | 8 B (`LDR.W PC`) |
 
 ## 3. Day-1 Physical Camera Verification Checklist (Service-USB First!)
 

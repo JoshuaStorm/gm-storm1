@@ -24,8 +24,14 @@ public class ArmcodeSymbolExtractor extends GhidraScript {
         "ulSrcAdrY",
         "ulSrcAdrC",
         "Arrange JPEG memory OK!",
+        "arm - init sdcard",
         "arm - make yc",
         "arm - update cache",
+        "netmw_wlv_dlna_file_open",
+        "netmw_wlv_dlna_file_data",
+        "startup screen %d",
+        "netmw_clear_wlv_disp_mode",
+        "recv msg=0x%x",
         "TOUCH RELEASE",
         "TOUCH FLICK",
         "RIGHT KEY PRESSED",
@@ -169,14 +175,14 @@ public class ArmcodeSymbolExtractor extends GhidraScript {
             List<String> callers = new ArrayList<>();
             for (Function c : anchor.getCallingFunctions(monitor)) {
                 callers.add(c.getName() + "@0x" + c.getEntryPoint().toString());
-                if (allDecompileTargets.size() < 48) {
+                if (allDecompileTargets.size() < 64) {
                     allDecompileTargets.add(c);
                 }
             }
             List<String> callees = new ArrayList<>();
             for (Function c : anchor.getCalledFunctions(monitor)) {
                 callees.add(c.getName() + "@0x" + c.getEntryPoint().toString());
-                if (allDecompileTargets.size() < 48) {
+                if (allDecompileTargets.size() < 64) {
                     allDecompileTargets.add(c);
                 }
             }

@@ -27,12 +27,15 @@ class TestGm1Symbols(unittest.TestCase):
 
         ghidra = data["ghidra_armcode"]
         self.assertGreater(ghidra.get("function_count", 0), 1000)
-        self.assertGreaterEqual(ghidra.get("decompiled_function_count", 0), 25)
+        self.assertGreaterEqual(ghidra.get("decompiled_function_count", 0), 50)
         call_graph = ghidra.get("call_graph", {})
         self.assertIn("FUN_00026b1a", call_graph)
         self.assertIn("FUN_0011bcc8@0x0011bcc8", call_graph["FUN_00026b1a"]["callers"])
         self.assertIn("FUN_0001371c", call_graph)
         self.assertGreaterEqual(len(call_graph["FUN_0001371c"]["callers"]), 2)
+        self.assertIn("FUN_000285b4", call_graph)  # SD/File open & data
+        self.assertIn("FUN_001144ca", call_graph)  # Display mode manager
+        self.assertIn("FUN_00049224", call_graph)  # IPC recv msg
 
         mn103_syms = data.get("mn103_research_symbols", {})
         self.assertGreaterEqual(len(mn103_syms), 25)
