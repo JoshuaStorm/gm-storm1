@@ -5,21 +5,24 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 > **Status:** Pre-hardware development & verification complete (host color-science, Playwright-style simulator E2E, ARMv7-A Unicorn emulation, and Panasonic v2 container packaging). Physical-camera flashing tests are tracked in [`notes/`](notes/).
 > **Warning:** Flashing camera firmware carries brick risk. Always capture a Service-USB backup and verify stock restore on a fully charged battery before flashing custom builds.
 
-## Simulator Demo & UI Previews
+## Simulator Demo & Multi-Scene Film Grading Showcase
 
 ![GM-STORM1 Interactive UI Demo](docs/media/demo.gif)
 
-*[Download / watch full-res 720×480 30 fps H.264 MP4 (33.1 s extended walkthrough)](docs/media/demo.mp4)*
+*[Download / watch full-res 720×480 30 fps H.264 MP4 (22.6 s 3-scene RAW walkthrough: Matsumoto Castle, Narai-juku Street & Cedar Forest)](docs/media/demo.mp4)*
+
+### In-Camera Grading Styles Across 3 Sony `.ARW` RAW Scenes (Natural → Warm Film → Bold Stylistic)
+![In-Camera Grading Styles Showcase Grid](docs/media/styles_showcase_grid.png)
 
 | Live View HUD (1-Button Exposure Triangle) | L10 Quick Menu (Mode 1 Split View) |
 | :---: | :---: |
 | ![Live View HUD](docs/media/hud_live_view.png) | ![L10 Quick Menu](docs/media/qmenu_l10.png) |
 
-| In-Camera LUT Editor (Visual Sliders + `DYECLOUD` Grain) | Before / After Split-Screen Compare |
+| In-Camera LUT Editor (`KODAK_GOLD_200` + `DYECLOUD`) | Before / After Split-Screen Compare |
 | :---: | :---: |
 | ![LUT Editor](docs/media/lut_editor.png) | ![Before / After Split Compare](docs/media/split_compare.png) |
 
-### 12 Curated Built-In Film Recipes (Sony `.ARW` Linear RAW)
+### All 12 Curated Built-In Film Recipes
 ![12 Curated Film Recipes](docs/media/recipes_12_sheet.png)
 
 ## Key Features

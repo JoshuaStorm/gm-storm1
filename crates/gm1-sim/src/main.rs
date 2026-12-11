@@ -34,6 +34,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--recipe-sheet")
         .map(|w| PathBuf::from(&w[1]));
+    let styles_grid = args
+        .windows(2)
+        .find(|w| w[0] == "--styles-grid")
+        .map(|w| PathBuf::from(&w[1]));
     let load_luts: Vec<PathBuf> = args
         .windows(2)
         .filter(|w| matches!(w[0].as_str(), "--load-cube" | "--load-lut" | "--load-hald"))
@@ -133,6 +137,19 @@ fn main() {
         println!(
             "Rendered 12-recipe contact sheet to {}",
             sheet_out.display()
+        );
+        return;
+    }
+
+    if let Some(ref grid_out) = styles_grid {
+        let p1 = PathBuf::from("tests/raw/_DSC3228.ARW");
+        let p2 = PathBuf::from("tests/raw/_DSC2828.ARW");
+        let p3 = PathBuf::from("tests/raw/_DSC3489.ARW");
+        sim.render_styles_showcase_grid(&[p1.as_path(), p2.as_path(), p3.as_path()], grid_out)
+            .expect("failed to render styles showcase grid");
+        println!(
+            "Rendered 3x6 styles showcase grid to {}",
+            grid_out.display()
         );
         return;
     }

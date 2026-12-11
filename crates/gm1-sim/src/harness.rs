@@ -1040,6 +1040,205 @@ impl SimHarness {
         Ok(())
     }
 
+    /// Renders a curated 3×6 multi-image styles showcase grid (`2160×720`) across the 3 Sony `.ARW`
+    /// RAW photos, comparing Ungraded RAW against 5 professionally tuned in-camera looks ranging
+    /// from Clean Natural (`PORTRA_400`, `KODAK_GOLD_200`) to Bold/Stylistic (`CINESTILL_800T`,
+    /// `FUJI_VELVIA_50`, `ACROS_MONO`).
+    pub fn render_styles_showcase_grid(
+        &mut self,
+        photo_paths: &[&Path],
+        out_path: &Path,
+    ) -> Result<(), String> {
+        use embedded_graphics::{
+            mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+            prelude::Point,
+            text::Text,
+            Drawable,
+        };
+        use gm1_lut::{GrainSize, LutParams};
+
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.split_compare = false;
+        self.loupe_zoom = false;
+        self.show_perf_overlay = false;
+
+        let styles: [(&str, &str, i8, LutParams); 6] = [
+            (
+                "UNGRADED RAW",
+                "STANDARD",
+                0,
+                LutParams {
+                    opacity_pct: 100,
+                    ..LutParams::default()
+                },
+            ),
+            (
+                "NATURAL | PORTRA 400",
+                "PORTRA_400",
+                1, // +0.3 EV airy lift
+                LutParams {
+                    opacity_pct: 80,
+                    contrast: 5,
+                    highlights: -20,
+                    shadows: 30,
+                    saturation: 5,
+                    wb_temp: 5,
+                    grain_algo: GrainAlgorithm::HalideCoprime,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: GrainSize::Small,
+                    ..LutParams::default()
+                },
+            ),
+            (
+                "WARM FILM | GOLD 200",
+                "KODAK_GOLD_200",
+                1,
+                LutParams {
+                    opacity_pct: 90,
+                    contrast: 10,
+                    highlights: -25,
+                    shadows: 25,
+                    saturation: 10,
+                    wb_temp: 15,
+                    grain_algo: GrainAlgorithm::ColorDyeCloud,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: GrainSize::Small,
+                    ..LutParams::default()
+                },
+            ),
+            (
+                "STYLISTIC | CINESTILL 800T",
+                "CINESTILL_800T",
+                0,
+                LutParams {
+                    opacity_pct: 100,
+                    contrast: 15,
+                    highlights: -20,
+                    shadows: 25,
+                    saturation: 20,
+                    wb_temp: -10,
+                    wb_tint: 5,
+                    grain_algo: GrainAlgorithm::ColorDyeCloud,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: GrainSize::Large,
+                    ..LutParams::default()
+                },
+            ),
+            (
+                "BOLD SLIDE | VELVIA 50",
+                "FUJI_VELVIA_50",
+                1,
+                LutParams {
+                    opacity_pct: 95,
+                    contrast: 10,
+                    highlights: -25,
+                    shadows: 35,
+                    saturation: 20,
+                    wb_temp: 5,
+                    grain_algo: GrainAlgorithm::BlueNoiseDither,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: GrainSize::Small,
+                    ..LutParams::default()
+                },
+            ),
+            (
+                "DRAMATIC B&W | ACROS",
+                "ACROS_MONO",
+                1,
+                LutParams {
+                    opacity_pct: 100,
+                    contrast: 15,
+                    highlights: -20,
+                    shadows: 35,
+                    grain_algo: GrainAlgorithm::HalideCoprime,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: GrainSize::Small,
+                    ..LutParams::default()
+                },
+            ),
+        ];
+
+        let tile_w = 360u32;
+        let tile_h = 240u32;
+        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(
+            tile_w * styles.len() as u32,
+            tile_h * photo_paths.len() as u32,
+        );
+        let names = self.sd.list_cube_names();
+
+        for (row_idx, &photo_path) in photo_paths.iter().enumerate() {
+            self.set_source_photo(photo_path)?;
+            for (col_idx, (caption, lut_name, ev_thirds, params)) in styles.iter().enumerate() {
+                let lut_idx = names.iter().position(|n| n == lut_name).unwrap_or(0);
+                self.ui.exposure.ev_thirds = *ev_thirds;
+                {
+                    let slot = self.ui.active_slot_mut();
+                    slot.lut_index = lut_idx as u8;
+                    slot.lut_name = gm1_ui_core::FixedName::new(lut_name);
+                    slot.params = *params;
+                }
+                self.reload_active_lut();
+                self.render_frame();
+
+                let ox = col_idx as u32 * tile_w;
+                let oy = row_idx as u32 * tile_h;
+                let src = &self.frame.rgb;
+                for ty in 0..tile_h {
+                    let sy = (ty * 2) as usize;
+                    for tx in 0..tile_w {
+                        let sx = (tx * 2) as usize;
+                        let i = (sy * OSD_WIDTH as usize + sx) * 3;
+                        sheet.put_pixel(ox + tx, oy + ty, Rgb([src[i], src[i + 1], src[i + 2]]));
+                    }
+                }
+                for ly in 0..22u32 {
+                    for lx in 0..tile_w {
+                        sheet.put_pixel(ox + lx, oy + ly, Rgb([14, 16, 20]));
+                    }
+                }
+                struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+                impl OriginDimensions for ImgTarget<'_> {
+                    fn size(&self) -> Size {
+                        Size::new(self.0.width(), self.0.height())
+                    }
+                }
+                impl DrawTarget for ImgTarget<'_> {
+                    type Color = Rgb888;
+                    type Error = core::convert::Infallible;
+                    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                    where
+                        I: IntoIterator<Item = Pixel<Self::Color>>,
+                    {
+                        for Pixel(pt, c) in pixels {
+                            if pt.x >= 0
+                                && pt.y >= 0
+                                && (pt.x as u32) < self.0.width()
+                                && (pt.y as u32) < self.0.height()
+                            {
+                                self.0.put_pixel(
+                                    pt.x as u32,
+                                    pt.y as u32,
+                                    Rgb([c.r(), c.g(), c.b()]),
+                                );
+                            }
+                        }
+                        Ok(())
+                    }
+                }
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 200, 50));
+                let mut dt = ImgTarget(&mut sheet);
+                let _ = Text::new(caption, Point::new(ox as i32 + 8, oy as i32 + 16), style)
+                    .draw(&mut dt);
+            }
+        }
+
+        sheet.save(out_path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Runs an extensive scripted interactive camera demo and writes raw 720×480 RGB24 frames
     /// (30 fps) to `out_path` for encoding with ffmpeg. Optionally saves 4 key PNG stills to `stills_dir`.
     pub fn record_demo_rgb24(
@@ -1075,162 +1274,245 @@ impl SimHarness {
             Ok(())
         };
 
-        // 1. Boot LiveViewHud (1.0s)
-        emit(self, 30)?;
+        // Helper to apply a clean, professionally balanced recipe preset directly to the active slot
+        let catalog = self.sd.list_cube_names();
+        let set_look =
+            |sim: &mut SimHarness, lut_name: &str, ev: i8, params: gm1_lut::LutParams| {
+                let idx = catalog.iter().position(|n| n == lut_name).unwrap_or(0);
+                sim.ui.exposure.ev_thirds = ev;
+                {
+                    let slot = sim.ui.active_slot_mut();
+                    slot.lut_index = idx as u8;
+                    slot.lut_name = gm1_ui_core::FixedName::new(lut_name);
+                    slot.params = params;
+                }
+                sim.reload_active_lut();
+                sim.render_frame();
+            };
 
-        // 2. 1-button direct Exposure Triangle: ISO -> Aperture -> EV Comp
+        // =========================================================================
+        // SCENE 1: Matsumoto Castle Sunset (`_DSC3228.ARW`) — Natural Golden Hour
+        // =========================================================================
+        set_look(
+            self,
+            "STANDARD",
+            0,
+            gm1_lut::LutParams {
+                opacity_pct: 100,
+                ..gm1_lut::LutParams::default()
+            },
+        );
+        emit(self, 22)?;
+
+        // 1-button direct Exposure Triangle: ISO -> Aperture -> EV Comp (+0.3 EV airy lift)
         self.press_button(PhysicalButton::DpadUp); // ISO
-        emit(self, 15)?;
-        for step in [1, 1, -1] {
-            self.rotate_dial(step);
-            emit(self, 10)?;
-        }
+        emit(self, 12)?;
+        self.rotate_dial(1);
+        emit(self, 10)?;
         self.press_button(PhysicalButton::DpadDown); // Aperture
-        emit(self, 14)?;
-        for step in [-1, -1] {
-            self.rotate_dial(step);
-            emit(self, 12)?;
-        }
+        emit(self, 12)?;
+        self.rotate_dial(-1);
+        emit(self, 10)?;
         self.press_button(PhysicalButton::DpadRight); // EV Comp
-        emit(self, 14)?;
-        for step in [1, 1, -1] {
-            self.rotate_dial(step);
-            emit(self, 10)?;
-        }
+        emit(self, 10)?;
+        self.rotate_dial(1); // +0.3 EV
+        emit(self, 16)?;
         save_still(self, "hud_live_view.png")?;
 
-        // 3. Open L10 Quick Menu (Mode 1 split view) and browse the 12 curated film recipes
+        // Open L10 Quick Menu (Mode 1 split view) and browse curated recipes -> KODAK_GOLD_200
         self.press_button(PhysicalButton::Fn2QMenu);
-        emit(self, 20)?;
-        for _ in 0..8 {
+        emit(self, 16)?;
+        let gold_idx = catalog
+            .iter()
+            .position(|n| n == "KODAK_GOLD_200")
+            .unwrap_or(3);
+        for _ in 0..5 {
             self.rotate_dial(1);
-            emit(self, 14)?;
+            emit(self, 12)?;
         }
-        // Land on CLASSIC_NEG (index 3 in 13-LUT sorted catalog)
-        self.tap(420, 80 + 3 * 40 + 10);
-        emit(self, 24)?;
+        {
+            let slot = self.ui.active_slot_mut();
+            slot.lut_index = gold_idx as u8;
+            slot.lut_name = gm1_ui_core::FixedName::new("KODAK_GOLD_200");
+        }
+        self.reload_active_lut();
+        self.render_frame();
+        emit(self, 22)?;
         save_still(self, "qmenu_l10.png")?;
 
-        // 4. Toggle L10 Quick Menu Mode 2 (compact top bar)
+        // Toggle L10 Quick Menu Mode 2 (compact top bar)
         self.press_button(PhysicalButton::Display);
-        emit(self, 28)?;
+        emit(self, 22)?;
 
-        // 5. Enter LUT Editor with direct touch sliders + Dual LUT A/B + High-Accuracy Grain
-        self.select_secondary_lut(0); // ACROS_MONO as LUT B
+        // Enter LUT Editor -> dial a clean, well-lit Golden Hour film grade (lifted shadows, soft sky!)
         self.press_button(PhysicalButton::MenuSet);
-        emit(self, 16)?;
-
-        // Opacity: 100% -> 85%
+        emit(self, 14)?;
+        // Opacity: 100% -> 90%
         self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
-        for _ in 0..3 {
+        self.rotate_dial(-2);
+        emit(self, 10)?;
+        // Contrast: 0 -> +10
+        self.press_button(PhysicalButton::DpadDown);
+        self.rotate_dial(2);
+        emit(self, 10)?;
+        // Highlights: 0 -> -25 (smooth golden sunstar roll-off)
+        self.press_button(PhysicalButton::DpadDown);
+        for _ in 0..5 {
             self.rotate_dial(-1);
-            emit(self, 6)?;
+            emit(self, 4)?;
         }
-        // Contrast: 0 -> +20
+        // Shadows: 0 -> +25 (preserve full castle stone & timber detail!)
         self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
-        for _ in 0..4 {
+        for _ in 0..5 {
             self.rotate_dial(1);
-            emit(self, 6)?;
-        }
-        // Highlights -> Shadows: 0 -> -15
-        self.press_button(PhysicalButton::DpadDown);
-        emit(self, 5)?;
-        self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
-        for _ in 0..3 {
-            self.rotate_dial(-1);
-            emit(self, 6)?;
+            emit(self, 4)?;
         }
         // Saturation: 0 -> +10
         self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
-        for _ in 0..2 {
-            self.rotate_dial(1);
-            emit(self, 6)?;
-        }
+        self.rotate_dial(2);
+        emit(self, 10)?;
         // Skip Hue -> WB Temp: 0 -> +15
         self.press_button(PhysicalButton::DpadDown);
-        emit(self, 5)?;
         self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
-        for _ in 0..3 {
-            self.rotate_dial(1);
-            emit(self, 6)?;
-        }
-        // Skip WB Tint -> Dual Blend: 0% -> 20%
+        self.rotate_dial(3);
+        emit(self, 10)?;
+        // Skip WB Tint & Dual Blend -> GrainAlgo -> DYECLOUD (5), Weak, Small
         self.press_button(PhysicalButton::DpadDown);
-        emit(self, 5)?;
         self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
-        for _ in 0..4 {
-            self.rotate_dial(1);
-            emit(self, 6)?;
-        }
-        // GrainAlgo -> cycle up to HALIDE+ (4) -> DYECLOUD (5), Strong, Small
         self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
-        for _ in 0..4 {
-            self.rotate_dial(1); // -> HalideCoprime (HALIDE+)
-            emit(self, 8)?;
-        }
-        self.rotate_dial(1); // -> ColorDyeCloud (DYECLOUD)
-        emit(self, 16)?;
-        self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(1); // Weak -> Strong
-        emit(self, 14)?;
+        self.rotate_dial(5); // Off -> ColorDyeCloud (auto sets Weak / Small)
+        emit(self, 18)?;
         save_still(self, "lut_editor.png")?;
 
-        // Save C1 to SD (from GrainStrength index 11 -> SaveCustomSlot index 14 = 3 steps)
-        for _ in 0..3 {
+        // Save C1 to SD (from GrainAlgo index 10 -> SaveCustomSlot index 14 = 4 steps)
+        for _ in 0..4 {
             self.press_button(PhysicalButton::DpadDown);
-            emit(self, 5)?;
         }
         self.press_button(PhysicalButton::MenuSet);
-        emit(self, 22)?;
-
-        // 6. Back to Live View -> 1-tap C1..C5 slot cycling + 2x Loupe + Live GM1 Perf Overlay
-        self.press_button(PhysicalButton::Playback);
-        emit(self, 20)?;
-        self.toggle_perf_overlay();
-        emit(self, 26)?;
-        self.toggle_loupe_zoom(); // 2x Loupe to inspect DYECLOUD film grain close-up
-        emit(self, 34)?;
-        self.toggle_loupe_zoom();
-        self.toggle_perf_overlay();
-        emit(self, 12)?;
-
-        self.press_button(PhysicalButton::RearDialPush); // C1 -> C2
         emit(self, 18)?;
-        self.tap(60, 20); // C2 -> C3
-        emit(self, 16)?;
-        for _ in 0..3 {
-            self.press_button(PhysicalButton::RearDialPush); // C3 -> C4 -> C5 -> C1
-            emit(self, 10)?;
-        }
-        emit(self, 16)?;
 
-        // 7. Before / After Split-Screen Compare via in-camera [A|B] pill + 3-stage Clean Viewfinder
+        // Live View [A|B] Split-Screen Compare on Castle (Clean RAW vs Warm Golden Film)
+        self.press_button(PhysicalButton::Playback);
+        emit(self, 14)?;
         self.tap(675, 20); // Toggle [A|B] ON
         emit(self, 42)?;
         save_still(self, "split_compare.png")?;
         self.tap(675, 20); // Toggle [A|B] OFF
-        emit(self, 16)?;
+        emit(self, 14)?;
+
+        // =========================================================================
+        // SCENE 2: Narai-juku Wooden Street (`_DSC2828.ARW`) — Natural -> Stylistic Cinema -> B&W
+        // =========================================================================
+        let street_path = Path::new("tests/raw/_DSC2828.ARW");
+        if street_path.is_file() {
+            let _ = self.set_source_photo(street_path);
+            // Natural airy PORTRA_400
+            set_look(
+                self,
+                "PORTRA_400",
+                1,
+                gm1_lut::LutParams {
+                    opacity_pct: 80,
+                    contrast: 5,
+                    highlights: -20,
+                    shadows: 30,
+                    saturation: 5,
+                    wb_temp: 5,
+                    grain_algo: GrainAlgorithm::HalideCoprime,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: gm1_lut::GrainSize::Small,
+                    ..gm1_lut::LutParams::default()
+                },
+            );
+            emit(self, 28)?;
+            // Bold Stylistic CINESTILL_800T (moody teal shadows + glowing warm highlights)
+            set_look(
+                self,
+                "CINESTILL_800T",
+                0,
+                gm1_lut::LutParams {
+                    opacity_pct: 100,
+                    contrast: 15,
+                    highlights: -20,
+                    shadows: 25,
+                    saturation: 20,
+                    wb_temp: -10,
+                    wb_tint: 5,
+                    grain_algo: GrainAlgorithm::ColorDyeCloud,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: gm1_lut::GrainSize::Large,
+                    ..gm1_lut::LutParams::default()
+                },
+            );
+            self.tap(675, 20); // [A|B] split compare on Street
+            emit(self, 36)?;
+            self.tap(675, 20);
+            // 2x Loupe + Live GM1 Perf Overlay inspecting grain on Street
+            self.toggle_perf_overlay();
+            self.toggle_loupe_zoom();
+            emit(self, 30)?;
+            self.toggle_loupe_zoom();
+            self.toggle_perf_overlay();
+            // Dramatic Street B&W (ACROS_MONO + HALIDE+)
+            set_look(
+                self,
+                "ACROS_MONO",
+                1,
+                gm1_lut::LutParams {
+                    opacity_pct: 100,
+                    contrast: 15,
+                    highlights: -20,
+                    shadows: 35,
+                    grain_algo: GrainAlgorithm::HalideCoprime,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: gm1_lut::GrainSize::Small,
+                    ..gm1_lut::LutParams::default()
+                },
+            );
+            emit(self, 28)?;
+        }
+
+        // =========================================================================
+        // SCENE 3: Cedar Forest (`_DSC3489.ARW`) — Vivid Slide -> Clean Viewfinder -> Stock Fallback
+        // =========================================================================
+        let forest_path = Path::new("tests/raw/_DSC3489.ARW");
+        if forest_path.is_file() {
+            let _ = self.set_source_photo(forest_path);
+            set_look(
+                self,
+                "FUJI_VELVIA_50",
+                1,
+                gm1_lut::LutParams {
+                    opacity_pct: 95,
+                    contrast: 10,
+                    highlights: -25,
+                    shadows: 35,
+                    saturation: 20,
+                    wb_temp: 5,
+                    grain_algo: GrainAlgorithm::BlueNoiseDither,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: gm1_lut::GrainSize::Small,
+                    ..gm1_lut::LutParams::default()
+                },
+            );
+            self.tap(675, 20); // [A|B] split compare on Forest
+            emit(self, 36)?;
+            self.tap(675, 20);
+        }
 
         // Cycle Display: Full -> Minimal -> Clean -> Full
         self.press_button(PhysicalButton::Display); // Minimal HUD
-        emit(self, 26)?;
+        emit(self, 22)?;
         self.press_button(PhysicalButton::Display); // Clean Viewfinder
-        emit(self, 26)?;
+        emit(self, 24)?;
         self.press_button(PhysicalButton::Display); // Full HUD
-        emit(self, 16)?;
+        emit(self, 14)?;
 
-        // 8. StockFallbackMode toggle (hold Fn1) -> restore GM-STORM1
+        // StockFallbackMode toggle (hold Fn1) -> restore GM-STORM1
         self.hold_button(PhysicalButton::Fn1);
-        emit(self, 28)?;
+        emit(self, 24)?;
         self.hold_button(PhysicalButton::Fn1);
-        emit(self, 26)?;
+        emit(self, 24)?;
 
         writer.flush().map_err(|e| e.to_string())?;
         Ok(total_frames)
