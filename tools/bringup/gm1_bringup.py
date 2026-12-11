@@ -85,7 +85,37 @@ def run_probe_steps(steps: list[str], dry_run: bool) -> int:
     return 0
 
 
-def cmd_stage_sd(sd_root: Path, fw_path: Path, dry_run: bool) -> int:
+def verify_staged_recipes(sd_root: Path) -> tuple[int, bool]:
+    """Verifies staged `.cube` files have valid `LUT_3D_SIZE` headers and `STORM1_CFG.BIN` CRC32."""
+    luts_dir = sd_root / "PRIVATE" / "LUMIX" / "LUTS"
+    cube_count = 0
+    if luts_dir.is_dir():
+        for p in sorted(luts_dir.glob("*.cube")):
+            head = p.read_text(encoding="utf-8", errors="replace")[:512]
+            if "LUT_3D_SIZE" not in head:
+                raise ValueError(f"Invalid .cube header in {p}")
+            cube_count += 1
+    cfg_path = luts_dir / "STORM1_CFG.BIN"
+    cfg_ok = False
+    if cfg_path.is_file():
+        raw = cfg_path.read_bytes()
+        if len(raw) >= 12 and raw[:4] == b"STM1":
+            stored_crc = struct.unpack_from("<I", raw, len(raw) - 4)[0]
+            calc_crc = zlib.crc32(raw[:-4]) & 0xFFFFFFFF
+            if stored_crc != calc_crc:
+                raise ValueError(
+                    f"STORM1_CFG.BIN CRC32 mismatch: stored=0x{stored_crc:08x} calc=0x{calc_crc:08x}"
+                )
+            cfg_ok = True
+    return cube_count, cfg_ok
+
+
+def cmd_stage_sd(
+    sd_root: Path,
+    fw_path: Path,
+    dry_run: bool,
+    with_recipes: bool = False,
+) -> int:
     if not fw_path.is_file():
         print(f"Missing firmware image: {fw_path}", file=sys.stderr)
         return 1
@@ -99,10 +129,29 @@ def cmd_stage_sd(sd_root: Path, fw_path: Path, dry_run: bool) -> int:
     if dry_run:
         print(f"[dry-run] Would copy {fw_path} (CRC32=0x{crc:08x}) -> {dst_fw}")
         print(f"[dry-run] Would create {lut_custom_dir}")
+        if with_recipes:
+            print(f"[dry-run] Would export 12 curated .cube recipes + STORM1_CFG.BIN into {sd_root}")
     else:
         shutil.copy2(fw_path, dst_fw)
         lut_custom_dir.mkdir(parents=True, exist_ok=True)
         verify_v2_crc32(dst_fw)
+        if with_recipes:
+            sim_bin = ROOT / "target" / "release" / "gm1-sim"
+            if not sim_bin.is_file():
+                sim_bin = ROOT / "target" / "debug" / "gm1-sim"
+            if not sim_bin.is_file():
+                raise FileNotFoundError(
+                    "gm1-sim binary not built; run `cargo build -p gm1-sim --release` first"
+                )
+            subprocess.run(
+                [str(sim_bin), "--headless", "--export-sd", str(sd_root)],
+                cwd=ROOT,
+                check=True,
+            )
+            cubes, cfg_ok = verify_staged_recipes(sd_root)
+            print(
+                f"[ OK ] Staged {cubes} verified .cube recipes + STORM1_CFG.BIN (crc_ok={cfg_ok})"
+            )
         print(f"[ OK ] Staged {dst_fw} (CRC32=0x{crc:08x}) and {lut_custom_dir}")
 
     print(
@@ -115,6 +164,79 @@ def cmd_stage_sd(sd_root: Path, fw_path: Path, dry_run: bool) -> int:
         "4. Unplug USB without powering off, insert FAT32 SD card, press Playback, confirm update.\n"
         "5. Hold Fn1 / Wi-Fi at any time after boot to toggle StockFallbackMode.\n"
     )
+    return 0
+
+
+def inspect_window_dump(window_path: Path, base_addr: int = 0x30000000) -> dict:
+    """Scans a Service-USB `window` RAM dump for Day-1 runtime pointers:
+    - 4 KiB-aligned `720×480×4` ARGB8888 OSD framebuffer candidates (`0xFFxxxxxx` alpha density)
+    - Runtime ASCII markers (`STR1`, `TOUCH RELEASE`, `KEY RELEASED`, `pool10`)
+    """
+    raw = window_path.read_bytes()
+    size = len(raw)
+
+    markers_to_find = [b"STR1", b"TOUCH RELEASE", b"KEY RELEASED", b"pool10"]
+    markers: dict[str, list[str]] = {}
+    for m in markers_to_find:
+        hits: list[str] = []
+        start = 0
+        while len(hits) < 8:
+            idx = raw.find(m, start)
+            if idx < 0:
+                break
+            hits.append(f"0x{base_addr + idx:08x}")
+            start = idx + 1
+        if hits:
+            markers[m.decode("ascii")] = hits
+
+    # Scan 4 KiB-aligned offsets for high opaque-alpha (0xFF) ARGB8888 720-pixel scanlines
+    osd_candidates: list[dict] = []
+    stride_bytes = 720 * 4
+    sample_span = stride_bytes * 4  # check 4 consecutive scanlines
+    for off in range(0, max(0, size - sample_span + 1), 0x1000):
+        # Sample every 16th pixel across 4 scanlines (180 samples)
+        opaque = 0
+        non_zero_rgb = 0
+        total = 0
+        for p in range(off, off + sample_span, 64):
+            alpha = raw[p + 3]
+            if alpha == 0xFF:
+                opaque += 1
+                if raw[p] or raw[p + 1] or raw[p + 2]:
+                    non_zero_rgb += 1
+            total += 1
+        if total > 0 and opaque >= int(total * 0.75) and non_zero_rgb >= int(total * 0.10):
+            osd_candidates.append(
+                {
+                    "arm_addr": f"0x{base_addr + off:08x}",
+                    "file_offset": f"0x{off:08x}",
+                    "opaque_pct": round(100.0 * opaque / total, 1),
+                }
+            )
+            if len(osd_candidates) >= 8:
+                break
+
+    return {
+        "file": str(window_path),
+        "bytes": size,
+        "base_addr": f"0x{base_addr:08x}",
+        "osd_fb_candidates": osd_candidates,
+        "markers": markers,
+    }
+
+
+def cmd_inspect_window(window_path: Path, base_addr: int) -> int:
+    if not window_path.is_file():
+        print(f"Missing window dump: {window_path}", file=sys.stderr)
+        return 1
+    report = inspect_window_dump(window_path, base_addr=base_addr)
+    print(f"[inspect-window] {report['file']} ({report['bytes']:,} B @ {report['base_addr']})")
+    print(f"  OSD ARGB8888 FB candidates ({len(report['osd_fb_candidates'])}):")
+    for c in report["osd_fb_candidates"]:
+        print(f"    - {c['arm_addr']} (off={c['file_offset']}, opaque={c['opaque_pct']}%)")
+    print(f"  Runtime markers ({len(report['markers'])} types):")
+    for k, v in report["markers"].items():
+        print(f"    - {k}: {', '.join(v)}")
     return 0
 
 
@@ -133,7 +255,12 @@ def main() -> int:
     p_stage = sub.add_parser("stage-sd", help="Verify & stage GM1__V11.bin to camera-formatted SD")
     p_stage.add_argument("sd_root", type=Path)
     p_stage.add_argument("--fw", type=Path, default=DIST_FW)
+    p_stage.add_argument("--with-recipes", action="store_true", help="Also stage 12 curated .cube LUTs + STORM1_CFG.BIN")
     p_stage.add_argument("--dry-run", action="store_true")
+
+    p_win = sub.add_parser("inspect-window", help="Scan a Service-USB window RAM dump for Day-1 pointers")
+    p_win.add_argument("window_bin", type=Path)
+    p_win.add_argument("--base-addr", type=lambda s: int(s, 0), default=0x30000000)
 
     args = parser.parse_args()
     if args.cmd == "preflight":
@@ -143,7 +270,9 @@ def main() -> int:
     if args.cmd == "backup":
         return run_probe_steps(["program", "secondary"], dry_run=args.dry_run)
     if args.cmd == "stage-sd":
-        return cmd_stage_sd(args.sd_root, args.fw, dry_run=args.dry_run)
+        return cmd_stage_sd(args.sd_root, args.fw, dry_run=args.dry_run, with_recipes=args.with_recipes)
+    if args.cmd == "inspect-window":
+        return cmd_inspect_window(args.window_bin, args.base_addr)
     return 1
 
 

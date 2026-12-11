@@ -27,6 +27,38 @@ class TestGm1Bringup(unittest.TestCase):
             self.assertTrue((sd_root / "GM1__V11.bin").is_file())
             self.assertTrue((sd_root / "PRIVATE" / "LUMIX" / "LUTS" / "CUSTOM").is_dir())
 
+    def test_stage_sd_with_recipes_bundle(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-sd-recipes-") as td:
+            sd_root = Path(td)
+            rc = gm1_bringup.cmd_stage_sd(
+                sd_root, gm1_bringup.DIST_FW, dry_run=False, with_recipes=True
+            )
+            self.assertEqual(rc, 0)
+            cubes, cfg_ok = gm1_bringup.verify_staged_recipes(sd_root)
+            self.assertGreaterEqual(cubes, 13)
+            self.assertTrue(cfg_ok)
+
+    def test_inspect_window_finds_osd_and_markers(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-win-test-") as td:
+            win = Path(td) / "window.bin"
+            buf = bytearray(0x20000)
+            # Place runtime markers
+            buf[0x120:0x124] = b"STR1"
+            buf[0x240:0x24D] = b"TOUCH RELEASE"
+            # Place a synthetic 4-scanline opaque ARGB8888 OSD region at 0x00008000
+            osd_off = 0x8000
+            for p in range(osd_off, osd_off + 720 * 4 * 4, 4):
+                buf[p] = 0x20
+                buf[p + 1] = 0x80
+                buf[p + 2] = 0xF0
+                buf[p + 3] = 0xFF
+            win.write_bytes(buf)
+            report = gm1_bringup.inspect_window_dump(win, base_addr=0x33000000)
+            self.assertIn("STR1", report["markers"])
+            self.assertIn("TOUCH RELEASE", report["markers"])
+            addrs = [c["arm_addr"] for c in report["osd_fb_candidates"]]
+            self.assertIn("0x33008000", addrs)
+
 
 if __name__ == "__main__":
     unittest.main()

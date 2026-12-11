@@ -79,6 +79,40 @@ impl VirtualSdCard {
     pub fn get_bytes(&self, path: &str) -> Option<&[u8]> {
         self.files.get(path).map(|v| v.as_slice())
     }
+
+    /// Loads an on-disk GM1 SD card directory (`PRIVATE/LUMIX/LUTS/...`) into a `VirtualSdCard`
+    /// for cold-boot E2E verification.
+    pub fn from_dir(sd_root: &Path) -> Result<Self, String> {
+        fn walk(
+            root: &Path,
+            dir: &Path,
+            out: &mut BTreeMap<String, Vec<u8>>,
+        ) -> Result<(), String> {
+            let entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, out)?;
+                } else if path.is_file() {
+                    let rel = path
+                        .strip_prefix(root)
+                        .map_err(|e| e.to_string())?
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let vpath = format!("/{rel}");
+                    let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+                    out.insert(vpath, data);
+                }
+            }
+            Ok(())
+        }
+        let mut sd = Self::default();
+        let luts_root = sd_root.join("PRIVATE/LUMIX/LUTS");
+        if luts_root.is_dir() {
+            walk(sd_root, &luts_root, &mut sd.files)?;
+        }
+        Ok(sd)
+    }
 }
 
 impl StorageDriver for VirtualSdCard {
@@ -703,16 +737,22 @@ impl SimHarness {
         std::fs::create_dir_all(&custom_dir).map_err(|e| e.to_string())?;
 
         let mut written = 0usize;
-        // 1. Write CRC32-protected STORM1_CFG.BIN
+        // 1. Write CRC32-protected STORM1_CFG.BIN to canonical CFG_PATH and CUSTOM/
         let cfg_bytes = self.ui.config.encode();
+        std::fs::write(luts_dir.join("STORM1_CFG.BIN"), cfg_bytes).map_err(|e| e.to_string())?;
         std::fs::write(custom_dir.join("STORM1_CFG.BIN"), cfg_bytes).map_err(|e| e.to_string())?;
-        written += 1;
+        written += 2;
 
-        // 2. Write all catalog .cube files from VirtualSdCard
+        // 2. Write all catalog and CUSTOM/ .cube files from VirtualSdCard preserving subdirectory layout
         for (vpath, data) in &self.sd.files {
             if vpath.ends_with(".cube") {
                 if let Some(fname) = vpath.rsplit('/').next() {
-                    std::fs::write(luts_dir.join(fname), data).map_err(|e| e.to_string())?;
+                    let target_dir = if vpath.starts_with(CUSTOM_LUT_DIR) {
+                        &custom_dir
+                    } else {
+                        &luts_dir
+                    };
+                    std::fs::write(target_dir.join(fname), data).map_err(|e| e.to_string())?;
                     written += 1;
                 }
             }
@@ -1622,6 +1662,164 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         let exported = sim.export_current_frame_png(&tmp).unwrap();
         assert!(exported.is_file());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn e2e_journey_12_multi_slot_recipe_save_reload_and_corrupt_sd_recovery() {
+        let scene = generate_test_scene_rgb();
+        let mut sim = SimHarness::new(scene.clone(), VirtualSdCard::with_default_luts());
+
+        // Configure all 5 custom slots (C1..C5) with distinct user-defined recipes, sliders,
+        // dual-LUT blends, high-accuracy grain modes, and engine modes, then save each to SD.
+        let slot_specs = [
+            (
+                "CLASSIC_NEG",
+                85u8,
+                15i8,
+                -10i8,
+                10i8,
+                GrainAlgorithm::HalideCoprime,
+                GrainStrength::Weak,
+                gm1_lut::GrainSize::Small,
+                gm1_lut::LutEngineMode::ModeC_DualPipeline,
+            ),
+            (
+                "PORTRA_400",
+                75,
+                -5,
+                10,
+                5,
+                GrainAlgorithm::ColorDyeCloud,
+                GrainStrength::Strong,
+                gm1_lut::GrainSize::Large,
+                gm1_lut::LutEngineMode::ModeA_HybridIsp,
+            ),
+            (
+                "TRIX_400",
+                100,
+                25,
+                -15,
+                0,
+                GrainAlgorithm::HalideCoprime,
+                GrainStrength::Strong,
+                gm1_lut::GrainSize::Large,
+                gm1_lut::LutEngineMode::ModeB_SoftwareNeon,
+            ),
+            (
+                "ETERNA_CINEMA",
+                90,
+                -10,
+                5,
+                -10,
+                GrainAlgorithm::BlueNoiseDither,
+                GrainStrength::Weak,
+                gm1_lut::GrainSize::Small,
+                gm1_lut::LutEngineMode::ModeC_DualPipeline,
+            ),
+            (
+                "KODAK_GOLD_200",
+                80,
+                10,
+                0,
+                15,
+                GrainAlgorithm::ColorDyeCloud,
+                GrainStrength::Weak,
+                gm1_lut::GrainSize::Large,
+                gm1_lut::LutEngineMode::ModeA_HybridIsp,
+            ),
+        ];
+
+        let catalog = sim.sd.list_cube_names();
+        let mut expected_hashes = [0u64; 5];
+        for (slot_idx, spec) in slot_specs.iter().enumerate() {
+            let lut_idx = catalog.iter().position(|n| n == spec.0).unwrap();
+            sim.ui.config.active_slot = slot_idx as u8;
+            {
+                let s = sim.ui.active_slot_mut();
+                s.lut_index = lut_idx as u8;
+                s.lut_name = gm1_ui_core::FixedName::new(spec.0);
+                s.lut_b_index = 0;
+                s.engine_mode = spec.8;
+                s.params = gm1_lut::LutParams {
+                    opacity_pct: spec.1,
+                    contrast: spec.2,
+                    shadows: spec.3,
+                    wb_temp: spec.4,
+                    dual_blend_pct: if slot_idx == 1 { 25 } else { 0 },
+                    grain_algo: spec.5,
+                    grain_strength: spec.6,
+                    grain_size: spec.7,
+                    ..gm1_lut::LutParams::default()
+                };
+            }
+            sim.reload_active_lut();
+            // Trigger SaveCustomLutAndConfig through the real UI Editor Save button
+            sim.ui.active_screen = ActiveScreen::LutEditorScreen;
+            sim.ui.editor_field = gm1_ui_core::LutEditorField::SaveCustomSlot;
+            sim.press_button(PhysicalButton::MenuSet);
+            sim.press_button(PhysicalButton::Playback);
+            sim.ui.status_toast = gm1_ui_core::FixedName::new("GM-STORM1 READY");
+            sim.render_frame();
+            expected_hashes[slot_idx] = sim.framebuffer().pixel_hash();
+        }
+        // Leave active slot on C3 (index 2) before exporting to real disk
+        sim.ui.config.active_slot = 2;
+        sim.reload_active_lut();
+        sim.render_frame();
+        assert_eq!(sim.framebuffer().pixel_hash(), expected_hashes[2]);
+
+        let tmp = std::env::temp_dir().join("gm1_storm1_cold_boot_sd_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let written = sim.export_to_sd_dir(&tmp).unwrap();
+        assert!(written >= 15);
+        for slot_num in 1..=5 {
+            assert!(tmp
+                .join(format!("PRIVATE/LUMIX/LUTS/CUSTOM/CUSTOM_C{slot_num}.cube"))
+                .is_file());
+        }
+
+        // Cold-boot a BRAND-NEW SimHarness strictly from the on-disk exported SD directory!
+        let disk_sd = VirtualSdCard::from_dir(&tmp).unwrap();
+        let mut reloaded = SimHarness::new(scene.clone(), disk_sd);
+        assert_eq!(reloaded.view_model().active_slot, 2);
+        assert_eq!(reloaded.view_model().active_lut_name.as_str(), "TRIX_400");
+        assert_eq!(reloaded.view_model().status_toast.as_str(), "CFG RESTORED");
+        reloaded.ui.status_toast = gm1_ui_core::FixedName::new("GM-STORM1 READY");
+        reloaded.render_frame();
+        assert_eq!(reloaded.framebuffer().pixel_hash(), expected_hashes[2]);
+
+        // Cycle through all 5 slots (C1..C5) on the reloaded camera and assert pixel-exact parity!
+        for (slot_idx, spec) in slot_specs.iter().enumerate() {
+            reloaded.ui.config.active_slot = slot_idx as u8;
+            reloaded.reload_active_lut();
+            reloaded.render_frame();
+            let vm = reloaded.view_model();
+            assert_eq!(vm.active_lut_name.as_str(), spec.0);
+            assert_eq!(vm.lut_params.opacity_pct, spec.1);
+            assert_eq!(vm.lut_params.contrast, spec.2);
+            assert_eq!(vm.lut_params.grain_algo, spec.5);
+            assert_eq!(vm.lut_params.grain_strength, spec.6);
+            assert_eq!(vm.lut_params.grain_size, spec.7);
+            assert_eq!(vm.engine_mode, spec.8);
+            assert_eq!(
+                reloaded.framebuffer().pixel_hash(),
+                expected_hashes[slot_idx],
+                "Cold-boot slot C{} pixel hash mismatch!",
+                slot_idx + 1
+            );
+        }
+
+        // Corrupt STORM1_CFG.BIN (flip a byte to invalidate CRC32) and verify panic-free fallback
+        let cfg_file = tmp.join("PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN");
+        let mut corrupt = std::fs::read(&cfg_file).unwrap();
+        corrupt[10] ^= 0xFF;
+        std::fs::write(&cfg_file, corrupt).unwrap();
+        let corrupt_sd = VirtualSdCard::from_dir(&tmp).unwrap();
+        let recovered = SimHarness::new(scene, corrupt_sd);
+        assert_eq!(recovered.view_model().active_slot, 0);
+        assert_eq!(recovered.view_model().lut_params.opacity_pct, 100);
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
