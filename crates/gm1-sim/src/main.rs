@@ -38,6 +38,14 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--styles-grid")
         .map(|w| PathBuf::from(&w[1]));
+    let grain_showcase = args
+        .windows(2)
+        .find(|w| w[0] == "--grain-showcase")
+        .map(|w| PathBuf::from(&w[1]));
+    let live_vs_capture = args
+        .windows(2)
+        .find(|w| w[0] == "--live-vs-capture")
+        .map(|w| PathBuf::from(&w[1]));
     let load_luts: Vec<PathBuf> = args
         .windows(2)
         .filter(|w| matches!(w[0].as_str(), "--load-cube" | "--load-lut" | "--load-hald"))
@@ -151,6 +159,20 @@ fn main() {
             "Rendered 3x6 styles showcase grid to {}",
             grid_out.display()
         );
+        return;
+    }
+
+    if let Some(ref out_p) = grain_showcase {
+        sim.render_grain_modes_showcase(out_p)
+            .expect("failed to render grain modes showcase");
+        println!("Rendered grain modes showcase to {}", out_p.display());
+        return;
+    }
+
+    if let Some(ref out_p) = live_vs_capture {
+        sim.render_live_vs_capture_comparison(out_p)
+            .expect("failed to render live vs capture comparison");
+        println!("Rendered live vs capture comparison to {}", out_p.display());
         return;
     }
 

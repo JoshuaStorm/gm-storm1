@@ -25,6 +25,14 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 ### All 12 Curated Built-In Film Recipes
 ![12 Curated Film Recipes](docs/media/recipes_12_sheet.png)
 
+### All 5 Film Grain Modes (Full Frame + 2× Crop & ARMv7-A Throughput)
+![All 5 Film Grain Modes](docs/media/grain_modes_showcase.png)
+
+### In-Camera Live View vs. Final Captured Still (`ModeC_DualPipeline`)
+![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
+
+**Why the dual-pipeline split?** Running a full `33³` tetrahedral LUT (`101.7 insns/px`) + 3-layer `DYECLOUD` grain (`15.7 insns/px`) on every live-view frame would drop the GM1's ~250–400 MHz Cortex-A9 to ~4–8 fps. Instead, **`ModeC_DualPipeline`** decomposes the `33³` `.cube` into a **pure-integer 1D Shaper + 10³ Residual LUT (`ModeA_HybridIsp`, mean $\Delta E_{00} < 1.5$)** uploaded to the hardware ISP in `0.1–0.2 ms` alongside a fast `4.8 insns/px` NEON live grain preview (`~9–20 ms` total with HUD = smooth **60 fps** live view). On shutter press, the pre-JPEG YUYV hook renders the final 16 MP still through **`ModeB_SoftwareNeon` (`33³` Q12 NEON tetrahedral, $\pm 1$ LSB exact)** + full zero-tiling `HALIDE+` or 3-layer `DYECLOUD` grain (`~5.5–12.5 s` once per shot) for uncompromised final JPEG accuracy.
+
 ## Key Features
 - **Zero-Allocation `#![no_std]` LUT Pipeline (`gm1-lut`):** Broad LUT parser supporting Adobe `.cube` (arbitrary `2³..=65³` 3D & `2..=4096` 1D), Panasonic `.vlt` (Lumix Lab Real Time LUT), and Autodesk `.3dl`, 12 curated built-in film recipes, `ModeA_HybridIsp` (pure integer Q16 1D shaper + 10³ residual, mean $\Delta E_{00} < 1.5$, `6.2–13.2 ms` rebake), `ModeB_SoftwareNeon` (`101.7 insns/px` NEON Q12 tetrahedral within $\pm 1$ LSB), `ModeC_DualPipeline`, Dual-LUT A/B blending, and mandatory `DCCMVAC` + `DSB` + `ISB` cache cleans.
 - **Hardware NEON Fuji & Analog Film Grain (`gm1-lut`):** 5 selectable algorithms (`FastHashLuma`, `OrganicHalide`, `BlueNoiseDither` @ `4.8 insns/px` / `5.6–11.8 ms` live view; plus high-accuracy zero-tiling `HalideCoprime` `HALIDE+` @ `9.2 insns/px` and 3-layer `ColorDyeCloud` `DYECLOUD` @ `15.7 insns/px`) with static `LUT_ARENA` tile caching (`0` per-frame setup overhead).
