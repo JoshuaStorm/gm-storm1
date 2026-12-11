@@ -398,16 +398,30 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
             )
         };
 
-        // Compute Y per pixel and averaged U/V once for the pair
-        chunk[0] = ((306 * r0 + 601 * g0 + 117 * b0 + 512) >> 10).clamp(0, 255) as u8;
-        chunk[2] = ((306 * r1 + 601 * g1 + 117 * b1 + 512) >> 10).clamp(0, 255) as u8;
+        // Compute Y per pixel and averaged U/V once for the pair.
+        // Mathematically guaranteed in [0, 255] for r, g, b in [0, 255].
+        chunk[0] = ((306 * r0 + 601 * g0 + 117 * b0 + 512) >> 10) as u8;
+        chunk[2] = ((306 * r1 + 601 * g1 + 117 * b1 + 512) >> 10) as u8;
         let r_avg = r0 + r1;
         let g_avg = g0 + g1;
         let b_avg = b0 + b1;
-        chunk[1] =
-            (((-173 * r_avg - 339 * g_avg + 512 * b_avg + 1024) >> 11) + 128).clamp(0, 255) as u8;
-        chunk[3] =
-            (((512 * r_avg - 429 * g_avg - 83 * b_avg + 1024) >> 11) + 128).clamp(0, 255) as u8;
+        chunk[1] = (((-173 * r_avg - 339 * g_avg + 512 * b_avg + 1024) >> 11) + 128) as u8;
+        chunk[3] = (((512 * r_avg - 429 * g_avg - 83 * b_avg + 1024) >> 11) + 128) as u8;
+    }
+}
+
+/// Fused pre-JPEG still pipeline: runs `ModeB_SoftwareNeon` LUT grading followed by
+/// NEON film grain over the same YUYV buffer in one call.
+pub fn apply_mode_b_yuyv_with_grain(
+    lut_33: &[[u16; 3]],
+    yuyv: &mut [u8],
+    width: usize,
+    height: usize,
+    grain: crate::GrainConfig,
+) {
+    apply_mode_b_yuyv(lut_33, yuyv);
+    if grain.algo != crate::GrainAlgorithm::Off && grain.strength != crate::GrainStrength::Off {
+        crate::apply_grain_yuyv(yuyv, width, height, grain);
     }
 }
 
@@ -818,6 +832,9 @@ pub fn bake_working_lut(
         (4096, 0, 0, 0, 4096, 0, 0, 0, 4096)
     };
 
+    if base_a.len() < WORKING_LUT_ENTRIES || out_33.len() < WORKING_LUT_ENTRIES {
+        return;
+    }
     let mut idx = 0usize;
     for ib in 0..WORKING_LUT_SIZE {
         let id_b = (ib as i32) << 7; // ib * 4096 / 32 = ib * 128
@@ -826,7 +843,8 @@ pub fn bake_working_lut(
             for ir in 0..WORKING_LUT_SIZE {
                 let id_r = (ir as i32) << 7;
 
-                let a = base_a[idx];
+                // SAFETY: `idx < WORKING_LUT_ENTRIES <= base_a.len()`.
+                let a = unsafe { *base_a.get_unchecked(idx) };
                 let mut r = a[0] as i32;
                 let mut g = a[1] as i32;
                 let mut b = a[2] as i32;

@@ -158,6 +158,33 @@ impl OsdArgb8888Target<'_> {
         0xFF00_0000 | ((c.r() as u32) << 16) | ((c.g() as u32) << 8) | (c.b() as u32)
     }
 
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    #[inline(always)]
+    unsafe fn fill_u32_neon(mut dst: *mut u32, mut count: usize, val: u32) {
+        if count >= 8 {
+            let blocks = count >> 3;
+            count &= 7;
+            core::arch::asm!(
+                ".fpu neon",
+                "vdup.32 q0, {val}",
+                "vdup.32 q1, {val}",
+                "2:",
+                "vst1.32 {{d0, d1, d2, d3}}, [{dst}]!",
+                "subs {rem}, {rem}, #1",
+                "bne 2b",
+                dst = inout(reg) dst,
+                rem = inout(reg) blocks => _,
+                val = in(reg) val,
+                options(nostack),
+            );
+        }
+        while count > 0 {
+            dst.write(val);
+            dst = dst.add(1);
+            count -= 1;
+        }
+    }
+
     unsafe fn flush_dirty_rows(&self, fb_base: *const u8) {
         let row_bytes = (OSD_WIDTH as usize) * 4;
         let mut y = 0usize;
@@ -221,7 +248,14 @@ impl DrawTarget for OsdArgb8888Target<'_> {
         let span = (x1 - x0) as usize;
         for y in y0..y1 {
             let start = (y * OSD_WIDTH + x0) as usize;
-            self.fb[start..start + span].fill(argb);
+            #[cfg(all(target_arch = "arm", target_os = "none"))]
+            unsafe {
+                Self::fill_u32_neon(self.fb.as_mut_ptr().add(start), span, argb);
+            }
+            #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+            {
+                self.fb[start..start + span].fill(argb);
+            }
             self.mark_row_dirty(y);
         }
         self.drawn_pixels = self
