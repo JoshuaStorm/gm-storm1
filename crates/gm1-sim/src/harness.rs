@@ -1099,105 +1099,112 @@ impl SimHarness {
         }
         save_still(self, "hud_live_view.png")?;
 
-        // 3. Open L10 Quick Menu (Mode 1 split view) and browse all curated film recipes
+        // 3. Open L10 Quick Menu (Mode 1 split view) and browse the 12 curated film recipes
         self.press_button(PhysicalButton::Fn2QMenu);
-        emit(self, 22)?;
-        for _ in 0..5 {
+        emit(self, 20)?;
+        for _ in 0..8 {
             self.rotate_dial(1);
-            emit(self, 20)?;
+            emit(self, 14)?;
         }
-        // Land on KODAK_2383 (index 3 in sorted catalog)
+        // Land on CLASSIC_NEG (index 3 in 13-LUT sorted catalog)
         self.tap(420, 80 + 3 * 40 + 10);
-        emit(self, 26)?;
+        emit(self, 24)?;
         save_still(self, "qmenu_l10.png")?;
 
         // 4. Toggle L10 Quick Menu Mode 2 (compact top bar)
         self.press_button(PhysicalButton::Display);
-        emit(self, 30)?;
+        emit(self, 28)?;
 
-        // 5. Enter LUT Editor with visual unipolar & bipolar sliders + Dual LUT A/B + Fuji Grain
+        // 5. Enter LUT Editor with direct touch sliders + Dual LUT A/B + High-Accuracy Grain
         self.select_secondary_lut(0); // ACROS_MONO as LUT B
         self.press_button(PhysicalButton::MenuSet);
-        emit(self, 18)?;
+        emit(self, 16)?;
 
-        // Opacity: 100% -> 80%
+        // Opacity: 100% -> 85%
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        for _ in 0..3 {
+            self.rotate_dial(-1);
+            emit(self, 6)?;
+        }
+        // Contrast: 0 -> +20
         self.press_button(PhysicalButton::DpadDown);
         emit(self, 8)?;
         for _ in 0..4 {
-            self.rotate_dial(-1);
-            emit(self, 7)?;
-        }
-        // Contrast: 0 -> +25
-        self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
-        for _ in 0..5 {
             self.rotate_dial(1);
-            emit(self, 7)?;
+            emit(self, 6)?;
         }
-        // Highlights -> Shadows: 0 -> -20
+        // Highlights -> Shadows: 0 -> -15
         self.press_button(PhysicalButton::DpadDown);
         emit(self, 5)?;
         self.press_button(PhysicalButton::DpadDown);
         emit(self, 8)?;
-        for _ in 0..4 {
+        for _ in 0..3 {
             self.rotate_dial(-1);
-            emit(self, 7)?;
+            emit(self, 6)?;
         }
-        // Saturation: 0 -> +15
+        // Saturation: 0 -> +10
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        for _ in 0..2 {
+            self.rotate_dial(1);
+            emit(self, 6)?;
+        }
+        // Skip Hue -> WB Temp: 0 -> +15
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 5)?;
         self.press_button(PhysicalButton::DpadDown);
         emit(self, 8)?;
         for _ in 0..3 {
             self.rotate_dial(1);
-            emit(self, 7)?;
+            emit(self, 6)?;
         }
-        // Skip Hue -> WB Temp: 0 -> +20
+        // Skip WB Tint -> Dual Blend: 0% -> 20%
         self.press_button(PhysicalButton::DpadDown);
         emit(self, 5)?;
         self.press_button(PhysicalButton::DpadDown);
         emit(self, 8)?;
         for _ in 0..4 {
             self.rotate_dial(1);
-            emit(self, 7)?;
-        }
-        // Skip WB Tint -> Dual Blend: 0% -> 25%
-        self.press_button(PhysicalButton::DpadDown);
-        emit(self, 5)?;
-        self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
-        for _ in 0..5 {
-            self.rotate_dial(1);
             emit(self, 6)?;
         }
-        // GrainAlgo -> OrganicHalide, GrainStrength -> Strong, GrainSize -> Large
+        // GrainAlgo -> cycle up to HALIDE+ (4) -> DYECLOUD (5), Strong, Small
         self.press_button(PhysicalButton::DpadDown);
         emit(self, 8)?;
-        self.rotate_dial(1); // FastHash
-        emit(self, 10)?;
-        self.rotate_dial(1); // OrganicHalide
-        emit(self, 14)?;
-        self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(1); // Strong
-        emit(self, 12)?;
-        self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(1); // Large
+        for _ in 0..4 {
+            self.rotate_dial(1); // -> HalideCoprime (HALIDE+)
+            emit(self, 8)?;
+        }
+        self.rotate_dial(1); // -> ColorDyeCloud (DYECLOUD)
         emit(self, 16)?;
+        self.press_button(PhysicalButton::DpadDown);
+        self.rotate_dial(1); // Weak -> Strong
+        emit(self, 14)?;
         save_still(self, "lut_editor.png")?;
 
-        // Save C1 to SD (from GrainSize index 12 -> SaveCustomSlot index 14 = 2 steps)
-        self.press_button(PhysicalButton::DpadDown);
-        emit(self, 5)?;
-        self.press_button(PhysicalButton::DpadDown);
-        emit(self, 8)?;
+        // Save C1 to SD (from GrainStrength index 11 -> SaveCustomSlot index 14 = 3 steps)
+        for _ in 0..3 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 5)?;
+        }
         self.press_button(PhysicalButton::MenuSet);
         emit(self, 22)?;
 
-        // 6. Back to Live View -> 1-tap C1 -> C2 slot cycling (assign ACROS_MONO to C2 first via QMenu)
+        // 6. Back to Live View -> 1-tap C1..C5 slot cycling + 2x Loupe + Live GM1 Perf Overlay
         self.press_button(PhysicalButton::Playback);
-        emit(self, 22)?;
+        emit(self, 20)?;
+        self.toggle_perf_overlay();
+        emit(self, 26)?;
+        self.toggle_loupe_zoom(); // 2x Loupe to inspect DYECLOUD film grain close-up
+        emit(self, 34)?;
+        self.toggle_loupe_zoom();
+        self.toggle_perf_overlay();
+        emit(self, 12)?;
+
         self.press_button(PhysicalButton::RearDialPush); // C1 -> C2
-        emit(self, 22)?;
-        self.tap(60, 20); // C2 -> C3
         emit(self, 18)?;
+        self.tap(60, 20); // C2 -> C3
+        emit(self, 16)?;
         for _ in 0..3 {
             self.press_button(PhysicalButton::RearDialPush); // C3 -> C4 -> C5 -> C1
             emit(self, 10)?;
@@ -1206,24 +1213,24 @@ impl SimHarness {
 
         // 7. Before / After Split-Screen Compare via in-camera [A|B] pill + 3-stage Clean Viewfinder
         self.tap(675, 20); // Toggle [A|B] ON
-        emit(self, 45)?;
+        emit(self, 42)?;
         save_still(self, "split_compare.png")?;
         self.tap(675, 20); // Toggle [A|B] OFF
-        emit(self, 18)?;
+        emit(self, 16)?;
 
         // Cycle Display: Full -> Minimal -> Clean -> Full
         self.press_button(PhysicalButton::Display); // Minimal HUD
-        emit(self, 28)?;
+        emit(self, 26)?;
         self.press_button(PhysicalButton::Display); // Clean Viewfinder
-        emit(self, 28)?;
+        emit(self, 26)?;
         self.press_button(PhysicalButton::Display); // Full HUD
-        emit(self, 18)?;
+        emit(self, 16)?;
 
         // 8. StockFallbackMode toggle (hold Fn1) -> restore GM-STORM1
         self.hold_button(PhysicalButton::Fn1);
-        emit(self, 32)?;
+        emit(self, 28)?;
         self.hold_button(PhysicalButton::Fn1);
-        emit(self, 30)?;
+        emit(self, 26)?;
 
         writer.flush().map_err(|e| e.to_string())?;
         Ok(total_frames)

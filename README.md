@@ -9,21 +9,24 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 
 ![GM-STORM1 Interactive UI Demo](docs/media/demo.gif)
 
-*[Download / watch full-res 720×480 30 fps H.264 MP4 (30.5 s extended walkthrough)](docs/media/demo.mp4)*
+*[Download / watch full-res 720×480 30 fps H.264 MP4 (33.1 s extended walkthrough)](docs/media/demo.mp4)*
 
 | Live View HUD (1-Button Exposure Triangle) | L10 Quick Menu (Mode 1 Split View) |
 | :---: | :---: |
 | ![Live View HUD](docs/media/hud_live_view.png) | ![L10 Quick Menu](docs/media/qmenu_l10.png) |
 
-| In-Camera LUT Editor (Visual Sliders + Fuji Grain) | Before / After Split-Screen Compare |
+| In-Camera LUT Editor (Visual Sliders + `DYECLOUD` Grain) | Before / After Split-Screen Compare |
 | :---: | :---: |
 | ![LUT Editor](docs/media/lut_editor.png) | ![Before / After Split Compare](docs/media/split_compare.png) |
 
+### 12 Curated Built-In Film Recipes (Sony `.ARW` Linear RAW)
+![12 Curated Film Recipes](docs/media/recipes_12_sheet.png)
+
 ## Key Features
-- **Zero-Allocation `#![no_std]` LUT Pipeline (`gm1-lut`):** Broad LUT parser supporting Adobe `.cube` (arbitrary `2³..=65³` 3D & `2..=4096` 1D), Panasonic `.vlt` (Lumix Lab Real Time LUT), and Autodesk `.3dl`, plus `ModeA_HybridIsp` (1D shaper + 10³ residual, mean $\Delta E_{00} < 1.5$), `ModeB_SoftwareNeon` (hardware ARMv7-A NEON Q12 tetrahedral within $\pm 1$ LSB), `ModeC_DualPipeline`, Dual-LUT A/B blending, and mandatory `DCCMVAC` + `DSB` + `ISB` cache cleans.
-- **Hardware NEON Fuji-Style Film Grain (`gm1-lut`):** `FastHashLuma`, `OrganicHalide`, and `BlueNoiseDither` algorithms (`Weak`/`Strong`, `Small`/`Large`) accelerated by an 8-pixel ARMv7-A NEON YUYV kernel (`5.0–5.5 insns/px`, `< 0.6 s` @ 16 MP).
-- **Decoupled UI & Theme (`gm1-ui-core`, `gm1-ui-theme`):** 1-button direct Exposure Triangle with analog EV meter, Lumix L10-inspired dual Quick Menu, touch-tap LUT editor sliders, in-camera `[A|B]` split-compare pill, 3-stage Clean Viewfinder (`Full`/`Minimal`/`Clean`), `C1`–`C5` 1-tap cycling (`STORM1_CFG.BIN`), data-driven `KeymapTable`, and `Fn1`-hold `StockFallbackMode`.
-- **Desktop Recipe Studio & ARMv7-A Emulation (`gm1-sim`, `tools/`):** Interactive macOS simulator (JPEG/PNG/`.RW2` RAW, `.cube`/`.vlt`/`.3dl`/HaldCLUT PNG import & SD export), 10 Playwright-style headless E2E journeys, Ghidra 12+ headless extractor, Unicorn ARMv7-A profiler, and Panasonic v2 `GM1__V11.bin` packager.
+- **Zero-Allocation `#![no_std]` LUT Pipeline (`gm1-lut`):** Broad LUT parser supporting Adobe `.cube` (arbitrary `2³..=65³` 3D & `2..=4096` 1D), Panasonic `.vlt` (Lumix Lab Real Time LUT), and Autodesk `.3dl`, 12 curated built-in film recipes, `ModeA_HybridIsp` (pure integer Q16 1D shaper + 10³ residual, mean $\Delta E_{00} < 1.5$, `6.2–13.2 ms` rebake), `ModeB_SoftwareNeon` (`101.7 insns/px` NEON Q12 tetrahedral within $\pm 1$ LSB), `ModeC_DualPipeline`, Dual-LUT A/B blending, and mandatory `DCCMVAC` + `DSB` + `ISB` cache cleans.
+- **Hardware NEON Fuji & Analog Film Grain (`gm1-lut`):** 5 selectable algorithms (`FastHashLuma`, `OrganicHalide`, `BlueNoiseDither` @ `4.8 insns/px` / `5.6–11.8 ms` live view; plus high-accuracy zero-tiling `HalideCoprime` `HALIDE+` @ `9.2 insns/px` and 3-layer `ColorDyeCloud` `DYECLOUD` @ `15.7 insns/px`) with static `LUT_ARENA` tile caching (`0` per-frame setup overhead).
+- **Decoupled UI & Theme (`gm1-ui-core`, `gm1-ui-theme`):** 1-button direct Exposure Triangle with analog EV meter, Lumix L10-inspired dual Quick Menu, touch-tap LUT editor sliders, in-camera `[A|B]` split-compare pill, 3-stage Clean Viewfinder (`Full`/`Minimal`/`Clean`), `C1`–`C5` 1-tap cycling (`STORM1_CFG.BIN`), data-driven `KeymapTable`, `Fn1`-hold `StockFallbackMode`, and `3.6–7.7 ms` full HUD rendering (`> 130 fps`).
+- **Desktop Film-Lab Studio & ARMv7-A Emulation (`gm1-sim`, `tools/`):** Interactive macOS simulator (linear-light `.ARW`/`.RW2`/`.DNG` RAW & JPEG/PNG, live `N`/`P` photo switcher, `Z` 2× loupe zoom, `H` live GM1 latency HUD, `X` PNG export, `E` SD export), 12 Playwright-style headless E2E journeys (including multi-slot `C1`–`C5` disk cold-boot & corrupt-SD recovery), opt-in `--patch-hooks` Thumb-2 trampoline patcher, Day-1 `gm1_bringup.py` (`stage-sd --with-recipes` + `inspect-window`), Ghidra 12+ extractor, Unicorn ARMv7-A profiler, and Panasonic v2 `GM1__V11.bin` packager.
 
 ## Workspace Layout
 ```text
