@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+embedded-graphics = "0.8"
 embedded-graphics-core = "0.4"
 gm1-hal = { workspace = true }
 gm1-lut = { workspace = true }

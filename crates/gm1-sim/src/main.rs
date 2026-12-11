@@ -26,6 +26,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--export-sd")
         .map(|w| PathBuf::from(&w[1]));
+    let grain_sheet = args
+        .windows(2)
+        .find(|w| w[0] == "--grain-sheet")
+        .map(|w| PathBuf::from(&w[1]));
     let load_luts: Vec<PathBuf> = args
         .windows(2)
         .filter(|w| matches!(w[0].as_str(), "--load-cube" | "--load-lut" | "--load-hald"))
@@ -110,6 +114,13 @@ fn main() {
         if headless && record_demo.is_none() {
             return;
         }
+    }
+
+    if let Some(ref sheet_out) = grain_sheet {
+        sim.render_grain_comparison_sheet(sheet_out)
+            .expect("failed to render grain comparison sheet");
+        println!("Rendered grain comparison sheet to {}", sheet_out.display());
+        return;
     }
 
     if let Some(ref out_raw) = record_demo {

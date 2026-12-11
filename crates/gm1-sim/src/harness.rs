@@ -625,6 +625,166 @@ impl SimHarness {
         &self.frame
     }
 
+    /// Renders a 5×3 labeled film-grain comparison contact sheet (`1800×720`) plus a
+    /// 2× nearest-neighbor zoomed crop sheet (`*_crop2x.png`) on a pleasant, consistent
+    /// `PORTRA_400` (75% opacity, 0 EV) base grade across all 3 algorithms × Weak/Strong × Small/Large.
+    pub fn render_grain_comparison_sheet(&mut self, out_path: &Path) -> Result<(), String> {
+        use embedded_graphics::{
+            mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+            prelude::Point,
+            text::Text,
+            Drawable,
+        };
+        use gm1_lut::GrainSize;
+
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+
+        // Consistent, pleasant starting grade: PORTRA_400 @ 75% opacity, 0 EV, Clean HUD
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.exposure.ev_thirds = 0;
+        self.ui.split_compare = false;
+        let names = self.sd.list_cube_names();
+        let portra_idx = names.iter().position(|n| n == "PORTRA_400").unwrap_or(0);
+        {
+            let slot = self.ui.active_slot_mut();
+            slot.lut_index = portra_idx as u8;
+            slot.lut_name = gm1_ui_core::FixedName::new("PORTRA_400");
+            slot.params = gm1_lut::LutParams {
+                opacity_pct: 75,
+                ..gm1_lut::LutParams::default()
+            };
+        }
+        self.reload_active_lut();
+
+        let tile_w = 360u32;
+        let tile_h = 240u32;
+        let sheet_w = tile_w * 5;
+        let sheet_h = tile_h * 3;
+        let mut sheet_full = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(sheet_w, sheet_h);
+        let mut sheet_crop = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(sheet_w, sheet_h);
+
+        let algos = [
+            (GrainAlgorithm::FastHashLuma, "FAST HASH"),
+            (GrainAlgorithm::OrganicHalide, "ORGANIC HALIDE"),
+            (GrainAlgorithm::BlueNoiseDither, "BLUE NOISE"),
+        ];
+        let cols = [
+            (GrainStrength::Off, GrainSize::Small, "CLEAN (OFF)"),
+            (GrainStrength::Weak, GrainSize::Small, "WEAK / SMALL"),
+            (GrainStrength::Weak, GrainSize::Large, "WEAK / LARGE"),
+            (GrainStrength::Strong, GrainSize::Small, "STRONG / SMALL"),
+            (GrainStrength::Strong, GrainSize::Large, "STRONG / LARGE"),
+        ];
+
+        for (row_idx, (algo, algo_lbl)) in algos.iter().enumerate() {
+            for (col_idx, (strength, size, col_lbl)) in cols.iter().enumerate() {
+                let p = &mut self.ui.active_slot_mut().params;
+                p.grain_algo = if *strength == GrainStrength::Off {
+                    GrainAlgorithm::Off
+                } else {
+                    *algo
+                };
+                p.grain_strength = *strength;
+                p.grain_size = *size;
+                self.render_frame();
+
+                let ox = col_idx as u32 * tile_w;
+                let oy = row_idx as u32 * tile_h;
+                let src = &self.frame.rgb;
+
+                // 1. Full-frame 2× downsampled tile (720×480 -> 360×240)
+                for ty in 0..tile_h {
+                    let sy = (ty * 2) as usize;
+                    for tx in 0..tile_w {
+                        let sx = (tx * 2) as usize;
+                        let i = (sy * OSD_WIDTH as usize + sx) * 3;
+                        sheet_full.put_pixel(
+                            ox + tx,
+                            oy + ty,
+                            Rgb([src[i], src[i + 1], src[i + 2]]),
+                        );
+                    }
+                }
+
+                // 2. 2× nearest-neighbor zoomed crop of upper-center sky/midtone (180×120 -> 360×240)
+                let crop_x0 = 270usize;
+                let crop_y0 = 60usize;
+                for ty in 0..tile_h {
+                    let sy = crop_y0 + (ty / 2) as usize;
+                    for tx in 0..tile_w {
+                        let sx = crop_x0 + (tx / 2) as usize;
+                        let i = (sy * OSD_WIDTH as usize + sx) * 3;
+                        sheet_crop.put_pixel(
+                            ox + tx,
+                            oy + ty,
+                            Rgb([src[i], src[i + 1], src[i + 2]]),
+                        );
+                    }
+                }
+
+                // Draw crisp dark label strip + caption on both sheets
+                let label = if *strength == GrainStrength::Off {
+                    format!("{algo_lbl} | CLEAN")
+                } else {
+                    format!("{algo_lbl} | {col_lbl}")
+                };
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 200, 50));
+                for target_img in [&mut sheet_full, &mut sheet_crop] {
+                    for ly in 0..22u32 {
+                        for lx in 0..tile_w {
+                            target_img.put_pixel(ox + lx, oy + ly, Rgb([14, 16, 20]));
+                        }
+                    }
+                    struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+                    impl OriginDimensions for ImgTarget<'_> {
+                        fn size(&self) -> Size {
+                            Size::new(self.0.width(), self.0.height())
+                        }
+                    }
+                    impl DrawTarget for ImgTarget<'_> {
+                        type Color = Rgb888;
+                        type Error = core::convert::Infallible;
+                        fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                        where
+                            I: IntoIterator<Item = Pixel<Self::Color>>,
+                        {
+                            for Pixel(pt, c) in pixels {
+                                if pt.x >= 0
+                                    && pt.y >= 0
+                                    && (pt.x as u32) < self.0.width()
+                                    && (pt.y as u32) < self.0.height()
+                                {
+                                    self.0.put_pixel(
+                                        pt.x as u32,
+                                        pt.y as u32,
+                                        Rgb([c.r(), c.g(), c.b()]),
+                                    );
+                                }
+                            }
+                            Ok(())
+                        }
+                    }
+                    let mut dt = ImgTarget(target_img);
+                    let _ = Text::new(&label, Point::new(ox as i32 + 8, oy as i32 + 16), style)
+                        .draw(&mut dt);
+                }
+            }
+        }
+
+        sheet_full.save(out_path).map_err(|e| e.to_string())?;
+        let crop_path = out_path.with_file_name(format!(
+            "{}_crop2x.png",
+            out_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("grain")
+        ));
+        sheet_crop.save(&crop_path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Runs an extensive scripted interactive camera demo and writes raw 720×480 RGB24 frames
     /// (30 fps) to `out_path` for encoding with ffmpeg. Optionally saves 4 key PNG stills to `stills_dir`.
     pub fn record_demo_rgb24(
