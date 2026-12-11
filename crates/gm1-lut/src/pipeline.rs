@@ -179,29 +179,19 @@ pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
     [y, u, v]
 }
 
-/// Specialized Q12 tetrahedral lookup for `33³` (`max_idx = 32 = 1 << 5`, `stride_g = 33`, `stride_b = 1089`).
-///
-/// Since `rgb[c] <= 4095`, `sr = rgb[c] << 5 <= 131_040 < 32 * 4096`, so `r0, g0, b0 <= 31`
-/// unconditionally and `base + 1123 <= 31*1089 + 31*33 + 31 + 1123 = 35_936 < 35_937` with zero
-/// boundary branches.
+/// Selects the base index, two interior vertex offsets, and ordered fractional weights
+/// `(base, o1, o2, d1, d2, d3)` for a `33³` Q12 tetrahedral lookup (`rgb[c] <= 4095`).
 #[inline(always)]
-fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
-    debug_assert!(data.len() >= WORKING_LUT_ENTRIES);
+fn select_tetrahedron_33(rgb: [u16; 3]) -> (usize, usize, usize, i32, i32, i32) {
     let sr = (rgb[0] as u32) << 5;
     let sg = (rgb[1] as u32) << 5;
     let sb = (rgb[2] as u32) << 5;
 
-    let r0 = (sr >> 12) as usize;
-    let g0 = (sg >> 12) as usize;
-    let b0 = (sb >> 12) as usize;
-
+    let base = ((sb >> 12) as usize) * 1089 + ((sg >> 12) as usize) * 33 + ((sr >> 12) as usize);
     let fr = (sr & 0xFFF) as i32;
     let fg = (sg & 0xFFF) as i32;
     let fb = (sb & 0xFFF) as i32;
 
-    let base = b0 * 1089 + g0 * 33 + r0;
-
-    // Select the 2 interior tetrahedron vertex offsets + ordered fractional weights (branch-light).
     let (o1, o2, d1, d2, d3) = if fr >= fg {
         if fg >= fb {
             (1usize, 34usize, fr, fg, fb)
@@ -217,6 +207,17 @@ fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
     } else {
         (33, 34, fg, fr, fb)
     };
+    (base, o1, o2, d1, d2, d3)
+}
+
+/// Specialized Q12 tetrahedral lookup for `33³` (`max_idx = 32 = 1 << 5`, `stride_g = 33`, `stride_b = 1089`).
+///
+/// Since `rgb[c] <= 4095`, `sr = rgb[c] << 5 <= 131_040 < 32 * 4096`, so `r0, g0, b0 <= 31`
+/// unconditionally and `base + 1123 <= 35_936 < 35_937` with zero boundary branches.
+#[inline(always)]
+fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
+    debug_assert!(data.len() >= WORKING_LUT_ENTRIES);
+    let (base, o1, o2, d1, d2, d3) = select_tetrahedron_33(rgb);
 
     // SAFETY: `r0, g0, b0 <= 31` (since `rgb[c] <= 4095`), so `base + 1123 <= 35_936 < WORKING_LUT_ENTRIES`.
     let (c000, v1, v2, c111) = unsafe {
@@ -248,74 +249,17 @@ fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
 }
 
 /// Processes an interleaved RGB888 buffer in-place using `ModeB_SoftwareNeon` Q12 tetrahedral interpolation.
-/// On ARMv7-A with NEON, uses SIMD-assisted 4-pixel batch quantization; on host targets, uses scalar fallback.
 pub fn apply_mode_b_rgb8(lut_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
-    #[cfg(all(target_arch = "arm", target_feature = "neon"))]
-    {
-        apply_mode_b_rgb8_arm_neon(lut_33, pixels_rgb);
+    if lut_33.len() < WORKING_LUT_ENTRIES {
         return;
     }
-    #[cfg(not(all(target_arch = "arm", target_feature = "neon")))]
-    {
-        for chunk in pixels_rgb.chunks_exact_mut(3) {
-            let q = [
-                u8_to_q12(chunk[0]),
-                u8_to_q12(chunk[1]),
-                u8_to_q12(chunk[2]),
-            ];
-            let out = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, q);
-            chunk[0] = q12_to_u8(out[0]);
-            chunk[1] = q12_to_u8(out[1]);
-            chunk[2] = q12_to_u8(out[2]);
-        }
-    }
-}
-
-#[cfg(all(target_arch = "arm", target_feature = "neon"))]
-fn apply_mode_b_rgb8_arm_neon(lut_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
-    use core::arch::arm::{
-        vaddq_u16, vdupq_n_u16, vgetq_lane_u16, vld1_u8, vmovl_u8, vmulq_u16, vshrq_n_u16,
-    };
-
-    let mut i = 0;
-    // Process 2 pixels (6 bytes) + 2 padding bytes when 8 bytes remain, using NEON u8->u16 widening.
-    while i + 8 <= pixels_rgb.len() {
-        // SAFETY: `i + 8 <= pixels_rgb.len()`, unaligned `vld1_u8` is valid on ARMv7-A NEON.
-        let (q0, q1) = unsafe {
-            let v8 = vld1_u8(pixels_rgb.as_ptr().add(i));
-            let v16 = vmovl_u8(v8);
-            // Approximate u8 -> Q12: (v * 16) + (v >> 4) is exact to within 0..1 across 0..255
-            let scaled = vaddq_u16(vmulq_u16(v16, vdupq_n_u16(16)), vshrq_n_u16(v16, 4));
-            (
-                [
-                    vgetq_lane_u16(scaled, 0),
-                    vgetq_lane_u16(scaled, 1),
-                    vgetq_lane_u16(scaled, 2),
-                ],
-                [
-                    vgetq_lane_u16(scaled, 3),
-                    vgetq_lane_u16(scaled, 4),
-                    vgetq_lane_u16(scaled, 5),
-                ],
-            )
-        };
-        let o0 = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, q0);
-        let o1 = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, q1);
-        pixels_rgb[i] = q12_to_u8(o0[0]);
-        pixels_rgb[i + 1] = q12_to_u8(o0[1]);
-        pixels_rgb[i + 2] = q12_to_u8(o0[2]);
-        pixels_rgb[i + 3] = q12_to_u8(o1[0]);
-        pixels_rgb[i + 4] = q12_to_u8(o1[1]);
-        pixels_rgb[i + 5] = q12_to_u8(o1[2]);
-        i += 6;
-    }
-    for chunk in pixels_rgb[i..].chunks_exact_mut(3) {
+    for chunk in pixels_rgb.chunks_exact_mut(3) {
         let q = [
             u8_to_q12(chunk[0]),
             u8_to_q12(chunk[1]),
             u8_to_q12(chunk[2]),
         ];
-        let out = tetrahedral_sample_q12(lut_33, WORKING_LUT_SIZE, q);
+        let out = tetrahedral_sample_q12_33(lut_33, q);
         chunk[0] = q12_to_u8(out[0]);
         chunk[1] = q12_to_u8(out[1]);
         chunk[2] = q12_to_u8(out[2]);
@@ -412,30 +356,7 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
         #[cfg(all(target_arch = "arm", target_os = "none"))]
         let ((r0, g0, b0), (r1, g1, b1)) = if use_neon {
             let sample_neon = |rgb: [u16; 3]| -> (i32, i32, i32) {
-                let sr = (rgb[0] as u32) << 5;
-                let sg = (rgb[1] as u32) << 5;
-                let sb = (rgb[2] as u32) << 5;
-                let base = ((sb >> 12) as usize) * 1089
-                    + ((sg >> 12) as usize) * 33
-                    + ((sr >> 12) as usize);
-                let fr = (sr & 0xFFF) as i32;
-                let fg = (sg & 0xFFF) as i32;
-                let fb = (sb & 0xFFF) as i32;
-                let (o1, o2, d1, d2, d3) = if fr >= fg {
-                    if fg >= fb {
-                        (1usize, 34usize, fr, fg, fb)
-                    } else if fr >= fb {
-                        (1, 1090, fr, fb, fg)
-                    } else {
-                        (1089, 1090, fb, fr, fg)
-                    }
-                } else if fb > fg {
-                    (1089, 1122, fb, fg, fr)
-                } else if fb > fr {
-                    (33, 1122, fg, fb, fr)
-                } else {
-                    (33, 34, fg, fr, fb)
-                };
+                let (base, o1, o2, d1, d2, d3) = select_tetrahedron_33(rgb);
                 unsafe {
                     let p = lut_33.as_ptr().add(base);
                     tetrahedral_interp_rgb8_neon(p, p.add(o1), p.add(o2), p.add(1123), d1, d2, d3)

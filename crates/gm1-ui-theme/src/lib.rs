@@ -333,19 +333,16 @@ impl MinimalHighContrastTheme {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_slider_bar<D: DrawTarget<Color = Rgb888>>(
         target: &mut D,
         x: i32,
         y: i32,
         w: u32,
         h: u32,
-        val: i32,
-        min: i32,
-        max: i32,
-        bipolar: bool,
+        range: (i32, i32, i32, bool),
         selected: bool,
     ) -> Result<(), D::Error> {
+        let (val, min, max, bipolar) = range;
         Self::draw_box(target, x, y, w, h, Self::BORDER, None)?;
         let fill_color = if selected {
             Self::ACCENT_AMBER
@@ -478,8 +475,8 @@ impl MinimalHighContrastTheme {
                     let _ = write!(val, "[SAVE C{}]", vm.active_slot + 1);
                 }
             }
-            if let Some((v, min, max, bipolar)) = slider {
-                Self::draw_slider_bar(target, 514, y + 10, 114, 7, v, min, max, bipolar, selected)?;
+            if let Some(range) = slider {
+                Self::draw_slider_bar(target, 514, y + 10, 114, 7, range, selected)?;
                 Self::draw_text(target, 638, y + 20, color, val.as_str())?;
             } else {
                 Self::draw_text(target, 514, y + 20, color, val.as_str())?;

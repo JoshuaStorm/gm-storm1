@@ -605,17 +605,10 @@ impl UiController {
                 return self.step_lut_selection(1);
             }
             CameraAction::NavigateLeft => {
-                self.config.active_slot = (self.config.active_slot + CUSTOM_SLOT_COUNT as u8 - 1)
-                    % CUSTOM_SLOT_COUNT as u8;
-                return UiSideEffect::LutSelectionChanged {
-                    index: self.active_slot().lut_index as usize,
-                };
+                return self.cycle_custom_slot(-1);
             }
             CameraAction::NavigateRight => {
-                self.config.active_slot = (self.config.active_slot + 1) % CUSTOM_SLOT_COUNT as u8;
-                return UiSideEffect::LutSelectionChanged {
-                    index: self.active_slot().lut_index as usize,
-                };
+                return self.cycle_custom_slot(1);
             }
             CameraAction::Confirm | CameraAction::OpenLutEditor => {
                 self.active_screen = ActiveScreen::LutEditorScreen;
