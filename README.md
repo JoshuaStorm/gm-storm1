@@ -5,6 +5,16 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 > **Status:** Pre-hardware development & verification complete (host color-science, Playwright-style simulator E2E, ARMv7-A Unicorn emulation, and Panasonic v2 container packaging). Physical-camera flashing tests are tracked in [`notes/`](notes/).
 > **Warning:** Flashing camera firmware carries brick risk. Always capture a Service-USB backup and verify stock restore on a fully charged battery before flashing custom builds.
 
+## Simulator Demo & UI Previews
+
+![GM-STORM1 Interactive UI Demo](docs/media/demo.gif)
+
+*[Download / watch full-res 720×480 30 fps H.264 MP4](docs/media/gm1_storm1_demo.mp4)*
+
+| Live View HUD (1-Button Exposure Triangle) | L10 Quick Menu (Mode 1 Split View) | In-Camera LUT Editor |
+| :---: | :---: | :---: |
+| ![Live View HUD](docs/media/hud_live_view.png) | ![L10 Quick Menu](docs/media/l10_quick_menu.png) | ![LUT Editor](docs/media/lut_editor.png) |
+
 ## Key Features
 - **Zero-Allocation `#![no_std]` LUT Pipeline (`gm1-lut`):** Strict `.cube` (`17³`/`33³`/`65³`) parser & serializer, `ModeA_HybridIsp` (1D shaper + 10³ residual, mean $\Delta E_{00} < 1.5$), `ModeB_SoftwareNeon` (Q12 tetrahedral within $\pm 1$ LSB), `ModeC_DualPipeline`, Dual-LUT A/B blending, and mandatory ARMv7 `DCCMVAC` + `DSB` + `ISB` cache cleans.
 - **Fuji-Style Film Grain (`gm1-lut`):** `FastHashLuma`, `OrganicHalide`, and `BlueNoiseDither` algorithms with `Weak`/`Strong` strength and `Small`/`Large` particle sizes.
