@@ -8,6 +8,8 @@ import unittest
 
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM
 from unicorn.arm_const import (
+    UC_ARM_REG_C1_C0_2,
+    UC_ARM_REG_FPEXC,
     UC_ARM_REG_R0,
     UC_ARM_REG_R1,
     UC_ARM_REG_R4,
@@ -57,6 +59,8 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(self.magic, 0x53545231)
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        self.mu.reg_write(UC_ARM_REG_C1_C0_2, self.mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
+        self.mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.mu.mem_map(0x00000000, ARMCODE_MAP_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
         self.mu.mem_map(ARM_SDRAM_WINDOW_BASE, ARENA_SIZE)

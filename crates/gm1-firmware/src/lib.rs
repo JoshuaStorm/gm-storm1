@@ -75,7 +75,8 @@ struct FirmwareRuntime {
     initialized: bool,
     ui: UiController,
     base_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES],
-    working_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES],
+    /// +1 padding entry ensures ARMv7 NEON 8-byte `vld1.16` loads stay strictly in-bounds at index 35,936.
+    working_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES + 1],
     base_hybrid: HybridIspLut,
     preview_hybrid: HybridIspLut,
 }
@@ -91,7 +92,10 @@ unsafe fn runtime_mut() -> &'static mut FirmwareRuntime {
             .ui
             .set_catalog(&["STANDARD", "KODAK_2383", "TEAL_ORANGE"]);
         let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut (*ptr).base_lut_33);
-        let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut (*ptr).working_lut_33);
+        let _ = Lut3DQ12::init_identity(
+            WORKING_LUT_SIZE,
+            &mut (&mut (*ptr).working_lut_33)[..WORKING_LUT_ENTRIES],
+        );
         (*ptr).base_hybrid = HybridIspLut::identity();
         (*ptr).preview_hybrid = HybridIspLut::identity();
         (*ptr).initialized = true;
@@ -399,8 +403,13 @@ pub unsafe extern "C" fn gm1_benchmark_slider_rebake(
         contrast,
         ..LutParams::default()
     };
-    bake_working_lut(&rt.base_lut_33, None, &params, &mut rt.working_lut_33);
-    let hybrid = HybridIspLut::solve_from_33(&rt.working_lut_33);
+    bake_working_lut(
+        &rt.base_lut_33,
+        None,
+        &params,
+        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+    );
+    let hybrid = HybridIspLut::solve_from_33(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
     let shaper_ref = &mut *(dst_shaper as *mut [[u16; SHAPER_LEN]; 3]);
     let residual_ref =
         &mut *(dst_residual as *mut [[[[u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE]);

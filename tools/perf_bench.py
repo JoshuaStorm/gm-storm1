@@ -17,6 +17,8 @@ import sys
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE
 from unicorn.arm_const import (
+    UC_ARM_REG_C1_C0_2,
+    UC_ARM_REG_FPEXC,
     UC_ARM_REG_R0,
     UC_ARM_REG_R1,
     UC_ARM_REG_R2,
@@ -82,6 +84,9 @@ class ArmProfiler:
         ) = header_words
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        # Enable VFP/NEON (CP10/CP11 in CPACR + FPEXC.EN), matching Cortex-A9 RTOS state
+        self.mu.reg_write(UC_ARM_REG_C1_C0_2, self.mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
+        self.mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.mu.mem_map(CODE_BASE, CODE_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
         self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)

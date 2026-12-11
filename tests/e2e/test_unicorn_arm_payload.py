@@ -7,6 +7,8 @@ import unittest
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm_const import (
+    UC_ARM_REG_C1_C0_2,
+    UC_ARM_REG_FPEXC,
     UC_ARM_REG_R0,
     UC_ARM_REG_R1,
     UC_ARM_REG_R2,
@@ -23,7 +25,7 @@ ARENA_BASE = 0x13000000
 ARENA_SIZE = 0x00100000     # 1 MiB (.bss + stack)
 OSD_FB_BASE = 0x14000000
 OSD_FB_SIZE = 0x00200000    # 2 MiB (720 * 480 * 4 = 1,382,400 bytes)
-SENTINEL_LR = 0x002D2FFC
+SENTINEL_LR = 0x0033FFF8
 
 # Simulated ISP RAM & YUV buffers inside high pool10 arena (well above ~225 KiB .bss)
 MOCK_SHAPER_ADDR = ARENA_BASE + 0x80000     # 3 * 256 * 2 = 1,536 bytes
@@ -56,6 +58,8 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(self.magic, 0x53545231)
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        self.mu.reg_write(UC_ARM_REG_C1_C0_2, self.mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
+        self.mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.mu.mem_map(CODE_BASE, CODE_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
         self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)

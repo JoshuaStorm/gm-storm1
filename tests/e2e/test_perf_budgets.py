@@ -20,7 +20,7 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["workflow_isp_lut_upload_10x10x10"]["insns"], 50_000)
         self.assertLess(metrics["workflow_slider_preview_10_fast"]["insns"], 150_000)
         self.assertLess(metrics["workflow_slider_rebake_33_and_solve"]["insns"], 4_000_000)
-        self.assertLess(metrics["workflow_mode_b_yuyv_720x480_est"]["insns"], 60_000_000)
+        self.assertLess(metrics["workflow_mode_b_yuyv_720x480_est"]["insns"], 42_000_000)
         self.assertLess(metrics["grain_fast_hash_large"]["insns"], 5_000_000)
         self.assertLess(metrics["grain_blue_noise_large"]["insns"], 5_000_000)
         self.assertLess(metrics["grain_organic_halide_large"]["insns"], 9_000_000)
