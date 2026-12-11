@@ -65,7 +65,7 @@ class ArmProfiler:
         if not payload_path.is_file():
             raise FileNotFoundError(f"Missing {payload_path}; build gm1-payload first")
         self.payload = payload_path.read_bytes()
-        header_words = struct.unpack_from("<9I", self.payload, 0)
+        header_words = struct.unpack_from("<10I", self.payload, 0)
         if header_words[0] != 0x53545231:
             raise ValueError("Invalid GM1_DISPATCH magic")
         (
@@ -78,6 +78,7 @@ class ArmProfiler:
             self.fn_process_yuv,
             self.fn_slider_rebake,
             self.fn_apply_grain,
+            self.fn_slider_preview_10,
         ) = header_words
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -192,7 +193,21 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         "ms_opt": mo,
     })
 
-    # 5. LUT Editor slider tick: full 33^3 bake + HybridIsp solve + ISP upload
+    # 5a. Fast incremental 10^3-only slider preview (< 1 ms target)
+    rc, insns, _ = prof.profile_call(
+        prof.fn_slider_preview_10, MOCK_SHAPER_ADDR, MOCK_RESIDUAL_ADDR, 80, 15
+    )
+    assert rc == 0
+    mc, mo = estimate_ms(insns, 236)
+    metrics.append({
+        "name": "workflow_slider_preview_10_fast",
+        "value": f"{insns:,} insns | est {mo:.3f}-{mc:.3f} ms",
+        "insns": insns,
+        "ms_cons": mc,
+        "ms_opt": mo,
+    })
+
+    # 5b. Full LUT Editor slider tick: full 33^3 bake + HybridIsp solve + ISP upload
     rc, insns, _ = prof.profile_call(
         prof.fn_slider_rebake, MOCK_SHAPER_ADDR, MOCK_RESIDUAL_ADDR, 80, 15
     )

@@ -45,3 +45,20 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 21.6 insns/px | 720x480: 23.8-50.7 ms | 16MP: 1089-2321 ms
 - `grain_blue_noise_large`: 19.1 insns/px | 720x480: 21.1-44.9 ms | 16MP: 965-2057 ms
 
+## 2026-12-10 19:43 — `614971a` (pre-commit)
+- `payload_size_bytes`: 37380 B (8.30% of 440 KiB cave)
+- `workflow_boot_init`: 1,118,566 insns | est 3.50-7.46 ms
+- `workflow_1btn_iso_dial_tick`: 357 insns | est 0.0011-0.0024 ms
+- `workflow_hud_render_720x480`: 1,825,126 insns (107,879 px, 14,040 DCCMVAC) | est 5.98-12.73 ms
+- `workflow_isp_lut_upload_10x10x10`: 112,056 insns (236 DCCMVAC) | est 0.355-0.756 ms
+- `workflow_slider_preview_10_fast`: 133,721 insns | est 0.423-0.901 ms
+- `workflow_slider_rebake_33_and_solve`: 3,412,338 insns | est 10.67-22.76 ms
+- `workflow_mode_b_yuyv_720x480_est`: 172.3 insns/px (59,562,675 insns) | est 186.6-397.9 ms
+- `workflow_mode_b_still_16mp_est`: 172.3 insns/px (2,728,786,744 insns) | est 8547-18231 ms
+- `grain_fast_hash_small`: 21.2 insns/px | 720x480: 23.3-49.6 ms | 16MP: 1067-2273 ms
+- `grain_fast_hash_large`: 18.2 insns/px | 720x480: 20.1-42.8 ms | 16MP: 920-1959 ms
+- `grain_organic_halide_small`: 57.5 insns/px | 720x480: 62.5-133.4 ms | 16MP: 2865-6110 ms
+- `grain_organic_halide_large`: 54.5 insns/px | 720x480: 59.3-126.5 ms | 16MP: 2717-5793 ms
+- `grain_blue_noise_small`: 21.6 insns/px | 720x480: 23.8-50.7 ms | 16MP: 1089-2321 ms
+- `grain_blue_noise_large`: 19.1 insns/px | 720x480: 21.1-44.9 ms | 16MP: 965-2057 ms
+

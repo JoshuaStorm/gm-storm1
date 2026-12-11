@@ -182,6 +182,7 @@ pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
 /// Specialized Q12 tetrahedral lookup for `33³` (`max_idx = 32 = 1 << 5`, `stride_g = 33`, `stride_b = 1089`).
 #[inline(always)]
 fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
+    debug_assert!(data.len() >= WORKING_LUT_ENTRIES);
     let sr = (rgb[0].min(Q12_MAX) as u32) << 5;
     let sg = (rgb[1].min(Q12_MAX) as u32) << 5;
     let sb = (rgb[2].min(Q12_MAX) as u32) << 5;
@@ -190,36 +191,72 @@ fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
     let g0 = (sg >> 12) as usize;
     let b0 = (sb >> 12) as usize;
 
-    let r1 = (r0 + 1).min(32);
-    let g1 = (g0 + 1).min(32);
-    let b1 = (b0 + 1).min(32);
+    let dr = usize::from(r0 < 32);
+    let dg = if g0 < 32 { 33 } else { 0 };
+    let db = if b0 < 32 { 1089 } else { 0 };
 
-    let fr = if r0 == 32 { 0 } else { (sr & 0xFFF) as i32 };
-    let fg = if g0 == 32 { 0 } else { (sg & 0xFFF) as i32 };
-    let fb = if b0 == 32 { 0 } else { (sb & 0xFFF) as i32 };
+    let fr = if dr == 0 { 0 } else { (sr & 0xFFF) as i32 };
+    let fg = if dg == 0 { 0 } else { (sg & 0xFFF) as i32 };
+    let fb = if db == 0 { 0 } else { (sb & 0xFFF) as i32 };
 
     let base = b0 * 1089 + g0 * 33 + r0;
-    let dr = r1 - r0;
-    let dg = (g1 - g0) * 33;
-    let db = (b1 - b0) * 1089;
-
-    let c000 = data[base];
-    let c111 = data[base + dr + dg + db];
-
-    let (v1, v2, w1, w2, w3) = if fr >= fg {
-        if fg >= fb {
-            (data[base + dr], data[base + dr + dg], fr - fg, fg - fb, fb)
-        } else if fr >= fb {
-            (data[base + dr], data[base + dr + db], fr - fb, fb - fg, fg)
+    // SAFETY: `r0 <= 32, g0 <= 32, b0 <= 32`, `dr/dg/db` only step when `< 32`,
+    // so `base + dr + dg + db <= 32*1089 + 32*33 + 32 = 35,936 < WORKING_LUT_ENTRIES`.
+    let (c000, c111, v1, v2, w1, w2, w3) = unsafe {
+        let c000 = *data.get_unchecked(base);
+        let c111 = *data.get_unchecked(base + dr + dg + db);
+        let (v1, v2, w1, w2, w3) = if fr >= fg {
+            if fg >= fb {
+                (
+                    *data.get_unchecked(base + dr),
+                    *data.get_unchecked(base + dr + dg),
+                    fr - fg,
+                    fg - fb,
+                    fb,
+                )
+            } else if fr >= fb {
+                (
+                    *data.get_unchecked(base + dr),
+                    *data.get_unchecked(base + dr + db),
+                    fr - fb,
+                    fb - fg,
+                    fg,
+                )
+            } else {
+                (
+                    *data.get_unchecked(base + db),
+                    *data.get_unchecked(base + dr + db),
+                    fb - fr,
+                    fr - fg,
+                    fg,
+                )
+            }
+        } else if fb > fg {
+            (
+                *data.get_unchecked(base + db),
+                *data.get_unchecked(base + dg + db),
+                fb - fg,
+                fg - fr,
+                fr,
+            )
+        } else if fb > fr {
+            (
+                *data.get_unchecked(base + dg),
+                *data.get_unchecked(base + dg + db),
+                fg - fb,
+                fb - fr,
+                fr,
+            )
         } else {
-            (data[base + db], data[base + dr + db], fb - fr, fr - fg, fg)
-        }
-    } else if fb > fg {
-        (data[base + db], data[base + dg + db], fb - fg, fg - fr, fr)
-    } else if fb > fr {
-        (data[base + dg], data[base + dg + db], fg - fb, fb - fr, fr)
-    } else {
-        (data[base + dg], data[base + dr + dg], fg - fr, fr - fb, fb)
+            (
+                *data.get_unchecked(base + dg),
+                *data.get_unchecked(base + dr + dg),
+                fg - fr,
+                fr - fb,
+                fb,
+            )
+        };
+        (c000, c111, v1, v2, w1, w2, w3)
     };
 
     let w0 = 4096 - w1 - w2 - w3;
@@ -528,6 +565,62 @@ impl HybridIspLut {
             }
         }
         out[GM1_ISP_9X9X9_BYTES - 1] = checksum;
+    }
+
+    /// Fast incremental 10³-only live slider preview: applies opacity, contrast, WB, and
+    /// saturation directly onto a cached `HybridIspLut` (`1,000` nodes instead of `35,937`)
+    /// so rear-dial detents update in `< 1 ms` on GM1 hardware.
+    pub fn apply_fast_slider_preview(&self, params: &LutParams, out: &mut Self) {
+        out.shaper = self.shaper;
+        let opacity_q12 = ((params.opacity_pct.min(100) as i32) * 4096 + 50) / 100;
+        let inv_opacity_q12 = 4096 - opacity_q12;
+        let contrast_q12 = 4096 + (params.contrast as i32 * 33);
+        let sat_q12 = 4096 + ((params.saturation as i32 * 4096) / 100);
+        let wb_r_q12 = 4096 + (params.wb_temp as i32 * 10) + (params.wb_tint as i32 * 6);
+        let wb_g_q12 = 4096 - (params.wb_tint as i32 * 8);
+        let wb_b_q12 = 4096 - (params.wb_temp as i32 * 10) + (params.wb_tint as i32 * 6);
+        let has_wb = params.wb_temp != 0 || params.wb_tint != 0;
+
+        for b in 0..RESIDUAL_SIZE {
+            let id_b = ((b as i32) * 4096 + 4) / 9;
+            for g in 0..RESIDUAL_SIZE {
+                let id_g = ((g as i32) * 4096 + 4) / 9;
+                for r in 0..RESIDUAL_SIZE {
+                    let id_r = ((r as i32) * 4096 + 4) / 9;
+                    let src = self.residual_10[b][g][r];
+                    let mut rv = src[0] as i32;
+                    let mut gv = src[1] as i32;
+                    let mut bv = src[2] as i32;
+
+                    if opacity_q12 != 4096 {
+                        rv = (id_r * inv_opacity_q12 + rv * opacity_q12 + 2048) >> 12;
+                        gv = (id_g * inv_opacity_q12 + gv * opacity_q12 + 2048) >> 12;
+                        bv = (id_b * inv_opacity_q12 + bv * opacity_q12 + 2048) >> 12;
+                    }
+                    if has_wb {
+                        rv = (rv * wb_r_q12 + 2048) >> 12;
+                        gv = (gv * wb_g_q12 + 2048) >> 12;
+                        bv = (bv * wb_b_q12 + 2048) >> 12;
+                    }
+                    if params.contrast != 0 {
+                        rv = (((rv - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                        gv = (((gv - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                        bv = (((bv - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                    }
+                    if params.saturation != 0 {
+                        let luma = (871 * rv + 2929 * gv + 296 * bv) >> 12;
+                        rv = luma + (((rv - luma) * sat_q12 + 2048) >> 12);
+                        gv = luma + (((gv - luma) * sat_q12 + 2048) >> 12);
+                        bv = luma + (((bv - luma) * sat_q12 + 2048) >> 12);
+                    }
+                    out.residual_10[b][g][r] = [
+                        rv.clamp(0, Q12_MAX as i32) as u16,
+                        gv.clamp(0, Q12_MAX as i32) as u16,
+                        bv.clamp(0, Q12_MAX as i32) as u16,
+                    ];
+                }
+            }
+        }
     }
 
     /// Uploads shaper curves and 10³ residual buffer to ISP memory and flushes ARMv7 D-cache

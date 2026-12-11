@@ -52,6 +52,7 @@ pub struct DispatchTable {
     pub process_yuv_capture: unsafe extern "C" fn(*mut u8, usize) -> u32,
     pub benchmark_slider_rebake: unsafe extern "C" fn(*mut u16, *mut u16, u8, i8) -> u32,
     pub apply_grain_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
+    pub slider_preview_10: unsafe extern "C" fn(*mut u16, *mut u16, u8, i8) -> u32,
 }
 
 #[no_mangle]
@@ -66,6 +67,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     process_yuv_capture: gm1_process_yuv_capture,
     benchmark_slider_rebake: gm1_benchmark_slider_rebake,
     apply_grain_yuyv: gm1_apply_grain_yuyv,
+    slider_preview_10: gm1_slider_preview_10,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -74,6 +76,8 @@ struct FirmwareRuntime {
     ui: UiController,
     base_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES],
     working_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES],
+    base_hybrid: HybridIspLut,
+    preview_hybrid: HybridIspLut,
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -88,6 +92,8 @@ unsafe fn runtime_mut() -> &'static mut FirmwareRuntime {
             .set_catalog(&["STANDARD", "KODAK_2383", "TEAL_ORANGE"]);
         let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut (*ptr).base_lut_33);
         let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut (*ptr).working_lut_33);
+        (*ptr).base_hybrid = HybridIspLut::identity();
+        (*ptr).preview_hybrid = HybridIspLut::identity();
         (*ptr).initialized = true;
         RUNTIME_READY = true;
     }
@@ -430,6 +436,38 @@ pub unsafe extern "C" fn gm1_apply_grain_yuyv(
     };
     apply_grain_yuyv(buf, width, height, cfg);
     Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
+/// Fast incremental 10³-only live slider preview (sub-millisecond dial response).
+///
+/// # Safety
+/// - `dst_shaper` must point to `3 * 256` writable `u16`s (`1,536` bytes).
+/// - `dst_residual` must point to `10 * 10 * 10 * 3` writable `u16`s (`6,000` bytes).
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_slider_preview_10")]
+pub unsafe extern "C" fn gm1_slider_preview_10(
+    dst_shaper: *mut u16,
+    dst_residual: *mut u16,
+    opacity_pct: u8,
+    contrast: i8,
+) -> u32 {
+    if dst_shaper.is_null() || dst_residual.is_null() {
+        return 1;
+    }
+    let rt = runtime_mut();
+    let params = LutParams {
+        opacity_pct,
+        contrast,
+        ..LutParams::default()
+    };
+    rt.base_hybrid
+        .apply_fast_slider_preview(&params, &mut rt.preview_hybrid);
+    let shaper_ref = &mut *(dst_shaper as *mut [[u16; SHAPER_LEN]; 3]);
+    let residual_ref =
+        &mut *(dst_residual as *mut [[[[u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE]);
+    rt.preview_hybrid
+        .upload_to_isp(&Armv7CacheControl, shaper_ref, residual_ref);
     0
 }
 
