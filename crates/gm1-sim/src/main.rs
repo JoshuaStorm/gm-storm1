@@ -157,8 +157,32 @@ fn main() {
         return;
     }
 
+    // Build live photo/RAW playlist (`--image` + `tests/raw/*` + `tests/testImage.jpeg`)
+    let mut photo_playlist: Vec<PathBuf> = Vec::new();
+    if let Some(ref p) = img_path {
+        photo_playlist.push(p.clone());
+    }
+    if let Ok(rd) = std::fs::read_dir("tests/raw") {
+        let mut raws: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && is_raw_extension(p))
+            .collect();
+        raws.sort();
+        for r in raws {
+            if !photo_playlist.contains(&r) {
+                photo_playlist.push(r);
+            }
+        }
+    }
+    let fallback_jpg = PathBuf::from("tests/testImage.jpeg");
+    if fallback_jpg.is_file() && !photo_playlist.contains(&fallback_jpg) {
+        photo_playlist.push(fallback_jpg);
+    }
+    let mut photo_idx = 0usize;
+
     let mut window = Window::new(
-        "GM-STORM1 Studio (Arrows=D-pad, [/]=Dial, Q=QMenu, S=Slot, F=Fn1 Hold, D=Disp, B=Split, E=Export SD)",
+        "GM-STORM1 Studio (Arrows=D-pad, [/]=Dial, Q=QMenu, S=Slot, F=Fn1, D=Disp, B=Split, Z=2xLoupe, H=Perf, N/P=Photo, X=PNG, E=SD)",
         OSD_WIDTH as usize,
         OSD_HEIGHT as usize,
         WindowOptions::default(),
@@ -190,6 +214,34 @@ fn main() {
         }
         if window.is_key_pressed(Key::B, KeyRepeat::No) {
             sim.toggle_split_compare();
+        }
+        if window.is_key_pressed(Key::Z, KeyRepeat::No) {
+            sim.toggle_loupe_zoom();
+        }
+        if window.is_key_pressed(Key::H, KeyRepeat::No) {
+            sim.toggle_perf_overlay();
+        }
+        if window.is_key_pressed(Key::N, KeyRepeat::No) && !photo_playlist.is_empty() {
+            photo_idx = (photo_idx + 1) % photo_playlist.len();
+            let p = &photo_playlist[photo_idx];
+            match sim.set_source_photo(p) {
+                Ok(()) => println!("Loaded photo: {}", p.display()),
+                Err(e) => eprintln!("Failed to load {}: {e}", p.display()),
+            }
+        }
+        if window.is_key_pressed(Key::P, KeyRepeat::No) && !photo_playlist.is_empty() {
+            photo_idx = (photo_idx + photo_playlist.len() - 1) % photo_playlist.len();
+            let p = &photo_playlist[photo_idx];
+            match sim.set_source_photo(p) {
+                Ok(()) => println!("Loaded photo: {}", p.display()),
+                Err(e) => eprintln!("Failed to load {}: {e}", p.display()),
+            }
+        }
+        if window.is_key_pressed(Key::X, KeyRepeat::No) {
+            match sim.export_current_frame_png(&PathBuf::from("build/exports")) {
+                Ok(p) => println!("Exported PNG frame to {}", p.display()),
+                Err(e) => eprintln!("PNG export failed: {e}"),
+            }
         }
         if window.is_key_pressed(Key::E, KeyRepeat::No) {
             let out = PathBuf::from("build/sd_export");

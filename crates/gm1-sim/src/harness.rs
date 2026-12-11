@@ -215,6 +215,8 @@ pub struct SimHarness {
     pub sd: VirtualSdCard,
     pub stock_osd_suppressed: bool,
     pub split_compare: bool,
+    pub loupe_zoom: bool,
+    pub show_perf_overlay: bool,
     pub simulate_gm1_latency: bool,
     pub frame_count: usize,
     pub linear_raw: Option<LinearRawFrame>,
@@ -267,6 +269,8 @@ impl SimHarness {
             sd,
             stock_osd_suppressed: true,
             split_compare: false,
+            loupe_zoom: false,
+            show_perf_overlay: false,
             simulate_gm1_latency: false,
             frame_count: 0,
             linear_raw,
@@ -468,7 +472,57 @@ impl SimHarness {
         self.ui.update_histogram(bins, shadow_clip, highlight_clip);
 
         let vm = self.ui.view_model();
+        if self.loupe_zoom {
+            // 2× nearest-neighbor center magnification (360×240 -> 720×480) to inspect film grain
+            let src = self.frame.rgb.clone();
+            let w = OSD_WIDTH as usize;
+            let h = OSD_HEIGHT as usize;
+            let x0 = w / 4;
+            let y0 = h / 4;
+            for y in 0..h {
+                let sy = y0 + (y >> 1);
+                for x in 0..w {
+                    let sx = x0 + (x >> 1);
+                    let di = (y * w + x) * 3;
+                    let si = (sy * w + sx) * 3;
+                    self.frame.rgb[di] = src[si];
+                    self.frame.rgb[di + 1] = src[si + 1];
+                    self.frame.rgb[di + 2] = src[si + 2];
+                }
+            }
+        }
         let _ = self.theme.render(&vm, &mut self.frame);
+        if self.loupe_zoom || self.show_perf_overlay {
+            use embedded_graphics::{
+                mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+                prelude::Point,
+                primitives::Rectangle,
+                text::Text,
+                Drawable,
+            };
+            if self.loupe_zoom {
+                let _ = self.frame.fill_solid(
+                    &Rectangle::new(Point::new(14, 48), Size::new(98, 22)),
+                    Rgb888::new(14, 16, 20),
+                );
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 196, 36));
+                let _ = Text::new("2X LOUPE", Point::new(20, 64), style).draw(&mut self.frame);
+            }
+            if self.show_perf_overlay {
+                let (lv_opt, lv_cons, st_opt, st_cons) = self.estimate_gm1_hardware_ms();
+                let label = format!(
+                    "GM1 LV:{lv_opt:.0}-{lv_cons:.0}ms | 16MP:{:.2}-{:.2}s",
+                    st_opt / 1000.0,
+                    st_cons / 1000.0
+                );
+                let _ = self.frame.fill_solid(
+                    &Rectangle::new(Point::new(350, 48), Size::new(358, 22)),
+                    Rgb888::new(14, 16, 20),
+                );
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(64, 224, 240));
+                let _ = Text::new(&label, Point::new(358, 64), style).draw(&mut self.frame);
+            }
+        }
         self.frame_count += 1;
     }
 
@@ -480,6 +534,70 @@ impl SimHarness {
         self.ui.toggle_split_compare();
         self.split_compare = self.ui.split_compare;
         self.render_frame();
+    }
+
+    pub fn toggle_loupe_zoom(&mut self) {
+        self.loupe_zoom = !self.loupe_zoom;
+        self.render_frame();
+    }
+
+    pub fn toggle_perf_overlay(&mut self) {
+        self.show_perf_overlay = !self.show_perf_overlay;
+        self.render_frame();
+    }
+
+    /// Estimates real DMC-GM1 ARMv7-A hardware latency `(lv_opt_ms, lv_cons_ms, still16mp_opt_ms, still16mp_cons_ms)`
+    /// based on measured Unicorn Cortex-A9 instruction counts for the active LUT engine + grain mode.
+    pub fn estimate_gm1_hardware_ms(&self) -> (f32, f32, f32, f32) {
+        let slot = self.ui.active_slot();
+        // HUD render baseline: 4.6–9.9 ms
+        let (mut lv_o, mut lv_c, mut st_o, mut st_c) = match slot.engine_mode {
+            gm1_lut::LutEngineMode::ModeA_HybridIsp => (4.7, 10.0, 0.2, 0.4),
+            gm1_lut::LutEngineMode::ModeB_SoftwareNeon => (115.0, 245.0, 5054.0, 10779.0),
+            gm1_lut::LutEngineMode::ModeC_DualPipeline => (4.7, 10.0, 5054.0, 10779.0),
+        };
+        if slot.params.grain_algo != GrainAlgorithm::Off
+            && slot.params.grain_strength != GrainStrength::Off
+        {
+            let (go, gc, sgo, sgc) = match slot.params.grain_algo {
+                GrainAlgorithm::Off => (0.0, 0.0, 0.0, 0.0),
+                GrainAlgorithm::FastHashLuma
+                | GrainAlgorithm::OrganicHalide
+                | GrainAlgorithm::BlueNoiseDither => (5.6, 11.8, 256.0, 543.0),
+                GrainAlgorithm::HalideCoprime => (10.4, 22.1, 477.0, 1014.0),
+                GrainAlgorithm::ColorDyeCloud => (17.3, 36.9, 795.0, 1693.0),
+            };
+            lv_o += go;
+            lv_c += gc;
+            st_o += sgo;
+            st_c += sgc;
+        }
+        (lv_o, lv_c, st_o, st_c)
+    }
+
+    /// Replaces the live-view source photo from a RAW (`.ARW`/`.RW2`/`.DNG`) or JPEG/PNG file.
+    pub fn set_source_photo(&mut self, path: &Path) -> Result<(), String> {
+        if is_raw_extension(path) {
+            let lin = decode_raw_to_linear(path)?;
+            let mut base_rgb = vec![0u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
+            lin.develop_to_srgb8(0, &mut base_rgb);
+            self.source_rgb = base_rgb;
+            self.linear_raw = Some(lin);
+        } else {
+            self.source_rgb = load_photo_rgb(path)?;
+            self.linear_raw = None;
+        }
+        self.render_frame();
+        Ok(())
+    }
+
+    /// Exports the current graded + grained framebuffer as a PNG into `dir`.
+    pub fn export_current_frame_png(&self, dir: &Path) -> Result<std::path::PathBuf, String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let name = self.ui.active_slot().lut_name.as_str();
+        let file = dir.join(format!("{name}_f{:04}.png", self.frame_count));
+        self.frame.save_png(&file)?;
+        Ok(file)
     }
 
     /// Imports an external `.cube` (3D or 1D), Panasonic `.vlt`, Autodesk `.3dl`, or
@@ -1476,6 +1594,34 @@ mod tests {
         assert_eq!(sim.import_lut_file(&hald_path).unwrap(), "FUJI_SUPERIA");
         assert_eq!(sim.view_model().active_lut_name.as_str(), "FUJI_SUPERIA");
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn e2e_journey_11_film_lab_loupe_perf_overlay_and_png_export() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let h_base = sim.framebuffer().pixel_hash();
+
+        sim.toggle_loupe_zoom();
+        assert!(sim.loupe_zoom);
+        let h_loupe = sim.framebuffer().pixel_hash();
+        assert_ne!(h_base, h_loupe);
+
+        sim.toggle_perf_overlay();
+        assert!(sim.show_perf_overlay);
+        let h_perf = sim.framebuffer().pixel_hash();
+        assert_ne!(h_loupe, h_perf);
+
+        let (lv_o, lv_c, st_o, st_c) = sim.estimate_gm1_hardware_ms();
+        assert!(lv_o > 0.0 && lv_c >= lv_o && st_c >= st_o);
+
+        let tmp = std::env::temp_dir().join("gm1_storm1_png_export_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let exported = sim.export_current_frame_png(&tmp).unwrap();
+        assert!(exported.is_file());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
