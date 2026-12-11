@@ -185,84 +185,226 @@ fn add_delta_u8(val: u8, g: i32, scale_lut: &[u16; 256]) -> u8 {
     (val as i32 + ((g * scale) >> 11)).clamp(0, 255) as u8
 }
 
+/// ARMv7-A NEON 8-pixel (16-byte YUYV) luminance-weighted film grain kernel.
+///
+/// Loads 16 bytes of YUYV via `vld2.8` (de-interleaving 8 luma `Y` bytes and 8 chroma `UV` bytes),
+/// computes the exact parabolic midtone weight `bell(Y) = ((Y * (255 - Y)) >> 6).clamp(48, 256)`,
+/// scales 8 signed `i8` grain samples by `amp`, saturates `Y + delta` to `[0, 255]`, and stores
+/// 16 bytes of YUYV back via `vst2.8`. Uses only caller-saved `d0..d7`/`q8` (soft-float C-ABI safe).
+///
+/// # Safety
+/// - `yuyv_ptr` must point to at least 16 writable bytes.
+/// - `noise_ptr` must point to at least 8 readable `i8` bytes.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+unsafe fn apply_grain_yuyv_8px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, amp: i32) {
+    core::arch::asm!(
+        ".fpu neon",
+        "vld2.8 {{d0, d1}}, [{yuyv}]",
+        "vld1.8 {{d2}}, [{noise}]",
+        "vdup.8 d6, {amp}",
+        "vmov.i16 q8, #48",
+        "vmvn d3, d0",
+        "vmull.u8 q2, d0, d3",
+        "vshr.u16 q2, q2, #6",
+        "vmax.u16 q2, q2, q8",
+        "vshl.i16 q2, q2, #7",
+        "vmull.s8 q1, d2, d6",
+        "vqdmulh.s16 q1, q1, q2",
+        "vshr.s16 q1, q1, #7",
+        "vmovl.u8 q2, d0",
+        "vadd.i16 q2, q2, q1",
+        "vqmovun.s16 d0, q2",
+        "vst2.8 {{d0, d1}}, [{yuyv}]",
+        yuyv = in(reg) yuyv_ptr,
+        noise = in(reg) noise_ptr,
+        amp = in(reg) amp,
+        options(nostack),
+    );
+}
+
+/// Applies a 32-byte periodic signed `i8` noise row across a YUYV scanline,
+/// using 8-pixel NEON SIMD on ARMv7-A bare-metal targets.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline]
+fn apply_periodic_32_row_yuyv_neon(
+    row: &mut [u8],
+    tile_row_32: &[i8; 32],
+    x_phase: usize,
+    amp: i32,
+) {
+    let mut doubled = [0i8; 64];
+    doubled[..32].copy_from_slice(tile_row_32);
+    doubled[32..].copy_from_slice(tile_row_32);
+
+    let mut off = 0usize;
+    let mut tx = x_phase & 31;
+    let n16 = row.len() & !15;
+    while off < n16 {
+        // SAFETY: `off + 16 <= row.len()` and `tx + 8 <= 39 < 64`.
+        unsafe {
+            apply_grain_yuyv_8px_neon(row.as_mut_ptr().add(off), doubled.as_ptr().add(tx), amp);
+        }
+        off += 16;
+        tx = (tx + 8) & 31;
+    }
+    if off < row.len() {
+        let scale_lut = build_luma_scale_lut(amp);
+        for (p, pair) in row[off..].chunks_exact_mut(4).enumerate() {
+            let i0 = (tx + p * 2) & 31;
+            pair[0] = add_delta_u8(pair[0], doubled[i0] as i32, &scale_lut);
+            pair[2] = add_delta_u8(pair[2], doubled[(i0 + 1) & 31] as i32, &scale_lut);
+        }
+    }
+}
+
 /// Applies luminance-weighted film grain in-place to a packed YUYV (`YUV422`) buffer.
-/// Operates directly on the Y channel (zero YUV↔RGB overhead).
+/// Operates directly on the Y channel (zero YUV↔RGB overhead), accelerated by 8-pixel ARMv7-A NEON.
 pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: GrainConfig) {
     let amp = cfg.strength.amplitude();
     if cfg.algo == GrainAlgorithm::Off || amp == 0 || width < 2 || height == 0 {
         return;
     }
-    let scale_lut = build_luma_scale_lut(amp);
     let row_bytes = width * 2;
-    let seed_mix = cfg.seed.wrapping_mul(0xC2B2_AE3D);
 
-    match (cfg.algo, cfg.size) {
-        (GrainAlgorithm::Off, _) => {}
-        (GrainAlgorithm::BlueNoiseDither, GrainSize::Small) => {
-            let sx = (cfg.seed as usize) & 7;
-            let sy = ((cfg.seed >> 3) as usize) & 7;
-            for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-                let bn_row = &BLUE_NOISE_8X8[(y + sy) & 7];
-                for (p, pair) in row.chunks_exact_mut(4).enumerate() {
-                    let x0 = (p * 2 + sx) & 7;
-                    let x1 = (x0 + 1) & 7;
-                    pair[0] = add_delta_u8(pair[0], (bn_row[x0] as i32) << 2, &scale_lut);
-                    pair[2] = add_delta_u8(pair[2], (bn_row[x1] as i32) << 2, &scale_lut);
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        match (cfg.algo, cfg.size) {
+            (GrainAlgorithm::Off, _) => return,
+            (GrainAlgorithm::OrganicHalide, size) => {
+                let tile = build_halide_tile_32x32(size, cfg.seed);
+                for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+                    let base = (y & 31) * 32;
+                    let tile_row: &[i8; 32] = (&tile[base..base + 32]).try_into().unwrap();
+                    let x_phase = ((y >> 5) * 11) & 31;
+                    apply_periodic_32_row_yuyv_neon(row, tile_row, x_phase, amp);
                 }
+                return;
+            }
+            (GrainAlgorithm::BlueNoiseDither, GrainSize::Small) => {
+                let sx = (cfg.seed as usize) & 7;
+                let sy = ((cfg.seed >> 3) as usize) & 7;
+                for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+                    let bn = &BLUE_NOISE_8X8[(y + sy) & 7];
+                    let mut row32 = [0i8; 32];
+                    for (i, slot) in row32.iter_mut().enumerate() {
+                        *slot = bn[(i + sx) & 7].saturating_mul(4);
+                    }
+                    apply_periodic_32_row_yuyv_neon(row, &row32, 0, amp);
+                }
+                return;
+            }
+            (GrainAlgorithm::BlueNoiseDither, GrainSize::Large) => {
+                let sx = (cfg.seed as usize) & 7;
+                let sy = ((cfg.seed >> 3) as usize) & 7;
+                for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+                    let bn = &BLUE_NOISE_8X8[((y >> 1) + sy) & 7];
+                    let mut row32 = [0i8; 32];
+                    for i in 0..16 {
+                        let v = bn[(i + sx) & 7].saturating_mul(4);
+                        row32[i * 2] = v;
+                        row32[i * 2 + 1] = v;
+                    }
+                    apply_periodic_32_row_yuyv_neon(row, &row32, 0, amp);
+                }
+                return;
+            }
+            (GrainAlgorithm::FastHashLuma, size) => {
+                let shift = if size == GrainSize::Large { 1usize } else { 0 };
+                let seed_mix = cfg.seed.wrapping_mul(0xC2B2_AE3D);
+                let mut tile = [0i8; 1024];
+                for ty in 0..32 {
+                    let y_seed = ((ty >> shift) as u32)
+                        .wrapping_mul(0x85EB_CA77)
+                        .wrapping_add(seed_mix);
+                    for tx in 0..32 {
+                        tile[ty * 32 + tx] = hash_2d_i8((tx >> shift) as u32, y_seed) as i8;
+                    }
+                }
+                for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+                    let base = (y & 31) * 32;
+                    let tile_row: &[i8; 32] = (&tile[base..base + 32]).try_into().unwrap();
+                    let x_phase = ((y >> 5) * 13) & 31;
+                    apply_periodic_32_row_yuyv_neon(row, tile_row, x_phase, amp);
+                }
+                return;
             }
         }
-        (GrainAlgorithm::BlueNoiseDither, GrainSize::Large) => {
-            let sx = (cfg.seed as usize) & 7;
-            let sy = ((cfg.seed >> 3) as usize) & 7;
-            for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-                let bn_row = &BLUE_NOISE_8X8[((y >> 1) + sy) & 7];
-                for (p, pair) in row.chunks_exact_mut(4).enumerate() {
-                    let g = (bn_row[(p + sx) & 7] as i32) << 2;
-                    pair[0] = add_delta_u8(pair[0], g, &scale_lut);
-                    pair[2] = add_delta_u8(pair[2], g, &scale_lut);
+    }
+
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    {
+        let scale_lut = build_luma_scale_lut(amp);
+        let seed_mix = cfg.seed.wrapping_mul(0xC2B2_AE3D);
+
+        match (cfg.algo, cfg.size) {
+            (GrainAlgorithm::Off, _) => {}
+            (GrainAlgorithm::BlueNoiseDither, GrainSize::Small) => {
+                let sx = (cfg.seed as usize) & 7;
+                let sy = ((cfg.seed >> 3) as usize) & 7;
+                for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+                    let bn_row = &BLUE_NOISE_8X8[(y + sy) & 7];
+                    for (p, pair) in row.chunks_exact_mut(4).enumerate() {
+                        let x0 = (p * 2 + sx) & 7;
+                        let x1 = (x0 + 1) & 7;
+                        pair[0] = add_delta_u8(pair[0], (bn_row[x0] as i32) << 2, &scale_lut);
+                        pair[2] = add_delta_u8(pair[2], (bn_row[x1] as i32) << 2, &scale_lut);
+                    }
                 }
             }
-        }
-        (GrainAlgorithm::FastHashLuma, GrainSize::Small) => {
-            for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-                let y_seed = (y as u32).wrapping_mul(0x85EB_CA77).wrapping_add(seed_mix);
-                for (p, pair) in row.chunks_exact_mut(4).enumerate() {
-                    let x0 = (p * 2) as u32;
-                    pair[0] = add_delta_u8(pair[0], hash_2d_i8(x0, y_seed), &scale_lut);
-                    pair[2] = add_delta_u8(pair[2], hash_2d_i8(x0 + 1, y_seed), &scale_lut);
+            (GrainAlgorithm::BlueNoiseDither, GrainSize::Large) => {
+                let sx = (cfg.seed as usize) & 7;
+                let sy = ((cfg.seed >> 3) as usize) & 7;
+                for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+                    let bn_row = &BLUE_NOISE_8X8[((y >> 1) + sy) & 7];
+                    for (p, pair) in row.chunks_exact_mut(4).enumerate() {
+                        let g = (bn_row[(p + sx) & 7] as i32) << 2;
+                        pair[0] = add_delta_u8(pair[0], g, &scale_lut);
+                        pair[2] = add_delta_u8(pair[2], g, &scale_lut);
+                    }
                 }
             }
-        }
-        (GrainAlgorithm::FastHashLuma, GrainSize::Large) => {
-            for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-                let y_seed = ((y >> 1) as u32)
-                    .wrapping_mul(0x85EB_CA77)
-                    .wrapping_add(seed_mix);
-                for (p, pair) in row.chunks_exact_mut(4).enumerate() {
-                    let g = hash_2d_i8(p as u32, y_seed);
-                    pair[0] = add_delta_u8(pair[0], g, &scale_lut);
-                    pair[2] = add_delta_u8(pair[2], g, &scale_lut);
+            (GrainAlgorithm::FastHashLuma, GrainSize::Small) => {
+                for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+                    let y_seed = (y as u32).wrapping_mul(0x85EB_CA77).wrapping_add(seed_mix);
+                    for (p, pair) in row.chunks_exact_mut(4).enumerate() {
+                        let x0 = (p * 2) as u32;
+                        pair[0] = add_delta_u8(pair[0], hash_2d_i8(x0, y_seed), &scale_lut);
+                        pair[2] = add_delta_u8(pair[2], hash_2d_i8(x0 + 1, y_seed), &scale_lut);
+                    }
                 }
             }
-        }
-        (GrainAlgorithm::OrganicHalide, size) => {
-            let tile = build_halide_tile_32x32(size, cfg.seed);
-            for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-                let tile_row = &tile[(y & 31) * 32..(y & 31) * 32 + 32];
-                // Slight horizontal phase shift every 32 rows breaks any macro-grid periodicity
-                let x_phase = ((y >> 5) * 11) & 31;
-                for (p, pair) in row.chunks_exact_mut(4).enumerate() {
-                    let tx0 = (p * 2 + x_phase) & 31;
-                    let tx1 = (tx0 + 1) & 31;
-                    // SAFETY: `tx0, tx1` masked to `0..32`, `tile_row.len() == 32`.
-                    let (g0, g1) = unsafe {
-                        (
-                            *tile_row.get_unchecked(tx0) as i32,
-                            *tile_row.get_unchecked(tx1) as i32,
-                        )
-                    };
-                    pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
-                    pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
+            (GrainAlgorithm::FastHashLuma, GrainSize::Large) => {
+                for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+                    let y_seed = ((y >> 1) as u32)
+                        .wrapping_mul(0x85EB_CA77)
+                        .wrapping_add(seed_mix);
+                    for (p, pair) in row.chunks_exact_mut(4).enumerate() {
+                        let g = hash_2d_i8(p as u32, y_seed);
+                        pair[0] = add_delta_u8(pair[0], g, &scale_lut);
+                        pair[2] = add_delta_u8(pair[2], g, &scale_lut);
+                    }
+                }
+            }
+            (GrainAlgorithm::OrganicHalide, size) => {
+                let tile = build_halide_tile_32x32(size, cfg.seed);
+                for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+                    let tile_row = &tile[(y & 31) * 32..(y & 31) * 32 + 32];
+                    // Slight horizontal phase shift every 32 rows breaks any macro-grid periodicity
+                    let x_phase = ((y >> 5) * 11) & 31;
+                    for (p, pair) in row.chunks_exact_mut(4).enumerate() {
+                        let tx0 = (p * 2 + x_phase) & 31;
+                        let tx1 = (tx0 + 1) & 31;
+                        // SAFETY: `tx0, tx1` masked to `0..32`, `tile_row.len() == 32`.
+                        let (g0, g1) = unsafe {
+                            (
+                                *tile_row.get_unchecked(tx0) as i32,
+                                *tile_row.get_unchecked(tx1) as i32,
+                            )
+                        };
+                        pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
+                        pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
+                    }
                 }
             }
         }
