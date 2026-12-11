@@ -331,7 +331,72 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
         return;
     }
     #[cfg(all(target_arch = "arm", target_os = "none"))]
-    let use_neon = lut_33.len() > WORKING_LUT_ENTRIES;
+    if lut_33.len() > WORKING_LUT_ENTRIES {
+        let lut_ptr = lut_33.as_ptr();
+        for chunk in yuyv.chunks_exact_mut(4) {
+            let y0 = (chunk[0] as i32) << 4;
+            let ui = (chunk[1] as i32) - 128;
+            let y1 = (chunk[2] as i32) << 4;
+            let vi = (chunk[3] as i32) - 128;
+
+            let cr_r = (1436 * vi + 32) >> 6;
+            let cb_cg = (352 * ui + 731 * vi + 32) >> 6;
+            let cb_b = (1815 * ui + 32) >> 6;
+
+            let to_q12 = |v: i32| -> u16 {
+                let scaled = v + (v >> 8);
+                let out: u32;
+                unsafe {
+                    core::arch::asm!(
+                        "usat {o}, #12, {i}",
+                        o = out(reg) out,
+                        i = in(reg) scaled,
+                        options(pure, nomem, nostack, preserves_flags),
+                    );
+                }
+                out as u16
+            };
+
+            let q0 = [to_q12(y0 + cr_r), to_q12(y0 - cb_cg), to_q12(y0 + cb_b)];
+            let q1 = [to_q12(y1 + cr_r), to_q12(y1 - cb_cg), to_q12(y1 + cb_b)];
+
+            let (b0, o1_0, o2_0, d1_0, d2_0, d3_0) = select_tetrahedron_33(q0);
+            let (r0, g0, bl0) = unsafe {
+                let p = lut_ptr.add(b0);
+                tetrahedral_interp_rgb8_neon(
+                    p,
+                    p.add(o1_0),
+                    p.add(o2_0),
+                    p.add(1123),
+                    d1_0,
+                    d2_0,
+                    d3_0,
+                )
+            };
+            let (b1, o1_1, o2_1, d1_1, d2_1, d3_1) = select_tetrahedron_33(q1);
+            let (r1, g1, bl1) = unsafe {
+                let p = lut_ptr.add(b1);
+                tetrahedral_interp_rgb8_neon(
+                    p,
+                    p.add(o1_1),
+                    p.add(o2_1),
+                    p.add(1123),
+                    d1_1,
+                    d2_1,
+                    d3_1,
+                )
+            };
+
+            chunk[0] = ((306 * r0 + 601 * g0 + 117 * bl0 + 512) >> 10) as u8;
+            chunk[2] = ((306 * r1 + 601 * g1 + 117 * bl1 + 512) >> 10) as u8;
+            let r_avg = r0 + r1;
+            let g_avg = g0 + g1;
+            let b_avg = bl0 + bl1;
+            chunk[1] = (((-173 * r_avg - 339 * g_avg + 512 * b_avg + 1024) >> 11) + 128) as u8;
+            chunk[3] = (((512 * r_avg - 429 * g_avg - 83 * b_avg + 1024) >> 11) + 128) as u8;
+        }
+        return;
+    }
 
     for chunk in yuyv.chunks_exact_mut(4) {
         let y0 = (chunk[0] as i32) << 4;
@@ -343,21 +408,6 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
         let cb_cg = (352 * ui + 731 * vi + 32) >> 6;
         let cb_b = (1815 * ui + 32) >> 6;
 
-        #[cfg(all(target_arch = "arm", target_os = "none"))]
-        let to_q12 = |v: i32| -> u16 {
-            let scaled = v + (v >> 8);
-            let out: u32;
-            unsafe {
-                core::arch::asm!(
-                    "usat {o}, #12, {i}",
-                    o = out(reg) out,
-                    i = in(reg) scaled,
-                    options(pure, nomem, nostack, preserves_flags),
-                );
-            }
-            out as u16
-        };
-        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
         let to_q12 = |v: i32| -> u16 {
             let c = v.clamp(0, 4080);
             (c + (c >> 8)) as u16
@@ -366,50 +416,18 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
         let q0 = [to_q12(y0 + cr_r), to_q12(y0 - cb_cg), to_q12(y0 + cb_b)];
         let q1 = [to_q12(y1 + cr_r), to_q12(y1 - cb_cg), to_q12(y1 + cb_b)];
 
-        #[cfg(all(target_arch = "arm", target_os = "none"))]
-        let ((r0, g0, b0), (r1, g1, b1)) = if use_neon {
-            let sample_neon = |rgb: [u16; 3]| -> (i32, i32, i32) {
-                let (base, o1, o2, d1, d2, d3) = select_tetrahedron_33(rgb);
-                unsafe {
-                    let p = lut_33.as_ptr().add(base);
-                    tetrahedral_interp_rgb8_neon(p, p.add(o1), p.add(o2), p.add(1123), d1, d2, d3)
-                }
-            };
-            (sample_neon(q0), sample_neon(q1))
-        } else {
-            let rgb0 = tetrahedral_sample_q12_33(lut_33, q0);
-            let rgb1 = tetrahedral_sample_q12_33(lut_33, q1);
-            (
-                (
-                    (rgb0[0] >> 4) as i32,
-                    (rgb0[1] >> 4) as i32,
-                    (rgb0[2] >> 4) as i32,
-                ),
-                (
-                    (rgb1[0] >> 4) as i32,
-                    (rgb1[1] >> 4) as i32,
-                    (rgb1[2] >> 4) as i32,
-                ),
-            )
-        };
-
-        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-        let ((r0, g0, b0), (r1, g1, b1)) = {
-            let rgb0 = tetrahedral_sample_q12_33(lut_33, q0);
-            let rgb1 = tetrahedral_sample_q12_33(lut_33, q1);
-            (
-                (
-                    (rgb0[0] >> 4) as i32,
-                    (rgb0[1] >> 4) as i32,
-                    (rgb0[2] >> 4) as i32,
-                ),
-                (
-                    (rgb1[0] >> 4) as i32,
-                    (rgb1[1] >> 4) as i32,
-                    (rgb1[2] >> 4) as i32,
-                ),
-            )
-        };
+        let rgb0 = tetrahedral_sample_q12_33(lut_33, q0);
+        let rgb1 = tetrahedral_sample_q12_33(lut_33, q1);
+        let (r0, g0, b0) = (
+            (rgb0[0] >> 4) as i32,
+            (rgb0[1] >> 4) as i32,
+            (rgb0[2] >> 4) as i32,
+        );
+        let (r1, g1, b1) = (
+            (rgb1[0] >> 4) as i32,
+            (rgb1[1] >> 4) as i32,
+            (rgb1[2] >> 4) as i32,
+        );
 
         // Compute Y per pixel and averaged U/V once for the pair.
         // Mathematically guaranteed in [0, 255] for r, g, b in [0, 255].
@@ -479,9 +497,9 @@ impl HybridIspLut {
     /// and the 10³ residual core samples the original 33³ LUT through the inverse shaper so
     /// `residual(shaper(x)) ≈ lut(x)`.
     pub fn solve_from_33(lut_33: &[[u16; 3]]) -> Self {
-        let mut shaper_f = [[0.0f32; SHAPER_LEN]; 3];
-
-        // Step 1: Sample marginal + neutral diagonal response across 256 levels.
+        // Pure integer Q16 shaper solve (zero soft-float f32 calls on ARMv7-A):
+        // Step 1: Sample marginal + neutral diagonal response across 256 levels in Q16 (0..=65536).
+        let mut shaper_q16 = [[0u32; SHAPER_LEN]; 3];
         for i in 0..SHAPER_LEN {
             let t = u8_to_q12(i as u8);
             let diag = tetrahedral_sample_q12_33(lut_33, [t, t, t]);
@@ -491,45 +509,42 @@ impl HybridIspLut {
             let mb = tetrahedral_sample_q12_33(lut_33, [mid, mid, t])[2];
 
             let marg = [mr, mg, mb];
-            for (c, ch_curve) in shaper_f.iter_mut().enumerate() {
-                // Blend 65% neutral diagonal + 25% mid-slice marginal + 10% identity for stability.
-                let v = 0.65 * (diag[c] as f32 / Q12_ONE as f32)
-                    + 0.25 * (marg[c] as f32 / Q12_ONE as f32)
-                    + 0.10 * (i as f32 / 255.0);
-                ch_curve[i] = v.clamp(0.0, 1.0);
+            // 65% neutral diagonal + 25% mid-slice marginal + 10% identity (exact integer Q16)
+            for (c, ch_curve) in shaper_q16.iter_mut().enumerate() {
+                let sum = (65 * diag[c] as u32) + (25 * marg[c] as u32) + (10 * t as u32);
+                ch_curve[i] = ((sum << 4) + 50) / 100;
             }
         }
 
-        // Step 2: Normalize to full [0, 1] range and enforce strict monotonicity so inverse is well-defined.
+        // Step 2: Normalize to [0, 65536] and enforce strict monotonicity (min step = 0.15/255 ≈ 39 in Q16).
         let mut shaper = [[0u16; SHAPER_LEN]; 3];
         for c in 0..3 {
-            let lo = shaper_f[c][0];
-            let hi = shaper_f[c][SHAPER_LEN - 1];
-            let span = (hi - lo).max(0.05);
-            shaper_f[c][0] = 0.0;
+            let lo = shaper_q16[c][0];
+            let hi = shaper_q16[c][SHAPER_LEN - 1];
+            let span = hi.saturating_sub(lo).max(3277); // >= 0.05 in Q16
+            shaper_q16[c][0] = 0;
             for i in 1..SHAPER_LEN {
-                let norm = ((shaper_f[c][i] - lo) / span).clamp(0.0, 1.0);
-                // Enforce minimum positive slope of 0.15 / 255 so every bin is invertible.
-                let min_step = shaper_f[c][i - 1] + (0.15 / 255.0);
-                shaper_f[c][i] = norm.max(min_step);
+                let norm = ((shaper_q16[c][i].saturating_sub(lo) as u64) << 16) / (span as u64);
+                let norm_u32 = (norm as u32).min(65536);
+                let min_step = shaper_q16[c][i - 1] + 39;
+                shaper_q16[c][i] = norm_u32.max(min_step);
             }
-            let max_v = shaper_f[c][SHAPER_LEN - 1].max(1e-5);
+            let max_v = shaper_q16[c][SHAPER_LEN - 1].max(1);
             for i in 0..SHAPER_LEN {
-                let v = (shaper_f[c][i] / max_v).clamp(0.0, 1.0);
-                shaper_f[c][i] = v;
-                shaper[c][i] = ((v * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16;
+                let v = (((shaper_q16[c][i] as u64) << 16) / (max_v as u64)).min(65536) as u32;
+                shaper_q16[c][i] = v;
+                shaper[c][i] = (((v + 8) >> 4).min(Q12_ONE as u32)) as u16;
             }
             shaper[c][0] = 0;
             shaper[c][SHAPER_LEN - 1] = Q12_ONE;
         }
 
-        // Step 3: Invert each 1D shaper at the 10 lattice nodes and sample the 33³ LUT.
+        // Step 3: Invert each 1D shaper at the 10 lattice nodes (integer binary search) and sample 33³ LUT.
         let mut inv_nodes = [[0u16; RESIDUAL_SIZE]; 3];
         for (c, nodes) in inv_nodes.iter_mut().enumerate() {
             for (k, node) in nodes.iter_mut().enumerate() {
-                let target = k as f32 / (RESIDUAL_SIZE - 1) as f32;
-                let x = invert_monotonic_curve(&shaper_f[c], target);
-                *node = ((x * Q12_ONE as f32 + 0.5) as u32).min(Q12_ONE as u32) as u16;
+                let target_q16 = ((k as u32) << 16) / ((RESIDUAL_SIZE - 1) as u32);
+                *node = invert_monotonic_curve_q16(&shaper_q16[c], target_q16);
             }
         }
 
@@ -697,17 +712,17 @@ fn eval_shaper_q12(curve: &[u16; SHAPER_LEN], x: u16) -> u16 {
     ((y0 * (4096 - frac) + y1 * frac + 2048) >> 12).min(Q12_MAX as u32) as u16
 }
 
-fn invert_monotonic_curve(curve: &[f32; SHAPER_LEN], target_y: f32) -> f32 {
+fn invert_monotonic_curve_q16(curve: &[u32; SHAPER_LEN], target_y: u32) -> u16 {
     if target_y <= curve[0] {
-        return 0.0;
+        return 0;
     }
     if target_y >= curve[SHAPER_LEN - 1] {
-        return 1.0;
+        return Q12_ONE;
     }
     let mut lo = 0usize;
     let mut hi = SHAPER_LEN - 1;
     while lo + 1 < hi {
-        let mid = (lo + hi) / 2;
+        let mid = (lo + hi) >> 1;
         if curve[mid] <= target_y {
             lo = mid;
         } else {
@@ -716,12 +731,15 @@ fn invert_monotonic_curve(curve: &[f32; SHAPER_LEN], target_y: f32) -> f32 {
     }
     let y0 = curve[lo];
     let y1 = curve[hi];
-    let frac = if y1 > y0 {
-        ((target_y - y0) / (y1 - y0)).clamp(0.0, 1.0)
+    // Fractional position within bin `lo..lo+1` in Q12 (0..=4096)
+    let frac_q12 = if y1 > y0 {
+        (((target_y - y0) as u64) << 12) / ((y1 - y0) as u64)
     } else {
-        0.0
+        0
     };
-    (lo as f32 + frac) / ((SHAPER_LEN - 1) as f32)
+    let pos_q12 = ((lo as u64) << 12) + frac_q12.min(4096);
+    // Map [0..255*4096] -> [0..Q12_ONE]
+    ((pos_q12 + 127) / ((SHAPER_LEN - 1) as u64)).min(Q12_ONE as u64) as u16
 }
 
 /// In-camera LUT adjustment parameters (Lumix L10-inspired editor).

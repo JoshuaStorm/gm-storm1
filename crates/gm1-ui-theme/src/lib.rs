@@ -5,7 +5,7 @@
 use core::fmt::Write;
 
 use embedded_graphics::{
-    mono_font::{ascii::FONT_9X18_BOLD, MonoTextStyle},
+    mono_font::{ascii::FONT_9X18_BOLD, MonoTextStyleBuilder},
     pixelcolor::Rgb888,
     prelude::*,
     primitives::Rectangle,
@@ -103,7 +103,29 @@ impl MinimalHighContrastTheme {
         color: Rgb888,
         text: &str,
     ) -> Result<(), D::Error> {
-        let style = MonoTextStyle::new(&FONT_9X18_BOLD, color);
+        let style = MonoTextStyleBuilder::new()
+            .font(&FONT_9X18_BOLD)
+            .text_color(color)
+            .build();
+        Text::new(text, Point::new(x, y), style).draw(target)?;
+        Ok(())
+    }
+
+    /// Fast opaque text blit matching the underlying HUD bar/panel fill color, enabling
+    /// `embedded_graphics` to use `DrawTarget::fill_contiguous` instead of per-pixel `draw_iter`.
+    fn draw_text_bg<D: DrawTarget<Color = Rgb888>>(
+        target: &mut D,
+        x: i32,
+        y: i32,
+        color: Rgb888,
+        bg: Rgb888,
+        text: &str,
+    ) -> Result<(), D::Error> {
+        let style = MonoTextStyleBuilder::new()
+            .font(&FONT_9X18_BOLD)
+            .text_color(color)
+            .background_color(bg)
+            .build();
         Text::new(text, Point::new(x, y), style).draw(target)?;
         Ok(())
     }
@@ -127,7 +149,7 @@ impl MinimalHighContrastTheme {
             Self::TEXT_WHITE
         };
         Self::draw_box(target, x, 430, w, 42, Self::PANEL_BG, Some(border))?;
-        Self::draw_text(target, text_x, 457, fg, label)
+        Self::draw_text_bg(target, text_x, 457, fg, Self::PANEL_BG, label)
     }
 
     fn draw_split_pill<D: DrawTarget<Color = Rgb888>>(
@@ -140,7 +162,7 @@ impl MinimalHighContrastTheme {
             Self::ACCENT_CYAN
         };
         Self::draw_box(target, 646, 6, 62, 28, Self::PANEL_BG, Some(color))?;
-        Self::draw_text(target, 660, 25, color, "A|B")
+        Self::draw_text_bg(target, 660, 25, color, Self::PANEL_BG, "A|B")
     }
 
     fn format_top_badge(vm: &UiViewModel) -> StackStr<64> {
@@ -210,8 +232,22 @@ impl MinimalHighContrastTheme {
 
         // Top status bar: Slot badge, Active LUT, Engine Mode, Grain indicator, Status Toast, [A|B] pill
         Self::draw_box(target, 0, 0, OSD_WIDTH, 42, Self::BG_BAR, None)?;
-        Self::draw_text(target, 14, 27, Self::ACCENT_AMBER, badge.as_str())?;
-        Self::draw_text(target, 492, 27, Self::TEXT_MUTED, vm.status_toast.as_str())?;
+        Self::draw_text_bg(
+            target,
+            14,
+            27,
+            Self::ACCENT_AMBER,
+            Self::BG_BAR,
+            badge.as_str(),
+        )?;
+        Self::draw_text_bg(
+            target,
+            492,
+            27,
+            Self::TEXT_MUTED,
+            Self::BG_BAR,
+            vm.status_toast.as_str(),
+        )?;
         Self::draw_split_pill(target, vm.split_compare)?;
 
         // Live 16-bin histogram in top-right below status bar
