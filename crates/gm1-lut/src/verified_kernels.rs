@@ -176,3 +176,59 @@ pub const fn grain_asym_film_scale(y: u8, amp: u16) -> u16 {
     let asym = (bell * (64 + (inv >> 1))) >> 7;
     (((amp as u32) * asym) >> 4) as u16
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_all_verified_scalar_kernels_boundaries() {
+        // tet_idx3 covers all 6 valid tetrahedra and never returns unreachable 3 or 4
+        for fr in [0u16, 10, 20] {
+            for fg in [0u16, 10, 20] {
+                for fb in [0u16, 10, 20] {
+                    let idx = tet_idx3(fr, fg, fb);
+                    assert!(idx <= 7 && idx != 3 && idx != 4);
+                }
+            }
+        }
+        // tet_base_33 clamps >= 4096 safely inside 33^3
+        assert_eq!(tet_base_33(0, 0, 0), 0);
+        assert!(tet_base_33(4096, 4096, 4096) + 1123 < 35_937);
+        assert!(tet_base_33(u16::MAX, u16::MAX, u16::MAX) + 1123 < 35_937);
+
+        // Q12 conversions
+        assert_eq!(u8_to_q12_fast(0), 0);
+        assert_eq!(u8_to_q12_fast(255), 4095);
+        assert_eq!(q12_to_u8_fast(0), 0);
+        assert_eq!(q12_to_u8_fast(4095), 255);
+        for v in 0..=255u8 {
+            assert_eq!(u8_to_q12_exact(v), (((v as u32) * 4096 + 127) / 255) as u16);
+        }
+        assert_eq!(q12_to_u8_exact(0), 0);
+        assert_eq!(q12_to_u8_exact(4096), 255);
+        assert_eq!(q12_to_u8_exact(9999), 255);
+
+        // BT.601 YUV <-> RGB clamping corners (pure black, white, red, green, blue, extreme chroma)
+        assert_eq!(bt601_yuv_to_r_q12(0, 0), 0);
+        assert_eq!(bt601_yuv_to_r_q12(255, 255), 4095);
+        assert_eq!(bt601_yuv_to_g_q12(0, 255, 255), 0);
+        assert_eq!(bt601_yuv_to_g_q12(255, 0, 0), 4095);
+        assert_eq!(bt601_yuv_to_b_q12(0, 0), 0);
+        assert_eq!(bt601_yuv_to_b_q12(255, 255), 4095);
+        assert_eq!(bt601_rgb_to_y_u8(0, 0, 0), 0);
+        assert_eq!(bt601_rgb_to_y_u8(255, 255, 255), 255);
+        assert!(bt601_rgb_to_u_u8(255, 255, 0) <= 1);
+        assert_eq!(bt601_rgb_to_u_u8(0, 0, 255), 255);
+        assert!(bt601_rgb_to_v_u8(0, 255, 255) <= 1);
+        assert_eq!(bt601_rgb_to_v_u8(255, 0, 0), 255);
+
+        // Film grain bell & asymmetric density envelopes (0 at Y=0 and Y=255, peak in midtones)
+        assert_eq!(grain_luma_bell_scale(0, 100), 0);
+        assert_eq!(grain_luma_bell_scale(255, 100), 0);
+        assert!(grain_luma_bell_scale(128, 100) > 0);
+        assert_eq!(grain_asym_film_scale(0, 100), 0);
+        assert_eq!(grain_asym_film_scale(255, 100), 0);
+        assert!(grain_asym_film_scale(96, 100) > grain_asym_film_scale(200, 100));
+    }
+}

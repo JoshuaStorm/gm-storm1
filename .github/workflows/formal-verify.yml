@@ -105,11 +105,18 @@ jobs:
           fi
           cargo anneal setup --clear-old < /dev/null
 
-      - name: Verify Profile v1 scalar MIR kernels (formal/anneal/request.json)
+      - name: Verify Profile v1 scalar MIR kernels (gm1-lut: formal/anneal/request.json)
         run: |
           cargo anneal verify \
             --request formal/anneal/request.json \
             --receipt-out /tmp/anneal_receipt_v1.json \
+            -v
+
+      - name: Verify Profile v1 UI scalar MIR kernels (gm1-ui-core: formal/anneal_ui/request.json)
+        run: |
+          cargo anneal verify \
+            --request formal/anneal_ui/request.json \
+            --receipt-out /tmp/anneal_receipt_ui.json \
             -v
 
       - name: Verify Profile v2 unsafe pointer MIR kernels (formal/anneal_v2/request.json)
@@ -126,6 +133,7 @@ jobs:
           name: anneal-receipts-v3
           path: |
             /tmp/anneal_receipt_v1.json
+            /tmp/anneal_receipt_ui.json
             /tmp/anneal_receipt_v2.json
 
   miri-ub-check:

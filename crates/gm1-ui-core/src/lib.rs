@@ -3,6 +3,7 @@
 //! `#![no_std]` headless UI state machine, input remapper, and Lumix L10-inspired LUT editor model.
 
 pub mod input;
+pub mod verified_ui_kernels;
 
 pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalButton};
 
@@ -249,7 +250,7 @@ impl StormConfig {
         let mut buf = [0u8; STORM_CFG_BYTES];
         buf[0..4].copy_from_slice(&Self::MAGIC);
         buf[4] = Self::VERSION;
-        buf[5] = self.active_slot.min((CUSTOM_SLOT_COUNT - 1) as u8);
+        buf[5] = verified_ui_kernels::clamp_active_slot(self.active_slot);
         buf[6] = match self.quick_menu_mode {
             QuickMenuMode::Mode1SplitPreviewGrid => 0,
             QuickMenuMode::Mode2CompactTopBar => 1,
@@ -308,7 +309,7 @@ impl StormConfig {
             return None;
         }
 
-        let active_slot = buf[5].min((CUSTOM_SLOT_COUNT - 1) as u8);
+        let active_slot = verified_ui_kernels::clamp_active_slot(buf[5]);
         let quick_menu_mode = match buf[6] {
             1 => QuickMenuMode::Mode2CompactTopBar,
             _ => QuickMenuMode::Mode1SplitPreviewGrid,
@@ -687,8 +688,8 @@ impl UiController {
     /// Moves and updates the Live View AF focus point indicator.
     pub fn set_focus_point(&mut self, x: u16, y: u16, locked: bool) {
         self.focus_point = FocusPoint {
-            x: x.clamp(30, 690),
-            y: y.clamp(70, 398),
+            x: verified_ui_kernels::clamp_focus_x(x),
+            y: verified_ui_kernels::clamp_focus_y(y),
             locked,
             visible: true,
         };
@@ -885,10 +886,7 @@ impl UiController {
         if y < 38 && (580..638).contains(&x) {
             return self.reset_active_sliders();
         }
-        if x < 360 || y < 38 {
-            return UiSideEffect::None;
-        }
-        let row = ((y - 38) / 27) as usize;
+        let row = verified_ui_kernels::editor_touch_row(x, y) as usize;
         if row >= LutEditorField::ALL.len() {
             return UiSideEffect::None;
         }
@@ -1223,5 +1221,70 @@ mod tests {
         }
         assert!(!ui.tick_splash());
         assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+    }
+
+    #[test]
+    fn test_config_error_paths_all_editor_fields_and_verified_ui_kernels() {
+        // Exercise verified_ui_kernels boundary values
+        assert_eq!(verified_ui_kernels::clamp_focus_x(0), 30);
+        assert_eq!(verified_ui_kernels::clamp_focus_x(999), 690);
+        assert_eq!(verified_ui_kernels::clamp_focus_x(360), 360);
+        assert_eq!(verified_ui_kernels::clamp_focus_y(0), 70);
+        assert_eq!(verified_ui_kernels::clamp_focus_y(999), 398);
+        assert_eq!(verified_ui_kernels::clamp_focus_y(240), 240);
+        assert_eq!(verified_ui_kernels::editor_touch_row(100, 100), 255);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 10), 255);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 470), 255);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 38), 0);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 38 + 15 * 27), 15);
+        assert_eq!(verified_ui_kernels::clamp_active_slot(99), 4);
+        assert_eq!(verified_ui_kernels::slider_pos_to_pct_snap5(0), 0);
+        assert_eq!(verified_ui_kernels::slider_pos_to_pct_snap5(57), 50);
+        assert_eq!(verified_ui_kernels::slider_pos_to_pct_snap5(200), 100);
+        assert_eq!(verified_ui_kernels::clamp_opacity_pct(150), 100);
+        assert_eq!(verified_ui_kernels::clamp_opacity_pct(75), 75);
+
+        // StormConfig::decode rejects short buffer, bad magic, bad version, bad CRC
+        assert!(StormConfig::decode(&[0u8; 10]).is_none());
+        let mut raw = StormConfig::default().encode();
+        raw[0] = b'X';
+        assert!(StormConfig::decode(&raw).is_none());
+        let mut raw = StormConfig::default().encode();
+        raw[4] = 99;
+        assert!(StormConfig::decode(&raw).is_none());
+        let mut raw = StormConfig::default().encode();
+        raw[20] ^= 0xFF;
+        assert!(StormConfig::decode(&raw).is_none());
+
+        // UiPalette round-trip through STORM1_CFG.BIN
+        let cfg = StormConfig {
+            ui_palette: UiPalette::ClassicHighContrast,
+            ..StormConfig::default()
+        };
+        let dec = StormConfig::decode(&cfg.encode()).unwrap();
+        assert_eq!(dec.ui_palette, UiPalette::ClassicHighContrast);
+
+        // Exercise all 16 LutEditorField dial + touch paths
+        let mut ui = UiController::default();
+        ui.set_catalog(&["STANDARD", "KODAK_2383", "CLASSIC_CHROME"]);
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
+        assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
+        for row in 0..LutEditorField::ALL.len() {
+            let y = 38 + (row as u16) * 27 + 10;
+            ui.handle_event(HardwareEvent::TouchPoint { x: 570, y });
+            ui.handle_event(HardwareEvent::RearDial(1));
+            ui.handle_event(HardwareEvent::RearDial(-1));
+        }
+        // Reset + A|B header pills in editor + live view touch pills
+        ui.handle_event(HardwareEvent::TouchPoint { x: 600, y: 15 });
+        ui.handle_event(HardwareEvent::TouchPoint { x: 660, y: 15 });
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+        assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+        ui.handle_event(HardwareEvent::TouchPoint { x: 660, y: 20 }); // A|B
+        ui.handle_event(HardwareEvent::TouchPoint { x: 600, y: 20 }); // ZEB
+        ui.handle_event(HardwareEvent::TouchPoint { x: 360, y: 240 }); // AF point
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Display)); // HUD Minimal
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Display)); // HUD Clean
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Display)); // HUD Full
     }
 }

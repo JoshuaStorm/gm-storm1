@@ -1565,6 +1565,18 @@ mod tests {
             arena.alloc_rgb_q12(WORKING_LUT_ENTRIES).unwrap_err(),
             LutError::ArenaExhausted
         );
+        assert!(arena.remaining_bytes() < WORKING_LUT_ENTRIES * 6);
+        arena.reset();
+        assert_eq!(arena.used_bytes(), 0);
+        assert_eq!(arena.remaining_bytes(), MAX_LUT_ARENA_BYTES);
+        // Exercise non-33 identity LUT + BufferTooSmall error path
+        let mut small = [[0u16; 3]; 8];
+        assert_eq!(
+            Lut3DQ12::init_identity(17, &mut small).unwrap_err(),
+            LutError::BufferTooSmall
+        );
+        let id2 = Lut3DQ12::init_identity(2, &mut small).unwrap();
+        assert_eq!(id2.get(1, 1, 1), [Q12_ONE, Q12_ONE, Q12_ONE]);
         // Exercise Profile v2 Anneal-verified pointer load under host & Miri tests.
         let word: u32 = 0x5354_4F31; // "STO1"
         assert_eq!(

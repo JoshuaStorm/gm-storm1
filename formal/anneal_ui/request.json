@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../crates/gm1-ui-core/src",
+    "crate_root": "verified_ui_kernels.rs",
+    "crate_name": "gm1_verified_ui_kernels",
+    "source_files": ["verified_ui_kernels.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "clamp_focus_x",
+      "clamp_focus_y",
+      "editor_touch_row",
+      "clamp_active_slot",
+      "slider_pos_to_pct_snap5",
+      "clamp_opacity_pct"
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}

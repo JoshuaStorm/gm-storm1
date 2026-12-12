@@ -1,0 +1,45 @@
+module
+prelude
+public import Expected
+import Anneal.AiPcc
+
+namespace Proof
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.AiPcc Anneal.AiPcc.AutoProve
+
+set_option maxRecDepth 8192
+set_option maxHeartbeats 1000000
+
+/-- Discharge all 6 captured acyclic scalar MIR bodies in `verified_ui_kernels.rs`
+    via `Anneal.AiPcc.AutoProve.bodyVerified_of_autoVerifyAcyclic`. -/
+public theorem verify : Expected.claim := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl⟩
+  intro id body found
+  match id with
+  | 0 =>
+      have h : Captured.program.bodies[0] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | 1 =>
+      have h : Captured.program.bodies[1] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | 2 =>
+      have h : Captured.program.bodies[2] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | 3 =>
+      have h : Captured.program.bodies[3] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | 4 =>
+      have h : Captured.program.bodies[4] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | 5 =>
+      have h : Captured.program.bodies[5] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | _ + 6 => cases found
+
+end Proof

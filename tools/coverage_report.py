@@ -242,23 +242,59 @@ def run_layer2_unicorn_arm_cov() -> dict:
         mu.reg_write(UC_ARM_REG_R3, r3)
         mu.emu_start(addr, RET_SENTINEL, count=5_000_000)
 
-    # Exercise all 11 C-ABI entry points and UI modes
+    # Exercise all 11 C-ABI entry points, all UI screens, and tail grain widths
     call_fn("gm1_storm1_entry")
     call_fn("gm1_clean_dcache_range", FB_ADDR, 64)
     call_fn("gm1_upload_identity_isp_lut", SHAPER_ADDR, RESIDUAL_ADDR)
+    call_fn("gm1_render_osd_frame", FB_ADDR)  # LiveViewHud Full
+
+    # Live View exposure triangle (ISO, Aperture, EV), dial ticks, split compare, zebra, AF touch, HUD density
+    for btn in (0, 1, 3, 9, 5, 5, 5):  # Up, Down, Right, DialPush(slot), Display x3
+        call_fn("gm1_on_input_event", 0, btn, 0)
+        call_fn("gm1_on_input_event", 2, 1, 0)
+        call_fn("gm1_on_input_event", 2, -1, 0)
+    call_fn("gm1_hook_touch_hitbox", 660, 20)  # A|B split toggle
+    call_fn("gm1_hook_touch_hitbox", 600, 20)  # ZEB toggle
+    call_fn("gm1_hook_touch_hitbox", 360, 240)  # AF focus point
     call_fn("gm1_render_osd_frame", FB_ADDR)
-    call_fn("gm1_on_input_event", 0, 1, 0)  # ButtonPress
-    call_fn("gm1_on_input_event", 2, 1, 0)  # RearDial
-    call_fn("gm1_hook_touch_hitbox", 360, 440)  # Touch HUD pill
+
+    # Quick Menu Mode 1 & Mode 2
+    call_fn("gm1_on_input_event", 0, 8, 0)  # Fn2QMenu -> LutQuickMenu Mode 1
     call_fn("gm1_render_osd_frame", FB_ADDR)
+    call_fn("gm1_on_input_event", 0, 5, 0)  # Display -> Mode 2 Compact Top Bar
+    call_fn("gm1_on_input_event", 0, 3, 0)  # Right (step LUT)
+    call_fn("gm1_render_osd_frame", FB_ADDR)
+
+    # LUT Editor: navigate & adjust all 16 fields (including Grain, Engine, Save, UI Theme)
+    call_fn("gm1_on_input_event", 0, 4, 0)  # MenuSet -> LutEditorScreen
+    call_fn("gm1_render_osd_frame", FB_ADDR)
+    for _ in range(16):
+        call_fn("gm1_on_input_event", 2, 1, 0)
+        call_fn("gm1_on_input_event", 2, -1, 0)
+        call_fn("gm1_on_input_event", 0, 1, 0)  # DpadDown to next field
+    call_fn("gm1_hook_touch_hitbox", 570, 38 + 27 + 10)  # Touch slider scrub
+    call_fn("gm1_hook_touch_hitbox", 600, 15)  # [RST] pill
+    call_fn("gm1_render_osd_frame", FB_ADDR)
+    call_fn("gm1_on_input_event", 0, 6, 0)  # Playback -> back to LiveView
+
+    # StockFallbackMode toggle & restore (Fn1 hold)
+    call_fn("gm1_on_input_event", 1, 7, 0)
+    call_fn("gm1_render_osd_frame", FB_ADDR)  # 0 OSD pixels
+    call_fn("gm1_on_input_event", 1, 7, 0)
+
+    # LUT preview, 33^3 rebake, and pre-JPEG YUYV capture
     call_fn("gm1_slider_preview_10", SHAPER_ADDR, RESIDUAL_ADDR, 80, 15)
     call_fn("gm1_benchmark_slider_rebake", SHAPER_ADDR, RESIDUAL_ADDR, 80, 15)
     call_fn("gm1_hook_pre_jpeg_yuv", YUYV_ADDR, 64 * 16 * 2)
-    # Exercise all 5 grain algorithms × 2 sizes
+
+    # Exercise all 5 grain algorithms × 2 sizes + Off/Weak + tail width (70 px -> 16px + 8px + scalar tail)
+    call_fn("gm1_apply_grain_yuyv", YUYV_ADDR, 64, 16, 0)  # Off
     for algo in range(1, 6):
         for size in (0, 1):
             packed = algo | (2 << 8) | (size << 16) | (42 << 24)
             call_fn("gm1_apply_grain_yuyv", YUYV_ADDR, 64, 16, packed)
+        packed_tail = algo | (1 << 8) | (0 << 16) | (7 << 24)
+        call_fn("gm1_apply_grain_yuyv", YUYV_ADDR, 70, 8, packed_tail)
 
     # Summarize per-function and overall ARMv7-A instruction coverage
     gm1_funcs = {
@@ -296,8 +332,9 @@ def run_layer3_formal_matrix() -> dict:
     import cegis_arm
 
     anneal_v1 = json.loads((ROOT / "formal" / "anneal" / "request.json").read_text())
+    anneal_ui = json.loads((ROOT / "formal" / "anneal_ui" / "request.json").read_text())
     anneal_v2 = json.loads((ROOT / "formal" / "anneal_v2" / "request.json").read_text())
-    v1_roots = set(anneal_v1["scope"]["roots"])
+    v1_roots = set(anneal_v1["scope"]["roots"]) | set(anneal_ui["scope"]["roots"])
     v2_roots = set(anneal_v2["scope"]["roots"])
 
     # Scan Lean 4 theorems in formal/Gm1Formal/*.lean
