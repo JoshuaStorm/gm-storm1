@@ -78,3 +78,6 @@ cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
 - [notes/PERF_LOG.md](notes/PERF_LOG.md) — Commit-indexed ARMv7-A instruction-count & latency log
 - [AGENTS.md](AGENTS.md) — Architecture boundaries, CI stack, and workflow rules
 - [notes/20261208.md](notes/20261208.md) — Archived initial design spec
+
+## License
+Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) — free for personal, hobby, and non-commercial use; commercial use and resale are prohibited.
