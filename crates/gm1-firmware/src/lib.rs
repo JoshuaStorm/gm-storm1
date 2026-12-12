@@ -642,3 +642,125 @@ pub extern "C" fn gm1_storm1_entry() -> u32 {
     let _ = unsafe { runtime_mut() };
     DISPATCH_MAGIC
 }
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::vec;
+
+    use super::*;
+
+    #[test]
+    fn test_all_c_abi_firmware_hooks_null_guards_and_screens_on_host() {
+        // 1. Entry magic & cache clean wrapper
+        assert_eq!(gm1_storm1_entry(), DISPATCH_MAGIC);
+        let dummy = [0u8; 64];
+        unsafe { gm1_clean_dcache_range(dummy.as_ptr(), dummy.len()) };
+
+        // 2. Null-pointer guards on all pointer-taking C-ABI entry points
+        unsafe {
+            assert_eq!(
+                gm1_upload_identity_isp_lut(core::ptr::null_mut(), core::ptr::null_mut()),
+                1
+            );
+            assert_eq!(gm1_render_osd_frame(core::ptr::null_mut()), 0);
+            assert_eq!(gm1_process_yuv_capture(core::ptr::null_mut(), 16), 1);
+            assert_eq!(
+                gm1_benchmark_slider_rebake(core::ptr::null_mut(), core::ptr::null_mut(), 100, 0),
+                1
+            );
+            assert_eq!(gm1_apply_grain_yuyv(core::ptr::null_mut(), 16, 16, 1), 1);
+            assert_eq!(
+                gm1_slider_preview_10(core::ptr::null_mut(), core::ptr::null_mut(), 100, 0),
+                1
+            );
+        }
+
+        // 3. Valid ISP shaper + 10^3 residual upload, slider preview, and full 33^3 rebake
+        let mut shaper = vec![0u16; 3 * SHAPER_LEN];
+        let mut residual = vec![0u16; RESIDUAL_SIZE * RESIDUAL_SIZE * RESIDUAL_SIZE * 3];
+        unsafe {
+            assert_eq!(
+                gm1_upload_identity_isp_lut(shaper.as_mut_ptr(), residual.as_mut_ptr()),
+                0
+            );
+            assert_eq!(shaper[SHAPER_LEN - 1], gm1_lut::Q12_ONE);
+            assert_eq!(
+                gm1_slider_preview_10(shaper.as_mut_ptr(), residual.as_mut_ptr(), 80, 15),
+                0
+            );
+            assert_eq!(
+                gm1_benchmark_slider_rebake(shaper.as_mut_ptr(), residual.as_mut_ptr(), 85, 10),
+                0
+            );
+        }
+
+        // 4. Input event router: all button codes (0..=10), invalid code, dial, touch, invalid kind
+        assert_eq!(gm1_on_input_event(99, 0, 0), 0xFFFF_FFFF);
+        assert_eq!(gm1_on_input_event(0, 999, 0), 0xFFFF_FFFF);
+        assert_eq!(gm1_on_input_event(1, 999, 0), 0xFFFF_FFFF);
+        for code in 0..=10 {
+            let _ = gm1_on_input_event(0, code, 0);
+        }
+        let _ = gm1_on_input_event(2, 1, 0); // RearDial +1
+        let _ = gm1_on_input_event(3, 360, 240); // TouchPoint
+
+        // 5. OSD render across LiveView, QuickMenu, Editor, StartupSplash, and StockFallbackMode
+        let mut fb = vec![0u32; (OSD_WIDTH * OSD_HEIGHT) as usize];
+        // Ensure LiveViewHud
+        let _ = gm1_on_input_event(0, 6, 0);
+        let live_px = unsafe { gm1_render_osd_frame(fb.as_mut_ptr()) };
+        assert!(live_px > 0);
+
+        // Quick Menu
+        let st_qm = gm1_on_input_event(0, 8, 0);
+        assert_eq!((st_qm >> 2) & 0x3, 1);
+        assert!(unsafe { gm1_render_osd_frame(fb.as_mut_ptr()) } > 0);
+
+        // LUT Editor
+        let st_ed = gm1_on_input_event(0, 4, 0);
+        assert_eq!((st_ed >> 2) & 0x3, 2);
+        assert!(unsafe { gm1_render_osd_frame(fb.as_mut_ptr()) } > 0);
+
+        // StartupSplash
+        unsafe { runtime_mut().ui.start_splash() };
+        let st_sp = gm1_on_input_event(2, 0, 0);
+        assert_eq!((st_sp >> 2) & 0x3, 3);
+        assert_eq!(
+            unsafe { gm1_render_osd_frame(fb.as_mut_ptr()) },
+            OSD_WIDTH * OSD_HEIGHT
+        );
+        // Shutter half-press (code 10) instant-dismisses splash
+        let st_dismiss = gm1_on_input_event(0, 10, 0);
+        assert_eq!((st_dismiss >> 2) & 0x3, 0);
+
+        // 6. YUV capture, pre-JPEG hook, grain, and touch hitbox (CustomShellActive vs StockFallbackMode)
+        let mut yuyv = vec![128u8; 32 * 8 * 2];
+        assert_eq!(
+            unsafe { gm1_hook_pre_jpeg_yuv(yuyv.as_mut_ptr(), yuyv.len()) },
+            0
+        );
+        let packed_grain = 1u32 | (2 << 8) | (42 << 24);
+        assert_eq!(
+            unsafe { gm1_apply_grain_yuyv(yuyv.as_mut_ptr(), 32, 8, packed_grain) },
+            0
+        );
+        assert_eq!(gm1_hook_touch_hitbox(200, 400), 1);
+
+        // Toggle StockFallbackMode (ButtonHold Fn1 = kind 1, code 7)
+        let st_fb = gm1_on_input_event(1, 7, 0);
+        assert_eq!(st_fb & 0x3, 1);
+        assert_eq!(unsafe { gm1_render_osd_frame(fb.as_mut_ptr()) }, 0);
+        assert_eq!(
+            unsafe { gm1_hook_pre_jpeg_yuv(yuyv.as_mut_ptr(), yuyv.len()) },
+            0
+        );
+        // Stock FUN_0001371c hitbox: inside [132..=510] x [389..=431] -> 1, outside -> 0
+        assert_eq!(gm1_hook_touch_hitbox(300, 400), 1);
+        assert_eq!(gm1_hook_touch_hitbox(10, 10), 0);
+
+        // Restore CustomShellActive
+        let st_back = gm1_on_input_event(1, 7, 0);
+        assert_eq!(st_back & 0x3, 0);
+    }
+}
