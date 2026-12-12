@@ -213,6 +213,16 @@ fn build_wb_and_cam_to_srgb(raw: &rawloader::RawImage) -> ([f32; 3], [[f32; 3]; 
 /// `LinearRawFrame` using exact Bayer CFA area-binning demosaic, per-channel black/white
 /// normalization, as-shot white balance, and camera→XYZ→sRGB color matrix.
 pub fn decode_raw_to_linear(path: &Path) -> Result<LinearRawFrame, String> {
+    decode_raw_to_linear_sized(path, OSD_WIDTH, OSD_HEIGHT)
+}
+
+/// Decodes a camera RAW file into a `LinearRawFrame` at an arbitrary upright resolution
+/// (`out_w × out_h`), e.g. `2160×1440` for full-res still showcases.
+pub fn decode_raw_to_linear_sized(
+    path: &Path,
+    out_w: u32,
+    out_h: u32,
+) -> Result<LinearRawFrame, String> {
     let raw = rawloader::decode_file(path).map_err(|e| format!("rawloader decode failed: {e}"))?;
     let w = raw.width;
     let h = raw.height;
@@ -278,8 +288,8 @@ pub fn decode_raw_to_linear(path: &Path) -> Result<LinearRawFrame, String> {
         inv_range[c] = 1.0 / (wh - b);
     }
 
-    let out_w = OSD_WIDTH as usize;
-    let out_h = OSD_HEIGHT as usize;
+    let out_w = out_w.max(2) as usize;
+    let out_h = out_h.max(2) as usize;
     let mut linear_srgb = vec![[0.0f32; 3]; out_w * out_h];
 
     // Fast anti-aliased area-binning demosaic directly from full sensor ROI -> 720×480 upright.
@@ -357,7 +367,7 @@ pub fn decode_raw_to_linear(path: &Path) -> Result<LinearRawFrame, String> {
         }
     }
 
-    Ok(LinearRawFrame::new(OSD_WIDTH, OSD_HEIGHT, linear_srgb))
+    Ok(LinearRawFrame::new(out_w as u32, out_h as u32, linear_srgb))
 }
 
 #[cfg(test)]

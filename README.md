@@ -25,10 +25,10 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 ### All 12 Curated Built-In Film Recipes
 ![12 Curated Film Recipes](docs/media/recipes_12_sheet.png)
 
-### All 5 Film Grain Modes (Full Frame + 2× Crop)
+### All 5 Film Grain Modes (Full Frame + 1:1 Full-Res Crop)
 ![All 5 Film Grain Modes](docs/media/grain_modes_showcase.png)
 
-### Analog Film Halation (`OFF` / `SUBTLE` / `CINE800T` / `STRONG`)
+### Analog Film Halation (`OFF` / `SUBTLE` / `CINE800T` / `STRONG`, Full Frame + 1:1 Full-Res Crop)
 ![Analog Film Halation Showcase](docs/media/halation_showcase.png)
 
 Selectable in the LUT Editor (`HALATION`): **Option 2** runs a zero-allocation dual-scale exponential IIR scatter filter directly on the in-camera YUYV buffer (`.bss` scratch, 0 B stack), while **Option 3** injects additive red-orange optical scatter in linear RAW light *before* the filmic sRGB OETF and 3D LUT so bright speculars bloom authentically around dark edges.

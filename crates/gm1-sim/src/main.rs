@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gm1_sim::harness::{generate_test_scene_rgb, load_photo_rgb, SimHarness, VirtualSdCard};
-use gm1_sim::raw::{decode_raw_to_linear, is_raw_extension};
+use gm1_sim::raw::{decode_raw_to_linear, decode_raw_to_linear_sized, is_raw_extension};
 use gm1_ui_core::PhysicalButton;
 use gm1_ui_theme::{OSD_HEIGHT, OSD_WIDTH};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
@@ -175,7 +175,11 @@ fn main() {
     }
 
     if let Some(ref out_p) = grain_showcase {
-        sim.render_grain_modes_showcase(out_p)
+        let fullres = img_path
+            .as_ref()
+            .filter(|p| is_raw_extension(p))
+            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+        sim.render_grain_modes_showcase(fullres.as_ref(), out_p)
             .expect("failed to render grain modes showcase");
         println!("Rendered grain modes showcase to {}", out_p.display());
         return;
@@ -189,7 +193,11 @@ fn main() {
     }
 
     if let Some(ref out_p) = halation_showcase {
-        sim.render_halation_showcase(out_p)
+        let fullres = img_path
+            .as_ref()
+            .filter(|p| is_raw_extension(p))
+            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+        sim.render_halation_showcase(fullres.as_ref(), out_p)
             .expect("failed to render halation showcase");
         println!("Rendered halation showcase to {}", out_p.display());
         return;

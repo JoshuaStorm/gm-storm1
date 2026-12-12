@@ -1368,11 +1368,96 @@ impl SimHarness {
         Ok(())
     }
 
-    /// Renders a README-ready 2×6 Film Grain Showcase (`2160×480`) on a pro-graded photo:
+    /// Renders the active `33³` working LUT + Option 3 linear-light RAW halation + full-res
+    /// film grain directly onto a high-resolution `LinearRawFrame` (e.g. `2160×1440`) using
+    /// exact `ModeB_SoftwareNeon` Q12 tetrahedral interpolation.
+    fn render_fullres_still_rgb(
+        &self,
+        raw: &LinearRawFrame,
+        params: &gm1_lut::LutParams,
+    ) -> Vec<u8> {
+        let w = raw.width as usize;
+        let h = raw.height as usize;
+        let mut rgb = vec![0u8; w * h * 3];
+        raw.develop_to_srgb8_with_halation(self.ui.exposure.ev_thirds, params.halation, &mut rgb);
+        for px in rgb.chunks_exact_mut(3) {
+            let q = [
+                ((px[0] as u16) << 4) | ((px[0] as u16) >> 4),
+                ((px[1] as u16) << 4) | ((px[1] as u16) >> 4),
+                ((px[2] as u16) << 4) | ((px[2] as u16) >> 4),
+            ];
+            let out =
+                gm1_lut::pipeline::tetrahedral_sample_q12(&self.working_lut, WORKING_LUT_SIZE, q);
+            px[0] = ((out[0] as u32 * 255 + 2048) >> 12).min(255) as u8;
+            px[1] = ((out[1] as u32 * 255 + 2048) >> 12).min(255) as u8;
+            px[2] = ((out[2] as u32 * 255 + 2048) >> 12).min(255) as u8;
+        }
+        if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
+            apply_grain_rgb8(
+                &mut rgb,
+                w,
+                h,
+                GrainConfig {
+                    algo: params.grain_algo,
+                    strength: params.grain_strength,
+                    size: params.grain_size,
+                    seed: 42,
+                },
+            );
+        }
+        rgb
+    }
+
+    /// Area-averages `src` (`src_w × src_h` RGB888) into `sheet` at `(ox, oy)` of size `tile_w × tile_h`.
+    #[allow(clippy::too_many_arguments)]
+    fn blit_box_downsample(
+        src: &[u8],
+        src_w: usize,
+        src_h: usize,
+        sheet: &mut image::ImageBuffer<image::Rgb<u8>, Vec<u8>>,
+        ox: u32,
+        oy: u32,
+        tile_w: u32,
+        tile_h: u32,
+    ) {
+        let tw = tile_w as usize;
+        let th = tile_h as usize;
+        for ty in 0..th {
+            let y0 = (ty * src_h) / th;
+            let y1 = (((ty + 1) * src_h) / th).max(y0 + 1).min(src_h);
+            for tx in 0..tw {
+                let x0 = (tx * src_w) / tw;
+                let x1 = (((tx + 1) * src_w) / tw).max(x0 + 1).min(src_w);
+                let (mut sr, mut sg, mut sb, mut n) = (0u32, 0u32, 0u32, 0u32);
+                for sy in y0..y1 {
+                    let row = sy * src_w;
+                    for sx in x0..x1 {
+                        let i = (row + sx) * 3;
+                        sr += src[i] as u32;
+                        sg += src[i + 1] as u32;
+                        sb += src[i + 2] as u32;
+                        n += 1;
+                    }
+                }
+                sheet.put_pixel(
+                    ox + tx as u32,
+                    oy + ty as u32,
+                    image::Rgb([(sr / n) as u8, (sg / n) as u8, (sb / n) as u8]),
+                );
+            }
+        }
+    }
+
+    /// Renders a README-ready 2×6 Film Grain Showcase on a pro-graded full-res photo:
     /// - Row 1: Full-frame view across `CLEAN (OFF)` + all 5 grain algorithms (`HASH`, `HALIDE`,
     ///   `BLUE`, `HALIDE+`, `DYECLOUD`).
-    /// - Row 2: 2× nearest-neighbor zoomed crop of sky/castle midtones with measured ARMv7-A speed.
-    pub fn render_grain_modes_showcase(&mut self, out_path: &Path) -> Result<(), String> {
+    /// - Row 2: True 1:1 native pixel crop from the full-res render (when `fullres_raw` is provided)
+    ///   showing authentic fine film grain texture with zero upscaling.
+    pub fn render_grain_modes_showcase(
+        &mut self,
+        fullres_raw: Option<&LinearRawFrame>,
+        out_path: &Path,
+    ) -> Result<(), String> {
         use embedded_graphics::{
             mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
             prelude::Point,
@@ -1441,49 +1526,80 @@ impl SimHarness {
             ),
         ];
 
-        let tile_w = 360u32;
-        let tile_h = 240u32;
+        let (tile_w, tile_h) = if fullres_raw.is_some() {
+            (480u32, 320u32)
+        } else {
+            (360u32, 240u32)
+        };
         let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 6, tile_h * 2);
 
         for (col_idx, (algo, strength, size, title, perf_lbl)) in cols.iter().enumerate() {
+            let params = LutParams {
+                opacity_pct: 90,
+                contrast: 10,
+                highlights: -25,
+                shadows: 25,
+                saturation: 10,
+                wb_temp: 15,
+                grain_algo: *algo,
+                grain_strength: *strength,
+                grain_size: *size,
+                ..LutParams::default()
+            };
             {
                 let slot = self.ui.active_slot_mut();
                 slot.lut_index = gold_idx as u8;
                 slot.lut_name = gm1_ui_core::FixedName::new("KODAK_GOLD_200");
-                slot.params = LutParams {
-                    opacity_pct: 90,
-                    contrast: 10,
-                    highlights: -25,
-                    shadows: 25,
-                    saturation: 10,
-                    wb_temp: 15,
-                    grain_algo: *algo,
-                    grain_strength: *strength,
-                    grain_size: *size,
-                    ..LutParams::default()
-                };
+                slot.params = params;
             }
             self.reload_active_lut();
-            self.render_frame();
 
             let ox = col_idx as u32 * tile_w;
-            let src = &self.frame.rgb;
-            for ty in 0..tile_h {
-                let sy = (ty * 2) as usize;
-                for tx in 0..tile_w {
-                    let sx = (tx * 2) as usize;
-                    let i = (sy * OSD_WIDTH as usize + sx) * 3;
-                    sheet.put_pixel(ox + tx, ty, Rgb([src[i], src[i + 1], src[i + 2]]));
+            let (full_buf, src_w, src_h) = if let Some(raw) = fullres_raw {
+                (
+                    self.render_fullres_still_rgb(raw, &params),
+                    raw.width as usize,
+                    raw.height as usize,
+                )
+            } else {
+                self.render_frame();
+                (
+                    self.frame.rgb.clone(),
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                )
+            };
+            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, 0, tile_w, tile_h);
+
+            if fullres_raw.is_some() {
+                // True 1:1 native pixel crop centered on castle roofline + sunlit clouds
+                let crop_x0 = ((src_w * 36) / 100).min(src_w.saturating_sub(tile_w as usize));
+                let crop_y0 = ((src_h * 14) / 100).min(src_h.saturating_sub(tile_h as usize));
+                for ty in 0..tile_h as usize {
+                    let row = (crop_y0 + ty) * src_w;
+                    for tx in 0..tile_w as usize {
+                        let i = (row + crop_x0 + tx) * 3;
+                        sheet.put_pixel(
+                            ox + tx as u32,
+                            tile_h + ty as u32,
+                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                        );
+                    }
                 }
-            }
-            let crop_x0 = 260usize;
-            let crop_y0 = 70usize;
-            for ty in 0..tile_h {
-                let sy = crop_y0 + (ty / 2) as usize;
-                for tx in 0..tile_w {
-                    let sx = crop_x0 + (tx / 2) as usize;
-                    let i = (sy * OSD_WIDTH as usize + sx) * 3;
-                    sheet.put_pixel(ox + tx, tile_h + ty, Rgb([src[i], src[i + 1], src[i + 2]]));
+            } else {
+                let crop_x0 = 260usize;
+                let crop_y0 = 70usize;
+                for ty in 0..tile_h {
+                    let sy = crop_y0 + (ty / 2) as usize;
+                    for tx in 0..tile_w {
+                        let sx = crop_x0 + (tx / 2) as usize;
+                        let i = (sy * src_w + sx) * 3;
+                        sheet.put_pixel(
+                            ox + tx,
+                            tile_h + ty,
+                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                        );
+                    }
                 }
             }
 
@@ -1528,11 +1644,16 @@ impl SimHarness {
                     let _ = Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style)
                         .draw(&mut dt);
                 };
+            let crop_tag = if fullres_raw.is_some() {
+                "1:1 CROP"
+            } else {
+                "2X CROP"
+            };
             draw_caption(&mut sheet, 0, title, Rgb888::new(255, 158, 44));
             draw_caption(
                 &mut sheet,
                 tile_h,
-                &format!("2X CROP | {perf_lbl}"),
+                &format!("{crop_tag} | {perf_lbl}"),
                 Rgb888::new(107, 229, 255),
             );
         }
@@ -1542,9 +1663,13 @@ impl SimHarness {
     }
 
     /// Renders a 2×4 Analog Film Halation showcase comparing all 4 `HalationMode` presets
-    /// (`OFF`, `SUBTLE`, `CINE800T`, `STRONG`) on the loaded RAW/photo scene graded with
-    /// `CINESTILL_800T` (top row: full frame, bottom row: 2× highlight crop).
-    pub fn render_halation_showcase(&mut self, out_path: &Path) -> Result<(), String> {
+    /// (`OFF`, `SUBTLE`, `CINE800T`, `STRONG`) at full still resolution when `fullres_raw`
+    /// is provided (top row: full frame, bottom row: true 1:1 native highlight crop).
+    pub fn render_halation_showcase(
+        &mut self,
+        fullres_raw: Option<&LinearRawFrame>,
+        out_path: &Path,
+    ) -> Result<(), String> {
         use embedded_graphics::{
             mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
             pixelcolor::Rgb888,
@@ -1575,48 +1700,63 @@ impl SimHarness {
             ),
         ];
 
-        let tile_w = 360u32;
-        let tile_h = 240u32;
+        let (tile_w, tile_h) = if fullres_raw.is_some() {
+            (540u32, 360u32)
+        } else {
+            (360u32, 240u32)
+        };
         let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 4, tile_h * 2);
 
         let mut locked_crop: Option<(usize, usize)> = None;
         for (col_idx, (mode, title, subtitle)) in cols.iter().enumerate() {
+            let params = LutParams {
+                opacity_pct: 95,
+                contrast: 10,
+                highlights: -10,
+                shadows: 15,
+                saturation: 10,
+                grain_algo: GrainAlgorithm::HalideCoprime,
+                grain_strength: GrainStrength::Weak,
+                grain_size: GrainSize::Small,
+                halation: *mode,
+                ..LutParams::default()
+            };
             {
                 let slot = self.ui.active_slot_mut();
                 slot.lut_index = cine_idx as u8;
                 slot.lut_name = gm1_ui_core::FixedName::new("CINESTILL_800T");
-                slot.params = LutParams {
-                    opacity_pct: 95,
-                    contrast: 10,
-                    highlights: -10,
-                    shadows: 15,
-                    saturation: 10,
-                    grain_algo: GrainAlgorithm::HalideCoprime,
-                    grain_strength: GrainStrength::Weak,
-                    grain_size: GrainSize::Small,
-                    halation: *mode,
-                    ..LutParams::default()
-                };
+                slot.params = params;
             }
             self.reload_active_lut();
-            self.render_frame();
 
             let ox = col_idx as u32 * tile_w;
-            let src = &self.frame.rgb;
-            for ty in 0..tile_h {
-                let sy = (ty * 2) as usize;
-                for tx in 0..tile_w {
-                    let sx = (tx * 2) as usize;
-                    let i = (sy * OSD_WIDTH as usize + sx) * 3;
-                    sheet.put_pixel(ox + tx, ty, Rgb([src[i], src[i + 1], src[i + 2]]));
-                }
-            }
+            let (full_buf, src_w, src_h) = if let Some(raw) = fullres_raw {
+                (
+                    self.render_fullres_still_rgb(raw, &params),
+                    raw.width as usize,
+                    raw.height as usize,
+                )
+            } else {
+                self.render_frame();
+                (
+                    self.frame.rgb.clone(),
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                )
+            };
+            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, 0, tile_w, tile_h);
+
             let (crop_x0, crop_y0) = *locked_crop.get_or_insert_with(|| {
                 let (mut sum_x, mut sum_y, mut count) = (0usize, 0usize, 0usize);
-                for y in 40..(OSD_HEIGHT as usize - 40) {
-                    for x in 60..(OSD_WIDTH as usize - 60) {
-                        let i = (y * OSD_WIDTH as usize + x) * 3;
-                        let luma = (src[i] as u32 + src[i + 1] as u32 + src[i + 2] as u32) / 3;
+                let margin_y = src_h / 12;
+                let margin_x = src_w / 12;
+                for y in margin_y..(src_h - margin_y) {
+                    let row = y * src_w;
+                    for x in margin_x..(src_w - margin_x) {
+                        let i = (row + x) * 3;
+                        let luma =
+                            (full_buf[i] as u32 + full_buf[i + 1] as u32 + full_buf[i + 2] as u32)
+                                / 3;
                         if luma >= 235 {
                             sum_x += x;
                             sum_y += y;
@@ -1624,31 +1764,49 @@ impl SimHarness {
                         }
                     }
                 }
-                let cx = if count > 16 {
-                    sum_x / count
+                let cx = if count > 16 { sum_x / count } else { src_w / 2 };
+                let cy = if count > 16 { sum_y / count } else { src_h / 3 };
+                let half_w = if fullres_raw.is_some() {
+                    (tile_w / 2) as usize
                 } else {
-                    OSD_WIDTH as usize / 2
+                    (tile_w / 4) as usize
                 };
-                let cy = if count > 16 {
-                    sum_y / count
+                let half_h = if fullres_raw.is_some() {
+                    (tile_h / 2) as usize
                 } else {
-                    OSD_HEIGHT as usize / 3
+                    (tile_h / 4) as usize
                 };
-                let half_w = (tile_w / 4) as usize;
-                let half_h = (tile_h / 4) as usize;
                 (
                     cx.saturating_sub(half_w)
-                        .min(OSD_WIDTH as usize - half_w * 2),
+                        .min(src_w.saturating_sub(half_w * 2)),
                     cy.saturating_sub(half_h)
-                        .min(OSD_HEIGHT as usize - half_h * 2),
+                        .min(src_h.saturating_sub(half_h * 2)),
                 )
             });
-            for ty in 0..tile_h {
-                let sy = crop_y0 + (ty / 2) as usize;
-                for tx in 0..tile_w {
-                    let sx = crop_x0 + (tx / 2) as usize;
-                    let i = (sy * OSD_WIDTH as usize + sx) * 3;
-                    sheet.put_pixel(ox + tx, tile_h + ty, Rgb([src[i], src[i + 1], src[i + 2]]));
+            if fullres_raw.is_some() {
+                for ty in 0..tile_h as usize {
+                    let row = (crop_y0 + ty) * src_w;
+                    for tx in 0..tile_w as usize {
+                        let i = (row + crop_x0 + tx) * 3;
+                        sheet.put_pixel(
+                            ox + tx as u32,
+                            tile_h + ty as u32,
+                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                        );
+                    }
+                }
+            } else {
+                for ty in 0..tile_h {
+                    let sy = crop_y0 + (ty / 2) as usize;
+                    for tx in 0..tile_w {
+                        let sx = crop_x0 + (tx / 2) as usize;
+                        let i = (sy * src_w + sx) * 3;
+                        sheet.put_pixel(
+                            ox + tx,
+                            tile_h + ty,
+                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                        );
+                    }
                 }
             }
 
@@ -1693,11 +1851,16 @@ impl SimHarness {
                     let _ = Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style)
                         .draw(&mut dt);
                 };
+            let crop_tag = if fullres_raw.is_some() {
+                "1:1 CROP"
+            } else {
+                "2X CROP"
+            };
             draw_caption(&mut sheet, 0, title, Rgb888::new(255, 158, 44));
             draw_caption(
                 &mut sheet,
                 tile_h,
-                &format!("2X CROP | {subtitle}"),
+                &format!("{crop_tag} | {subtitle}"),
                 Rgb888::new(107, 229, 255),
             );
         }
