@@ -105,14 +105,14 @@ jobs:
           fi
           cargo anneal setup --clear-old < /dev/null
 
-      - name: Verify Profile v1 scalar MIR kernels (gm1-lut: formal/anneal/request.json)
+      - name: Verify Profile v1 scalar MIR kernels (gm1-lut)
         run: |
           cargo anneal verify \
             --request formal/anneal/request.json \
             --receipt-out /tmp/anneal_receipt_v1.json \
             -v
 
-      - name: Verify Profile v1 UI scalar MIR kernels (gm1-ui-core: formal/anneal_ui/request.json)
+      - name: Verify Profile v1 UI scalar MIR kernels (gm1-ui-core)
         run: |
           cargo anneal verify \
             --request formal/anneal_ui/request.json \
