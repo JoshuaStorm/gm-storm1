@@ -625,29 +625,34 @@ impl HybridIspLut {
             let mb = tetrahedral_sample_q12_33(lut_33, [mid, mid, t])[2];
 
             let marg = [mr, mg, mb];
-            // 65% neutral diagonal + 25% mid-slice marginal + 10% identity (exact integer Q16)
+            // 65% neutral diagonal + 25% mid-slice marginal + 10% identity (exact integer Q16;
+            // reciprocal multiply avoids 768 software `__aeabi_uidiv` calls on ARMv7-A).
             for (c, ch_curve) in shaper_q16.iter_mut().enumerate() {
                 let sum = (65 * diag[c] as u32) + (25 * marg[c] as u32) + (10 * t as u32);
-                ch_curve[i] = ((sum << 4) + 50) / 100;
+                let num = ((sum << 4) + 50) as u64;
+                ch_curve[i] = ((num * 0x51EB_851Fu64) >> 37) as u32;
             }
         }
 
         // Step 2: Normalize to [0, 65536] and enforce strict monotonicity (min step = 0.15/255 ≈ 39 in Q16).
+        // Hoist reciprocal multiplies outside the 256-entry loops to eliminate 1,536 64-bit software divisions.
         let mut shaper = [[0u16; SHAPER_LEN]; 3];
         for c in 0..3 {
             let lo = shaper_q16[c][0];
             let hi = shaper_q16[c][SHAPER_LEN - 1];
             let span = hi.saturating_sub(lo).max(3277); // >= 0.05 in Q16
+            let inv_span = ((1u64 << 32) + ((span as u64) >> 1)) / (span as u64);
             shaper_q16[c][0] = 0;
             for i in 1..SHAPER_LEN {
-                let norm = ((shaper_q16[c][i].saturating_sub(lo) as u64) << 16) / (span as u64);
+                let norm = ((shaper_q16[c][i].saturating_sub(lo) as u64) * inv_span) >> 16;
                 let norm_u32 = (norm as u32).min(65536);
                 let min_step = shaper_q16[c][i - 1] + 39;
                 shaper_q16[c][i] = norm_u32.max(min_step);
             }
             let max_v = shaper_q16[c][SHAPER_LEN - 1].max(1);
+            let inv_max = ((1u64 << 32) + ((max_v as u64) >> 1)) / (max_v as u64);
             for i in 0..SHAPER_LEN {
-                let v = (((shaper_q16[c][i] as u64) << 16) / (max_v as u64)).min(65536) as u32;
+                let v = (((shaper_q16[c][i] as u64) * inv_max) >> 16).min(65536) as u32;
                 shaper_q16[c][i] = v;
                 shaper[c][i] = (((v + 8) >> 4).min(Q12_ONE as u32)) as u16;
             }
