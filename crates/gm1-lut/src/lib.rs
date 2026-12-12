@@ -3,6 +3,7 @@
 //! `#![no_std]` 3D `.cube` parser, 1D+10³ Hybrid ISP solver, and NEON Q12 tetrahedral interpolator.
 
 pub mod cube;
+pub mod glitch;
 pub mod grain;
 pub mod halation;
 pub mod pipeline;
@@ -14,6 +15,7 @@ pub use cube::{
     parse_3dl_into_33, parse_any_lut_into_33, parse_cube_header, parse_cube_into_33,
     parse_vlt_into_33, serialize_cube_33, CubeHeader,
 };
+pub use glitch::{apply_glitch_rgb8, apply_glitch_yuyv, GlitchConfig, GlitchMode};
 pub use grain::{
     apply_grain_rgb8, apply_grain_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength,
 };

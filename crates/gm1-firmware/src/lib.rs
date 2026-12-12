@@ -26,8 +26,9 @@ use gm1_lut::pipeline::{
     apply_mode_b_yuyv, bake_working_lut, HybridIspLut, LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
 use gm1_lut::{
-    apply_grain_yuyv, apply_halation_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength,
-    HalationMode, Lut3DQ12, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    apply_glitch_yuyv, apply_grain_yuyv, apply_halation_yuyv, GlitchConfig, GlitchMode,
+    GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode, Lut3DQ12,
+    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     ActiveScreen, HardwareEvent, PhysicalButton, ShellMode, UiController, UiSideEffect,
@@ -594,6 +595,37 @@ pub unsafe extern "C" fn gm1_apply_halation_yuyv(
     0
 }
 
+/// Applies a zero-allocation circuit-bend / datamosh glitch mode in-place to a YUYV buffer
+/// and cleans D-cache.
+///
+/// `packed_cfg`: bits `[0..7]` = `GlitchMode`, `[8..15]` = `intensity_pct` (`0..=100`),
+/// `[16..31]` = deterministic seed.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_glitch_yuyv")]
+pub unsafe extern "C" fn gm1_apply_glitch_yuyv(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+    packed_cfg: u32,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 4 || height < 4 {
+        return 1;
+    }
+    let len = width.saturating_mul(height).saturating_mul(2);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    let cfg = GlitchConfig {
+        mode: GlitchMode::from_u8((packed_cfg & 0xFF) as u8),
+        intensity_pct: ((packed_cfg >> 8) & 0xFF) as u8,
+        seed: (packed_cfg >> 16) & 0xFFFF,
+    };
+    apply_glitch_yuyv(buf, width, height, cfg);
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
 /// Fast incremental 10³-only live slider preview (sub-millisecond dial response).
 ///
 /// # Safety
@@ -773,6 +805,14 @@ mod tests {
         );
         assert_eq!(
             unsafe { gm1_apply_halation_yuyv(yuyv.as_mut_ptr(), 32, 8, 2) },
+            0
+        );
+        assert_eq!(
+            unsafe { gm1_apply_glitch_yuyv(core::ptr::null_mut(), 32, 8, 1 | (60 << 8)) },
+            1
+        );
+        assert_eq!(
+            unsafe { gm1_apply_glitch_yuyv(yuyv.as_mut_ptr(), 32, 8, 1 | (60 << 8) | (42 << 16)) },
             0
         );
         assert_eq!(gm1_hook_touch_hitbox(200, 400), 1);

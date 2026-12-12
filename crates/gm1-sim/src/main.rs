@@ -54,6 +54,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--halation-showcase")
         .map(|w| PathBuf::from(&w[1]));
+    let glitch_showcase = args
+        .windows(2)
+        .find(|w| w[0] == "--glitch-showcase")
+        .map(|w| PathBuf::from(&w[1]));
     let validate_lut = args
         .windows(2)
         .find(|w| w[0] == "--validate-lut")
@@ -200,6 +204,17 @@ fn main() {
         sim.render_halation_showcase(fullres.as_ref(), out_p)
             .expect("failed to render halation showcase");
         println!("Rendered halation showcase to {}", out_p.display());
+        return;
+    }
+
+    if let Some(ref out_p) = glitch_showcase {
+        let fullres = img_path
+            .as_ref()
+            .filter(|p| is_raw_extension(p))
+            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+        sim.render_glitch_showcase(fullres.as_ref(), out_p)
+            .expect("failed to render glitch showcase");
+        println!("Rendered glitch showcase to {}", out_p.display());
         return;
     }
 

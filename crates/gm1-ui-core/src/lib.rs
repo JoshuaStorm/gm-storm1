@@ -8,7 +8,9 @@ pub mod verified_ui_kernels;
 pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalButton};
 
 use gm1_hal::CameraExposureState;
-use gm1_lut::{GrainAlgorithm, GrainSize, GrainStrength, HalationMode, LutEngineMode, LutParams};
+use gm1_lut::{
+    GlitchMode, GrainAlgorithm, GrainSize, GrainStrength, HalationMode, LutEngineMode, LutParams,
+};
 
 /// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
 pub const MAX_CATALOG_LUTS: usize = 24;
@@ -117,10 +119,12 @@ pub enum LutEditorField {
     SaveCustomSlot,
     UiPalette,
     Halation,
+    GlitchMode,
+    GlitchAmount,
 }
 
 impl LutEditorField {
-    pub const ALL: [LutEditorField; 17] = [
+    pub const ALL: [LutEditorField; 19] = [
         Self::BaseLut,
         Self::Opacity,
         Self::Contrast,
@@ -138,6 +142,8 @@ impl LutEditorField {
         Self::SaveCustomSlot,
         Self::UiPalette,
         Self::Halation,
+        Self::GlitchMode,
+        Self::GlitchAmount,
     ];
 
     pub fn index(self) -> usize {
@@ -167,6 +173,8 @@ impl LutEditorField {
             Self::SaveCustomSlot => "SAVE TO SD",
             Self::UiPalette => "UI THEME",
             Self::Halation => "HALATION",
+            Self::GlitchMode => "GLITCH",
+            Self::GlitchAmount => "GLITCH AMT",
         }
     }
 }
@@ -287,7 +295,9 @@ impl StormConfig {
             buf[p + 13] = (slot.params.grain_strength as u8 & 0x0F)
                 | ((slot.params.grain_size as u8 & 0x0F) << 4);
             buf[p + 14] = slot.params.halation as u8;
-            pos += 40;
+            buf[p + 15] = slot.params.glitch_mode as u8;
+            buf[p + 16] = slot.params.glitch_intensity_pct.min(100);
+            pos += 44;
         }
 
         let crc = crc32_ieee(&buf[..STORM_CFG_BYTES - 4]);
@@ -343,6 +353,12 @@ impl StormConfig {
                 grain_strength: GrainStrength::from_u8(buf[p + 13] & 0x0F),
                 grain_size: GrainSize::from_u8((buf[p + 13] >> 4) & 0x0F),
                 halation: HalationMode::from_u8(buf[p + 14]),
+                glitch_mode: GlitchMode::from_u8(buf[p + 15]),
+                glitch_intensity_pct: if buf[p + 16] == 0 && buf[p + 15] == 0 {
+                    55
+                } else {
+                    buf[p + 16].min(100)
+                },
             };
             params.clamp();
             slot.params = params;
@@ -352,7 +368,7 @@ impl StormConfig {
                 _ => LutEngineMode::ModeC_DualPipeline,
             };
             slot.lut_b_index = buf[p + 11];
-            pos += 40;
+            pos += 44;
         }
 
         Some(Self {
@@ -906,6 +922,11 @@ impl UiController {
             p.halation = HalationMode::from_u8((p.halation as u8 + 1) % 4);
             return UiSideEffect::LutParamsChanged;
         }
+        if field == LutEditorField::GlitchMode {
+            let p = &mut self.active_slot_mut().params;
+            p.glitch_mode = p.glitch_mode.cycle(1);
+            return UiSideEffect::LutParamsChanged;
+        }
         if field == LutEditorField::SaveCustomSlot {
             self.status_toast = FixedName::new("SAVED CUSTOM LUT");
             return UiSideEffect::SaveCustomLutAndConfig {
@@ -925,6 +946,10 @@ impl UiController {
                 }
                 LutEditorField::DualBlend => {
                     p.dual_blend_pct = snap5((pos * 100) / 114).clamp(0, 100) as u8;
+                    return UiSideEffect::LutParamsChanged;
+                }
+                LutEditorField::GlitchAmount => {
+                    p.glitch_intensity_pct = snap5((pos * 100) / 114).clamp(0, 100) as u8;
                     return UiSideEffect::LutParamsChanged;
                 }
                 LutEditorField::Contrast => {
@@ -1049,6 +1074,15 @@ impl UiController {
                 let p = &mut self.active_slot_mut().params;
                 let next = ((p.halation as i32 + d).rem_euclid(4)) as u8;
                 p.halation = HalationMode::from_u8(next);
+            }
+            LutEditorField::GlitchMode => {
+                let p = &mut self.active_slot_mut().params;
+                p.glitch_mode = p.glitch_mode.cycle(delta);
+            }
+            LutEditorField::GlitchAmount => {
+                let p = &mut self.active_slot_mut().params;
+                p.glitch_intensity_pct =
+                    (p.glitch_intensity_pct as i32 + d * 5).clamp(0, 100) as u8;
             }
         }
         UiSideEffect::LutParamsChanged
@@ -1249,9 +1283,9 @@ mod tests {
         assert_eq!(verified_ui_kernels::clamp_focus_y(240), 240);
         assert_eq!(verified_ui_kernels::editor_touch_row(100, 100), 255);
         assert_eq!(verified_ui_kernels::editor_touch_row(400, 10), 255);
-        assert_eq!(verified_ui_kernels::editor_touch_row(400, 470), 255);
-        assert_eq!(verified_ui_kernels::editor_touch_row(400, 38), 0);
-        assert_eq!(verified_ui_kernels::editor_touch_row(400, 38 + 16 * 25), 16);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 474), 255);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 36), 0);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 36 + 18 * 23), 18);
         assert_eq!(verified_ui_kernels::clamp_active_slot(99), 4);
         assert_eq!(verified_ui_kernels::slider_pos_to_pct_snap5(0), 0);
         assert_eq!(verified_ui_kernels::slider_pos_to_pct_snap5(57), 50);
@@ -1285,7 +1319,7 @@ mod tests {
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
         assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
         for row in 0..LutEditorField::ALL.len() {
-            let y = 38 + (row as u16) * 25 + 10;
+            let y = 36 + (row as u16) * 23 + 10;
             ui.handle_event(HardwareEvent::TouchPoint { x: 570, y });
             ui.handle_event(HardwareEvent::RearDial(1));
             ui.handle_event(HardwareEvent::RearDial(-1));

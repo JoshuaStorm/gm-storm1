@@ -629,7 +629,7 @@ impl ThemeColors {
         self.draw_split_pill(target, vm.split_compare)?;
 
         for (i, &field) in LutEditorField::ALL.iter().enumerate() {
-            let y = 38 + (i as i32) * 25;
+            let y = 36 + (i as i32) * 23;
             let selected = field == vm.editor_field;
             if selected {
                 Self::draw_box(
@@ -637,7 +637,7 @@ impl ThemeColors {
                     370,
                     y,
                     340,
-                    23,
+                    21,
                     self.bg_bar,
                     Some(self.accent_amber),
                 )?;
@@ -647,7 +647,7 @@ impl ThemeColors {
             } else {
                 self.text_white
             };
-            Self::draw_text(target, 380, y + 17, color, field.label())?;
+            Self::draw_text(target, 380, y + 15, color, field.label())?;
 
             let mut val = StackStr::<20>::new();
             let mut slider: Option<(i32, i32, i32, bool)> = None;
@@ -717,12 +717,19 @@ impl ThemeColors {
                 LutEditorField::Halation => {
                     let _ = write!(val, "{}", vm.lut_params.halation.label());
                 }
+                LutEditorField::GlitchMode => {
+                    let _ = write!(val, "{}", vm.lut_params.glitch_mode.label());
+                }
+                LutEditorField::GlitchAmount => {
+                    let _ = write!(val, "{}%", vm.lut_params.glitch_intensity_pct);
+                    slider = Some((vm.lut_params.glitch_intensity_pct as i32, 0, 100, false));
+                }
             }
             if let Some(range) = slider {
-                self.draw_slider_bar(target, 514, y + 8, 114, 7, range, selected)?;
-                Self::draw_text(target, 638, y + 17, color, val.as_str())?;
+                self.draw_slider_bar(target, 514, y + 7, 114, 7, range, selected)?;
+                Self::draw_text(target, 638, y + 15, color, val.as_str())?;
             } else {
-                Self::draw_text(target, 514, y + 17, color, val.as_str())?;
+                Self::draw_text(target, 514, y + 15, color, val.as_str())?;
             }
         }
         Ok(())

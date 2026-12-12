@@ -28,16 +28,16 @@ pub const fn clamp_focus_y(y: u16) -> u16 {
     }
 }
 
-/// Maps a LUT Editor drawer touch `(x, y)` to a row index (`0..17`), or `255` if outside the drawer.
-/// Unconditionally overflow-free and division-free (`(dy * 1311) >> 15 == dy / 25` for `dy in 0..425`).
+/// Maps a LUT Editor drawer touch `(x, y)` to a row index (`0..19`), or `255` if outside the drawer.
+/// Unconditionally overflow-free and division-free (`(dy * 1425) >> 15 == dy / 23` for `dy in 0..437`).
 #[inline(always)]
 pub const fn editor_touch_row(x: u16, y: u16) -> u8 {
-    let dy = (y as i32) - 38;
-    let row = (dy * 1311) >> 15;
+    let dy = (y as i32) - 36;
+    let row = (dy * 1425) >> 15;
     let ok_x = if x >= 360 { 1u8 } else { 0u8 };
     let ok_lo = if dy >= 0 { 1u8 } else { 0u8 };
-    let ok_hi = if dy < 425 { 1u8 } else { 0u8 };
-    let ok_row = if row < 17 { 1u8 } else { 0u8 };
+    let ok_hi = if dy < 437 { 1u8 } else { 0u8 };
+    let ok_row = if row < 19 { 1u8 } else { 0u8 };
     if (ok_x & ok_lo & ok_hi & ok_row) != 0 {
         row as u8
     } else {

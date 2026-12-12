@@ -13,10 +13,10 @@ use embedded_graphics_core::{
 };
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
-    apply_grain_rgb8, apply_halation_rgb8, bake_working_lut, generate_recipe_lut_33,
-    parse_any_lut_into_33, parse_cube_into_33, serialize_cube_33, FilmRecipe, GrainAlgorithm,
-    GrainConfig, GrainStrength, HalationMode, Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES,
-    WORKING_LUT_SIZE,
+    apply_glitch_rgb8, apply_grain_rgb8, apply_halation_rgb8, bake_working_lut,
+    generate_recipe_lut_33, parse_any_lut_into_33, parse_cube_into_33, serialize_cube_33,
+    FilmRecipe, GlitchConfig, GlitchMode, GrainAlgorithm, GrainConfig, GrainStrength, HalationMode,
+    Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -476,6 +476,19 @@ impl SimHarness {
                     algo: params.grain_algo,
                     strength: params.grain_strength,
                     size: params.grain_size,
+                    seed: 0x1337,
+                },
+            );
+        }
+
+        if params.glitch_mode != GlitchMode::Off && params.glitch_intensity_pct > 0 {
+            apply_glitch_rgb8(
+                &mut self.frame.rgb,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+                GlitchConfig {
+                    mode: params.glitch_mode,
+                    intensity_pct: params.glitch_intensity_pct,
                     seed: 0x1337,
                 },
             );
@@ -1405,6 +1418,18 @@ impl SimHarness {
                 },
             );
         }
+        if params.glitch_mode != GlitchMode::Off && params.glitch_intensity_pct > 0 {
+            apply_glitch_rgb8(
+                &mut rgb,
+                w,
+                h,
+                GlitchConfig {
+                    mode: params.glitch_mode,
+                    intensity_pct: params.glitch_intensity_pct,
+                    seed: 42,
+                },
+            );
+        }
         rgb
     }
 
@@ -1796,6 +1821,181 @@ impl SimHarness {
                     }
                 }
             } else {
+                for ty in 0..tile_h {
+                    let sy = crop_y0 + (ty / 2) as usize;
+                    for tx in 0..tile_w {
+                        let sx = crop_x0 + (tx / 2) as usize;
+                        let i = (sy * src_w + sx) * 3;
+                        sheet.put_pixel(
+                            ox + tx,
+                            tile_h + ty,
+                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                        );
+                    }
+                }
+            }
+
+            let draw_caption =
+                |img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, y0: u32, text: &str, fg: Rgb888| {
+                    for ly in 0..22u32 {
+                        for lx in 0..tile_w {
+                            img.put_pixel(ox + lx, y0 + ly, Rgb([18, 14, 30]));
+                        }
+                    }
+                    struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+                    impl OriginDimensions for ImgTarget<'_> {
+                        fn size(&self) -> Size {
+                            Size::new(self.0.width(), self.0.height())
+                        }
+                    }
+                    impl DrawTarget for ImgTarget<'_> {
+                        type Color = Rgb888;
+                        type Error = core::convert::Infallible;
+                        fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                        where
+                            I: IntoIterator<Item = Pixel<Self::Color>>,
+                        {
+                            for Pixel(pt, c) in pixels {
+                                if pt.x >= 0
+                                    && pt.y >= 0
+                                    && (pt.x as u32) < self.0.width()
+                                    && (pt.y as u32) < self.0.height()
+                                {
+                                    self.0.put_pixel(
+                                        pt.x as u32,
+                                        pt.y as u32,
+                                        Rgb([c.r(), c.g(), c.b()]),
+                                    );
+                                }
+                            }
+                            Ok(())
+                        }
+                    }
+                    let style = MonoTextStyle::new(&FONT_9X15_BOLD, fg);
+                    let mut dt = ImgTarget(img);
+                    let _ = Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style)
+                        .draw(&mut dt);
+                };
+            let crop_tag = if fullres_raw.is_some() {
+                "1:1 CROP"
+            } else {
+                "2X CROP"
+            };
+            draw_caption(&mut sheet, 0, title, Rgb888::new(255, 158, 44));
+            draw_caption(
+                &mut sheet,
+                tile_h,
+                &format!("{crop_tag} | {subtitle}"),
+                Rgb888::new(107, 229, 255),
+            );
+        }
+
+        sheet.save(out_path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Renders a 2×6 full-res Circuit-Bend & Datamosh Glitch showcase comparing `OFF` + all 5
+    /// glitch modes (`ChromaBend`, `BitBend`, `SyncTear`, `PixelSort`, `BlockMosh`) on the loaded
+    /// RAW/photo scene (top row: full frame, bottom row: true 1:1 native pixel crop).
+    pub fn render_glitch_showcase(
+        &mut self,
+        fullres_raw: Option<&LinearRawFrame>,
+        out_path: &Path,
+    ) -> Result<(), String> {
+        use embedded_graphics::{
+            geometry::Point,
+            mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+            pixelcolor::Rgb888,
+            text::Text,
+            Drawable,
+        };
+        use gm1_lut::LutParams;
+
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.focus_point.visible = false;
+        let cine_idx = (0..self.ui.catalog_count)
+            .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
+            .unwrap_or(0);
+
+        let cols = [
+            (GlitchMode::Off, 0u8, "CLEAN (OFF)", "Baseline still"),
+            (
+                GlitchMode::ChromaBend,
+                65,
+                "CHROMA BEND",
+                "YUYV phase desync",
+            ),
+            (GlitchMode::BitBend, 55, "BIT BEND", "ADC crush & XOR"),
+            (GlitchMode::SyncTear, 60, "SYNC TEAR", "H-sync slab slip"),
+            (GlitchMode::PixelSort, 65, "PIXEL SORT", "Luma melt sort"),
+            (GlitchMode::BlockMosh, 65, "BLOCK MOSH", "16x16 macroblock"),
+        ];
+
+        let (tile_w, tile_h) = if fullres_raw.is_some() {
+            (480u32, 320u32)
+        } else {
+            (360u32, 240u32)
+        };
+        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 6, tile_h * 2);
+
+        for (col_idx, (mode, amt, title, subtitle)) in cols.iter().enumerate() {
+            let params = LutParams {
+                opacity_pct: 90,
+                contrast: 12,
+                highlights: -10,
+                shadows: 15,
+                saturation: 15,
+                halation: if *mode == GlitchMode::Off {
+                    HalationMode::Off
+                } else {
+                    HalationMode::Subtle
+                },
+                glitch_mode: *mode,
+                glitch_intensity_pct: *amt,
+                ..LutParams::default()
+            };
+            {
+                let slot = self.ui.active_slot_mut();
+                slot.lut_index = cine_idx as u8;
+                slot.lut_name = gm1_ui_core::FixedName::new("CINESTILL_800T");
+                slot.params = params;
+            }
+            self.reload_active_lut();
+
+            let ox = col_idx as u32 * tile_w;
+            let (full_buf, src_w, src_h) = if let Some(raw) = fullres_raw {
+                (
+                    self.render_fullres_still_rgb(raw, &params),
+                    raw.width as usize,
+                    raw.height as usize,
+                )
+            } else {
+                self.render_frame();
+                (
+                    self.frame.rgb.clone(),
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                )
+            };
+            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, 0, tile_w, tile_h);
+
+            if fullres_raw.is_some() {
+                let crop_x0 = ((src_w * 34) / 100).min(src_w.saturating_sub(tile_w as usize));
+                let crop_y0 = ((src_h * 18) / 100).min(src_h.saturating_sub(tile_h as usize));
+                for ty in 0..tile_h as usize {
+                    let row = (crop_y0 + ty) * src_w;
+                    for tx in 0..tile_w as usize {
+                        let i = (row + crop_x0 + tx) * 3;
+                        sheet.put_pixel(
+                            ox + tx as u32,
+                            tile_h + ty as u32,
+                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                        );
+                    }
+                }
+            } else {
+                let crop_x0 = 220usize;
+                let crop_y0 = 80usize;
                 for ty in 0..tile_h {
                     let sy = crop_y0 + (ty / 2) as usize;
                     for tx in 0..tile_w {
@@ -2590,11 +2790,11 @@ mod tests {
         );
         // 1. Open LUT Editor and tap directly on slider tracks (Opacity row 1, Contrast row 2)
         sim.press_button(PhysicalButton::DpadLeft);
-        // Opacity row 1 (y = 38 + 29 + 14 = 81): tap midpoint x = 571 (~50%)
-        sim.tap(571, 81);
+        // Opacity row 1 (y = 36 + 23 + 11 = 70): tap midpoint x = 571 (~50%)
+        sim.tap(571, 70);
         assert_eq!(sim.view_model().lut_params.opacity_pct, 50);
-        // Contrast row 2 (y = 38 + 58 + 14 = 110): tap right side x = 600 (~+50)
-        sim.tap(600, 110);
+        // Contrast row 2 (y = 36 + 46 + 11 = 93): tap right side x = 600 (~+50)
+        sim.tap(600, 93);
         assert!(sim.view_model().lut_params.contrast >= 45);
 
         // 2. Return to Live View and tap [A|B] split pill (675, 20)

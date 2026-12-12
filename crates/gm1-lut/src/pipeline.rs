@@ -896,6 +896,10 @@ pub struct LutParams {
     pub grain_size: GrainSize,
     /// Analog remjet-free film halation preset (`Off`, `Subtle`, `Cine800T`, `Strong`).
     pub halation: crate::halation::HalationMode,
+    /// Circuit-bend / datamosh glitch mode (`Off`, `ChromaBend`, `BitBend`, `SyncTear`, `PixelSort`, `BlockMosh`).
+    pub glitch_mode: crate::glitch::GlitchMode,
+    /// Circuit-bend / datamosh glitch intensity (`0..=100` in `5%` increments).
+    pub glitch_intensity_pct: u8,
 }
 
 impl Default for LutParams {
@@ -914,6 +918,8 @@ impl Default for LutParams {
             grain_strength: GrainStrength::Off,
             grain_size: GrainSize::Small,
             halation: crate::halation::HalationMode::Off,
+            glitch_mode: crate::glitch::GlitchMode::Off,
+            glitch_intensity_pct: 55,
         }
     }
 }
