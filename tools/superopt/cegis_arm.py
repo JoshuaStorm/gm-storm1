@@ -166,6 +166,7 @@ def audit_neon_asm_abi() -> dict:
     asm_files = [
         REPO_ROOT / "crates/gm1-lut/src/pipeline.rs",
         REPO_ROOT / "crates/gm1-lut/src/grain.rs",
+        REPO_ROOT / "crates/gm1-firmware/src/lib.rs",
     ]
     asm_blocks = 0
     violations: list[str] = []

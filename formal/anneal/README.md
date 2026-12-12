@@ -1,27 +1,24 @@
 # Anneal (`cargo-anneal`) MIR-Level Verification Scaffold
 
-This directory holds the `cargo-anneal` proof scaffold (`Spec.lean`, `Proof.lean`) for
-verifying pure-Rust MIR kernels in `crates/gm1-lut` directly against `rustc` MIR.
+This directory holds the `cargo-anneal` verification request (`request.json`), starter proof
+files (`Spec.lean`, `Proof.lean`), and `Dockerfile` for verifying pure-Rust MIR kernels in
+`crates/gm1-lut/src/verified_kernels.rs` directly against `rustc` MIR.
 
-## Platform Note
-`cargo-anneal v0.2.0-alpha.18` compiles natively on macOS ARM64 (`cargo anneal init`,
-`cargo anneal inspect`), while its downloadable alpha verification toolchain (`cargo anneal setup`)
-currently requires `x86_64-unknown-linux-gnu` with glibc.
-
-- **On macOS / local CI (`./tools/ci.sh`):** Native Lean 4.36.0 (`cd formal && lake build`)
-  verifies all bit-vector `bv_decide` proofs (`Gm1Formal.Tetrahedron`, `Gm1Formal.GrainNeon`,
-  `Gm1Formal.YuvRgb`, `Gm1Formal.Armv7Neon`), and `tools/superopt/cegis_arm.py` runs Z3 CEGIS
-  synthesis + compiled ARMv7-A NEON disassembly checks.
-- **On x86-64 Linux (or via Docker `linux/amd64`):**
-  ```sh
-  cargo anneal setup
-  cargo anneal verify \
-    --manifest-path crates/gm1-lut/Cargo.toml \
-    --proof-dir formal/anneal \
-    --select gm1_lut::pipeline::select_tetrahedron_33
-  ```
-  Or via Docker:
-  ```sh
-  docker build -f formal/anneal/Dockerfile -t gm1-anneal .
-  docker run --rm gm1-anneal
-  ```
+## Platform & Integrity Guard Note
+1. `cargo-anneal v0.2.0-alpha.18`'s prebuilt toolchain (`cargo anneal setup`) currently requires
+   native `x86_64-unknown-linux-gnu` with glibc.
+2. On Apple Silicon macOS via Docker Desktop (`linux/amd64`), Rosetta 2 maps `/run/rosetta/rosetta`
+   into `rustc`'s process address space, which `cargo-anneal`'s strict `/proc/self/maps` sysroot
+   integrity guard intentionally rejects (`loaded executable mapping /run/rosetta/rosetta does not
+   belong to verified sysroot`).
+3. Therefore:
+   - **On Apple Silicon macOS (local `./tools/ci.sh`):** Native Lean 4.36.0 (`cd formal && lake build`)
+     verifies all 12 machine-checked `bv_decide` theorems (`Gm1Formal.Armv7Neon`,
+     `Gm1Formal.Tetrahedron`, `Gm1Formal.GrainNeon`, `Gm1Formal.YuvRgb`), and
+     `tools/superopt/cegis_arm.py` runs Z3 CEGIS synthesis + NEON ABI register audits.
+   - **On native x86-64 Linux (e.g., GitHub Actions `ubuntu-latest` via `.github/workflows/formal-verify.yml`):**
+     ```sh
+     cargo install --locked cargo-anneal --version 0.2.0-alpha.18
+     cargo anneal setup --clear-old < /dev/null
+     cargo anneal verify --request formal/anneal/request.json --receipt-out anneal_receipt.json
+     ```

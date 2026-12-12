@@ -256,7 +256,7 @@ fn select_tetrahedron_33_packed(rgb: [u16; 3]) -> (usize, u32, u32, u32) {
     let fg = (rgb[1] & 0x7F) as u32;
     let fb = (rgb[2] & 0x7F) as u32;
 
-    let idx = ((fr >= fg) as usize) | (((fg >= fb) as usize) << 1) | (((fr >= fb) as usize) << 2);
+    let idx = crate::verified_kernels::tet_idx3(fr as u16, fg as u16, fb as u16) as usize;
     let off = TET_BYTE_OFFSETS_33[idx];
 
     let (lo, hi) = if fr < fg { (fr, fg) } else { (fg, fr) };

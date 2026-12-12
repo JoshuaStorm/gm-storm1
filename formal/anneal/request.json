@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../crates/gm1-lut/src",
+    "crate_root": "verified_kernels.rs",
+    "crate_name": "gm1_verified_kernels",
+    "source_files": ["verified_kernels.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": ["tet_idx3", "u8_to_q12_fast", "q12_to_u8_fast"]
+  },
+  "proof": {
+    "source_root": ".",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}

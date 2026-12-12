@@ -1,0 +1,13 @@
+target/
+build/
+vendor/
+firmware/
+tests/raw/
+.venv/
+formal/.lake/
+.git/
+docs/media/
+*.ARW
+*.arw
+*.RW2
+*.rw2

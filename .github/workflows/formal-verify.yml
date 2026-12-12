@@ -1,0 +1,26 @@
+name: Formal Verification (Lean 4 + Z3 CEGIS + Anneal)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lean4-and-z3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan & Lean 4
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Lean 4 bv_decide proofs (formal/)
+        run: cd formal && lake build
+
+      - name: Run Z3 CEGIS superoptimizer & NEON ABI audit
+        run: |
+          python3 -m pip install --quiet z3-solver
+          python3 tools/superopt/cegis_arm.py
+          python3 -m unittest tests/test_superopt.py -v
