@@ -35,10 +35,14 @@ pub const fn clamp_focus_y(y: u16) -> u16 {
 pub const fn editor_touch_row(x: u16, y: u16) -> u8 {
     let dy = (y as i32) - 38;
     let row = (dy * 1214) >> 15;
-    if x < 360 || dy < 0 || dy >= 432 || row < 0 || row >= 16 {
-        255
-    } else {
+    let ok_x = if x >= 360 { 1u8 } else { 0u8 };
+    let ok_lo = if dy >= 0 { 1u8 } else { 0u8 };
+    let ok_hi = if dy < 432 { 1u8 } else { 0u8 };
+    let ok_row = if row < 16 { 1u8 } else { 0u8 };
+    if (ok_x & ok_lo & ok_hi & ok_row) != 0 {
         row as u8
+    } else {
+        255
     }
 }
 
