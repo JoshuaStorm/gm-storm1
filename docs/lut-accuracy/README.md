@@ -1,0 +1,51 @@
+# LUT Accuracy & Post-Shot Latency Analysis (`ModeA` vs `17³` L1-Cache vs `33³`)
+
+Empirical comparison of three LUT evaluation tiers on `2160×1440` linear Sony `.ARW` RAW photos, explaining why GM-STORM1 defaults to **`AutoHybrid`** (`0 ms` hardware ISP `ModeA` for smooth film recipes, with automatic promotion to **`17³` L1-cache software** for selective-hue LUTs).
+
+---
+
+## 1. Strong Film Recipe — Pushed CineStill 800T (`+20 contrast`, `+25 sat`, `-15 hi`, `+20 sh`, `-12 WB` + `Cine800T` halation)
+
+![CineStill 800T Accuracy Comparison](cinestill_accuracy_compare.png)
+
+| Mode | Post-Shot LUT Latency (16 MP) | Mean Error vs `33³` | Max Error | Visual Verdict |
+| :--- | :--- | :--- | :--- | :--- |
+| **`ModeA` (`1D + 10³` ISP)** | **`0 ms`** | **`0.55 LSB`** (`0.2%`) | `11 LSB` | Visually indistinguishable from `33³` even at 1:1 crop |
+| **`ModeB 17³` (`29.5 KiB` L1)** | `~1.5–3.0 s` | **`0.14 LSB`** (`0.05%`) | `5 LSB` | Identical to `33³` |
+| **`ModeB 33³` (`215 KiB` Ref)** | `~4.4–9.4 s` | `0.00 LSB` (ref) | `0 LSB` | Ground truth (thrashes 32 KiB L1 D-cache) |
+
+---
+
+## 2. Realistic Hard Case — Kodak Aerochrome III 1443 (Selective Green → Crimson Infrared Twist)
+
+![Aerochrome III Accuracy Comparison](aerochrome_3photos_compare.png)
+
+| Scene (`2160×1440`) | `ModeA` (`1D + 10³` ISP, **`0 ms`**) | `ModeB 17³` (`29.5 KiB` L1-Cache) |
+| :--- | :--- | :--- |
+| **Castle (`_DSC3228`)** | mean `4.26 LSB`, max `36 LSB` (**visible pink banding in neutral clouds**) | mean **`0.11 LSB`**, max `7 LSB` (clean clouds) |
+| **Street (`_DSC2828`)** | mean `1.50 LSB`, max `43 LSB` | mean **`0.18 LSB`**, max `8 LSB` |
+| **Forest (`_DSC3489`)** | mean `2.11 LSB`, max `55 LSB` | mean **`0.28 LSB`**, max `13 LSB` |
+
+**Why `ModeA` fails on Aerochrome:** A coarse `10³` tetrahedral cell straddles the neutral gray diagonal (`R = G = B`) and the adjacent green-to-crimson corner (`G > R, B`), leaking visible pink halos into neutral gray clouds. Increasing the lattice to **`17³` (`29,478 B`)** isolates the boundary cleanly (`0.11–0.28 LSB` mean error) while still fitting entirely inside the Cortex-A9's **32 KiB L1 D-cache**.
+
+---
+
+## 3. Extreme Stress Test — Non-Separable Torture LUT (`+55 contrast`, `+50 sat`, `+28° hue`, split-tone + steep S-curve)
+
+![Worst-Case LUT Torture Comparison](worst_case_3photos_compare.png)
+
+| Scene (`2160×1440`) | `ModeA` (`1D + 10³` ISP, **`0 ms`**) | `ModeB 17³` (`29.5 KiB` L1-Cache) |
+| :--- | :--- | :--- |
+| **Castle (`_DSC3228`)** | mean `6.06 LSB`, max `57 LSB` | mean **`0.37 LSB`**, max `12 LSB` |
+| **Street (`_DSC2828`)** | mean `7.20 LSB`, max `74 LSB` | mean **`0.30 LSB`**, max `13 LSB` |
+| **Forest (`_DSC3489`)** | mean `7.67 LSB`, max `201 LSB` | mean **`0.49 LSB`**, max `27 LSB` |
+
+---
+
+## Architecture Decision (`AutoHybrid`)
+
+1. **Deterministic `< 0.3 ms` Off-Lattice Probe (`HybridIspLut::measure_fit_error_vs_33`):** Whenever a LUT is loaded or re-baked, `ModeA` is probed against `working_lut_33` across a fixed `9³ = 729`-point grid specifically positioned off the `10³` knot boundaries (including mid-gray).
+2. **Automatic Selection:**
+   - **Smooth film recipes** (`max_err <= 14 LSB` and `mean_err <= 2.0 LSB` — true for all 12 built-in film stocks and standard `.cube` LUTs) stay on **`ModeA` (`0 ms` CPU)**, keeping total post-shot latency at `~0.2–0.6 s` even with film grain and halation.
+   - **Selective-hue / high-curvature LUTs** (such as Aerochrome) automatically promote to **`ModeB17_L1Cache` (`17³`, `29.5 KiB`)**, eliminating cloud banding at `0.11–0.49 LSB` mean error without paying `33³`'s L1-cache thrashing penalty.
+3. **Full Transparency in the Camera UI:** The LUT Editor displays the resolved engine (`AUTO (ISP)` vs `AUTO (17^3)`), allows manual override (`MODE A`, `17^3 L1-FAST`, `33^3 DUAL HQ`, `33^3 SW FULL`), and shows a live color-coded `SHOT ~X.Xs` post-shot latency badge in the header.
