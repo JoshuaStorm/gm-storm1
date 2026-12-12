@@ -96,9 +96,10 @@ unsafe fn runtime_mut() -> &'static mut FirmwareRuntime {
             .ui
             .set_catalog(&["STANDARD", "KODAK_2383", "TEAL_ORANGE"]);
         let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut (*ptr).base_lut_33);
-        let _ = Lut3DQ12::init_identity(
-            WORKING_LUT_SIZE,
-            &mut (&mut (*ptr).working_lut_33)[..WORKING_LUT_ENTRIES],
+        core::ptr::copy_nonoverlapping(
+            (*ptr).base_lut_33.as_ptr(),
+            (*ptr).working_lut_33.as_mut_ptr(),
+            WORKING_LUT_ENTRIES,
         );
         (*ptr).base_hybrid = HybridIspLut::identity();
         (*ptr).preview_hybrid = HybridIspLut::identity();

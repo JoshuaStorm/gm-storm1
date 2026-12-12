@@ -108,21 +108,32 @@ pub struct Lut3DQ12<'a> {
 }
 
 impl<'a> Lut3DQ12<'a> {
-    /// Initializes an identity 3D LUT of `size` (17 or 33) in `data`.
+    /// Initializes an identity 3D LUT of `size` (`2..=65`) in `data` with zero inner-loop divisions.
     pub fn init_identity(size: usize, data: &'a mut [[u16; 3]]) -> Result<Self, LutError> {
         let expected = size * size * size;
         if data.len() < expected {
             return Err(LutError::BufferTooSmall);
         }
-        let max_idx = (size - 1) as u32;
-        for b in 0..size {
-            let bv = ((b as u32 * Q12_ONE as u32 + max_idx / 2) / max_idx) as u16;
-            for g in 0..size {
-                let gv = ((g as u32 * Q12_ONE as u32 + max_idx / 2) / max_idx) as u16;
-                for r in 0..size {
-                    let rv = ((r as u32 * Q12_ONE as u32 + max_idx / 2) / max_idx) as u16;
-                    let idx = (b * size + g) * size + r;
-                    data[idx] = [rv, gv, bv];
+        let mut ramp = [0u16; 65];
+        if size == 33 {
+            for (i, slot) in ramp.iter_mut().enumerate().take(33) {
+                *slot = (i as u16) << 7;
+            }
+        } else {
+            let max_idx = (size - 1) as u32;
+            for (i, slot) in ramp.iter_mut().enumerate().take(size.min(65)) {
+                *slot = ((i as u32 * Q12_ONE as u32 + max_idx / 2) / max_idx) as u16;
+            }
+        }
+        let mut idx = 0usize;
+        for &bv in &ramp[..size] {
+            for &gv in &ramp[..size] {
+                for &rv in &ramp[..size] {
+                    // SAFETY: `idx < size^3 == expected <= data.len()`.
+                    unsafe {
+                        *data.get_unchecked_mut(idx) = [rv, gv, bv];
+                    }
+                    idx += 1;
                 }
             }
         }
