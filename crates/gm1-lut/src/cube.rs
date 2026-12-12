@@ -507,6 +507,7 @@ pub fn serialize_cube_33<W: Write>(
 #[cfg(test)]
 mod tests {
     extern crate std;
+    #[allow(unused_imports)]
     use std::fmt::Write as _;
     use std::string::String;
     use std::vec;
