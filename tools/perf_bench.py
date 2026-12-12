@@ -313,6 +313,57 @@ def git_short_rev() -> str:
         return "uncommitted"
 
 
+def git_staged_summary(max_files: int = 4) -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "diff", "--cached", "--name-only"], cwd=ROOT, text=True
+        ).strip()
+        files = [Path(p).name for p in out.splitlines() if p and p != "notes/PERF_LOG.md"]
+        if not files:
+            return ""
+        shown = ", ".join(files[:max_files])
+        if len(files) > max_files:
+            shown += f", +{len(files) - max_files} more"
+        return f"; staged: {shown}"
+    except Exception:
+        return ""
+
+
+def annotate_perf_log(log_path: Path) -> int:
+    """Annotate historical `(pre-commit)` headings in `notes/PERF_LOG.md` with the actual
+    commit SHA + subject (since `pre-commit` records the parent commit SHA before commit creation).
+    """
+    import re
+
+    out = subprocess.check_output(
+        ["git", "log", "--format=%h\t%p\t%s"], cwd=ROOT, text=True
+    )
+    # Map parent_short -> (commit_short, subject)
+    by_parent: dict[str, tuple[str, str]] = {}
+    for line in out.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        sha, parents, subj = parts
+        for p in parents.split():
+            by_parent.setdefault(p[:7], (sha[:7], subj))
+
+    pat = re.compile(r"^(## \d{4}-\d{2}-\d{2} \d{2}:\d{2}) — `([0-9a-f]{7,})` \(pre-commit(?:[^)]*)\)$")
+    lines = log_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    updated = 0
+    for idx, line in enumerate(lines):
+        m = pat.match(line.rstrip("\r\n"))
+        if not m:
+            continue
+        ts, parent_sha = m.group(1), m.group(2)[:7]
+        if parent_sha in by_parent:
+            commit_sha, subj = by_parent[parent_sha]
+            lines[idx] = f"{ts} — `{commit_sha}` — {subj}\n"
+            updated += 1
+    log_path.write_text("".join(lines), encoding="utf-8")
+    return updated
+
+
 def append_perf_log(log_path: Path, metrics: list[dict], label: str) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     if not log_path.exists():
@@ -323,7 +374,8 @@ def append_perf_log(log_path: Path, metrics: list[dict], label: str) -> None:
         )
     ts = datetime.now().strftime("%Y-%m-%d %H:%M")
     rev = git_short_rev()
-    lines = [f"## {ts} — `{rev}` ({label})\n"]
+    staged = git_staged_summary() if label == "pre-commit" else ""
+    lines = [f"## {ts} — `{rev}` ({label}{staged})\n"]
     for m in metrics:
         lines.append(f"- `{m['name']}`: {m['value']}\n")
     lines.append("\n")
@@ -335,8 +387,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run GM1 ARMv7-A Unicorn performance benchmarks")
     parser.add_argument("--payload", type=Path, default=PAYLOAD_BIN)
     parser.add_argument("--append-log", type=Path, default=None)
+    parser.add_argument("--annotate-log", type=Path, default=None)
     parser.add_argument("--label", type=str, default="pre-commit")
     args = parser.parse_args()
+
+    if args.annotate_log is not None:
+        n = annotate_perf_log(args.annotate_log)
+        print(f"[perf_bench] Annotated {n} commit headings in {args.annotate_log}")
+        return 0
 
     metrics = run_all_benchmarks(args.payload)
     for m in metrics:

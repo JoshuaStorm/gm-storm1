@@ -45,7 +45,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 21.6 insns/px | 720x480: 23.8-50.7 ms | 16MP: 1089-2321 ms
 - `grain_blue_noise_large`: 19.1 insns/px | 720x480: 21.1-44.9 ms | 16MP: 965-2057 ms
 
-## 2026-12-10 19:43 — `614971a` (pre-commit)
+## 2026-12-10 19:43 — `ef266ba` — Track 2: Sub-ms incremental 10^3 slider preview and bounds-check-free ModeB tetrahedral
 - `payload_size_bytes`: 37380 B (8.30% of 440 KiB cave)
 - `workflow_boot_init`: 1,118,566 insns | est 3.50-7.46 ms
 - `workflow_1btn_iso_dial_tick`: 357 insns | est 0.0011-0.0024 ms
@@ -62,7 +62,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 21.6 insns/px | 720x480: 23.8-50.7 ms | 16MP: 1089-2321 ms
 - `grain_blue_noise_large`: 19.1 insns/px | 720x480: 21.1-44.9 ms | 16MP: 965-2057 ms
 
-## 2026-12-10 20:24 — `8e989e0` (pre-commit)
+## 2026-12-10 20:24 — `25b85fb` — Optimize gm1-lut hot loops, pre-tile OrganicHalide grain, tighten perf budgets
 - `payload_size_bytes`: 39004 B (8.66% of 440 KiB cave)
 - `workflow_boot_init`: 659,844 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 357 insns | est 0.0011-0.0024 ms
@@ -79,7 +79,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 15.1 insns/px | 720x480: 16.7-35.6 ms | 16MP: 767-1633 ms
 - `grain_blue_noise_large`: 12.6 insns/px | 720x480: 14.0-29.9 ms | 16MP: 643-1370 ms
 
-## 2026-12-10 20:28 — `c3cd5d0` (pre-commit)
+## 2026-12-10 20:28 — `4e6d862` — Add visual LUT editor slider bars, 1-tap Live View slot cycling, and E2E journey 7
 - `payload_size_bytes`: 40464 B (8.98% of 440 KiB cave)
 - `workflow_boot_init`: 659,845 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 357 insns | est 0.0011-0.0024 ms
@@ -96,7 +96,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 15.1 insns/px | 720x480: 16.7-35.6 ms | 16MP: 767-1633 ms
 - `grain_blue_noise_large`: 12.6 insns/px | 720x480: 14.0-29.9 ms | 16MP: 643-1370 ms
 
-## 2026-12-10 20:38 — `1416814` (pre-commit)
+## 2026-12-10 20:38 — `34b9c84` — Add ARMv7-A NEON 3-channel tetrahedral SIMD for ModeB (106.5 insns/px)
 - `payload_size_bytes`: 39576 B (8.78% of 440 KiB cave)
 - `workflow_boot_init`: 659,845 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 369 insns | est 0.0012-0.0025 ms
@@ -113,7 +113,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 15.1 insns/px | 720x480: 16.7-35.6 ms | 16MP: 767-1633 ms
 - `grain_blue_noise_large`: 12.6 insns/px | 720x480: 14.0-29.9 ms | 16MP: 643-1370 ms
 
-## 2026-12-10 21:01 — `23ce3ac` (pre-commit)
+## 2026-12-10 21:01 — `d7f82c2` — Add ARMv7-A NEON 8-pixel YUYV film grain kernel (5.0-5.5 insns/px)
 - `payload_size_bytes`: 43040 B (9.55% of 440 KiB cave)
 - `workflow_boot_init`: 659,845 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 369 insns | est 0.0012-0.0025 ms
@@ -130,7 +130,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 8.7 insns/px | 720x480: 9.8-20.8 ms | 16MP: 449-955 ms
 - `grain_blue_noise_large`: 5.0 insns/px | 720x480: 5.9-12.5 ms | 16MP: 269-571 ms
 
-## 2026-12-10 21:04 — `d7f82c2` (pre-commit)
+## 2026-12-10 21:04 — `dee2d6b` — Add touch-tap LUT sliders, in-camera [A|B] split pill, 3-stage Clean HUD, analog EV meter, and grain badge
 - `payload_size_bytes`: 45332 B (10.06% of 440 KiB cave)
 - `workflow_boot_init`: 659,852 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -147,7 +147,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 8.7 insns/px | 720x480: 9.8-20.8 ms | 16MP: 449-955 ms
 - `grain_blue_noise_large`: 5.0 insns/px | 720x480: 5.9-12.5 ms | 16MP: 269-571 ms
 
-## 2026-12-10 21:17 — `dee2d6b` (pre-commit)
+## 2026-12-10 21:17 — `3220392` — Add NEON 8-pixel OSD fill_solid (4.7-10.0 ms HUD), fused ModeB+grain, fix perf_bench sentinel
 - `payload_size_bytes`: 45284 B (10.05% of 440 KiB cave)
 - `workflow_boot_init`: 659,852 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -164,7 +164,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 8.7 insns/px | 720x480: 9.8-20.8 ms | 16MP: 449-955 ms
 - `grain_blue_noise_large`: 5.0 insns/px | 720x480: 5.9-12.5 ms | 16MP: 269-571 ms
 
-## 2026-12-10 22:03 — `fb0ddef` (pre-commit)
+## 2026-12-10 22:03 — `6b8e194` — Add full linear-light RAW pipeline (.ARW/.RW2), 64x64 halide grain (5.0 insns/px), and RAW-backed demo media
 - `payload_size_bytes`: 45340 B (10.06% of 440 KiB cave)
 - `workflow_boot_init`: 659,852 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -181,7 +181,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 8.6 insns/px | 720x480: 9.8-20.8 ms | 16MP: 447-951 ms
 - `grain_blue_noise_large`: 5.0 insns/px | 720x480: 5.9-12.5 ms | 16MP: 269-571 ms
 
-## 2026-12-11 06:19 — `6b8e194` (pre-commit)
+## 2026-12-11 06:19 — `c4f50f7` — Overhaul film grain to Fuji-grade Gaussian + isotropic 64x64 band-pass tiles, add --grain-sheet
 - `payload_size_bytes`: 43220 B (9.59% of 440 KiB cave)
 - `workflow_boot_init`: 659,852 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -198,7 +198,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_blue_noise_small`: 4.8 insns/px | 720x480: 6.6-13.9 ms | 16MP: 257-546 ms
 - `grain_blue_noise_large`: 4.8 insns/px | 720x480: 7.0-15.0 ms | 16MP: 257-547 ms
 
-## 2026-12-11 06:28 — `c4f50f7` (pre-commit)
+## 2026-12-11 06:28 — `5e604d8` — Add high-accuracy HalideCoprime and ColorDyeCloud NEON film grain modes
 - `payload_size_bytes`: 48488 B (10.76% of 440 KiB cave)
 - `workflow_boot_init`: 659,852 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -219,7 +219,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 16.2 insns/px | 720x480: 22.1-47.1 ms | 16MP: 827-1762 ms
 - `grain_color_dye_cloud_large`: 16.2 insns/px | 720x480: 22.9-48.9 ms | 16MP: 828-1764 ms
 
-## 2026-12-11 07:24 — `5e604d8` (pre-commit)
+## 2026-12-11 07:24 — `983b091` — Task 1: Lossless ARMv7-A perf pass (static grain cache, usat, fast rebake, NEON draw_box)
 - `payload_size_bytes`: 47832 B (10.62% of 440 KiB cave)
 - `workflow_boot_init`: 659,852 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -240,7 +240,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 07:27 — `983b091` (pre-commit)
+## 2026-12-11 07:27 — `280dca2` — Task 2: Add opt-in --patch-hooks Thumb-2 trampoline patcher and E2E Unicorn verification
 - `payload_size_bytes`: 48128 B (10.68% of 440 KiB cave)
 - `workflow_boot_init`: 659,852 insns | est 2.06-4.40 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -261,7 +261,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 07:30 — `280dca2` (pre-commit)
+## 2026-12-11 07:30 — `a8e82f1` — Task 3: Expand built-in film recipes to 12 curated stocks with matched grain & contact sheets
 - `payload_size_bytes`: 48256 B (10.71% of 440 KiB cave)
 - `workflow_boot_init`: 661,338 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -282,7 +282,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 07:31 — `a8e82f1` (pre-commit)
+## 2026-12-11 07:31 — `9038f44` — Task 4: Add gm1-sim live photo switcher, 2x loupe zoom, GM1 perf overlay, and PNG export
 - `payload_size_bytes`: 48256 B (10.71% of 440 KiB cave)
 - `workflow_boot_init`: 661,338 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -303,7 +303,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 07:35 — `9038f44` (pre-commit)
+## 2026-12-11 07:35 — `2a0609d` — Task 5 & 5b: Add bringup SD recipe bundle, window RAM analyzer, and multi-slot cold-boot E2E tests
 - `payload_size_bytes`: 48256 B (10.71% of 440 KiB cave)
 - `workflow_boot_init`: 661,338 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -324,7 +324,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 07:37 — `2a0609d` (pre-commit)
+## 2026-12-11 07:37 — `8333ddb` — Task 6b: Final lossless perf pass (integer Q16 ISP solver -28%, opaque OSD text -23%)
 - `payload_size_bytes`: 48120 B (10.68% of 440 KiB cave)
 - `workflow_boot_init`: 661,338 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -345,7 +345,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 07:39 — `8333ddb` (pre-commit)
+## 2026-12-11 07:39 — `8926eb3` — Task 6: Refresh multi-image feature demos, 12-recipe sheet, README, and final firmware build
 - `payload_size_bytes`: 48120 B (10.68% of 440 KiB cave)
 - `workflow_boot_init`: 661,338 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -366,7 +366,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 08:08 — `8926eb3` (pre-commit)
+## 2026-12-11 08:08 — `cf175d5` — Upgrade demo to 3-scene RAW walkthrough with pro-graded natural & stylistic showcase grid
 - `payload_size_bytes`: 48120 B (10.68% of 440 KiB cave)
 - `workflow_boot_init`: 661,338 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -387,7 +387,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 08:12 — `cf175d5` (pre-commit)
+## 2026-12-11 08:12 — `aa82ad1` — Add all-5 film grain showcase and In-Camera Live View vs Final Capture comparison to README
 - `payload_size_bytes`: 48120 B (10.68% of 440 KiB cave)
 - `workflow_boot_init`: 661,338 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 366 insns | est 0.0011-0.0024 ms
@@ -408,7 +408,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 20:17 — `aa82ad1` (pre-commit)
+## 2026-12-11 20:17 — `eed4b17` — Add Touch-AF focus point reticle, 95% IRE highlight zebras, 1-click Reset Sliders, and custom slot naming
 - `payload_size_bytes`: 49008 B (10.88% of 440 KiB cave)
 - `workflow_boot_init`: 661,699 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 496 insns | est 0.0015-0.0033 ms
@@ -429,7 +429,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 20:20 — `eed4b17` (pre-commit)
+## 2026-12-11 20:20 — `e268fa1` — Add Ghidra RAM struct map, batch LUT validator/packager, and updated AF/ZEB/RST HUD stills
 - `payload_size_bytes`: 49008 B (10.88% of 440 KiB cave)
 - `workflow_boot_init`: 661,699 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 496 insns | est 0.0015-0.0033 ms
@@ -450,7 +450,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 22:11 — `e268fa1` (pre-commit)
+## 2026-12-11 22:11 — `94e014c` — Add Lean 4 bv_decide proofs, cargo-anneal scaffold, and Z3 CEGIS superoptimizer
 - `payload_size_bytes`: 49008 B (10.88% of 440 KiB cave)
 - `workflow_boot_init`: 661,699 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 496 insns | est 0.0015-0.0033 ms
@@ -471,7 +471,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 22:17 — `94e014c` (pre-commit)
+## 2026-12-11 22:17 — `bb5104e` — Optimize Mode B YUYV with Lean-proven branchless tetrahedron and fused 2-px NEON RGB->YUYV
 - `payload_size_bytes`: 48840 B (10.84% of 440 KiB cave)
 - `workflow_boot_init`: 661,699 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 496 insns | est 0.0015-0.0033 ms
@@ -492,7 +492,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 - `grain_color_dye_cloud_large`: 15.7 insns/px | 720x480: 17.3-36.9 ms | 16MP: 795-1693 ms
 
-## 2026-12-11 22:19 — `bb5104e` (pre-commit)
+## 2026-12-11 22:19 — `41e1f72` — Unroll all 5 ARMv7-A NEON grain kernels to 16-px Q-register blocks (4.0 / 7.9 / 13.6 insns/px)
 - `payload_size_bytes`: 49416 B (10.97% of 440 KiB cave)
 - `workflow_boot_init`: 661,699 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 496 insns | est 0.0015-0.0033 ms
@@ -513,7 +513,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 13.6 insns/px | 720x480: 15.1-32.1 ms | 16MP: 691-1472 ms
 - `grain_color_dye_cloud_large`: 13.6 insns/px | 720x480: 15.1-32.1 ms | 16MP: 691-1472 ms
 
-## 2026-12-11 22:20 — `41e1f72` (pre-commit)
+## 2026-12-11 22:20 — `18df2a2` — Document formal verification + Z3 CEGIS superoptimization strategy and updated ARMv7 metrics
 - `payload_size_bytes`: 49416 B (10.97% of 440 KiB cave)
 - `workflow_boot_init`: 661,699 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 496 insns | est 0.0015-0.0033 ms
@@ -534,7 +534,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 13.6 insns/px | 720x480: 15.1-32.1 ms | 16MP: 691-1472 ms
 - `grain_color_dye_cloud_large`: 13.6 insns/px | 720x480: 15.1-32.1 ms | 16MP: 691-1472 ms
 
-## 2026-12-11 22:44 — `18df2a2` (pre-commit)
+## 2026-12-11 22:44 — `1dc9fd9` — Superopt: Pre-double GRAIN_CACHE rows to eliminate per-scanline memcpy (2.5 / 3.6 / 5.4 insns/px)
 - `payload_size_bytes`: 49256 B (10.93% of 440 KiB cave)
 - `workflow_boot_init`: 661,699 insns | est 2.07-4.41 ms
 - `workflow_1btn_iso_dial_tick`: 496 insns | est 0.0015-0.0033 ms
@@ -555,7 +555,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 5.4 insns/px | 720x480: 6.2-13.3 ms | 16MP: 286-608 ms
 - `grain_color_dye_cloud_large`: 5.4 insns/px | 720x480: 6.2-13.3 ms | 16MP: 286-608 ms
 
-## 2026-12-11 22:45 — `1dc9fd9` (pre-commit)
+## 2026-12-11 22:45 — `dc0102e` — Superopt: Eliminate software divisions in init_identity and apply_fast_slider_preview (-55.4% slider preview)
 - `payload_size_bytes`: 49328 B (10.95% of 440 KiB cave)
 - `workflow_boot_init`: 639,298 insns | est 2.00-4.26 ms
 - `workflow_1btn_iso_dial_tick`: 484 insns | est 0.0015-0.0032 ms
@@ -576,7 +576,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 5.4 insns/px | 720x480: 6.2-13.3 ms | 16MP: 286-608 ms
 - `grain_color_dye_cloud_large`: 5.4 insns/px | 720x480: 6.2-13.3 ms | 16MP: 286-608 ms
 
-## 2026-12-11 22:46 — `dc0102e` (pre-commit)
+## 2026-12-11 22:46 — `358fa32` — Superopt: 4x unrolled DCCMVAC, 16-px NEON OSD fill, and pointer-walk fill_contiguous (-5.8% HUD)
 - `payload_size_bytes`: 49392 B (10.96% of 440 KiB cave)
 - `workflow_boot_init`: 639,298 insns | est 2.00-4.26 ms
 - `workflow_1btn_iso_dial_tick`: 484 insns | est 0.0015-0.0032 ms
@@ -597,7 +597,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 - `grain_color_dye_cloud_large`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 
-## 2026-12-11 22:47 — `358fa32` (pre-commit)
+## 2026-12-11 22:47 — `b60f88e` — Superopt: Vectorize 33^3 bake_working_lut fast path with 4-entry NEON vld3/vst3 (-59.1% rebake)
 - `payload_size_bytes`: 49696 B (11.03% of 440 KiB cave)
 - `workflow_boot_init`: 639,298 insns | est 2.00-4.26 ms
 - `workflow_1btn_iso_dial_tick`: 484 insns | est 0.0015-0.0032 ms
@@ -618,7 +618,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 - `grain_color_dye_cloud_large`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 
-## 2026-12-11 22:48 — `b60f88e` (pre-commit)
+## 2026-12-11 22:48 — `50100ac` — Superopt: Hoist 64-bit reciprocal multiplies in HybridIspLut::solve_from_33 (-27.5%, 586k insns total)
 - `payload_size_bytes`: 49792 B (11.05% of 440 KiB cave)
 - `workflow_boot_init`: 639,298 insns | est 2.00-4.26 ms
 - `workflow_1btn_iso_dial_tick`: 484 insns | est 0.0015-0.0032 ms
@@ -639,7 +639,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 - `grain_color_dye_cloud_large`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 
-## 2026-12-11 22:50 — `50100ac` (pre-commit)
+## 2026-12-11 22:50 — `48f7ea9` — Add verified_kernels.rs for cargo-anneal request, GitHub Actions CI, and full-firmware NEON ABI audit
 - `payload_size_bytes`: 49792 B (11.05% of 440 KiB cave)
 - `workflow_boot_init`: 639,298 insns | est 2.00-4.26 ms
 - `workflow_1btn_iso_dial_tick`: 484 insns | est 0.0015-0.0032 ms
@@ -660,7 +660,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 - `grain_color_dye_cloud_large`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 
-## 2026-12-11 22:51 — `48f7ea9` (pre-commit)
+## 2026-12-11 22:51 — `7afab11` — Superopt: Packed-stride 3-comparison branchless tetrahedron sort (-9.7% Mode B YUYV, 88.2 insns/px)
 - `payload_size_bytes`: 49680 B (11.03% of 440 KiB cave)
 - `workflow_boot_init`: 639,298 insns | est 2.00-4.26 ms
 - `workflow_1btn_iso_dial_tick`: 484 insns | est 0.0015-0.0032 ms
@@ -681,7 +681,28 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_color_dye_cloud_small`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 - `grain_color_dye_cloud_large`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
 
-## 2026-12-11 22:52 — `7afab11` (pre-commit)
+## 2026-12-11 22:52 — `5fbf59a` — Document per-commit super-optimization results and Anneal Rosetta integrity finding
+- `payload_size_bytes`: 49680 B (11.03% of 440 KiB cave)
+- `workflow_boot_init`: 639,298 insns | est 2.00-4.26 ms
+- `workflow_1btn_iso_dial_tick`: 484 insns | est 0.0015-0.0032 ms
+- `workflow_hud_render_720x480`: 1,063,613 insns (146,544 px, 16,290 DCCMVAC) | est 3.65-7.74 ms
+- `workflow_isp_lut_upload_10x10x10`: 30,247 insns (236 DCCMVAC) | est 0.099-0.211 ms
+- `workflow_slider_preview_10_fast`: 58,317 insns | est 0.187-0.398 ms
+- `workflow_slider_rebake_33_and_solve`: 586,840 insns | est 1.84-3.92 ms
+- `workflow_mode_b_yuyv_720x480_est`: 88.2 insns/px (30,487,387 insns) | est 95.7-204.1 ms
+- `workflow_mode_b_still_16mp_est`: 88.2 insns/px (1,396,740,137 insns) | est 4385-9351 ms
+- `grain_fast_hash_small`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-278 ms
+- `grain_fast_hash_large`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-278 ms
+- `grain_organic_halide_small`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-278 ms
+- `grain_organic_halide_large`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-278 ms
+- `grain_blue_noise_small`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-278 ms
+- `grain_blue_noise_large`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-278 ms
+- `grain_halide_coprime_small`: 3.4 insns/px | 720x480: 4.1-8.6 ms | 16MP: 186-394 ms
+- `grain_halide_coprime_large`: 3.4 insns/px | 720x480: 4.1-8.6 ms | 16MP: 186-394 ms
+- `grain_color_dye_cloud_small`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
+- `grain_color_dye_cloud_large`: 5.2 insns/px | 720x480: 6.0-12.8 ms | 16MP: 276-586 ms
+
+## 2026-12-12 09:21 — `5fbf59a` (pre-commit; staged: README.md, perf_bench.py)
 - `payload_size_bytes`: 49680 B (11.03% of 440 KiB cave)
 - `workflow_boot_init`: 639,298 insns | est 2.00-4.26 ms
 - `workflow_1btn_iso_dial_tick`: 484 insns | est 0.0015-0.0032 ms
