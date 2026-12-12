@@ -156,7 +156,11 @@ fn main() {
     }
 
     if let Some(ref sheet_out) = recipe_sheet {
-        sim.render_recipe_contact_sheet(sheet_out)
+        let fullres = img_path
+            .as_ref()
+            .filter(|p| is_raw_extension(p))
+            .and_then(|p| decode_raw_to_linear_sized(p, 1440, 960).ok());
+        sim.render_recipe_contact_sheet(fullres.as_ref(), sheet_out)
             .expect("failed to render recipe contact sheet");
         println!(
             "Rendered 12-recipe contact sheet to {}",

@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::raw::{decode_raw_to_linear, is_raw_extension, LinearRawFrame};
+use crate::raw::{
+    decode_raw_to_linear, decode_raw_to_linear_sized, is_raw_extension, LinearRawFrame,
+};
 use embedded_graphics_core::{
     draw_target::DrawTarget,
     geometry::{OriginDimensions, Size},
@@ -1082,10 +1084,14 @@ impl SimHarness {
         Ok(())
     }
 
-    /// Renders a 4×3 contact sheet (`1440×720`) showcasing all 12 curated built-in film stocks,
-    /// each paired with its recommended analog grain simulation (`HalideCoprime`, `ColorDyeCloud`,
-    /// `OrganicHalide`, `FastHashLuma`, or `BlueNoiseDither`).
-    pub fn render_recipe_contact_sheet(&mut self, out_path: &Path) -> Result<(), String> {
+    /// Renders a 4×3 contact sheet showcasing all 12 curated built-in film stocks, each paired
+    /// with its recommended analog grain simulation, at full still resolution (`1440×960` RAW ->
+    /// anti-aliased `480×320` tiles via exact `ModeB` 33³ tetrahedral LUT) when `fullres_raw` is provided.
+    pub fn render_recipe_contact_sheet(
+        &mut self,
+        fullres_raw: Option<&LinearRawFrame>,
+        out_path: &Path,
+    ) -> Result<(), String> {
         use embedded_graphics::{
             mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
             prelude::Point,
@@ -1100,8 +1106,11 @@ impl SimHarness {
         self.ui.exposure.ev_thirds = 0;
         self.ui.split_compare = false;
 
-        let tile_w = 360u32;
-        let tile_h = 240u32;
+        let (tile_w, tile_h) = if fullres_raw.is_some() {
+            (480u32, 320u32)
+        } else {
+            (360u32, 240u32)
+        };
         let cols = 4u32;
         let rows = (FilmRecipe::ALL.len() as u32).div_ceil(cols);
         let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * cols, tile_h * rows);
@@ -1110,32 +1119,38 @@ impl SimHarness {
         for (idx, recipe) in FilmRecipe::ALL.iter().enumerate() {
             let lut_idx = names.iter().position(|n| n == recipe.name()).unwrap_or(0);
             let (grain_algo, grain_strength, grain_size) = recipe.recommended_grain();
+            let params = gm1_lut::LutParams {
+                opacity_pct: 85,
+                grain_algo,
+                grain_strength,
+                grain_size,
+                ..gm1_lut::LutParams::default()
+            };
             {
                 let slot = self.ui.active_slot_mut();
                 slot.lut_index = lut_idx as u8;
                 slot.lut_name = gm1_ui_core::FixedName::new(recipe.name());
-                slot.params = gm1_lut::LutParams {
-                    opacity_pct: 85,
-                    grain_algo,
-                    grain_strength,
-                    grain_size,
-                    ..gm1_lut::LutParams::default()
-                };
+                slot.params = params;
             }
             self.reload_active_lut();
-            self.render_frame();
 
             let ox = (idx as u32 % cols) * tile_w;
             let oy = (idx as u32 / cols) * tile_h;
-            let src = &self.frame.rgb;
-            for ty in 0..tile_h {
-                let sy = (ty * 2) as usize;
-                for tx in 0..tile_w {
-                    let sx = (tx * 2) as usize;
-                    let i = (sy * OSD_WIDTH as usize + sx) * 3;
-                    sheet.put_pixel(ox + tx, oy + ty, Rgb([src[i], src[i + 1], src[i + 2]]));
-                }
-            }
+            let (full_buf, src_w, src_h) = if let Some(raw) = fullres_raw {
+                (
+                    self.render_fullres_still_rgb(raw, &params),
+                    raw.width as usize,
+                    raw.height as usize,
+                )
+            } else {
+                self.render_frame();
+                (
+                    self.frame.rgb.clone(),
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                )
+            };
+            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, oy, tile_w, tile_h);
             for ly in 0..22u32 {
                 for lx in 0..tile_w {
                     sheet.put_pixel(ox + lx, oy + ly, Rgb([18, 14, 30]));
@@ -1299,8 +1314,8 @@ impl SimHarness {
             ),
         ];
 
-        let tile_w = 360u32;
-        let tile_h = 240u32;
+        let tile_w = 480u32;
+        let tile_h = 320u32;
         let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(
             tile_w * styles.len() as u32,
             tile_h * photo_paths.len() as u32,
@@ -1308,7 +1323,14 @@ impl SimHarness {
         let names = self.sd.list_cube_names();
 
         for (row_idx, &photo_path) in photo_paths.iter().enumerate() {
-            self.set_source_photo(photo_path)?;
+            let fullres = if is_raw_extension(photo_path) {
+                decode_raw_to_linear_sized(photo_path, 1440, 960).ok()
+            } else {
+                None
+            };
+            if fullres.is_none() {
+                self.set_source_photo(photo_path)?;
+            }
             for (col_idx, (caption, lut_name, ev_thirds, params)) in styles.iter().enumerate() {
                 let lut_idx = names.iter().position(|n| n == lut_name).unwrap_or(0);
                 self.ui.exposure.ev_thirds = *ev_thirds;
@@ -1319,19 +1341,26 @@ impl SimHarness {
                     slot.params = *params;
                 }
                 self.reload_active_lut();
-                self.render_frame();
 
                 let ox = col_idx as u32 * tile_w;
                 let oy = row_idx as u32 * tile_h;
-                let src = &self.frame.rgb;
-                for ty in 0..tile_h {
-                    let sy = (ty * 2) as usize;
-                    for tx in 0..tile_w {
-                        let sx = (tx * 2) as usize;
-                        let i = (sy * OSD_WIDTH as usize + sx) * 3;
-                        sheet.put_pixel(ox + tx, oy + ty, Rgb([src[i], src[i + 1], src[i + 2]]));
-                    }
-                }
+                let (full_buf, src_w, src_h) = if let Some(ref raw) = fullres {
+                    (
+                        self.render_fullres_still_rgb(raw, params),
+                        raw.width as usize,
+                        raw.height as usize,
+                    )
+                } else {
+                    self.render_frame();
+                    (
+                        self.frame.rgb.clone(),
+                        OSD_WIDTH as usize,
+                        OSD_HEIGHT as usize,
+                    )
+                };
+                Self::blit_box_downsample(
+                    &full_buf, src_w, src_h, &mut sheet, ox, oy, tile_w, tile_h,
+                );
                 for ly in 0..22u32 {
                     for lx in 0..tile_w {
                         sheet.put_pixel(ox + lx, oy + ly, Rgb([18, 14, 30]));
