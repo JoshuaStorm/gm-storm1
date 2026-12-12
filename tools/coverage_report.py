@@ -331,9 +331,9 @@ def run_layer3_formal_matrix() -> dict:
     """Scan all `#![no_std]` crates for `fn`, `unsafe`, and `asm!` and map to formal proofs."""
     import cegis_arm
 
-    anneal_v1 = json.loads((ROOT / "formal" / "anneal" / "request.json").read_text())
-    anneal_ui = json.loads((ROOT / "formal" / "anneal_ui" / "request.json").read_text())
-    anneal_v2 = json.loads((ROOT / "formal" / "anneal_v2" / "request.json").read_text())
+    anneal_v1 = json.loads((ROOT / "formal" / "anneal" / "lut_v1" / "request.json").read_text())
+    anneal_ui = json.loads((ROOT / "formal" / "anneal" / "ui_v1" / "request.json").read_text())
+    anneal_v2 = json.loads((ROOT / "formal" / "anneal" / "ptr_v2" / "request.json").read_text())
     v1_roots = set(anneal_v1["scope"]["roots"]) | set(anneal_ui["scope"]["roots"])
     v2_roots = set(anneal_v2["scope"]["roots"])
 
@@ -432,8 +432,8 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
         "",
         "## Summary",
         "",
-        f"- **Anneal MIR Profile v1 (`formal/anneal/`):** {len(layer3['anneal_v1_roots'])} production scalar kernels verified (unconditional panic/overflow/UB freedom)",
-        f"- **Anneal MIR Profile v2 (`formal/anneal_v2/`):** {len(layer3['anneal_v2_roots'])} `unsafe` raw-pointer kernel verified (`SpecsV2` + `BehaviorV2`)",
+        f"- **Anneal MIR Profile v1 (`formal/anneal/{{lut_v1,ui_v1}}/`):** {len(layer3['anneal_v1_roots'])} production scalar kernels verified (unconditional panic/overflow/UB freedom)",
+        f"- **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** {len(layer3['anneal_v2_roots'])} `unsafe` raw-pointer kernel verified (`SpecsV2` + `BehaviorV2`)",
         f"- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** {layer3['lean_theorem_count']} machine-checked bitvector theorems (0 `sorry`s)",
         f"- **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** {layer3['neon_abi_blocks_audited']} `.fpu neon` `asm!` blocks audited ({layer3['neon_abi_violations']} ABI violations)",
         f"- **Miri UB Detection (CI):** `cargo +nightly miri test -p gm1-lut -p gm1-ui-core`",

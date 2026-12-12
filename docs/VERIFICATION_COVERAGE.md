@@ -6,8 +6,8 @@ all `#![no_std]` firmware crates.
 
 ## Summary
 
-- **Anneal MIR Profile v1 (`formal/anneal/`):** 20 production scalar kernels verified (unconditional panic/overflow/UB freedom)
-- **Anneal MIR Profile v2 (`formal/anneal_v2/`):** 1 `unsafe` raw-pointer kernel verified (`SpecsV2` + `BehaviorV2`)
+- **Anneal MIR Profile v1 (`formal/anneal/{lut_v1,ui_v1}/`):** 20 production scalar kernels verified (unconditional panic/overflow/UB freedom)
+- **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** 1 `unsafe` raw-pointer kernel verified (`SpecsV2` + `BehaviorV2`)
 - **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 13 machine-checked bitvector theorems (0 `sorry`s)
 - **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** 11 `.fpu neon` `asm!` blocks audited (0 ABI violations)
 - **Miri UB Detection (CI):** `cargo +nightly miri test -p gm1-lut -p gm1-ui-core`

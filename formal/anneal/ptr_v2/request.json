@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "compilation": {
-    "source_root": "../../crates/gm1-lut/src",
+    "source_root": "../../../crates/gm1-lut/src",
     "crate_root": "verified_ptr_kernels.rs",
     "crate_name": "gm1_verified_ptr_kernels",
     "source_files": ["verified_ptr_kernels.rs"]

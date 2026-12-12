@@ -108,21 +108,21 @@ jobs:
       - name: Verify Profile v1 scalar MIR kernels (gm1-lut)
         run: |
           cargo anneal verify \
-            --request formal/anneal/request.json \
+            --request formal/anneal/lut_v1/request.json \
             --receipt-out /tmp/anneal_receipt_v1.json \
             -v
 
       - name: Verify Profile v1 UI scalar MIR kernels (gm1-ui-core)
         run: |
           cargo anneal verify \
-            --request formal/anneal_ui/request.json \
+            --request formal/anneal/ui_v1/request.json \
             --receipt-out /tmp/anneal_receipt_ui.json \
             -v
 
-      - name: Verify Profile v2 unsafe pointer MIR kernels (formal/anneal_v2/request.json)
+      - name: Verify Profile v2 unsafe pointer MIR kernels (gm1-lut)
         run: |
           cargo anneal verify \
-            --request formal/anneal_v2/request.json \
+            --request formal/anneal/ptr_v2/request.json \
             --receipt-out /tmp/anneal_receipt_v2.json \
             -v
 
