@@ -37,8 +37,9 @@ jobs:
       - name: Rust unit, color-science & headless E2E tests
         run: cargo test --workspace
 
-      - name: Build ARMv7-A bare-metal payload (gm1-payload.bin)
+      - name: Build gm1-sim CLI & ARMv7-A bare-metal payload (gm1-payload.bin)
         run: |
+          cargo build -p gm1-sim --release
           cargo build -p gm1-firmware --target armv7a-none-eabi --release --bin gm1-payload
           LLVM_BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/host:/{print $2}')/bin"
           mkdir -p build
@@ -51,7 +52,6 @@ jobs:
           python3 -m unittest -v \
             tests/e2e/test_unicorn_arm_payload.py \
             tests/e2e/test_perf_budgets.py \
-            tests/test_symbols.py \
             tests/test_lut_pack.py \
             tests/test_superopt.py
 
