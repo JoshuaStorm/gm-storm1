@@ -1973,9 +1973,14 @@ mod tests {
     fn test_branchless_tetrahedron_parity_and_uv_saturation() {
         // Exhaustively verify the Lean-proven branchless 3-bit table + sorting network
         // against select_tetrahedron_33 across all 128/8 fractional combinations.
-        for r in (0u16..=4095).step_by(37) {
-            for g in (0u16..=4095).step_by(53) {
-                for b in (0u16..=4095).step_by(61) {
+        let (sr, sg, sb) = if cfg!(miri) {
+            (511, 521, 541)
+        } else {
+            (37, 53, 61)
+        };
+        for r in (0u16..=4095).step_by(sr) {
+            for g in (0u16..=4095).step_by(sg) {
+                for b in (0u16..=4095).step_by(sb) {
                     let (base, o1, o2, d1, d2, d3) = select_tetrahedron_33([r, g, b]);
                     let fr = ((r & 0x7F) as i32) << 5;
                     let fg = ((g & 0x7F) as i32) << 5;
