@@ -1,6 +1,7 @@
 # Build artifacts & Rust target
 /target/
 /build/
+/formal/.lake/
 **/*.rs.bk
 
 # Vendor upstream reference & downloaded official firmware

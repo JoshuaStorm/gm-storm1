@@ -1,0 +1,6 @@
+name = "gm1_formal"
+version = "0.1.0"
+defaultTargets = ["Gm1Formal"]
+
+[[lean_lib]]
+name = "Gm1Formal"
