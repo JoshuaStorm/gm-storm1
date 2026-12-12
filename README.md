@@ -73,7 +73,8 @@ cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
 ```
 
 ## Documentation
-- [SPEC.md](SPEC.md) — Engineering specification & verification checklist
-- [AGENTS.md](AGENTS.md) — Architecture boundaries, CI stack, and workflow rules
+- [docs/VERIFICATION_COVERAGE.md](docs/VERIFICATION_COVERAGE.md) — 3-layer coverage (LLVM line/path, Unicorn ARMv7-A, Anneal/Lean4/Z3 formal matrix)
 - [docs/DAY1_HOOK_MAP.md](docs/DAY1_HOOK_MAP.md) — Confirmed GM1 SDRAM windows, hook sites & Day-1 bring-up checklist
 - [notes/PERF_LOG.md](notes/PERF_LOG.md) — Commit-indexed ARMv7-A instruction-count & latency log
+- [AGENTS.md](AGENTS.md) — Architecture boundaries, CI stack, and workflow rules
+- [notes/20261208.md](notes/20261208.md) — Archived initial design spec
