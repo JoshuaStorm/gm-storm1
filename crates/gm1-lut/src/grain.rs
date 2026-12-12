@@ -493,19 +493,11 @@ unsafe fn apply_grain_yuyv_16px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, am
     );
 }
 
-/// Applies a 64-byte periodic signed `i8` noise row across a YUYV scanline using 16-pixel NEON.
+/// Applies a pre-doubled 128-byte periodic signed `i8` noise row across a YUYV scanline using
+/// 16-pixel ARMv7-A NEON (zero per-row stack copies).
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
-fn apply_periodic_64_row_yuyv_neon(
-    row: &mut [u8],
-    tile_row_64: &[i8; 64],
-    x_phase: usize,
-    amp: i32,
-) {
-    let mut doubled = [0i8; 128];
-    doubled[..64].copy_from_slice(tile_row_64);
-    doubled[64..].copy_from_slice(tile_row_64);
-
+fn apply_periodic_64_row_yuyv_neon(row: &mut [u8], doubled: &[i8; 128], x_phase: usize, amp: i32) {
     let mut off = 0usize;
     let mut tx = x_phase & 63;
     let n32 = row.len() & !31;
@@ -798,18 +790,18 @@ unsafe fn apply_grain_yuyv_8px_dye_neon(
     );
 }
 
-/// Static `#![no_std]` grain tile cache in `.bss` (`LUT_ARENA`, `13.5 KiB`) so consecutive
-/// live-view frames with the same `(algo, size, seed)` pay zero per-frame tile setup overhead.
+/// Static `#![no_std]` pre-doubled grain tile cache in `.bss` (`LUT_ARENA`, `27 KiB`) so
+/// consecutive live-view frames and every scanline pay **zero** per-row stack `memcpy` overhead.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 struct GrainTileCache {
     valid: bool,
     algo: u8,
     size: u8,
     seed: u32,
-    tile64: [i8; 4096],
-    tile53: [i8; COPRIME_LEN],
-    chroma_u64: [i8; 4096],
-    chroma_v53: [i8; COPRIME_LEN],
+    tile64_x2: [[i8; 128]; 64],
+    tile53_x2: [[i8; COPRIME_N * 2]; COPRIME_N],
+    chroma_u64_x2: [[i8; 128]; 64],
+    chroma_v53_x2: [[i8; COPRIME_N * 2]; COPRIME_N],
 }
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
@@ -818,11 +810,29 @@ static mut GRAIN_CACHE: GrainTileCache = GrainTileCache {
     algo: 0,
     size: 0,
     seed: 0,
-    tile64: [0; 4096],
-    tile53: [0; COPRIME_LEN],
-    chroma_u64: [0; 4096],
-    chroma_v53: [0; COPRIME_LEN],
+    tile64_x2: [[0; 128]; 64],
+    tile53_x2: [[0; COPRIME_N * 2]; COPRIME_N],
+    chroma_u64_x2: [[0; 128]; 64],
+    chroma_v53_x2: [[0; COPRIME_N * 2]; COPRIME_N],
 };
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+fn fill_doubled_64(src: &[i8; 4096], dst: &mut [[i8; 128]; 64]) {
+    for y in 0..64 {
+        let row = &src[y * 64..y * 64 + 64];
+        dst[y][..64].copy_from_slice(row);
+        dst[y][64..].copy_from_slice(row);
+    }
+}
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+fn fill_doubled_53(src: &[i8; COPRIME_LEN], dst: &mut [[i8; COPRIME_N * 2]; COPRIME_N]) {
+    for y in 0..COPRIME_N {
+        let row = &src[y * COPRIME_N..y * COPRIME_N + COPRIME_N];
+        dst[y][..COPRIME_N].copy_from_slice(row);
+        dst[y][COPRIME_N..].copy_from_slice(row);
+    }
+}
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 unsafe fn cached_grain_tiles(cfg: GrainConfig) -> &'static GrainTileCache {
@@ -830,16 +840,20 @@ unsafe fn cached_grain_tiles(cfg: GrainConfig) -> &'static GrainTileCache {
     let a = cfg.algo as u8;
     let s = cfg.size as u8;
     if !cache.valid || cache.algo != a || cache.size != s || cache.seed != cfg.seed {
-        cache.tile64 = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
+        let t64 = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
+        fill_doubled_64(&t64, &mut cache.tile64_x2);
         if matches!(
             cfg.algo,
             GrainAlgorithm::HalideCoprime | GrainAlgorithm::ColorDyeCloud
         ) {
-            cache.tile53 = build_coprime_tile_53x53(cfg.size, cfg.seed);
+            let t53 = build_coprime_tile_53x53(cfg.size, cfg.seed);
+            fill_doubled_53(&t53, &mut cache.tile53_x2);
         }
         if cfg.algo == GrainAlgorithm::ColorDyeCloud {
-            cache.chroma_u64 = build_dye_chroma_64x64(cfg.size, cfg.seed);
-            cache.chroma_v53 = build_dye_chroma_53x53(cfg.size, cfg.seed);
+            let cu64 = build_dye_chroma_64x64(cfg.size, cfg.seed);
+            let cv53 = build_dye_chroma_53x53(cfg.size, cfg.seed);
+            fill_doubled_64(&cu64, &mut cache.chroma_u64_x2);
+            fill_doubled_53(&cv53, &mut cache.chroma_v53_x2);
         }
         cache.algo = a;
         cache.size = s;
@@ -850,7 +864,7 @@ unsafe fn cached_grain_tiles(cfg: GrainConfig) -> &'static GrainTileCache {
 }
 
 /// Applies dual-coprime (`64×64` + `53×53`) luma grain (and optional chroma dye clouds) to a YUYV
-/// buffer using 8-pixel ARMv7-A NEON (or scalar host path).
+/// buffer using 16-pixel ARMv7-A NEON (or scalar host path).
 fn apply_coprime_or_dye_yuyv(
     yuyv: &mut [u8],
     width: usize,
@@ -864,9 +878,14 @@ fn apply_coprime_or_dye_yuyv(
     let amp_chroma = (amp >> 2).max(2);
 
     #[cfg(all(target_arch = "arm", target_os = "none"))]
-    let (tile64, tile53, chroma_u64, chroma_v53) = {
+    let (tile64_x2, tile53_x2, chroma_u64_x2, chroma_v53_x2) = {
         let c = unsafe { cached_grain_tiles(cfg) };
-        (&c.tile64, &c.tile53, &c.chroma_u64, &c.chroma_v53)
+        (
+            &c.tile64_x2,
+            &c.tile53_x2,
+            &c.chroma_u64_x2,
+            &c.chroma_v53_x2,
+        )
     };
 
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
@@ -878,14 +897,14 @@ fn apply_coprime_or_dye_yuyv(
 
     if is_dye {
         #[cfg(all(target_arch = "arm", target_os = "none"))]
-        apply_dye_yuyv_inner(
+        apply_dye_yuyv_inner_neon(
             yuyv,
             row_bytes,
             height,
-            tile64,
-            tile53,
-            chroma_u64,
-            chroma_v53,
+            tile64_x2,
+            tile53_x2,
+            chroma_u64_x2,
+            chroma_v53_x2,
             amp_coprime,
             amp_chroma,
         );
@@ -910,16 +929,10 @@ fn apply_coprime_or_dye_yuyv(
 
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
-        let mut d64 = [0i8; 128];
-        let mut d53 = [0i8; COPRIME_N * 2];
         let mut y53 = 0usize;
         for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-            let b64 = (y & 63) * 64;
-            d64[..64].copy_from_slice(&tile64[b64..b64 + 64]);
-            d64[64..].copy_from_slice(&tile64[b64..b64 + 64]);
-            let b53 = y53 * COPRIME_N;
-            d53[..COPRIME_N].copy_from_slice(&tile53[b53..b53 + COPRIME_N]);
-            d53[COPRIME_N..].copy_from_slice(&tile53[b53..b53 + COPRIME_N]);
+            let d64 = &tile64_x2[y & 63];
+            let d53 = &tile53_x2[y53];
             y53 += 1;
             if y53 == COPRIME_N {
                 y53 = 0;
@@ -1011,6 +1024,100 @@ fn apply_coprime_or_dye_yuyv(
     }
 }
 
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[allow(clippy::too_many_arguments)]
+fn apply_dye_yuyv_inner_neon(
+    yuyv: &mut [u8],
+    row_bytes: usize,
+    height: usize,
+    tile64_x2: &[[i8; 128]; 64],
+    tile53_x2: &[[i8; COPRIME_N * 2]; COPRIME_N],
+    chroma_u64_x2: &[[i8; 128]; 64],
+    chroma_v53_x2: &[[i8; COPRIME_N * 2]; COPRIME_N],
+    amp_coprime: i32,
+    amp_chroma: i32,
+) {
+    let mut y53 = 0usize;
+    for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+        let d64 = &tile64_x2[y & 63];
+        let du64 = &chroma_u64_x2[y & 63];
+        let d53 = &tile53_x2[y53];
+        let dv53 = &chroma_v53_x2[y53];
+        y53 += 1;
+        if y53 == COPRIME_N {
+            y53 = 0;
+        }
+
+        let mut off = 0usize;
+        let mut tx64 = 0usize;
+        let mut tx53 = 0usize;
+        let n32 = row.len() & !31;
+        while off < n32 {
+            // SAFETY: `off + 32 <= row.len()`, `tx64 + 16 <= 79 < 128`, `tx53 + 16 <= 68 < 106`.
+            unsafe {
+                apply_grain_yuyv_16px_dye_neon(
+                    row.as_mut_ptr().add(off),
+                    d64.as_ptr().add(tx64),
+                    d53.as_ptr().add(tx53),
+                    du64.as_ptr().add(tx64),
+                    dv53.as_ptr().add(tx53),
+                    amp_coprime,
+                    amp_chroma,
+                );
+            }
+            off += 32;
+            tx64 = (tx64 + 16) & 63;
+            tx53 += 16;
+            if tx53 >= COPRIME_N {
+                tx53 -= COPRIME_N;
+            }
+        }
+        let n16 = row.len() & !15;
+        if off < n16 {
+            // SAFETY: `off + 16 <= row.len()`, `tx64 + 8 < 128`, `tx53 + 8 < 106`.
+            unsafe {
+                apply_grain_yuyv_8px_dye_neon(
+                    row.as_mut_ptr().add(off),
+                    d64.as_ptr().add(tx64),
+                    d53.as_ptr().add(tx53),
+                    du64.as_ptr().add(tx64),
+                    dv53.as_ptr().add(tx53),
+                    amp_coprime,
+                    amp_chroma,
+                );
+            }
+            off += 16;
+            tx64 = (tx64 + 8) & 63;
+            tx53 += 8;
+            if tx53 >= COPRIME_N {
+                tx53 -= COPRIME_N;
+            }
+        }
+        if off < row.len() {
+            let scale_y = build_asymmetric_film_lut(amp_coprime);
+            let scale_c = build_asymmetric_film_lut(amp_chroma);
+            for pair in row[off..].chunks_exact_mut(4) {
+                let y0 = pair[0];
+                let y1 = pair[2];
+                let g0 = (d64[tx64] as i32 + d53[tx53] as i32) >> 1;
+                let g1 = (d64[tx64 + 1] as i32 + d53[tx53 + 1] as i32) >> 1;
+                pair[0] = add_delta_u8(y0, g0, &scale_y);
+                pair[2] = add_delta_u8(y1, g1, &scale_y);
+                let cu = ((du64[tx64] as i32) * (scale_c[y0 as usize] as i32)) >> 11;
+                let cv = ((dv53[tx53] as i32) * (scale_c[y1 as usize] as i32)) >> 11;
+                pair[1] = (pair[1] as i32 + cu).clamp(0, 255) as u8;
+                pair[3] = (pair[3] as i32 + cv).clamp(0, 255) as u8;
+                tx64 = (tx64 + 2) & 63;
+                tx53 += 2;
+                if tx53 >= COPRIME_N {
+                    tx53 -= COPRIME_N;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[allow(clippy::too_many_arguments)]
 fn apply_dye_yuyv_inner(
     yuyv: &mut [u8],
@@ -1023,100 +1130,6 @@ fn apply_dye_yuyv_inner(
     amp_coprime: i32,
     amp_chroma: i32,
 ) {
-    #[cfg(all(target_arch = "arm", target_os = "none"))]
-    {
-        let mut d64 = [0i8; 128];
-        let mut d53 = [0i8; COPRIME_N * 2];
-        let mut du64 = [0i8; 128];
-        let mut dv53 = [0i8; COPRIME_N * 2];
-        let mut y53 = 0usize;
-        for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-            let b64 = (y & 63) * 64;
-            d64[..64].copy_from_slice(&tile64[b64..b64 + 64]);
-            d64[64..].copy_from_slice(&tile64[b64..b64 + 64]);
-            du64[..64].copy_from_slice(&chroma_u64[b64..b64 + 64]);
-            du64[64..].copy_from_slice(&chroma_u64[b64..b64 + 64]);
-
-            let b53 = y53 * COPRIME_N;
-            d53[..COPRIME_N].copy_from_slice(&tile53[b53..b53 + COPRIME_N]);
-            d53[COPRIME_N..].copy_from_slice(&tile53[b53..b53 + COPRIME_N]);
-            dv53[..COPRIME_N].copy_from_slice(&chroma_v53[b53..b53 + COPRIME_N]);
-            dv53[COPRIME_N..].copy_from_slice(&chroma_v53[b53..b53 + COPRIME_N]);
-            y53 += 1;
-            if y53 == COPRIME_N {
-                y53 = 0;
-            }
-
-            let mut off = 0usize;
-            let mut tx64 = 0usize;
-            let mut tx53 = 0usize;
-            let n32 = row.len() & !31;
-            while off < n32 {
-                // SAFETY: `off + 32 <= row.len()`, `tx64 + 16 <= 79 < 128`, `tx53 + 16 <= 68 < 106`.
-                unsafe {
-                    apply_grain_yuyv_16px_dye_neon(
-                        row.as_mut_ptr().add(off),
-                        d64.as_ptr().add(tx64),
-                        d53.as_ptr().add(tx53),
-                        du64.as_ptr().add(tx64),
-                        dv53.as_ptr().add(tx53),
-                        amp_coprime,
-                        amp_chroma,
-                    );
-                }
-                off += 32;
-                tx64 = (tx64 + 16) & 63;
-                tx53 += 16;
-                if tx53 >= COPRIME_N {
-                    tx53 -= COPRIME_N;
-                }
-            }
-            let n16 = row.len() & !15;
-            if off < n16 {
-                // SAFETY: `off + 16 <= row.len()`, `tx64 + 8 < 128`, `tx53 + 8 < 106`.
-                unsafe {
-                    apply_grain_yuyv_8px_dye_neon(
-                        row.as_mut_ptr().add(off),
-                        d64.as_ptr().add(tx64),
-                        d53.as_ptr().add(tx53),
-                        du64.as_ptr().add(tx64),
-                        dv53.as_ptr().add(tx53),
-                        amp_coprime,
-                        amp_chroma,
-                    );
-                }
-                off += 16;
-                tx64 = (tx64 + 8) & 63;
-                tx53 += 8;
-                if tx53 >= COPRIME_N {
-                    tx53 -= COPRIME_N;
-                }
-            }
-            if off < row.len() {
-                let scale_y = build_asymmetric_film_lut(amp_coprime);
-                let scale_c = build_asymmetric_film_lut(amp_chroma);
-                for pair in row[off..].chunks_exact_mut(4) {
-                    let y0 = pair[0];
-                    let y1 = pair[2];
-                    let g0 = (d64[tx64] as i32 + d53[tx53] as i32) >> 1;
-                    let g1 = (d64[tx64 + 1] as i32 + d53[tx53 + 1] as i32) >> 1;
-                    pair[0] = add_delta_u8(y0, g0, &scale_y);
-                    pair[2] = add_delta_u8(y1, g1, &scale_y);
-                    let cu = ((du64[tx64] as i32) * (scale_c[y0 as usize] as i32)) >> 11;
-                    let cv = ((dv53[tx53] as i32) * (scale_c[y1 as usize] as i32)) >> 11;
-                    pair[1] = (pair[1] as i32 + cu).clamp(0, 255) as u8;
-                    pair[3] = (pair[3] as i32 + cv).clamp(0, 255) as u8;
-                    tx64 = (tx64 + 2) & 63;
-                    tx53 += 2;
-                    if tx53 >= COPRIME_N {
-                        tx53 -= COPRIME_N;
-                    }
-                }
-            }
-        }
-    }
-
-    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     {
         let scale_y = build_asymmetric_film_lut(amp_coprime);
         let scale_c = build_asymmetric_film_lut(amp_chroma);
@@ -1175,12 +1188,10 @@ pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Grain
 
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
-        let tile = &unsafe { cached_grain_tiles(cfg) }.tile64;
+        let tile_x2 = &unsafe { cached_grain_tiles(cfg) }.tile64_x2;
         for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-            let base = (y & 63) * 64;
-            let tile_row: &[i8; 64] = (&tile[base..base + 64]).try_into().unwrap();
             let x_phase = ((y >> 6) * 23) & 63;
-            apply_periodic_64_row_yuyv_neon(row, tile_row, x_phase, amp);
+            apply_periodic_64_row_yuyv_neon(row, &tile_x2[y & 63], x_phase, amp);
         }
         return;
     }
