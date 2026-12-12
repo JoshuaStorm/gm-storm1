@@ -32,7 +32,7 @@ jobs:
       - name: Format & Clippy lints
         run: |
           cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --all-targets -- -D warnings -A clippy::chunks_exact_to_as_chunks
 
       - name: Rust unit, color-science & headless E2E tests
         run: cargo test --workspace
