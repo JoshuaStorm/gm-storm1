@@ -1,18 +1,35 @@
 module
 prelude
 public import Expected
-import Anneal.MirWp
+import Anneal.AiPcc
 
 namespace Proof
 
-open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+open Trusted.MirAst Trusted.MirSemantics Anneal.AiPcc Anneal.AiPcc.AutoProve
 
--- Replace the placeholder hole below with `bodyVerified_of_safe` / `Anneal.MirWp`
--- proofs for each captured body in `Captured.program.bodies`.
--- Run `cargo anneal skill --example` or `cargo anneal init --standalone`
--- to inspect a complete worked proof.
+/-- Discharge all 3 captured acyclic scalar MIR bodies (`tet_idx3`, `u8_to_q12_fast`,
+    `q12_to_u8_fast`) via `Anneal.AiPcc.AutoProve.bodyVerified_of_autoVerifyAcyclic`. -/
 public theorem verify : Expected.claim := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, True.intro⟩
-  exact ?_
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl⟩
+  intro id body found
+  cases id with
+  | zero =>
+      have h : Captured.program.bodies[0] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | succ id =>
+      cases id with
+      | zero =>
+          have h : Captured.program.bodies[1] = body := Option.some.inj found
+          subst body
+          exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+      | succ id =>
+          cases id with
+          | zero =>
+              have h : Captured.program.bodies[2] = body := Option.some.inj found
+              subst body
+              exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+          | succ id =>
+              cases found
 
 end Proof

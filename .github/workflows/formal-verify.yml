@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   lean4-and-z3:
@@ -24,3 +25,43 @@ jobs:
           python3 -m pip install --quiet z3-solver
           python3 tools/superopt/cegis_arm.py
           python3 -m unittest tests/test_superopt.py -v
+
+  cargo-anneal-mir:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & bubblewrap
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Cache cargo-anneal binary & toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-anneal
+            ~/.cache/anneal
+          key: anneal-v0.2.0-alpha.18-linux-x86_64
+
+      - name: Install & setup cargo-anneal
+        run: |
+          if ! command -v cargo-anneal >/dev/null 2>&1; then
+            cargo install --locked cargo-anneal --version 0.2.0-alpha.18
+          fi
+          cargo anneal setup --clear-old < /dev/null
+
+      - name: Verify Rust MIR kernels (formal/anneal/request.json)
+        run: |
+          cargo anneal verify \
+            --request formal/anneal/request.json \
+            --receipt-out /tmp/anneal_receipt.json \
+            -v
+
+      - name: Upload Anneal Receipt Schema v3
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anneal-receipt-v3
+          path: /tmp/anneal_receipt.json
