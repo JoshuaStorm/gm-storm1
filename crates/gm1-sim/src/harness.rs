@@ -658,6 +658,97 @@ impl SimHarness {
         Ok(file)
     }
 
+    /// Validates an external `.cube` (3D/1D), `.vlt`, `.3dl`, or HaldCLUT `.png` file against
+    /// `ModeA_HybridIsp` on all 24 Macbeth ColorChecker patches, returning
+    /// `(name, mean_delta_e, max_delta_e, recommended_mode)`.
+    pub fn validate_lut_file_mode_a(
+        &mut self,
+        path: &Path,
+    ) -> Result<(String, f64, f64, &'static str), String> {
+        const MACBETH_24: [[u8; 3]; 24] = [
+            [115, 82, 68],
+            [194, 150, 130],
+            [98, 122, 157],
+            [87, 108, 67],
+            [133, 128, 177],
+            [103, 189, 170],
+            [214, 126, 44],
+            [80, 91, 166],
+            [193, 90, 99],
+            [94, 60, 108],
+            [157, 188, 64],
+            [224, 163, 46],
+            [56, 61, 150],
+            [70, 148, 73],
+            [175, 54, 60],
+            [231, 199, 31],
+            [187, 86, 149],
+            [8, 133, 161],
+            [243, 243, 242],
+            [200, 200, 200],
+            [160, 160, 160],
+            [122, 122, 121],
+            [85, 85, 85],
+            [52, 52, 52],
+        ];
+        fn srgb_to_lab(rgb: [f64; 3]) -> [f64; 3] {
+            let lin = |c: f64| {
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let (r, g, b) = (lin(rgb[0]), lin(rgb[1]), lin(rgb[2]));
+            let x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047;
+            let y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
+            let z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883;
+            let f = |t: f64| {
+                if t > 0.008856 {
+                    t.cbrt()
+                } else {
+                    7.787 * t + 16.0 / 116.0
+                }
+            };
+            let (fx, fy, fz) = (f(x), f(y), f(z));
+            [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+        }
+
+        let name = self.import_lut_file(path)?;
+        let hybrid = gm1_lut::HybridIspLut::solve_from_33(&self.base_lut_a);
+        let mut sum_de = 0.0f64;
+        let mut max_de = 0.0f64;
+        for p in MACBETH_24 {
+            let q = [
+                ((p[0] as u16) << 4) | ((p[0] as u16) >> 4),
+                ((p[1] as u16) << 4) | ((p[1] as u16) >> 4),
+                ((p[2] as u16) << 4) | ((p[2] as u16) >> 4),
+            ];
+            let ref_q =
+                gm1_lut::pipeline::tetrahedral_sample_q12(&self.base_lut_a, WORKING_LUT_SIZE, q);
+            let hyb_q = hybrid.eval_q12(q);
+            let lab1 = srgb_to_lab([
+                ref_q[0] as f64 / 4096.0,
+                ref_q[1] as f64 / 4096.0,
+                ref_q[2] as f64 / 4096.0,
+            ]);
+            let lab2 = srgb_to_lab([
+                hyb_q[0] as f64 / 4096.0,
+                hyb_q[1] as f64 / 4096.0,
+                hyb_q[2] as f64 / 4096.0,
+            ]);
+            let de = ((lab1[0] - lab2[0]).powi(2)
+                + (lab1[1] - lab2[1]).powi(2)
+                + (lab1[2] - lab2[2]).powi(2))
+            .sqrt();
+            sum_de += de;
+            max_de = max_de.max(de);
+        }
+        let mean_de = sum_de / MACBETH_24.len() as f64;
+        let rec = if mean_de < 1.5 { "ModeA" } else { "ModeC" };
+        Ok((name, mean_de, max_de, rec))
+    }
+
     /// Imports an external `.cube` (3D or 1D), Panasonic `.vlt`, Autodesk `.3dl`, or
     /// HaldCLUT `.png` file from disk, normalizes it to a GM1-ready `33³` `.cube` in
     /// `VirtualSdCard`, refreshes the catalog, and activates it live.

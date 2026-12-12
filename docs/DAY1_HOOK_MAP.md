@@ -27,6 +27,16 @@ This document summarizes every firmware symbol, SDRAM address window, and Thumb-
 | **Screen Startup Dispatcher** (`startup screen %d`) | `0x00013bfe` | Thumb-2 (2B aligned) | Called by `FUN_000273ac`; dispatches screen init (`FUN_001a76ac`, `thunk_FUN_00015424`). | 10 B (`NOP` + `LDR.W PC`) |
 | **IPC Message Receiver** (`recv msg=0x%x`) | `0x00049224` | Thumb-2 (4B aligned) | Called by `FUN_0003702e`; receives MN103 ↔ ARM IPC command words. | 8 B (`LDR.W PC`) |
 
+## 2b. Resolved `03_armcode.decoded.bin` Runtime RAM Structs (Ghidra Literal-Pool Trace)
+
+| Symbol / Role | Literal Pool Site | Resolved RAM Address | Verified Field Offsets (from `build/ghidra_armcode_decompiled.c`) |
+| --- | --- | --- | --- |
+| **UI State Struct** (`FUN_0011e2cc`) | `DAT_0011e3b0` | `0x002c4cc0` | `+0x1c`: active tile count (`uint`); `+0x58`/`+0x5c`: current screen/input state words |
+| **UI Tile Descriptor Array** (`FUN_0011e2cc`) | `DAT_0011e3c8` | `0x003a3534` | `0x10`-byte stride per tile: `*(tile + 0x14) + 0x28` = tile visibility flag; `*(*(tile + 0x1c) + 0xc) + 8` = OSD pixel buffer pointer |
+| **Shared UI / YUV Pool Descriptor** (`FUN_0011e2cc` & `FUN_00026b1a`) | `DAT_0011e3cc` / `DAT_00026e74` | `0x0039f374` | Cross-referenced by both the UI event loop and pre-JPEG YUV path |
+| **SD / File I/O Context & Mount State** (`FUN_000285b4`) | `DAT_0002868c` / `DAT_00028690` | `0x002cf7d4` / `0x003dd384` | `*(0x003dd384 + 0x88)` = SD card mounted flag (`!= 0`); `0x003dd350` (`DAT_00028b84`) = SD I/O buffer base; path prefix `0x5c 0x44 0x4c` (`\DL...`) |
+| **MN103 ↔ ARM IPC Mailbox** (`FUN_00049224`) | `DAT_00049230` | `0x002b85dc` | `+0x24`: `param_1` command word; `+0x28`: `param_2` payload word; `+0x2c`: `0` ACK/ready flag |
+
 ## 3. Day-1 Physical Camera Verification Checklist (Service-USB First!)
 
 Run these **read-only** steps before flashing any custom image:

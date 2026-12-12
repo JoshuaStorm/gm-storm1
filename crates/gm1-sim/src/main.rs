@@ -46,6 +46,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--live-vs-capture")
         .map(|w| PathBuf::from(&w[1]));
+    let validate_lut = args
+        .windows(2)
+        .find(|w| w[0] == "--validate-lut")
+        .map(|w| PathBuf::from(&w[1]));
     let load_luts: Vec<PathBuf> = args
         .windows(2)
         .filter(|w| matches!(w[0].as_str(), "--load-cube" | "--load-lut" | "--load-hald"))
@@ -174,6 +178,21 @@ fn main() {
             .expect("failed to render live vs capture comparison");
         println!("Rendered live vs capture comparison to {}", out_p.display());
         return;
+    }
+
+    if let Some(ref lut_p) = validate_lut {
+        match sim.validate_lut_file_mode_a(lut_p) {
+            Ok((name, mean_de, max_de, rec)) => {
+                println!(
+                    "{{\"name\":\"{name}\",\"mean_de\":{mean_de:.3},\"max_de\":{max_de:.3},\"recommended_mode\":\"{rec}\"}}"
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("LUT validation failed for {}: {e}", lut_p.display());
+                std::process::exit(1);
+            }
+        }
     }
 
     if let Some(ref out_raw) = record_demo {
