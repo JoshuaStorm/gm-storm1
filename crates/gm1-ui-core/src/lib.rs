@@ -61,6 +61,40 @@ pub enum DirectControlFocus {
     Iso,
 }
 
+/// Selectable UI & startup-splash color palette, persisted in `STORM1_CFG.BIN`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum UiPalette {
+    /// Twilight-violet, dusty plum, sage-forest, burnt amber & storm cyan (default).
+    #[default]
+    StormTwilight = 0,
+    /// Original high-contrast dark studio charcoal, gold amber & cyan HUD palette.
+    ClassicHighContrast = 1,
+}
+
+impl UiPalette {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::ClassicHighContrast,
+            _ => Self::StormTwilight,
+        }
+    }
+
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::StormTwilight => Self::ClassicHighContrast,
+            Self::ClassicHighContrast => Self::StormTwilight,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::StormTwilight => "TWILIGHT",
+            Self::ClassicHighContrast => "CLASSIC",
+        }
+    }
+}
+
 /// Editable fields in `LutEditorScreen`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LutEditorField {
@@ -80,10 +114,11 @@ pub enum LutEditorField {
     GrainSize,
     EngineMode,
     SaveCustomSlot,
+    UiPalette,
 }
 
 impl LutEditorField {
-    pub const ALL: [LutEditorField; 15] = [
+    pub const ALL: [LutEditorField; 16] = [
         Self::BaseLut,
         Self::Opacity,
         Self::Contrast,
@@ -99,6 +134,7 @@ impl LutEditorField {
         Self::GrainSize,
         Self::EngineMode,
         Self::SaveCustomSlot,
+        Self::UiPalette,
     ];
 
     pub fn index(self) -> usize {
@@ -126,6 +162,7 @@ impl LutEditorField {
             Self::GrainSize => "GRAIN SIZE",
             Self::EngineMode => "ENGINE",
             Self::SaveCustomSlot => "SAVE TO SD",
+            Self::UiPalette => "UI THEME",
         }
     }
 }
@@ -188,6 +225,7 @@ impl Default for CustomSlot {
 pub struct StormConfig {
     pub active_slot: u8,
     pub quick_menu_mode: QuickMenuMode,
+    pub ui_palette: UiPalette,
     pub slots: [CustomSlot; CUSTOM_SLOT_COUNT],
 }
 
@@ -196,6 +234,7 @@ impl Default for StormConfig {
         Self {
             active_slot: 0,
             quick_menu_mode: QuickMenuMode::Mode1SplitPreviewGrid,
+            ui_palette: UiPalette::StormTwilight,
             slots: [CustomSlot::default(); CUSTOM_SLOT_COUNT],
         }
     }
@@ -215,6 +254,7 @@ impl StormConfig {
             QuickMenuMode::Mode1SplitPreviewGrid => 0,
             QuickMenuMode::Mode2CompactTopBar => 1,
         };
+        buf[7] = self.ui_palette as u8;
 
         let mut pos = 16usize;
         for slot in &self.slots {
@@ -273,6 +313,7 @@ impl StormConfig {
             1 => QuickMenuMode::Mode2CompactTopBar,
             _ => QuickMenuMode::Mode1SplitPreviewGrid,
         };
+        let ui_palette = UiPalette::from_u8(buf[7]);
 
         let mut slots = [CustomSlot::default(); CUSTOM_SLOT_COUNT];
         let mut pos = 16usize;
@@ -311,6 +352,7 @@ impl StormConfig {
         Some(Self {
             active_slot,
             quick_menu_mode,
+            ui_palette,
             slots,
         })
     }
@@ -373,6 +415,7 @@ pub struct UiViewModel {
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
     pub splash_frame: u8,
+    pub ui_palette: UiPalette,
     pub quick_menu_mode: QuickMenuMode,
     pub hud_density: HudDensity,
     pub split_compare: bool,
@@ -845,12 +888,16 @@ impl UiController {
         if x < 360 || y < 38 {
             return UiSideEffect::None;
         }
-        let row = ((y - 38) / 29) as usize;
+        let row = ((y - 38) / 27) as usize;
         if row >= LutEditorField::ALL.len() {
             return UiSideEffect::None;
         }
         let field = LutEditorField::ALL[row];
         self.editor_field = field;
+        if field == LutEditorField::UiPalette {
+            self.cycle_ui_palette();
+            return UiSideEffect::None;
+        }
         if field == LutEditorField::SaveCustomSlot {
             self.status_toast = FixedName::new("SAVED CUSTOM LUT");
             return UiSideEffect::SaveCustomLutAndConfig {
@@ -986,8 +1033,21 @@ impl UiController {
                     as u8;
                 return UiSideEffect::None;
             }
+            LutEditorField::UiPalette => {
+                self.cycle_ui_palette();
+                return UiSideEffect::None;
+            }
         }
         UiSideEffect::LutParamsChanged
+    }
+
+    /// Toggles the active UI & startup-splash color palette (`StormTwilight` <-> `ClassicHighContrast`).
+    pub fn cycle_ui_palette(&mut self) {
+        self.config.ui_palette = self.config.ui_palette.toggle();
+        self.status_toast = FixedName::new(match self.config.ui_palette {
+            UiPalette::StormTwilight => "THEME: TWILIGHT",
+            UiPalette::ClassicHighContrast => "THEME: CLASSIC",
+        });
     }
 
     fn step_lut_selection(&mut self, delta: i32) -> UiSideEffect {
@@ -1023,6 +1083,7 @@ impl UiController {
             shell_mode: self.shell_mode,
             active_screen: self.active_screen,
             splash_frame: self.splash_frame,
+            ui_palette: self.config.ui_palette,
             quick_menu_mode: self.config.quick_menu_mode,
             hud_density: self.hud_density,
             split_compare: self.split_compare,

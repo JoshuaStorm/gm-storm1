@@ -14,7 +14,7 @@
 //! spans so ARMv7-A stack usage stays < 512 B and hits the NEON row-fill fast path.
 
 use embedded_graphics::{pixelcolor::Rgb888, prelude::*, primitives::Rectangle};
-use gm1_ui_core::SPLASH_TOTAL_FRAMES;
+use gm1_ui_core::{UiPalette, SPLASH_TOTAL_FRAMES};
 
 const GRID_W: usize = 180;
 const GRID_H: usize = 120;
@@ -38,7 +38,8 @@ const PAL_BODY_DARK: u8 = 13; // #1a1e26 (GM1 charcoal leatherette)
 const PAL_BODY_MID: u8 = 14; // #343c4c (GM1 grip / lens barrel)
 const PAL_GLASS_DEEP: u8 = 15; // #13283d (MFT coated lens glass)
 
-const PALETTE: [Rgb888; 16] = [
+/// Default `StormTwilight` 16-color palette (user's 5-color twilight/sage/amber core + storm cyan).
+const PALETTE_TWILIGHT: [Rgb888; 16] = [
     Rgb888::new(18, 14, 30),    // 0: #120e1e deep night
     Rgb888::new(30, 24, 54),    // 1: #1e1836 twilight
     Rgb888::new(91, 30, 133),   // 2: #5b1e85 user deep violet
@@ -56,6 +57,34 @@ const PALETTE: [Rgb888; 16] = [
     Rgb888::new(52, 60, 76),    // 14: #343c4c GM1 grip / knurling
     Rgb888::new(19, 40, 61),    // 15: #13283d coated MFT glass
 ];
+
+/// Alternate `ClassicHighContrast` 16-color palette matching the original studio charcoal/gold/cyan HUD.
+const PALETTE_CLASSIC: [Rgb888; 16] = [
+    Rgb888::new(14, 16, 20),    // 0: #0e1014 studio charcoal
+    Rgb888::new(20, 24, 30),    // 1: #14181e dark slate
+    Rgb888::new(42, 50, 64),    // 2: #2a3240 storm slate
+    Rgb888::new(72, 80, 96),    // 3: #485060 border steel
+    Rgb888::new(28, 96, 56),    // 4: #1c6038 deep studio green
+    Rgb888::new(64, 232, 120),  // 5: #40e878 AF-lock emerald
+    Rgb888::new(224, 156, 16),  // 6: #e09c10 classic amber
+    Rgb888::new(255, 196, 36),  // 7: #ffc424 classic gold highlight
+    Rgb888::new(40, 128, 196),  // 8: #2880c4 storm blue
+    Rgb888::new(64, 224, 240),  // 9: #40e0f0 classic HUD cyan
+    Rgb888::new(245, 248, 252), // 10: #f5f8fc crisp white
+    Rgb888::new(216, 224, 232), // 11: #d8e0e8 GM1 silver highlight
+    Rgb888::new(150, 162, 180), // 12: #96a2b4 GM1 silver shadow
+    Rgb888::new(20, 24, 30),    // 13: #14181e GM1 body leatherette
+    Rgb888::new(56, 64, 78),    // 14: #38404e GM1 grip / knurling
+    Rgb888::new(18, 36, 54),    // 15: #122436 coated MFT glass
+];
+
+#[inline(always)]
+const fn palette_for(palette: UiPalette) -> &'static [Rgb888; 16] {
+    match palette {
+        UiPalette::StormTwilight => &PALETTE_TWILIGHT,
+        UiPalette::ClassicHighContrast => &PALETTE_CLASSIC,
+    }
+}
 
 /// Classic 2×2 ordered Bayer matrix thresholds (0..4) for 16-bit gradient dithering.
 #[inline(always)]
@@ -666,11 +695,13 @@ fn sky_pixel(x: usize, y: usize, frame: u8) -> u8 {
 }
 
 /// Renders one frame (`0..SPLASH_TOTAL_FRAMES`) of the 16-bit pixel-art startup splash
-/// directly into a `720×480` `DrawTarget<Color = Rgb888>` using run-length `fill_solid` spans.
+/// using the active `UiPalette` directly into a `720×480` `DrawTarget<Color = Rgb888>`.
 pub fn render_startup_splash<D: DrawTarget<Color = Rgb888>>(
     frame: u8,
+    palette: UiPalette,
     target: &mut D,
 ) -> Result<(), D::Error> {
+    let pal = palette_for(palette);
     let f = frame.min(SPLASH_TOTAL_FRAMES.saturating_sub(1));
     let mut row = [0u8; GRID_W];
 
@@ -733,7 +764,7 @@ pub fn render_startup_splash<D: DrawTarget<Color = Rgb888>>(
                 Point::new((x as i32) * SCALE, (y as i32) * SCALE),
                 Size::new(((end - x) as u32) * (SCALE as u32), SCALE as u32),
             );
-            target.fill_solid(&rect, PALETTE[color_idx as usize])?;
+            target.fill_solid(&rect, pal[color_idx as usize])?;
             x = end;
         }
     }

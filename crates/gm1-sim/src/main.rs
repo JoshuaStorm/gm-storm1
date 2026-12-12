@@ -344,6 +344,10 @@ fn main() {
         if window.is_key_pressed(Key::K, KeyRepeat::No) {
             sim.toggle_zebra();
         }
+        if window.is_key_pressed(Key::T, KeyRepeat::No) {
+            sim.ui.cycle_ui_palette();
+            sim.render_frame();
+        }
         if window.is_key_pressed(Key::R, KeyRepeat::No) {
             sim.reset_active_sliders();
         }

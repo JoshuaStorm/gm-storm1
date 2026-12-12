@@ -16,7 +16,7 @@ use embedded_graphics::{
 use gm1_lut::{GrainAlgorithm, GrainStrength, LutEngineMode};
 use gm1_ui_core::{
     ActiveScreen, DirectControlFocus, HudDensity, LutEditorField, QuickMenuMode, ShellMode,
-    UiViewModel,
+    UiPalette, UiViewModel,
 };
 
 pub const OSD_WIDTH: u32 = 720;
@@ -74,21 +74,52 @@ impl<const N: usize> Write for StackStr<N> {
     }
 }
 
-/// v1 Minimalist High-Contrast HUD Theme (`720×480` OSD).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MinimalHighContrastTheme;
+/// Resolved HUD color palette for `MinimalHighContrastTheme`.
+#[derive(Debug, Clone, Copy)]
+struct ThemeColors {
+    bg_bar: Rgb888,
+    panel_bg: Rgb888,
+    border: Rgb888,
+    accent_amber: Rgb888,
+    accent_cyan: Rgb888,
+    text_white: Rgb888,
+    text_muted: Rgb888,
+    clip_red: Rgb888,
+    clip_blue: Rgb888,
+    af_lock_green: Rgb888,
+}
 
-impl MinimalHighContrastTheme {
-    const BG_BAR: Rgb888 = Rgb888::new(14, 16, 20);
-    const PANEL_BG: Rgb888 = Rgb888::new(20, 24, 30);
-    const BORDER: Rgb888 = Rgb888::new(72, 80, 96);
-    const ACCENT_AMBER: Rgb888 = Rgb888::new(255, 196, 36);
-    const ACCENT_CYAN: Rgb888 = Rgb888::new(64, 224, 240);
-    const TEXT_WHITE: Rgb888 = Rgb888::new(245, 248, 252);
-    const TEXT_MUTED: Rgb888 = Rgb888::new(150, 162, 180);
-    const CLIP_RED: Rgb888 = Rgb888::new(240, 64, 64);
-    const CLIP_BLUE: Rgb888 = Rgb888::new(72, 148, 255);
-    const AF_LOCK_GREEN: Rgb888 = Rgb888::new(64, 232, 120);
+impl ThemeColors {
+    const fn for_palette(palette: UiPalette) -> Self {
+        match palette {
+            // Default twilight/sage/amber palette matching the 16-bit GM-STORM1 splash
+            UiPalette::StormTwilight => Self {
+                bg_bar: Rgb888::new(18, 14, 30),   // #120e1e deep twilight night
+                panel_bg: Rgb888::new(30, 24, 54), // #1e1836 twilight indigo
+                border: Rgb888::new(118, 72, 116), // #764874 user dusty plum
+                accent_amber: Rgb888::new(255, 158, 44), // #ff9e2c warm amber (paired w/ #c96600)
+                accent_cyan: Rgb888::new(107, 229, 255), // #6be5ff storm electric cyan
+                text_white: Rgb888::new(244, 251, 255), // #f4fbff crisp white
+                text_muted: Rgb888::new(115, 150, 112), // #739670 user sage green
+                clip_red: Rgb888::new(240, 80, 64), // highlight clip warning
+                clip_blue: Rgb888::new(38, 120, 184), // #2678b8 storm blue
+                af_lock_green: Rgb888::new(115, 150, 112), // #739670 user sage green
+            },
+            // Alternate Classic studio high-contrast charcoal/gold/cyan palette
+            UiPalette::ClassicHighContrast => Self {
+                bg_bar: Rgb888::new(14, 16, 20),
+                panel_bg: Rgb888::new(20, 24, 30),
+                border: Rgb888::new(72, 80, 96),
+                accent_amber: Rgb888::new(255, 196, 36),
+                accent_cyan: Rgb888::new(64, 224, 240),
+                text_white: Rgb888::new(245, 248, 252),
+                text_muted: Rgb888::new(150, 162, 180),
+                clip_red: Rgb888::new(240, 64, 64),
+                clip_blue: Rgb888::new(72, 148, 255),
+                af_lock_green: Rgb888::new(64, 232, 120),
+            },
+        }
+    }
 
     fn draw_box<D: DrawTarget<Color = Rgb888>>(
         target: &mut D,
@@ -150,6 +181,7 @@ impl MinimalHighContrastTheme {
     }
 
     fn draw_pill<D: DrawTarget<Color = Rgb888>>(
+        &self,
         target: &mut D,
         x: i32,
         w: u32,
@@ -158,33 +190,35 @@ impl MinimalHighContrastTheme {
         label: &str,
     ) -> Result<(), D::Error> {
         let border = if active {
-            Self::ACCENT_AMBER
+            self.accent_amber
         } else {
-            Self::BORDER
+            self.border
         };
         let fg = if active {
-            Self::ACCENT_AMBER
+            self.accent_amber
         } else {
-            Self::TEXT_WHITE
+            self.text_white
         };
-        Self::draw_box(target, x, 430, w, 42, Self::PANEL_BG, Some(border))?;
-        Self::draw_text_bg(target, text_x, 457, fg, Self::PANEL_BG, label)
+        Self::draw_box(target, x, 430, w, 42, self.panel_bg, Some(border))?;
+        Self::draw_text_bg(target, text_x, 457, fg, self.panel_bg, label)
     }
 
     fn draw_split_pill<D: DrawTarget<Color = Rgb888>>(
+        &self,
         target: &mut D,
         active: bool,
     ) -> Result<(), D::Error> {
         let color = if active {
-            Self::ACCENT_AMBER
+            self.accent_amber
         } else {
-            Self::ACCENT_CYAN
+            self.accent_cyan
         };
-        Self::draw_box(target, 646, 6, 62, 28, Self::PANEL_BG, Some(color))?;
-        Self::draw_text_bg(target, 660, 25, color, Self::PANEL_BG, "A|B")
+        Self::draw_box(target, 646, 6, 62, 28, self.panel_bg, Some(color))?;
+        Self::draw_text_bg(target, 660, 25, color, self.panel_bg, "A|B")
     }
 
     fn draw_header_pill<D: DrawTarget<Color = Rgb888>>(
+        &self,
         target: &mut D,
         x: i32,
         w: u32,
@@ -192,17 +226,18 @@ impl MinimalHighContrastTheme {
         label: &str,
     ) -> Result<(), D::Error> {
         let color = if active {
-            Self::ACCENT_AMBER
+            self.accent_amber
         } else {
-            Self::TEXT_MUTED
+            self.text_muted
         };
-        Self::draw_box(target, x, 6, w, 28, Self::PANEL_BG, Some(color))?;
-        Self::draw_text_bg(target, x + 10, 25, color, Self::PANEL_BG, label)
+        Self::draw_box(target, x, 6, w, 28, self.panel_bg, Some(color))?;
+        Self::draw_text_bg(target, x + 10, 25, color, self.panel_bg, label)
     }
 
     /// Draws a camera-authentic corner-bracket AF focus reticle (`48×48` px, NEON `fill_solid`
     /// bars) at `(fp.x, fp.y)`: emerald green when AF is locked, cyan when searching/ready.
     fn draw_focus_reticle<D: DrawTarget<Color = Rgb888>>(
+        &self,
         target: &mut D,
         fp: gm1_ui_core::FocusPoint,
     ) -> Result<(), D::Error> {
@@ -210,9 +245,9 @@ impl MinimalHighContrastTheme {
             return Ok(());
         }
         let color = if fp.locked {
-            Self::AF_LOCK_GREEN
+            self.af_lock_green
         } else {
-            Self::ACCENT_CYAN
+            self.accent_cyan
         };
         let half = 24i32;
         let leg = 12u32;
@@ -280,13 +315,13 @@ impl MinimalHighContrastTheme {
         let badge = Self::format_top_badge(vm);
         if vm.hud_density == HudDensity::Minimal {
             // Minimal corner-only HUD: compact top-left recipe badge + bottom-left exposure strip
-            Self::draw_focus_reticle(target, vm.focus_point)?;
-            Self::draw_box(target, 10, 8, 360, 28, Self::BG_BAR, Some(Self::BORDER))?;
-            Self::draw_text(target, 18, 27, Self::ACCENT_AMBER, badge.as_str())?;
+            self.draw_focus_reticle(target, vm.focus_point)?;
+            Self::draw_box(target, 10, 8, 360, 28, self.bg_bar, Some(self.border))?;
+            Self::draw_text(target, 18, 27, self.accent_amber, badge.as_str())?;
             if vm.split_compare {
-                Self::draw_split_pill(target, true)?;
+                self.draw_split_pill(target, true)?;
             }
-            Self::draw_box(target, 10, 442, 290, 28, Self::BG_BAR, Some(Self::BORDER))?;
+            Self::draw_box(target, 10, 442, 290, 28, self.bg_bar, Some(self.border))?;
             let mut exp = StackStr::<32>::new();
             let _ = write!(
                 exp,
@@ -296,44 +331,44 @@ impl MinimalHighContrastTheme {
                 vm.exposure.aperture_tenths % 10,
                 vm.exposure.iso
             );
-            Self::draw_text(target, 20, 461, Self::TEXT_WHITE, exp.as_str())?;
+            Self::draw_text(target, 20, 461, self.text_white, exp.as_str())?;
             return Ok(());
         }
 
         // Top status bar: Slot badge, Active LUT, Engine Mode, Grain indicator, Status Toast, [ZEB] & [A|B] pills
-        Self::draw_box(target, 0, 0, OSD_WIDTH, 42, Self::BG_BAR, None)?;
+        Self::draw_box(target, 0, 0, OSD_WIDTH, 42, self.bg_bar, None)?;
         Self::draw_text_bg(
             target,
             14,
             27,
-            Self::ACCENT_AMBER,
-            Self::BG_BAR,
+            self.accent_amber,
+            self.bg_bar,
             badge.as_str(),
         )?;
         Self::draw_text_bg(
             target,
             420,
             27,
-            Self::TEXT_MUTED,
-            Self::BG_BAR,
+            self.text_muted,
+            self.bg_bar,
             vm.status_toast.as_str(),
         )?;
-        Self::draw_header_pill(target, 584, 56, vm.zebra_enabled, "ZEB")?;
-        Self::draw_split_pill(target, vm.split_compare)?;
-        Self::draw_focus_reticle(target, vm.focus_point)?;
+        self.draw_header_pill(target, 584, 56, vm.zebra_enabled, "ZEB")?;
+        self.draw_split_pill(target, vm.split_compare)?;
+        self.draw_focus_reticle(target, vm.focus_point)?;
 
         // Live 16-bin histogram in top-right below status bar
         let hx = 560;
         let hy = 54;
-        Self::draw_box(target, hx, hy, 146, 54, Self::BG_BAR, Some(Self::BORDER))?;
+        Self::draw_box(target, hx, hy, 146, 54, self.bg_bar, Some(self.border))?;
         for (i, &bin) in vm.histogram_bins.iter().enumerate() {
             let bh = ((bin as u32) * 44 / 64).clamp(2, 44);
             let bar_color = if i == 0 && vm.shadow_clipping {
-                Self::CLIP_BLUE
+                self.clip_blue
             } else if i == 15 && vm.highlight_clipping {
-                Self::CLIP_RED
+                self.clip_red
             } else {
-                Self::TEXT_WHITE
+                self.text_white
             };
             Self::draw_box(
                 target,
@@ -347,11 +382,11 @@ impl MinimalHighContrastTheme {
         }
 
         // Bottom exposure triangle bar (1-button direct controls)
-        Self::draw_box(target, 0, 422, OSD_WIDTH, 58, Self::BG_BAR, None)?;
+        Self::draw_box(target, 0, 422, OSD_WIDTH, 58, self.bg_bar, None)?;
 
         let mut s_shutter = StackStr::<16>::new();
         let _ = write!(s_shutter, "1/{}", vm.exposure.shutter_denom);
-        Self::draw_text(target, 16, 457, Self::TEXT_WHITE, s_shutter.as_str())?;
+        Self::draw_text(target, 16, 457, self.text_white, s_shutter.as_str())?;
 
         let mut s_ap = StackStr::<16>::new();
         let _ = write!(
@@ -360,7 +395,7 @@ impl MinimalHighContrastTheme {
             vm.exposure.aperture_tenths / 10,
             vm.exposure.aperture_tenths % 10
         );
-        Self::draw_pill(
+        self.draw_pill(
             target,
             120,
             124,
@@ -371,7 +406,7 @@ impl MinimalHighContrastTheme {
 
         let mut s_iso = StackStr::<16>::new();
         let _ = write!(s_iso, "ISO {}", vm.exposure.iso);
-        Self::draw_pill(
+        self.draw_pill(
             target,
             260,
             148,
@@ -383,16 +418,16 @@ impl MinimalHighContrastTheme {
         // Leica/Fuji-style EV pill with analog -3..0..+3 meter scale
         let ev_active = vm.direct_focus == DirectControlFocus::ExposureComp;
         let ev_border = if ev_active {
-            Self::ACCENT_AMBER
+            self.accent_amber
         } else {
-            Self::BORDER
+            self.border
         };
         let ev_fg = if ev_active {
-            Self::ACCENT_AMBER
+            self.accent_amber
         } else {
-            Self::TEXT_WHITE
+            self.text_white
         };
-        Self::draw_box(target, 424, 430, 148, 42, Self::PANEL_BG, Some(ev_border))?;
+        Self::draw_box(target, 424, 430, 148, 42, self.panel_bg, Some(ev_border))?;
         let mut s_ev = StackStr::<16>::new();
         let sign = if vm.exposure.ev_thirds < 0 { "-" } else { "+" };
         let abs_ev = vm.exposure.ev_thirds.unsigned_abs();
@@ -400,12 +435,12 @@ impl MinimalHighContrastTheme {
         Self::draw_text(target, 456, 449, ev_fg, s_ev.as_str())?;
         // Analog scale ticks (-3..+3 EV = 7 major ticks across x = 440..556)
         let scale_y = 459;
-        Self::draw_box(target, 440, scale_y + 2, 116, 2, Self::BORDER, None)?;
+        Self::draw_box(target, 440, scale_y + 2, 116, 2, self.border, None)?;
         for t in 0..=6 {
             let tx = 440 + t * 19;
             let th = if t == 3 { 8 } else { 5 };
             let ty = if t == 3 { scale_y - 1 } else { scale_y };
-            Self::draw_box(target, tx, ty, 2, th, Self::TEXT_MUTED, None)?;
+            Self::draw_box(target, tx, ty, 2, th, self.text_muted, None)?;
         }
         // Needle position for ev_thirds in -9..=+9
         let clamped_ev = (vm.exposure.ev_thirds as i32).clamp(-9, 9);
@@ -416,7 +451,7 @@ impl MinimalHighContrastTheme {
             scale_y - 2,
             4,
             9,
-            Self::ACCENT_AMBER,
+            self.accent_amber,
             None,
         )?;
 
@@ -427,10 +462,10 @@ impl MinimalHighContrastTheme {
             430,
             118,
             42,
-            Self::PANEL_BG,
-            Some(Self::ACCENT_CYAN),
+            self.panel_bg,
+            Some(self.accent_cyan),
         )?;
-        Self::draw_text(target, 608, 457, Self::ACCENT_CYAN, "Q.LUT")?;
+        Self::draw_text(target, 608, 457, self.accent_cyan, "Q.LUT")?;
         Ok(())
     }
 
@@ -448,13 +483,13 @@ impl MinimalHighContrastTheme {
                     0,
                     340,
                     OSD_HEIGHT,
-                    Self::PANEL_BG,
-                    Some(Self::BORDER),
+                    self.panel_bg,
+                    Some(self.border),
                 )?;
                 let mut hdr = StackStr::<32>::new();
                 let _ = write!(hdr, "L10 QUICK MENU  C{}", vm.active_slot + 1);
-                Self::draw_text(target, 398, 32, Self::ACCENT_AMBER, hdr.as_str())?;
-                Self::draw_text(target, 398, 56, Self::TEXT_MUTED, "DIAL:LUT  SET:EDIT")?;
+                Self::draw_text(target, 398, 32, self.accent_amber, hdr.as_str())?;
+                Self::draw_text(target, 398, 56, self.text_muted, "DIAL:LUT  SET:EDIT")?;
 
                 let visible = vm.catalog_count.min(8);
                 for i in 0..visible {
@@ -466,15 +501,11 @@ impl MinimalHighContrastTheme {
                         y,
                         308,
                         36,
-                        if selected {
-                            Self::BG_BAR
-                        } else {
-                            Self::PANEL_BG
-                        },
+                        if selected { self.bg_bar } else { self.panel_bg },
                         Some(if selected {
-                            Self::ACCENT_AMBER
+                            self.accent_amber
                         } else {
-                            Self::BORDER
+                            self.border
                         }),
                     )?;
                     Self::draw_text(
@@ -482,23 +513,23 @@ impl MinimalHighContrastTheme {
                         410,
                         y + 24,
                         if selected {
-                            Self::ACCENT_AMBER
+                            self.accent_amber
                         } else {
-                            Self::TEXT_WHITE
+                            self.text_white
                         },
                         vm.catalog_names[i].as_str(),
                     )?;
                 }
 
                 // Bottom parameter summary card inside L10 Mode 1 panel
-                Self::draw_box(target, 396, 418, 308, 48, Self::BG_BAR, Some(Self::BORDER))?;
+                Self::draw_box(target, 396, 418, 308, 48, self.bg_bar, Some(self.border))?;
                 let mut sum = StackStr::<40>::new();
                 let _ = write!(
                     sum,
                     "OPAC:{}%  CON:{:+}  B:{}%",
                     vm.lut_params.opacity_pct, vm.lut_params.contrast, vm.lut_params.dual_blend_pct
                 );
-                Self::draw_text(target, 408, 448, Self::ACCENT_CYAN, sum.as_str())?;
+                Self::draw_text(target, 408, 448, self.accent_cyan, sum.as_str())?;
             }
             QuickMenuMode::Mode2CompactTopBar => {
                 // Compact top bar (720×92) leaving live view unobstructed below.
@@ -508,8 +539,8 @@ impl MinimalHighContrastTheme {
                     0,
                     OSD_WIDTH,
                     92,
-                    Self::PANEL_BG,
-                    Some(Self::BORDER),
+                    self.panel_bg,
+                    Some(self.border),
                 )?;
                 let mut line1 = StackStr::<64>::new();
                 let _ = write!(
@@ -519,7 +550,7 @@ impl MinimalHighContrastTheme {
                     vm.active_lut_name.as_str(),
                     vm.lut_params.opacity_pct
                 );
-                Self::draw_text(target, 16, 34, Self::ACCENT_AMBER, line1.as_str())?;
+                Self::draw_text(target, 16, 34, self.accent_amber, line1.as_str())?;
                 let mut line2 = StackStr::<64>::new();
                 let _ = write!(
                     line2,
@@ -529,13 +560,15 @@ impl MinimalHighContrastTheme {
                     vm.lut_params.wb_temp,
                     vm.lut_params.dual_blend_pct
                 );
-                Self::draw_text(target, 16, 70, Self::TEXT_WHITE, line2.as_str())?;
+                Self::draw_text(target, 16, 70, self.text_white, line2.as_str())?;
             }
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_slider_bar<D: DrawTarget<Color = Rgb888>>(
+        &self,
         target: &mut D,
         x: i32,
         y: i32,
@@ -545,11 +578,11 @@ impl MinimalHighContrastTheme {
         selected: bool,
     ) -> Result<(), D::Error> {
         let (val, min, max, bipolar) = range;
-        Self::draw_box(target, x, y, w, h, Self::BORDER, None)?;
+        Self::draw_box(target, x, y, w, h, self.border, None)?;
         let fill_color = if selected {
-            Self::ACCENT_AMBER
+            self.accent_amber
         } else {
-            Self::ACCENT_CYAN
+            self.accent_cyan
         };
         let span = (max - min).max(1);
         let clamped = val.clamp(min, max);
@@ -564,7 +597,7 @@ impl MinimalHighContrastTheme {
                 Self::draw_box(target, mid - mag as i32, y, mag, h, fill_color, None)?;
             }
             // Center zero tick
-            Self::draw_box(target, mid - 1, y - 2, 2, h + 4, Self::TEXT_WHITE, None)?;
+            Self::draw_box(target, mid - 1, y - 2, 2, h + 4, self.text_white, None)?;
         } else {
             let fill_w = (((clamped - min) * w as i32) / span) as u32;
             if fill_w > 0 {
@@ -586,17 +619,17 @@ impl MinimalHighContrastTheme {
             0,
             360,
             OSD_HEIGHT,
-            Self::PANEL_BG,
-            Some(Self::BORDER),
+            self.panel_bg,
+            Some(self.border),
         )?;
         let mut hdr = StackStr::<32>::new();
         let _ = write!(hdr, "LUT EDITOR C{}", vm.active_slot + 1);
-        Self::draw_text(target, 376, 28, Self::ACCENT_CYAN, hdr.as_str())?;
-        Self::draw_header_pill(target, 584, 56, false, "RST")?;
-        Self::draw_split_pill(target, vm.split_compare)?;
+        Self::draw_text(target, 376, 28, self.accent_cyan, hdr.as_str())?;
+        self.draw_header_pill(target, 584, 56, false, "RST")?;
+        self.draw_split_pill(target, vm.split_compare)?;
 
         for (i, &field) in LutEditorField::ALL.iter().enumerate() {
-            let y = 38 + (i as i32) * 29;
+            let y = 38 + (i as i32) * 27;
             let selected = field == vm.editor_field;
             if selected {
                 Self::draw_box(
@@ -604,17 +637,17 @@ impl MinimalHighContrastTheme {
                     370,
                     y,
                     340,
-                    27,
-                    Self::BG_BAR,
-                    Some(Self::ACCENT_AMBER),
+                    25,
+                    self.bg_bar,
+                    Some(self.accent_amber),
                 )?;
             }
             let color = if selected {
-                Self::ACCENT_AMBER
+                self.accent_amber
             } else {
-                Self::TEXT_WHITE
+                self.text_white
             };
-            Self::draw_text(target, 380, y + 20, color, field.label())?;
+            Self::draw_text(target, 380, y + 18, color, field.label())?;
 
             let mut val = StackStr::<20>::new();
             let mut slider: Option<(i32, i32, i32, bool)> = None;
@@ -678,17 +711,24 @@ impl MinimalHighContrastTheme {
                 LutEditorField::SaveCustomSlot => {
                     let _ = write!(val, "[SAVE C{}]", vm.active_slot + 1);
                 }
+                LutEditorField::UiPalette => {
+                    let _ = write!(val, "{}", vm.ui_palette.label());
+                }
             }
             if let Some(range) = slider {
-                Self::draw_slider_bar(target, 514, y + 10, 114, 7, range, selected)?;
-                Self::draw_text(target, 638, y + 20, color, val.as_str())?;
+                self.draw_slider_bar(target, 514, y + 9, 114, 7, range, selected)?;
+                Self::draw_text(target, 638, y + 18, color, val.as_str())?;
             } else {
-                Self::draw_text(target, 514, y + 20, color, val.as_str())?;
+                Self::draw_text(target, 514, y + 18, color, val.as_str())?;
             }
         }
         Ok(())
     }
 }
+
+/// Pluggable HUD & Startup-Splash Theme (`720×480` OSD), styled by `vm.ui_palette`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MinimalHighContrastTheme;
 
 impl ThemeRenderer for MinimalHighContrastTheme {
     fn render<D>(&self, vm: &UiViewModel, target: &mut D) -> Result<(), D::Error>
@@ -699,11 +739,14 @@ impl ThemeRenderer for MinimalHighContrastTheme {
             // OSD suppression lifted; draw nothing over native Panasonic menus.
             return Ok(());
         }
+        let colors = ThemeColors::for_palette(vm.ui_palette);
         match vm.active_screen {
-            ActiveScreen::StartupSplash => splash::render_startup_splash(vm.splash_frame, target),
-            ActiveScreen::LiveViewHud => self.render_live_view(vm, target),
-            ActiveScreen::LutQuickMenu => self.render_quick_menu(vm, target),
-            ActiveScreen::LutEditorScreen => self.render_lut_editor(vm, target),
+            ActiveScreen::StartupSplash => {
+                splash::render_startup_splash(vm.splash_frame, vm.ui_palette, target)
+            }
+            ActiveScreen::LiveViewHud => colors.render_live_view(vm, target),
+            ActiveScreen::LutQuickMenu => colors.render_quick_menu(vm, target),
+            ActiveScreen::LutEditorScreen => colors.render_lut_editor(vm, target),
         }
     }
 }
@@ -798,6 +841,13 @@ mod tests {
         let mut buf_s6 = TestOsdBuffer::new();
         theme.render(&ui.view_model(), &mut buf_s6).unwrap();
         assert_ne!(buf_s0.pixels, buf_s6.pixels);
+
+        // Switching UiPalette changes both StartupSplash and LiveViewHud colors
+        ui.cycle_ui_palette();
+        assert_eq!(ui.view_model().ui_palette, UiPalette::ClassicHighContrast);
+        let mut buf_s6_classic = TestOsdBuffer::new();
+        theme.render(&ui.view_model(), &mut buf_s6_classic).unwrap();
+        assert_ne!(buf_s6.pixels, buf_s6_classic.pixels);
 
         // 6. StockFallbackMode draws 0 pixels
         ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Fn1));
