@@ -122,6 +122,22 @@ impl CacheControl for Armv7CacheControl {
         {
             let mut cur = (addr as usize) & !(DCACHE_LINE_BYTES - 1);
             let end = (addr as usize).saturating_add(len);
+            let end4 = end.saturating_sub(DCACHE_LINE_BYTES * 3);
+            while cur < end4 {
+                // 4x unrolled DCCMVAC (128 bytes per branch) to minimize loop overhead.
+                core::arch::asm!(
+                    "mcr p15, 0, {0}, c7, c10, 1",
+                    "add {0}, {0}, #32",
+                    "mcr p15, 0, {0}, c7, c10, 1",
+                    "add {0}, {0}, #32",
+                    "mcr p15, 0, {0}, c7, c10, 1",
+                    "add {0}, {0}, #32",
+                    "mcr p15, 0, {0}, c7, c10, 1",
+                    "add {0}, {0}, #32",
+                    inout(reg) cur,
+                    options(nostack, preserves_flags)
+                );
+            }
             while cur < end {
                 // DCCMVAC: Clean data cache line by MVA to Point of Coherency
                 core::arch::asm!(
@@ -166,19 +182,32 @@ impl OsdArgb8888Target<'_> {
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     #[inline(always)]
     unsafe fn fill_u32_neon(mut dst: *mut u32, mut count: usize, val: u32) {
-        if count >= 8 {
-            let blocks = count >> 3;
-            count &= 7;
+        if count >= 16 {
+            let blocks16 = count >> 4;
+            count &= 15;
             core::arch::asm!(
                 ".fpu neon",
                 "vdup.32 q0, {val}",
                 "vdup.32 q1, {val}",
                 "2:",
                 "vst1.32 {{d0, d1, d2, d3}}, [{dst}]!",
+                "vst1.32 {{d0, d1, d2, d3}}, [{dst}]!",
                 "subs {rem}, {rem}, #1",
                 "bne 2b",
                 dst = inout(reg) dst,
-                rem = inout(reg) blocks => _,
+                rem = inout(reg) blocks16 => _,
+                val = in(reg) val,
+                options(nostack),
+            );
+        }
+        if count >= 8 {
+            count -= 8;
+            core::arch::asm!(
+                ".fpu neon",
+                "vdup.32 q0, {val}",
+                "vdup.32 q1, {val}",
+                "vst1.32 {{d0, d1, d2, d3}}, [{dst}]!",
+                dst = inout(reg) dst,
                 val = in(reg) val,
                 options(nostack),
             );
@@ -264,15 +293,17 @@ impl DrawTarget for OsdArgb8888Target<'_> {
             let fb_ptr = self.fb.as_mut_ptr();
             let mut iter = colors.into_iter();
             let mut count = 0u32;
+            let mut row_ptr = unsafe { fb_ptr.add((y0 as u32 * OSD_WIDTH + x0 as u32) as usize) };
             for dy in 0..h {
                 let y = (y0 + dy) as u32;
-                let row_base = (y * OSD_WIDTH + x0 as u32) as usize;
                 self.dirty_rows[(y >> 5) as usize] |= 1u32 << (y & 31);
-                for dx in 0..w as usize {
+                let mut dst = row_ptr;
+                for _ in 0..w as usize {
                     if let Some(c) = iter.next() {
                         // SAFETY: clipped inside `0..OSD_WIDTH` × `0..OSD_HEIGHT`.
                         unsafe {
-                            *fb_ptr.add(row_base + dx) = Self::pack_argb(c);
+                            dst.write(Self::pack_argb(c));
+                            dst = dst.add(1);
                         }
                         count += 1;
                     } else {
@@ -280,6 +311,7 @@ impl DrawTarget for OsdArgb8888Target<'_> {
                         return Ok(());
                     }
                 }
+                row_ptr = unsafe { row_ptr.add(OSD_WIDTH as usize) };
             }
             self.drawn_pixels = self.drawn_pixels.saturating_add(count);
             return Ok(());
