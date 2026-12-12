@@ -36,13 +36,14 @@ pub const fn editor_touch_row(x: u16, y: u16) -> u8 {
     if x < 360 {
         return 255;
     }
-    if y < 38 {
+    let y32 = y as u32;
+    if y32 < 38 {
         return 255;
     }
-    if y >= 470 {
+    if y32 >= 470 {
         return 255;
     }
-    let dy = (y as u32) - 38;
+    let dy = y32 - 38;
     let row = (dy * 1214) >> 15;
     if row >= 16 {
         255
