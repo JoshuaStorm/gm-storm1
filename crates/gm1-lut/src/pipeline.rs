@@ -187,12 +187,16 @@ pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
 /// branchless `select_tetrahedron_33_packed`.
 #[inline(always)]
 fn select_tetrahedron_33(rgb: [u16; 3]) -> (usize, usize, usize, i32, i32, i32) {
-    // Since `sr = rgb[c] << 5`, `sr >> 12 == rgb[c] >> 7` and `sr & 0xFFF == (rgb[c] & 0x7F) << 5`.
-    let base =
-        ((rgb[2] >> 7) as usize) * 1089 + ((rgb[1] >> 7) as usize) * 33 + ((rgb[0] >> 7) as usize);
-    let fr = ((rgb[0] & 0x7F) as i32) << 5;
-    let fg = ((rgb[1] & 0x7F) as i32) << 5;
-    let fb = ((rgb[2] & 0x7F) as i32) << 5;
+    // Clamp to 4095 so `rgb[c] >> 7 <= 31` unconditionally (even when callers pass `Q12_ONE == 4096`),
+    // guaranteeing `base + 1123 <= 35_936 < WORKING_LUT_ENTRIES` (`Tetrahedron.tetrahedron_offsets_in_bounds`).
+    let r = rgb[0].min(4095);
+    let g = rgb[1].min(4095);
+    let b = rgb[2].min(4095);
+    // Since `sr = r << 5`, `sr >> 12 == r >> 7` and `sr & 0xFFF == (r & 0x7F) << 5`.
+    let base = ((b >> 7) as usize) * 1089 + ((g >> 7) as usize) * 33 + ((r >> 7) as usize);
+    let fr = ((r & 0x7F) as i32) << 5;
+    let fg = ((g & 0x7F) as i32) << 5;
+    let fb = ((b & 0x7F) as i32) << 5;
 
     let (o1, o2, d1, d2, d3) = if fr >= fg {
         if fg >= fb {
