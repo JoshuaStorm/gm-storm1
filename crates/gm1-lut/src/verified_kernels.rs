@@ -46,10 +46,12 @@ pub const fn q12_to_u8_fast(v: u16) -> u8 {
     (v >> 4) as u8
 }
 
-/// Exact rounded 8-bit (`0..=255`) → Q12 (`0..=4096`) conversion.
+/// Exact rounded 8-bit (`0..=255`) → Q12 (`0..=4096`) conversion, division-free
+/// (`(v << 4) + (((v << 4) + 127) * 257 + 257 >> 16)` == `(v * 4096 + 127) / 255` for all `u8`).
 #[inline(always)]
 pub const fn u8_to_q12_exact(v: u8) -> u16 {
-    (((v as u32) * 4096 + 127) / 255) as u16
+    let s = (v as u32) << 4;
+    (s + (((s + 127) * 257 + 257) >> 16)) as u16
 }
 
 /// Exact rounded Q12 (`0..=4096`) → 8-bit (`0..=255`) conversion.

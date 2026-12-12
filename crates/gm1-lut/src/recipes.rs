@@ -274,7 +274,12 @@ mod tests {
     #[test]
     fn test_all_curated_recipes_solve_cleanly_in_hybrid_isp() {
         let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
-        for recipe in FilmRecipe::ALL {
+        let recipes = if cfg!(miri) {
+            &FilmRecipe::ALL[..1]
+        } else {
+            &FilmRecipe::ALL[..]
+        };
+        for &recipe in recipes {
             generate_recipe_lut_33(recipe, &mut lut);
             let hybrid = HybridIspLut::solve_from_33(&lut);
             // Mid-gray sanity check: HybridIsp tracks 33^3 LUT within tight tolerance

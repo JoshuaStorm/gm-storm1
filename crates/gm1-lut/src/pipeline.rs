@@ -1562,6 +1562,12 @@ mod tests {
             arena.alloc_rgb_q12(WORKING_LUT_ENTRIES).unwrap_err(),
             LutError::ArenaExhausted
         );
+        // Exercise Profile v2 Anneal-verified pointer load under host & Miri tests.
+        let word: u32 = 0x5354_4F31; // "STO1"
+        assert_eq!(
+            unsafe { crate::verified_ptr_kernels::load_lut_word_u32(&word as *const u32) },
+            0x5354_4F31
+        );
     }
 
     #[test]
@@ -1590,14 +1596,18 @@ mod tests {
         assert_eq!(lut.get(32, 32, 32), [Q12_ONE, Q12_ONE, Q12_ONE]);
         assert!((lut.get(16, 16, 16)[0] as i32 - 2048).abs() <= 1);
 
-        // Serialize 33³ and re-parse
-        let mut cube33 = String::new();
-        serialize_cube_33(&lut, "RoundTrip33", &mut cube33).unwrap();
-        let mut buf2 = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
-        let lut2 = parse_cube_into_33(&cube33, &mut buf2).unwrap();
-        assert_eq!(lut2.data, lut.data);
+        // Serialize 33³ and re-parse (skip 35,937-line float re-parse under Miri)
+        #[cfg(not(miri))]
+        {
+            let mut cube33 = String::new();
+            serialize_cube_33(&lut, "RoundTrip33", &mut cube33).unwrap();
+            let mut buf2 = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+            let lut2 = parse_cube_into_33(&cube33, &mut buf2).unwrap();
+            assert_eq!(lut2.data, lut.data);
+        }
 
         // Reject out-of-range size (> 65)
+        let mut buf2 = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
         let bad = "LUT_3D_SIZE 128\n0 0 0\n";
         assert_eq!(
             parse_cube_into_33(bad, &mut buf2).unwrap_err(),
@@ -1647,6 +1657,7 @@ mod tests {
         assert!(yuyv[2] > yuyv[0]);
     }
 
+    #[cfg(not(miri))]
     fn assert_lut_accuracy(name: &str, lut: &[[u16; 3]]) {
         let hybrid = HybridIspLut::solve_from_33(lut);
         let mut sum_de = 0.0f64;
@@ -1697,6 +1708,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(miri))]
     fn test_torture_mode_a_and_b_across_diverse_luts() {
         let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
 

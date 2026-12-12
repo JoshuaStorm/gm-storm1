@@ -7,6 +7,8 @@ namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.AiPcc Anneal.AiPcc.AutoProve
 
+set_option maxRecDepth 8192
+
 /-- Discharge all 14 captured acyclic scalar MIR bodies in `verified_kernels.rs`
     via `Anneal.AiPcc.AutoProve.bodyVerified_of_autoVerifyAcyclic`. -/
 public theorem verify : Expected.claim := by
