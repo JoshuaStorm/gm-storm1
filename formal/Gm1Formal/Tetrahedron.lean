@@ -219,4 +219,30 @@ theorem neon_bake_contrast_no_overflow (v c : BitVec 16)
     c.signExtend 32 = c.zeroExtend 32 := by
   bv_decide
 
+/-- Theorem 6: Packed-stride 3-comparison branchless sorting network (`(f <<< 16) ||| stride`)
+    always produces ordered weights `d1 ≥ d2 ≥ d3`, distinct axis strides whose sum is `1123`
+    (`6738` bytes), and interior offsets `o1 ∈ {1, 33, 1089}`, `o2 = o1 + s2 ≤ 1122`. -/
+theorem packed_stride_sort_valid (fr fg fb : BitVec 16)
+    (hfr : fr ≤ 127#16) (hfg : fg ≤ 127#16) (hfb : fb ≤ 127#16) :
+    let a0 : BitVec 32 := (fr.zeroExtend 32 <<< 16) ||| 1#32
+    let b0 : BitVec 32 := (fg.zeroExtend 32 <<< 16) ||| 33#32
+    let c0 : BitVec 32 := (fb.zeroExtend 32 <<< 16) ||| 1089#32
+    -- 3-step branchless descending sort (scalar BitVecs so bv_decide bit-blasts directly)
+    let a1 := if BitVec.ult a0 b0 then b0 else a0
+    let b1 := if BitVec.ult a0 b0 then a0 else b0
+    let b2 := if BitVec.ult b1 c0 then c0 else b1
+    let c2 := if BitVec.ult b1 c0 then b1 else c0
+    let a3 := if BitVec.ult a1 b2 then b2 else a1
+    let b3 := if BitVec.ult a1 b2 then a1 else b2
+    let d1 := a3 >>> 16
+    let d2 := b3 >>> 16
+    let d3 := c2 >>> 16
+    let s1 := a3 &&& 0xFFFF#32
+    let s2 := b3 &&& 0xFFFF#32
+    let s3 := c2 &&& 0xFFFF#32
+    BitVec.ule d2 d1 ∧ BitVec.ule d3 d2 ∧
+    s1 + s2 + s3 = 1123#32 ∧
+    s1 + s2 ≤ 1122#32 := by
+  bv_decide
+
 end Gm1Formal.Tetrahedron

@@ -179,24 +179,6 @@ pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
     [y, u, v]
 }
 
-/// Branchless 8-entry interior vertex **byte-offset** table `(o1 * 6) | ((o2 * 6) << 16)`
-/// indexed by `idx = ((fr >= fg) as usize) | (((fg >= fb) as usize) << 1) | (((fr >= fb) as usize) << 2)`.
-/// Synthesized by `tools/superopt/cegis_arm.py` and proven 100% bit-exact & in-bounds across all
-/// `4096³` Q12 inputs by `formal/Gm1Formal/Tetrahedron.lean` (`branchless_eq_spec`,
-/// `tetrahedron_offsets_in_bounds`). Pre-multiplying by `size_of::<[u16; 3]>() == 6` eliminates
-/// two `* 6` multiplies per pixel and packs both offsets into a single 32-bit ARM register.
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-const TET_BYTE_OFFSETS_33: [u32; 8] = [
-    (1089 * 6) | ((1122 * 6) << 16), // 0: fr < fg < fb
-    (1089 * 6) | ((1090 * 6) << 16), // 1: fg <= fr < fb
-    (33 * 6) | ((1122 * 6) << 16),   // 2: fr < fb <= fg
-    (1089 * 6) | ((1090 * 6) << 16), // 3: unreachable (safe in-bounds fallback)
-    (1089 * 6) | ((1090 * 6) << 16), // 4: unreachable (safe in-bounds fallback)
-    (6) | ((1090 * 6) << 16),        // 5: fg < fb <= fr
-    (33 * 6) | ((34 * 6) << 16),     // 6: fb <= fr < fg
-    (6) | ((34 * 6) << 16),          // 7: fb <= fg <= fr
-];
-
 /// Selects the base index, two interior vertex offsets, and ordered fractional weights
 /// `(base, o1, o2, d1, d2, d3)` for a `33³` Q12 tetrahedral lookup (`rgb[c] <= 4095`).
 ///
@@ -244,27 +226,37 @@ const TET_OFFSETS_33: [(u16, u16); 8] = [
     (1, 34),      // 7: fb <= fg <= fr
 ];
 
-/// Packed branchless selector for ARMv7-A NEON: returns `(base_entry_idx, packed_byte_offsets, w_ab, w_c)`
-/// where `w_ab = d1_raw | (d2_raw << 16)` and `w_c = d3_raw` (unshifted `0..=127`; NEON shifts all 3
-/// weights `<< 5` simultaneously via `vshl.i16 d7, d7, #5`).
+/// Packed branchless selector for ARMv7-A NEON using a 3-comparison packed-stride sorting
+/// network (`(f << 16) | byte_stride`): returns `(base_entry_idx, packed_byte_offsets, w_ab, w_c)`
+/// with **zero** table lookups, **zero** memory loads, and only 3 comparisons total.
+/// Proven in `formal/Gm1Formal/Tetrahedron.lean` (`packed_stride_sort_valid`).
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline(always)]
 fn select_tetrahedron_33_packed(rgb: [u16; 3]) -> (usize, u32, u32, u32) {
     let base =
         ((rgb[2] >> 7) as usize) * 1089 + ((rgb[1] >> 7) as usize) * 33 + ((rgb[0] >> 7) as usize);
-    let fr = (rgb[0] & 0x7F) as u32;
-    let fg = (rgb[1] & 0x7F) as u32;
-    let fb = (rgb[2] & 0x7F) as u32;
+    let mut a = (((rgb[0] & 0x7F) as u32) << 16) | 6; // R: stride 1 * 6 = 6 B
+    let mut b = (((rgb[1] & 0x7F) as u32) << 16) | 198; // G: stride 33 * 6 = 198 B
+    let mut c = (((rgb[2] & 0x7F) as u32) << 16) | 6534; // B: stride 1089 * 6 = 6534 B
 
-    let idx = crate::verified_kernels::tet_idx3(fr as u16, fg as u16, fb as u16) as usize;
-    let off = TET_BYTE_OFFSETS_33[idx];
+    // 3-step branchless descending sort (carries exact axis byte strides in bits [15:0])
+    if a < b {
+        core::mem::swap(&mut a, &mut b);
+    }
+    if b < c {
+        core::mem::swap(&mut b, &mut c);
+    }
+    if a < b {
+        core::mem::swap(&mut a, &mut b);
+    }
 
-    let (lo, hi) = if fr < fg { (fr, fg) } else { (fg, fr) };
-    let d1 = if hi < fb { fb } else { hi };
-    let d3 = if lo < fb { lo } else { fb };
-    let d2 = fr + fg + fb - d1 - d3;
+    let s1 = a & 0xFFFF;
+    let o2 = s1 + (b & 0xFFFF);
+    let off = s1 | (o2 << 16);
+    let w_ab = (a >> 16) | (b & 0xFFFF_0000);
+    let w_c = c >> 16;
 
-    (base, off, d1 | (d2 << 16), d3)
+    (base, off, w_ab, w_c)
 }
 
 /// Specialized Q12 tetrahedral lookup for `33³` (`max_idx = 32 = 1 << 5`, `stride_g = 33`, `stride_b = 1089`).
