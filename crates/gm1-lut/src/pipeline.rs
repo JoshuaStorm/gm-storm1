@@ -1620,27 +1620,31 @@ mod tests {
         );
 
         // Verify 65³ streaming decimation into 33³ without extra heap/arena
-        let mut cube65 = String::from("LUT_3D_SIZE 65\n");
-        for b in 0..65 {
-            for g in 0..65 {
-                for r in 0..65 {
-                    let _ = core::fmt::Write::write_fmt(
-                        &mut cube65,
-                        format_args!(
-                            "{:.5} {:.5} {:.5}\n",
-                            r as f32 / 64.0,
-                            g as f32 / 64.0,
-                            b as f32 / 64.0
-                        ),
-                    );
+        // (skip 274k-line string formatting under Miri to keep CI fast)
+        #[cfg(not(miri))]
+        {
+            let mut cube65 = String::from("LUT_3D_SIZE 65\n");
+            for b in 0..65 {
+                for g in 0..65 {
+                    for r in 0..65 {
+                        let _ = core::fmt::Write::write_fmt(
+                            &mut cube65,
+                            format_args!(
+                                "{:.5} {:.5} {:.5}\n",
+                                r as f32 / 64.0,
+                                g as f32 / 64.0,
+                                b as f32 / 64.0
+                            ),
+                        );
+                    }
                 }
             }
+            let lut65 = parse_cube_into_33(&cube65, &mut buf2).unwrap();
+            assert_eq!(lut65.size, 33);
+            assert_eq!(lut65.get(0, 0, 0), [0, 0, 0]);
+            assert_eq!(lut65.get(16, 16, 16), [2048, 2048, 2048]);
+            assert_eq!(lut65.get(32, 32, 32), [Q12_ONE, Q12_ONE, Q12_ONE]);
         }
-        let lut65 = parse_cube_into_33(&cube65, &mut buf2).unwrap();
-        assert_eq!(lut65.size, 33);
-        assert_eq!(lut65.get(0, 0, 0), [0, 0, 0]);
-        assert_eq!(lut65.get(16, 16, 16), [2048, 2048, 2048]);
-        assert_eq!(lut65.get(32, 32, 32), [Q12_ONE, Q12_ONE, Q12_ONE]);
     }
 
     #[test]
@@ -1765,8 +1769,13 @@ mod tests {
         bake_working_lut(&id, None, &params, &mut lut);
         assert_lut_accuracy("sat_hue_wb_grade", &lut);
 
-        // 4. All 5 curated FilmRecipe profiles
-        for recipe in crate::recipes::FilmRecipe::ALL {
+        // 4. Curated FilmRecipe profiles (1 under Miri to stay fast, all 5 natively)
+        let recipes = if cfg!(miri) {
+            &crate::recipes::FilmRecipe::ALL[..1]
+        } else {
+            &crate::recipes::FilmRecipe::ALL[..]
+        };
+        for &recipe in recipes {
             crate::recipes::generate_recipe_lut_33(recipe, &mut lut);
             assert_lut_accuracy(recipe.name(), &lut);
         }
