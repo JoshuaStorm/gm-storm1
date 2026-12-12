@@ -33,19 +33,12 @@ pub const fn clamp_focus_y(y: u16) -> u16 {
 /// (`(dy * 971) >> 15 == dy / 27` for all `dy in 0..=442`).
 #[inline(always)]
 pub const fn editor_touch_row(x: u16, y: u16) -> u8 {
-    if x < 360 {
+    let dy = (y as i32) - 38;
+    if x < 360 || dy < 0 || dy >= 432 {
         return 255;
     }
-    let y32 = y as u32;
-    if y32 < 38 {
-        return 255;
-    }
-    if y32 >= 470 {
-        return 255;
-    }
-    let dy = y32 - 38;
     let row = (dy * 1214) >> 15;
-    if row >= 16 {
+    if row < 0 || row >= 16 {
         255
     } else {
         row as u8
