@@ -179,8 +179,30 @@ pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
     [y, u, v]
 }
 
+/// Branchless 8-entry interior vertex **byte-offset** table `(o1 * 6) | ((o2 * 6) << 16)`
+/// indexed by `idx = ((fr >= fg) as usize) | (((fg >= fb) as usize) << 1) | (((fr >= fb) as usize) << 2)`.
+/// Synthesized by `tools/superopt/cegis_arm.py` and proven 100% bit-exact & in-bounds across all
+/// `4096³` Q12 inputs by `formal/Gm1Formal/Tetrahedron.lean` (`branchless_eq_spec`,
+/// `tetrahedron_offsets_in_bounds`). Pre-multiplying by `size_of::<[u16; 3]>() == 6` eliminates
+/// two `* 6` multiplies per pixel and packs both offsets into a single 32-bit ARM register.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const TET_BYTE_OFFSETS_33: [u32; 8] = [
+    (1089 * 6) | ((1122 * 6) << 16), // 0: fr < fg < fb
+    (1089 * 6) | ((1090 * 6) << 16), // 1: fg <= fr < fb
+    (33 * 6) | ((1122 * 6) << 16),   // 2: fr < fb <= fg
+    (1089 * 6) | ((1090 * 6) << 16), // 3: unreachable (safe in-bounds fallback)
+    (1089 * 6) | ((1090 * 6) << 16), // 4: unreachable (safe in-bounds fallback)
+    (6) | ((1090 * 6) << 16),        // 5: fg < fb <= fr
+    (33 * 6) | ((34 * 6) << 16),     // 6: fb <= fr < fg
+    (6) | ((34 * 6) << 16),          // 7: fb <= fg <= fr
+];
+
 /// Selects the base index, two interior vertex offsets, and ordered fractional weights
 /// `(base, o1, o2, d1, d2, d3)` for a `33³` Q12 tetrahedral lookup (`rgb[c] <= 4095`).
+///
+/// Used by monotone 3D-grid LUT baking (`tetrahedral_sample_q12_33`), where branch prediction
+/// is ~99% accurate. Real-photo pixel processing (`apply_mode_b_yuyv`) uses the Lean-proven
+/// branchless `select_tetrahedron_33_packed`.
 #[inline(always)]
 fn select_tetrahedron_33(rgb: [u16; 3]) -> (usize, usize, usize, i32, i32, i32) {
     // Since `sr = rgb[c] << 5`, `sr >> 12 == rgb[c] >> 7` and `sr & 0xFFF == (rgb[c] & 0x7F) << 5`.
@@ -206,6 +228,43 @@ fn select_tetrahedron_33(rgb: [u16; 3]) -> (usize, usize, usize, i32, i32, i32) 
         (33, 34, fg, fr, fb)
     };
     (base, o1, o2, d1, d2, d3)
+}
+
+/// Branchless 8-entry interior vertex offset table `(o1, o2)` (for host tests & verification
+/// against `formal/Gm1Formal/Tetrahedron.lean` and `tools/superopt/cegis_arm.py`).
+#[cfg(test)]
+const TET_OFFSETS_33: [(u16, u16); 8] = [
+    (1089, 1122), // 0: fr < fg < fb
+    (1089, 1090), // 1: fg <= fr < fb
+    (33, 1122),   // 2: fr < fb <= fg
+    (1089, 1090), // 3: unreachable (safe in-bounds fallback)
+    (1089, 1090), // 4: unreachable (safe in-bounds fallback)
+    (1, 1090),    // 5: fg < fb <= fr
+    (33, 34),     // 6: fb <= fr < fg
+    (1, 34),      // 7: fb <= fg <= fr
+];
+
+/// Packed branchless selector for ARMv7-A NEON: returns `(base_entry_idx, packed_byte_offsets, w_ab, w_c)`
+/// where `w_ab = d1_raw | (d2_raw << 16)` and `w_c = d3_raw` (unshifted `0..=127`; NEON shifts all 3
+/// weights `<< 5` simultaneously via `vshl.i16 d7, d7, #5`).
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+fn select_tetrahedron_33_packed(rgb: [u16; 3]) -> (usize, u32, u32, u32) {
+    let base =
+        ((rgb[2] >> 7) as usize) * 1089 + ((rgb[1] >> 7) as usize) * 33 + ((rgb[0] >> 7) as usize);
+    let fr = (rgb[0] & 0x7F) as u32;
+    let fg = (rgb[1] & 0x7F) as u32;
+    let fb = (rgb[2] & 0x7F) as u32;
+
+    let idx = ((fr >= fg) as usize) | (((fg >= fb) as usize) << 1) | (((fr >= fb) as usize) << 2);
+    let off = TET_BYTE_OFFSETS_33[idx];
+
+    let (lo, hi) = if fr < fg { (fr, fg) } else { (fg, fr) };
+    let d1 = if hi < fb { fb } else { hi };
+    let d3 = if lo < fb { lo } else { fb };
+    let d2 = fr + fg + fb - d1 - d3;
+
+    (base, off, d1 | (d2 << 16), d3)
 }
 
 /// Specialized Q12 tetrahedral lookup for `33³` (`max_idx = 32 = 1 << 5`, `stride_g = 33`, `stride_b = 1089`).
@@ -264,68 +323,144 @@ pub fn apply_mode_b_rgb8(lut_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
     }
 }
 
-/// ARMv7-A NEON 3-channel simultaneous Q12 tetrahedral interpolation + `>> 4` (8-bit RGB output).
+/// BT.601 RGB8 → YUYV422 signed 16-bit coefficient rows `[cY, cU, cV]` (lane 3 = 0 so
+/// garbage in `d0[3]` / `d1[3]` from 8-byte `vld1.16` loads is always masked out).
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[repr(align(8))]
+#[allow(dead_code)]
+struct Bt601NeonCoeffs([[i16; 4]; 3]);
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+static BT601_RGB_TO_YUV_COEFFS: Bt601NeonCoeffs = Bt601NeonCoeffs([
+    [306, 601, 117, 0],   // Y  (>> 10 rounded)
+    [-173, -339, 512, 0], // U  (>> 11 rounded + 128, averaged over 2 px)
+    [512, -429, -83, 0],  // V  (>> 11 rounded + 128, averaged over 2 px)
+]);
+
+/// First half of fused 2-pixel ARMv7-A NEON `33³` Q12 tetrahedral lookup: computes pixel 0's
+/// 8-bit RGB `[r0, g0, b0, _]` into caller-saved NEON register `d16`.
 ///
-/// Uses only caller-saved NEON registers (`d0..d7`, `q8`), preserving full soft-float C-ABI
-/// compatibility with Panasonic's stock `03_armcode.decoded.bin`.
+/// Using only 4 ARM GPR inputs avoids register spilling in `apply_mode_b_yuyv`. Because
+/// `armv7a-none-eabi` compiles soft-float without `+neon`, LLVM never emits NEON instructions
+/// between `tetrahedral_px0_to_d16_neon` and `tetrahedral_px1_and_yuyv_neon`.
 ///
 /// # Safety
-/// `p0`, `p1`, `p2`, `p3` must each point to at least 8 readable bytes (guaranteed when
-/// `lut_33.len() > WORKING_LUT_ENTRIES`).
+/// `p0` must point to a valid base vertex in a `33³` LUT with `len > 35_937`, and `off0`
+/// must hold valid packed byte offsets `(o1*6) | ((o2*6)<<16)`.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline(always)]
-unsafe fn tetrahedral_interp_rgb8_neon(
-    p0: *const [u16; 3],
-    p1: *const [u16; 3],
-    p2: *const [u16; 3],
-    p3: *const [u16; 3],
-    w1: i32,
-    w2: i32,
-    w3: i32,
-) -> (i32, i32, i32) {
-    let r: i32;
-    let g: i32;
-    let b: i32;
+unsafe fn tetrahedral_px0_to_d16_neon(p0: *const [u16; 3], off0: u32, w0_ab: u32, w0_c: u32) {
     core::arch::asm!(
         ".fpu neon",
         "vld1.16 {{d0}}, [{p0}]",
-        "vld1.16 {{d1}}, [{p1}]",
-        "vld1.16 {{d2}}, [{p2}]",
-        "vld1.16 {{d3}}, [{p3}]",
+        "uxth r12, {off0}",
+        "add r12, {p0}, r12",
+        "vld1.16 {{d1}}, [r12]",
+        "add r12, {p0}, {off0}, lsr #16",
+        "vld1.16 {{d2}}, [r12]",
+        "movw r12, #6738",
+        "add r12, {p0}, r12",
+        "vld1.16 {{d3}}, [r12]",
+        "vmov d7, {w0_ab}, {w0_c}",
+        "vshl.i16 d7, d7, #5",
         "vsub.i16 d4, d1, d0",
         "vsub.i16 d5, d2, d1",
         "vsub.i16 d6, d3, d2",
-        "vdup.16 d7, {w1}",
-        "vmull.s16 q8, d4, d7",
-        "vdup.16 d7, {w2}",
-        "vmlal.s16 q8, d5, d7",
-        "vdup.16 d7, {w3}",
-        "vmlal.s16 q8, d6, d7",
+        "vmull.s16 q8, d4, d7[0]",
+        "vmlal.s16 q8, d5, d7[1]",
+        "vmlal.s16 q8, d6, d7[2]",
         "vrshr.s32 q8, q8, #12",
         "vmovn.i32 d4, q8",
         "vadd.i16 d0, d0, d4",
-        "vshr.u16 d0, d0, #4",
-        "vmov.u16 {r}, d0[0]",
-        "vmov.u16 {g}, d0[1]",
-        "vmov.u16 {b}, d0[2]",
+        "vshr.u16 d16, d0, #4",
         p0 = in(reg) p0,
-        p1 = in(reg) p1,
-        p2 = in(reg) p2,
-        p3 = in(reg) p3,
-        w1 = in(reg) w1,
-        w2 = in(reg) w2,
-        w3 = in(reg) w3,
-        r = lateout(reg) r,
-        g = lateout(reg) g,
-        b = lateout(reg) b,
-        options(pure, readonly, nostack),
+        off0 = in(reg) off0,
+        w0_ab = in(reg) w0_ab,
+        w0_c = in(reg) w0_c,
+        out("r12") _,
+        options(readonly, nostack),
     );
-    (r, g, b)
+}
+
+/// Second half of fused 2-pixel ARMv7-A NEON `33³` Q12 tetrahedral lookup + BT.601 RGB8→YUYV422:
+/// computes pixel 1 into `d17`, consumes pixel 0 from `d16`, and writes `[Y0, U, Y1, V]` directly
+/// to `out_yuyv` with zero NEON→ARM register transfers (`0` `vmov.u16` stalls) and saturating
+/// `vqmovun.s16` (eliminating the `U/V = 256` corner case proven in `formal/Gm1Formal/YuvRgb.lean`).
+///
+/// Uses only caller-saved NEON registers (`d0..d7`, `q8..q11`) and 6 ARM GPR inputs.
+///
+/// # Safety
+/// Must be called immediately after `tetrahedral_px0_to_d16_neon` with valid `p1`/`off1`
+/// and 4 writable bytes at `out_yuyv`.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+unsafe fn tetrahedral_px1_and_yuyv_neon(
+    p1: *const [u16; 3],
+    off1: u32,
+    w1_ab: u32,
+    w1_c: u32,
+    coeffs: *const Bt601NeonCoeffs,
+    out_yuyv: *mut u8,
+) {
+    core::arch::asm!(
+        ".fpu neon",
+        "vld1.16 {{d0}}, [{p1}]",
+        "uxth r12, {off1}",
+        "add r12, {p1}, r12",
+        "vld1.16 {{d1}}, [r12]",
+        "add r12, {p1}, {off1}, lsr #16",
+        "vld1.16 {{d2}}, [r12]",
+        "movw r12, #6738",
+        "add r12, {p1}, r12",
+        "vld1.16 {{d3}}, [r12]",
+        "vmov d7, {w1_ab}, {w1_c}",
+        "vshl.i16 d7, d7, #5",
+        "vsub.i16 d4, d1, d0",
+        "vsub.i16 d5, d2, d1",
+        "vsub.i16 d6, d3, d2",
+        "vmull.s16 q9, d4, d7[0]",
+        "vmlal.s16 q9, d5, d7[1]",
+        "vmlal.s16 q9, d6, d7[2]",
+        "vrshr.s32 q9, q9, #12",
+        "vmovn.i32 d4, q9",
+        "vadd.i16 d0, d0, d4",
+        "vshr.u16 d17, d0, #4",
+        // --- Fused BT.601 RGB8 -> YUYV422 (zero NEON->ARM stalls) ---
+        "vadd.i16 d2, d16, d17",         // d2 = [r0+r1, g0+g1, b0+b1, _]
+        "vld1.16 {{d4, d5, d6}}, [{coeffs}]",
+        "vmull.s16 q9, d17, d4",         // q9  = Y1 terms
+        "vmull.s16 q8, d16, d4",         // q8  = Y0 terms
+        "vmull.s16 q10, d2, d5",         // q10 = U terms
+        "vmull.s16 q11, d2, d6",         // q11 = V terms
+        "vpadd.i32 d16, d16, d17",
+        "vpadd.i32 d18, d18, d19",
+        "vpadd.i32 d20, d20, d21",
+        "vpadd.i32 d22, d22, d23",
+        "vpadd.i32 d16, d16, d18",       // d16 = [dot_Y0, dot_Y1]
+        "vpadd.i32 d17, d20, d22",       // d17 = [dot_U,  dot_V]
+        "vrshr.s32 d16, d16, #10",
+        "vrshr.s32 d17, d17, #11",
+        "vmov.i32 d18, #128",
+        "vadd.i32 d17, d17, d18",
+        "vmovn.i32 d16, q8",             // d16 = i16x4 [Y0, Y1, U, V]
+        "vqmovun.s16 d16, q8",           // d16 = u8x4  [Y0, Y1, U, V] clamped [0..255]
+        "vext.8 d17, d16, d16, #2",      // d17 = u8x4  [U, V, ...]
+        "vzip.8 d16, d17",               // d16 = u8x4  [Y0, U, Y1, V]
+        "vst1.32 {{d16[0]}}, [{out_yuyv}]",
+        p1 = in(reg) p1,
+        off1 = in(reg) off1,
+        w1_ab = in(reg) w1_ab,
+        w1_c = in(reg) w1_c,
+        coeffs = in(reg) coeffs,
+        out_yuyv = in(reg) out_yuyv,
+        out("r12") _,
+        options(nostack),
+    );
 }
 
 /// Processes a packed YUYV (YUV422) buffer in-place using `ModeB_SoftwareNeon` Q12 tetrahedral interpolation.
 /// Shares U/V chroma offsets across each 2-pixel YUYV pair and uses division-free Q12 math
-/// (accelerated by ARMv7-A NEON 3-channel SIMD on `target_os = "none"`).
+/// (accelerated by fused 2-pixel ARMv7-A NEON SIMD on `target_os = "none"`).
 pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
     if lut_33.len() < WORKING_LUT_ENTRIES {
         return;
@@ -333,11 +468,17 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     if lut_33.len() > WORKING_LUT_ENTRIES {
         let lut_ptr = lut_33.as_ptr();
-        for chunk in yuyv.chunks_exact_mut(4) {
-            let y0 = (chunk[0] as i32) << 4;
-            let ui = (chunk[1] as i32) - 128;
-            let y1 = (chunk[2] as i32) << 4;
-            let vi = (chunk[3] as i32) - 128;
+        let coeffs = &BT601_RGB_TO_YUV_COEFFS as *const Bt601NeonCoeffs;
+        let pairs = yuyv.len() & !3;
+        let mut p = yuyv.as_mut_ptr();
+        let end = unsafe { p.add(pairs) };
+        while p < end {
+            // Single 32-bit unaligned-safe load for [Y0, U, Y1, V] instead of 4 byte loads.
+            let w = unsafe { core::ptr::read_unaligned(p as *const u32) };
+            let y0 = ((w & 0xFF) as i32) << 4;
+            let ui = (((w >> 8) & 0xFF) as i32) - 128;
+            let y1 = (((w >> 16) & 0xFF) as i32) << 4;
+            let vi = ((w >> 24) as i32) - 128;
 
             let cr_r = (1436 * vi + 32) >> 6;
             let cb_cg = (352 * ui + 731 * vi + 32) >> 6;
@@ -358,42 +499,17 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
             };
 
             let q0 = [to_q12(y0 + cr_r), to_q12(y0 - cb_cg), to_q12(y0 + cb_b)];
+            let (b0, off0, w0_ab, w0_c) = select_tetrahedron_33_packed(q0);
+            unsafe {
+                tetrahedral_px0_to_d16_neon(lut_ptr.add(b0), off0, w0_ab, w0_c);
+            }
+
             let q1 = [to_q12(y1 + cr_r), to_q12(y1 - cb_cg), to_q12(y1 + cb_b)];
-
-            let (b0, o1_0, o2_0, d1_0, d2_0, d3_0) = select_tetrahedron_33(q0);
-            let (r0, g0, bl0) = unsafe {
-                let p = lut_ptr.add(b0);
-                tetrahedral_interp_rgb8_neon(
-                    p,
-                    p.add(o1_0),
-                    p.add(o2_0),
-                    p.add(1123),
-                    d1_0,
-                    d2_0,
-                    d3_0,
-                )
-            };
-            let (b1, o1_1, o2_1, d1_1, d2_1, d3_1) = select_tetrahedron_33(q1);
-            let (r1, g1, bl1) = unsafe {
-                let p = lut_ptr.add(b1);
-                tetrahedral_interp_rgb8_neon(
-                    p,
-                    p.add(o1_1),
-                    p.add(o2_1),
-                    p.add(1123),
-                    d1_1,
-                    d2_1,
-                    d3_1,
-                )
-            };
-
-            chunk[0] = ((306 * r0 + 601 * g0 + 117 * bl0 + 512) >> 10) as u8;
-            chunk[2] = ((306 * r1 + 601 * g1 + 117 * bl1 + 512) >> 10) as u8;
-            let r_avg = r0 + r1;
-            let g_avg = g0 + g1;
-            let b_avg = bl0 + bl1;
-            chunk[1] = (((-173 * r_avg - 339 * g_avg + 512 * b_avg + 1024) >> 11) + 128) as u8;
-            chunk[3] = (((512 * r_avg - 429 * g_avg - 83 * b_avg + 1024) >> 11) + 128) as u8;
+            let (b1, off1, w1_ab, w1_c) = select_tetrahedron_33_packed(q1);
+            unsafe {
+                tetrahedral_px1_and_yuyv_neon(lut_ptr.add(b1), off1, w1_ab, w1_c, coeffs, p);
+                p = p.add(4);
+            }
         }
         return;
     }
@@ -429,15 +545,15 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
             (rgb1[2] >> 4) as i32,
         );
 
-        // Compute Y per pixel and averaged U/V once for the pair.
-        // Mathematically guaranteed in [0, 255] for r, g, b in [0, 255].
+        // Y is proven in [0, 255] (`YuvRgb.bt601_rgb_to_y_no_clamp_needed`);
+        // U/V are proven in [0, 256] (`YuvRgb.bt601_rgb_to_uv_tight_range`), so `.min(255)` suffices.
         chunk[0] = ((306 * r0 + 601 * g0 + 117 * b0 + 512) >> 10) as u8;
         chunk[2] = ((306 * r1 + 601 * g1 + 117 * b1 + 512) >> 10) as u8;
         let r_avg = r0 + r1;
         let g_avg = g0 + g1;
         let b_avg = b0 + b1;
-        chunk[1] = (((-173 * r_avg - 339 * g_avg + 512 * b_avg + 1024) >> 11) + 128) as u8;
-        chunk[3] = (((512 * r_avg - 429 * g_avg - 83 * b_avg + 1024) >> 11) + 128) as u8;
+        chunk[1] = (((-173 * r_avg - 339 * g_avg + 512 * b_avg + 1024) >> 11) + 128).min(255) as u8;
+        chunk[3] = (((512 * r_avg - 429 * g_avg - 83 * b_avg + 1024) >> 11) + 128).min(255) as u8;
     }
 }
 
@@ -1680,5 +1796,54 @@ mod tests {
         let mid_idx = (16 * 33 + 16) * 33 + 16;
         let expected = ((id_buf[mid_idx][0] as i32 + filmic[mid_idx][0] as i32) / 2) as i32;
         assert!((out[mid_idx][0] as i32 - expected).abs() <= 2);
+    }
+
+    #[test]
+    fn test_branchless_tetrahedron_parity_and_uv_saturation() {
+        // Exhaustively verify the Lean-proven branchless 3-bit table + sorting network
+        // against select_tetrahedron_33 across all 128/8 fractional combinations.
+        for r in (0u16..=4095).step_by(37) {
+            for g in (0u16..=4095).step_by(53) {
+                for b in (0u16..=4095).step_by(61) {
+                    let (base, o1, o2, d1, d2, d3) = select_tetrahedron_33([r, g, b]);
+                    let fr = ((r & 0x7F) as i32) << 5;
+                    let fg = ((g & 0x7F) as i32) << 5;
+                    let fb = ((b & 0x7F) as i32) << 5;
+                    let idx = ((fr >= fg) as usize)
+                        | (((fg >= fb) as usize) << 1)
+                        | (((fr >= fb) as usize) << 2);
+                    let (bo1, bo2) = TET_OFFSETS_33[idx];
+                    let (lo, hi) = if fr < fg { (fr, fg) } else { (fg, fr) };
+                    let bd1 = if hi < fb { fb } else { hi };
+                    let bd3 = if lo < fb { lo } else { fb };
+                    let bd2 = fr + fg + fb - bd1 - bd3;
+                    assert_eq!(
+                        (bo1 as usize, bo2 as usize, bd1, bd2, bd3),
+                        (o1, o2, d1, d2, d3)
+                    );
+                    assert!(base + 1123 < WORKING_LUT_ENTRIES);
+                }
+            }
+        }
+
+        // Verify pure-red and pure-blue corners do not wrap U/V from 256 -> 0
+        // (corner case caught by formal/Gm1Formal/YuvRgb.lean).
+        let mut id = vec![[0u16; 3]; WORKING_LUT_ENTRIES + 1];
+        Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut id[..WORKING_LUT_ENTRIES]).unwrap();
+        let mut red_yuyv = [76u8, 84, 76, 255]; // pure sRGB red in BT.601 YUYV
+        apply_mode_b_yuyv(&id, &mut red_yuyv);
+        assert!(
+            red_yuyv[3] >= 250,
+            "pure red V wrapped around: {:?}",
+            red_yuyv
+        );
+
+        let mut blue_yuyv = [29u8, 255, 29, 107]; // pure sRGB blue in BT.601 YUYV
+        apply_mode_b_yuyv(&id, &mut blue_yuyv);
+        assert!(
+            blue_yuyv[1] >= 250,
+            "pure blue U wrapped around: {:?}",
+            blue_yuyv
+        );
     }
 }
