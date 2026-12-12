@@ -7,6 +7,7 @@ pub mod grain;
 pub mod pipeline;
 pub mod recipes;
 pub mod verified_kernels;
+pub mod verified_ptr_kernels;
 
 pub use cube::{
     parse_3dl_into_33, parse_any_lut_into_33, parse_cube_header, parse_cube_into_33,

@@ -1,6 +1,10 @@
 //! Pure `#![no_std]` arithmetic kernels structured for direct `rustc` MIR verification
 //! via Google `cargo-anneal` (`formal/anneal/request.json`, native `x86_64-unknown-linux-gnu`)
 //! and Lean 4 `bv_decide` (`formal/Gm1Formal/`).
+//!
+//! All functions in this module are self-contained, loop-free, panic-free, and overflow-free
+//! for every valid Rust input, so `Anneal.AiPcc.AutoProve.bodyVerified_of_autoVerifyAcyclic`
+//! discharges their exact `rustc` MIR bodies directly.
 
 /// Branchless 3-bit tetrahedron comparison index:
 /// `bit0 = (fr >= fg)`, `bit1 = (fg >= fb)`, `bit2 = (fr >= fb)`.
@@ -16,6 +20,20 @@ pub const fn tet_idx3(fr: u16, fg: u16, fb: u16) -> u8 {
     c0 | c1 | c2
 }
 
+/// Computes the base `33³` vertex index for a Q12 RGB triplet, clamping each channel to
+/// `0..=4095` so `base <= 34_813` and `base + 1123 <= 35_936 < 35_937` unconditionally —
+/// even when callers pass `Q12_ONE == 4096`.
+#[inline(always)]
+pub const fn tet_base_33(r: u16, g: u16, b: u16) -> u32 {
+    let rc = if r > 4095 { 4095u32 } else { r as u32 };
+    let gc = if g > 4095 { 4095u32 } else { g as u32 };
+    let bc = if b > 4095 { 4095u32 } else { b as u32 };
+    let ri = rc >> 7;
+    let gi = gc >> 7;
+    let bi = bc >> 7;
+    bi * 1089 + gi * 33 + ri
+}
+
 /// Branchless 8-bit → Q12 (`0..=4095`) conversion (`(v << 4) | (v >> 4)`), division-free.
 #[inline(always)]
 pub const fn u8_to_q12_fast(v: u8) -> u16 {
@@ -26,4 +44,133 @@ pub const fn u8_to_q12_fast(v: u8) -> u16 {
 #[inline(always)]
 pub const fn q12_to_u8_fast(v: u16) -> u8 {
     (v >> 4) as u8
+}
+
+/// Exact rounded 8-bit (`0..=255`) → Q12 (`0..=4096`) conversion.
+#[inline(always)]
+pub const fn u8_to_q12_exact(v: u8) -> u16 {
+    (((v as u32) * 4096 + 127) / 255) as u16
+}
+
+/// Exact rounded Q12 (`0..=4096`) → 8-bit (`0..=255`) conversion.
+#[inline(always)]
+pub const fn q12_to_u8_exact(v: u16) -> u8 {
+    let c = if v > 4096 { 4096u32 } else { v as u32 };
+    ((c * 255 + 2048) >> 12) as u8
+}
+
+/// Division-free BT.601 full-range YUV → Q12 Red channel (`0..=4095`).
+#[inline(always)]
+pub const fn bt601_yuv_to_r_q12(y: u8, v: u8) -> u16 {
+    let yi = (y as i32) << 4;
+    let vi = (v as i32) - 128;
+    let cr_r = (1436 * vi + 32) >> 6;
+    let s = yi + cr_r;
+    let c = if s < 0 {
+        0
+    } else if s > 4080 {
+        4080
+    } else {
+        s
+    };
+    let q = c + (c >> 8);
+    (if q > 4095 { 4095 } else { q }) as u16
+}
+
+/// Division-free BT.601 full-range YUV → Q12 Green channel (`0..=4095`).
+#[inline(always)]
+pub const fn bt601_yuv_to_g_q12(y: u8, u: u8, v: u8) -> u16 {
+    let yi = (y as i32) << 4;
+    let ui = (u as i32) - 128;
+    let vi = (v as i32) - 128;
+    let cb_cg = (352 * ui + 731 * vi + 32) >> 6;
+    let s = yi - cb_cg;
+    let c = if s < 0 {
+        0
+    } else if s > 4080 {
+        4080
+    } else {
+        s
+    };
+    let q = c + (c >> 8);
+    (if q > 4095 { 4095 } else { q }) as u16
+}
+
+/// Division-free BT.601 full-range YUV → Q12 Blue channel (`0..=4095`).
+#[inline(always)]
+pub const fn bt601_yuv_to_b_q12(y: u8, u: u8) -> u16 {
+    let yi = (y as i32) << 4;
+    let ui = (u as i32) - 128;
+    let cb_b = (1815 * ui + 32) >> 6;
+    let s = yi + cb_b;
+    let c = if s < 0 {
+        0
+    } else if s > 4080 {
+        4080
+    } else {
+        s
+    };
+    let q = c + (c >> 8);
+    (if q > 4095 { 4095 } else { q }) as u16
+}
+
+/// BT.601 full-range 8-bit RGB → 8-bit Y channel (`0..=255`).
+#[inline(always)]
+pub const fn bt601_rgb_to_y_u8(r: u8, g: u8, b: u8) -> u8 {
+    let y = (306 * (r as i32) + 601 * (g as i32) + 117 * (b as i32) + 512) >> 10;
+    if y < 0 {
+        0
+    } else if y > 255 {
+        255
+    } else {
+        y as u8
+    }
+}
+
+/// BT.601 full-range 8-bit RGB → 8-bit U channel (`0..=255`).
+#[inline(always)]
+pub const fn bt601_rgb_to_u_u8(r: u8, g: u8, b: u8) -> u8 {
+    let u = ((-173 * (r as i32) - 339 * (g as i32) + 512 * (b as i32) + 512) >> 10) + 128;
+    if u < 0 {
+        0
+    } else if u > 255 {
+        255
+    } else {
+        u as u8
+    }
+}
+
+/// BT.601 full-range 8-bit RGB → 8-bit V channel (`0..=255`).
+#[inline(always)]
+pub const fn bt601_rgb_to_v_u8(r: u8, g: u8, b: u8) -> u8 {
+    let v = ((512 * (r as i32) - 429 * (g as i32) - 83 * (b as i32) + 512) >> 10) + 128;
+    if v < 0 {
+        0
+    } else if v > 255 {
+        255
+    } else {
+        v as u8
+    }
+}
+
+/// Symmetric parabolic film-grain luminance density weight:
+/// `bell(y) = (y * (255 - y)) >> 6`, scaled by `amp` (`>> 4`).
+/// Zero at `y = 0` (pure shadows) and `y = 255` (specular highlights).
+#[inline(always)]
+pub const fn grain_luma_bell_scale(y: u8, amp: u16) -> u16 {
+    let yi = y as u32;
+    let bell = (yi * (255 - yi)) >> 6;
+    (((amp as u32) * bell) >> 4) as u16
+}
+
+/// Asymmetric negative-film silver-halide density weight peaking in Zone III–V (`y ≈ 60–120`):
+/// `asym(y) = (bell(y) * (64 + ((255 - y) >> 1))) >> 7`, scaled by `amp` (`>> 4`).
+/// Matches the ARMv7-A NEON asymmetric grain envelope proven in `formal/Gm1Formal/GrainNeon.lean`.
+#[inline(always)]
+pub const fn grain_asym_film_scale(y: u8, amp: u16) -> u16 {
+    let yi = y as u32;
+    let inv = 255 - yi;
+    let bell = (yi * inv) >> 6;
+    let asym = (bell * (64 + (inv >> 1))) >> 7;
+    (((amp as u32) * asym) >> 4) as u16
 }

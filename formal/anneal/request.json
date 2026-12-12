@@ -8,7 +8,22 @@
   },
   "scope": {
     "kind": "selected_unit",
-    "roots": ["tet_idx3", "u8_to_q12_fast", "q12_to_u8_fast"]
+    "roots": [
+      "tet_idx3",
+      "tet_base_33",
+      "u8_to_q12_fast",
+      "q12_to_u8_fast",
+      "u8_to_q12_exact",
+      "q12_to_u8_exact",
+      "bt601_yuv_to_r_q12",
+      "bt601_yuv_to_g_q12",
+      "bt601_yuv_to_b_q12",
+      "bt601_rgb_to_y_u8",
+      "bt601_rgb_to_u_u8",
+      "bt601_rgb_to_v_u8",
+      "grain_luma_bell_scale",
+      "grain_asym_film_scale"
+    ]
   },
   "proof": {
     "source_root": ".",

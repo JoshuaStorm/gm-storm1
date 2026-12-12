@@ -20,14 +20,13 @@ pub const GM1_ISP_9X9X9_BYTES: usize = 2188;
 /// Converts an 8-bit channel (`0..=255`) to Q12 (`0..=4096`).
 #[inline]
 pub fn u8_to_q12(v: u8) -> u16 {
-    ((v as u32 * Q12_ONE as u32 + 127) / 255) as u16
+    crate::verified_kernels::u8_to_q12_exact(v)
 }
 
 /// Converts a Q12 channel (`0..=4096`) to 8-bit (`0..=255`).
 #[inline]
 pub fn q12_to_u8(v: u16) -> u8 {
-    let clamped = v.min(Q12_MAX) as u32;
-    ((clamped * 255 + 2048) >> 12).min(255) as u8
+    crate::verified_kernels::q12_to_u8_exact(v)
 }
 
 /// Fixed-point Q12 Sakamoto 6-tetrahedra 3D LUT interpolation.
@@ -146,37 +145,24 @@ pub fn tetrahedral_sample_q12(data: &[[u16; 3]], size: usize, rgb: [u16; 3]) -> 
 /// Division-free BT.601 full-range YUV (8-bit Y, U, V) to Q12 RGB.
 #[inline(always)]
 pub fn yuv8_to_rgb_q12(y: u8, u: u8, v: u8) -> [u16; 3] {
-    let yi = (y as i32) << 4; // 0..4080
-    let ui = (u as i32) - 128;
-    let vi = (v as i32) - 128;
-
-    // BT.601 chroma deltas scaled by 16 * 1024 -> shift 6
-    let cr_r = (1436 * vi + 32) >> 6;
-    let cb_cg = (352 * ui + 731 * vi + 32) >> 6;
-    let cb_b = (1815 * ui + 32) >> 6;
-
-    // Map 0..=4080 -> 0..=4096 without division: x + (x >> 8)
-    let r = (yi + cr_r).clamp(0, 4080);
-    let g = (yi - cb_cg).clamp(0, 4080);
-    let b = (yi + cb_b).clamp(0, 4080);
     [
-        (r + (r >> 8)).min(Q12_MAX as i32) as u16,
-        (g + (g >> 8)).min(Q12_MAX as i32) as u16,
-        (b + (b >> 8)).min(Q12_MAX as i32) as u16,
+        crate::verified_kernels::bt601_yuv_to_r_q12(y, v),
+        crate::verified_kernels::bt601_yuv_to_g_q12(y, u, v),
+        crate::verified_kernels::bt601_yuv_to_b_q12(y, u),
     ]
 }
 
 /// Converts Q12 RGB to BT.601 full-range 8-bit YUV.
 #[inline(always)]
 pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
-    let r = q12_to_u8(rgb[0]) as i32;
-    let g = q12_to_u8(rgb[1]) as i32;
-    let b = q12_to_u8(rgb[2]) as i32;
-
-    let y = ((306 * r + 601 * g + 117 * b + 512) >> 10).clamp(0, 255) as u8;
-    let u = (((-173 * r - 339 * g + 512 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
-    let v = (((512 * r - 429 * g - 83 * b + 512) >> 10) + 128).clamp(0, 255) as u8;
-    [y, u, v]
+    let r = q12_to_u8(rgb[0]);
+    let g = q12_to_u8(rgb[1]);
+    let b = q12_to_u8(rgb[2]);
+    [
+        crate::verified_kernels::bt601_rgb_to_y_u8(r, g, b),
+        crate::verified_kernels::bt601_rgb_to_u_u8(r, g, b),
+        crate::verified_kernels::bt601_rgb_to_v_u8(r, g, b),
+    ]
 }
 
 /// Selects the base index, two interior vertex offsets, and ordered fractional weights
@@ -187,13 +173,12 @@ pub fn rgb_q12_to_yuv8(rgb: [u16; 3]) -> [u8; 3] {
 /// branchless `select_tetrahedron_33_packed`.
 #[inline(always)]
 fn select_tetrahedron_33(rgb: [u16; 3]) -> (usize, usize, usize, i32, i32, i32) {
-    // Clamp to 4095 so `rgb[c] >> 7 <= 31` unconditionally (even when callers pass `Q12_ONE == 4096`),
-    // guaranteeing `base + 1123 <= 35_936 < WORKING_LUT_ENTRIES` (`Tetrahedron.tetrahedron_offsets_in_bounds`).
+    // Verified by `cargo-anneal` (`verified_kernels::tet_base_33`) to clamp `rgb[c]` to `0..=4095`
+    // so `base + 1123 <= 35_936 < WORKING_LUT_ENTRIES` unconditionally.
+    let base = crate::verified_kernels::tet_base_33(rgb[0], rgb[1], rgb[2]) as usize;
     let r = rgb[0].min(4095);
     let g = rgb[1].min(4095);
     let b = rgb[2].min(4095);
-    // Since `sr = r << 5`, `sr >> 12 == r >> 7` and `sr & 0xFFF == (r & 0x7F) << 5`.
-    let base = ((b >> 7) as usize) * 1089 + ((g >> 7) as usize) * 33 + ((r >> 7) as usize);
     let fr = ((r & 0x7F) as i32) << 5;
     let fg = ((g & 0x7F) as i32) << 5;
     let fb = ((b & 0x7F) as i32) << 5;

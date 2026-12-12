@@ -384,10 +384,9 @@ fn build_dye_chroma_53x53(size: GrainSize, seed: u32) -> [i8; COPRIME_LEN] {
 #[inline]
 fn build_luma_scale_lut(amp: i32) -> [u16; 256] {
     let mut lut = [0u16; 256];
+    let amp_u16 = amp.clamp(0, u16::MAX as i32) as u16;
     for (y, slot) in lut.iter_mut().enumerate() {
-        let yi = y as i32;
-        let bell = (yi * (255 - yi)) >> 6;
-        *slot = ((amp * bell) >> 4) as u16;
+        *slot = crate::verified_kernels::grain_luma_bell_scale(y as u8, amp_u16);
     }
     lut
 }
@@ -398,12 +397,9 @@ fn build_luma_scale_lut(amp: i32) -> [u16; 256] {
 #[inline]
 fn build_asymmetric_film_lut(amp: i32) -> [u16; 256] {
     let mut lut = [0u16; 256];
+    let amp_u16 = amp.clamp(0, u16::MAX as i32) as u16;
     for (y, slot) in lut.iter_mut().enumerate() {
-        let yi = y as i32;
-        let inv = 255 - yi;
-        let bell = (yi * inv) >> 6;
-        let asym = (bell * (64 + (inv >> 1))) >> 7;
-        *slot = ((amp * asym) >> 4) as u16;
+        *slot = crate::verified_kernels::grain_asym_film_scale(y as u8, amp_u16);
     }
     lut
 }
