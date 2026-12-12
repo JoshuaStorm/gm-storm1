@@ -18,6 +18,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--record-demo")
         .map(|w| PathBuf::from(&w[1]));
+    let record_splash = args
+        .windows(2)
+        .find(|w| w[0] == "--record-splash")
+        .map(|w| PathBuf::from(&w[1]));
     let export_stills = args
         .windows(2)
         .find(|w| w[0] == "--export-stills")
@@ -195,6 +199,53 @@ fn main() {
         }
     }
 
+    if let Some(ref splash_dir) = record_splash {
+        std::fs::create_dir_all(splash_dir).expect("failed to create splash output dir");
+        sim.ui.start_splash();
+        let mut key_frames: Vec<Vec<u8>> = Vec::new();
+        for f in 0..gm1_ui_core::SPLASH_TOTAL_FRAMES {
+            sim.render_frame();
+            let png_path = splash_dir.join(format!("splash_{f:02}.png"));
+            sim.framebuffer()
+                .save_png(&png_path)
+                .expect("failed to write splash frame PNG");
+            if matches!(f, 0 | 4 | 6 | 9 | 14) {
+                let mut rgb = Vec::with_capacity((OSD_WIDTH * OSD_HEIGHT * 3) as usize);
+                for px in sim.framebuffer().to_argb32() {
+                    rgb.push(((px >> 16) & 0xFF) as u8);
+                    rgb.push(((px >> 8) & 0xFF) as u8);
+                    rgb.push((px & 0xFF) as u8);
+                }
+                key_frames.push(rgb);
+            }
+            sim.ui.tick_splash();
+        }
+        // Stitch 5 key frames into a horizontal storyboard strip (1800x240 half-scale)
+        let tile_w = (OSD_WIDTH / 2) as usize;
+        let tile_h = (OSD_HEIGHT / 2) as usize;
+        let strip_w = tile_w * key_frames.len();
+        let mut strip = vec![0u8; strip_w * tile_h * 3];
+        for (i, rgb) in key_frames.iter().enumerate() {
+            for y in 0..tile_h {
+                for x in 0..tile_w {
+                    let src = ((y * 2) * OSD_WIDTH as usize + (x * 2)) * 3;
+                    let dst = (y * strip_w + i * tile_w + x) * 3;
+                    strip[dst..dst + 3].copy_from_slice(&rgb[src..src + 3]);
+                }
+            }
+        }
+        let strip_path = splash_dir.join("splash_storyboard.png");
+        let img = image::RgbImage::from_raw(strip_w as u32, tile_h as u32, strip)
+            .expect("valid storyboard dimensions");
+        img.save(&strip_path).expect("failed to save storyboard");
+        println!(
+            "Rendered {} splash frames + storyboard to {}",
+            gm1_ui_core::SPLASH_TOTAL_FRAMES,
+            splash_dir.display()
+        );
+        return;
+    }
+
     if let Some(ref out_raw) = record_demo {
         let frames = sim
             .record_demo_rgb24(out_raw, export_stills.as_deref())
@@ -248,6 +299,8 @@ fn main() {
     .expect("unable to open simulator window");
     window.set_target_fps(60);
 
+    sim.ui.start_splash();
+    let mut splash_tick_div: u8 = 0;
     let mut mouse_was_down = false;
     while window.is_open() {
         let key_map = [
@@ -259,12 +312,21 @@ fn main() {
             (Key::Q, PhysicalButton::Fn2QMenu),
             (Key::D, PhysicalButton::Display),
             (Key::S, PhysicalButton::RearDialPush),
+            (Key::Space, PhysicalButton::ShutterHalfPress),
             (Key::Backspace, PhysicalButton::Playback),
             (Key::Escape, PhysicalButton::Playback),
         ];
         for (k, btn) in key_map {
             if window.is_key_pressed(k, KeyRepeat::No) {
                 sim.press_button(btn);
+            }
+        }
+        // Advance 30 fps splash every 2nd 60 fps window tick (0.5 s total)
+        if sim.ui.active_screen == gm1_ui_core::ActiveScreen::StartupSplash {
+            splash_tick_div = splash_tick_div.wrapping_add(1);
+            if splash_tick_div & 1 == 0 {
+                sim.ui.tick_splash();
+                sim.render_frame();
             }
         }
         if window.is_key_pressed(Key::F, KeyRepeat::No) {

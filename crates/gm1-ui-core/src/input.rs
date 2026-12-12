@@ -15,6 +15,7 @@ pub enum PhysicalButton {
     Fn1,
     Fn2QMenu,
     RearDialPush,
+    ShutterHalfPress,
 }
 
 /// Raw hardware input event emitted by RTOS queue or desktop simulator.
@@ -46,6 +47,7 @@ pub enum CameraAction {
     Confirm,
     Back,
     ToggleStockFallback,
+    ShutterHalfPress,
     TouchAt { x: u16, y: u16 },
 }
 
@@ -127,6 +129,7 @@ impl InputMapper {
                         PhysicalButton::Fn2QMenu | PhysicalButton::Fn1 => {
                             CameraAction::OpenLutQuickMenu
                         }
+                        PhysicalButton::ShutterHalfPress => CameraAction::ShutterHalfPress,
                     }
                 } else {
                     match btn {
@@ -140,6 +143,7 @@ impl InputMapper {
                         PhysicalButton::Fn1 => self.keymap.live_fn1_press,
                         PhysicalButton::Fn2QMenu => self.keymap.live_fn2_qmenu,
                         PhysicalButton::RearDialPush => self.keymap.live_dial_push,
+                        PhysicalButton::ShutterHalfPress => CameraAction::ShutterHalfPress,
                     }
                 }
             }

@@ -2,6 +2,8 @@
 
 //! Pluggable `#![no_std]` visual theme renderer (`embedded-graphics`) decoupled from `gm1-ui-core`.
 
+pub mod splash;
+
 use core::fmt::Write;
 
 use embedded_graphics::{
@@ -698,6 +700,7 @@ impl ThemeRenderer for MinimalHighContrastTheme {
             return Ok(());
         }
         match vm.active_screen {
+            ActiveScreen::StartupSplash => splash::render_startup_splash(vm.splash_frame, target),
             ActiveScreen::LiveViewHud => self.render_live_view(vm, target),
             ActiveScreen::LutQuickMenu => self.render_quick_menu(vm, target),
             ActiveScreen::LutEditorScreen => self.render_lut_editor(vm, target),
@@ -784,7 +787,19 @@ mod tests {
         theme.render(&ui.view_model(), &mut buf_ed).unwrap();
         assert!(buf_ed.drawn_pixels > 100_000);
 
-        // 5. StockFallbackMode draws 0 pixels
+        // 5. StartupSplash 16-bit pixel-art animation renders full 720x480 and animates across frames
+        ui.start_splash();
+        let mut buf_s0 = TestOsdBuffer::new();
+        theme.render(&ui.view_model(), &mut buf_s0).unwrap();
+        assert_eq!(buf_s0.drawn_pixels, (OSD_WIDTH * OSD_HEIGHT) as usize);
+        for _ in 0..6 {
+            ui.tick_splash();
+        }
+        let mut buf_s6 = TestOsdBuffer::new();
+        theme.render(&ui.view_model(), &mut buf_s6).unwrap();
+        assert_ne!(buf_s0.pixels, buf_s6.pixels);
+
+        // 6. StockFallbackMode draws 0 pixels
         ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Fn1));
         let mut buf_fb = TestOsdBuffer::new();
         theme.render(&ui.view_model(), &mut buf_fb).unwrap();

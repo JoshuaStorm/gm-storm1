@@ -17,6 +17,8 @@ pub const LUT_NAME_LEN: usize = 24;
 pub const CUSTOM_SLOT_COUNT: usize = 5;
 /// Binary config file size (`STORM1_CFG.BIN`).
 pub const STORM_CFG_BYTES: usize = 256;
+/// Startup pixel-art splash animation length (`15` frames @ 30 fps = `0.50 s`).
+pub const SPLASH_TOTAL_FRAMES: u8 = 15;
 
 const ISO_STEPS: [u16; 10] = [100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 25600];
 const APERTURE_STEPS: [u16; 11] = [14, 17, 20, 28, 35, 40, 56, 80, 110, 160, 220];
@@ -32,6 +34,7 @@ pub enum ShellMode {
 /// Active screen within `CustomShellActive`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveScreen {
+    StartupSplash,
     #[default]
     LiveViewHud,
     LutQuickMenu,
@@ -369,6 +372,7 @@ impl Default for FocusPoint {
 pub struct UiViewModel {
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
+    pub splash_frame: u8,
     pub quick_menu_mode: QuickMenuMode,
     pub hud_density: HudDensity,
     pub split_compare: bool,
@@ -397,6 +401,7 @@ pub struct UiController {
     pub mapper: InputMapper,
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
+    pub splash_frame: u8,
     pub hud_density: HudDensity,
     pub split_compare: bool,
     pub zebra_enabled: bool,
@@ -427,6 +432,7 @@ impl UiController {
             mapper,
             shell_mode: ShellMode::CustomShellActive,
             active_screen: ActiveScreen::LiveViewHud,
+            splash_frame: 0,
             hud_density: HudDensity::Full,
             split_compare: false,
             zebra_enabled: false,
@@ -515,9 +521,47 @@ impl UiController {
         }
 
         match self.active_screen {
+            ActiveScreen::StartupSplash => {
+                // Shutter half-press (or Confirm/Back) instantly dismisses the splash so it never blocks a shot.
+                if matches!(
+                    action,
+                    CameraAction::ShutterHalfPress | CameraAction::Confirm | CameraAction::Back
+                ) {
+                    self.dismiss_splash();
+                }
+                UiSideEffect::None
+            }
             ActiveScreen::LiveViewHud => self.handle_live_view_action(action),
             ActiveScreen::LutQuickMenu => self.handle_quick_menu_action(action),
             ActiveScreen::LutEditorScreen => self.handle_editor_action(action),
+        }
+    }
+
+    /// Starts the 0.5 s (`SPLASH_TOTAL_FRAMES` @ 30 fps) pixel-art startup splash animation.
+    pub fn start_splash(&mut self) {
+        self.active_screen = ActiveScreen::StartupSplash;
+        self.splash_frame = 0;
+    }
+
+    /// Advances the startup splash by one 30 fps frame; returns `true` while still playing
+    /// and automatically hands off to `ActiveScreen::LiveViewHud` once complete.
+    pub fn tick_splash(&mut self) -> bool {
+        if self.active_screen != ActiveScreen::StartupSplash {
+            return false;
+        }
+        self.splash_frame = self.splash_frame.saturating_add(1);
+        if self.splash_frame >= SPLASH_TOTAL_FRAMES {
+            self.active_screen = ActiveScreen::LiveViewHud;
+            return false;
+        }
+        true
+    }
+
+    /// Immediately dismisses the startup splash into `ActiveScreen::LiveViewHud`.
+    pub fn dismiss_splash(&mut self) {
+        if self.active_screen == ActiveScreen::StartupSplash {
+            self.splash_frame = SPLASH_TOTAL_FRAMES;
+            self.active_screen = ActiveScreen::LiveViewHud;
         }
     }
 
@@ -978,6 +1022,7 @@ impl UiController {
         UiViewModel {
             shell_mode: self.shell_mode,
             active_screen: self.active_screen,
+            splash_frame: self.splash_frame,
             quick_menu_mode: self.config.quick_menu_mode,
             hud_density: self.hud_density,
             split_compare: self.split_compare,
@@ -1096,5 +1141,26 @@ mod tests {
         let eff2 = ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Fn1));
         assert_eq!(eff2, UiSideEffect::SetStockOsdSuppressed(true));
         assert_eq!(ui.shell_mode, ShellMode::CustomShellActive);
+    }
+
+    #[test]
+    fn test_startup_splash_auto_complete_and_shutter_half_press_dismiss() {
+        let mut ui = UiController::default();
+        ui.start_splash();
+        assert_eq!(ui.active_screen, ActiveScreen::StartupSplash);
+        assert_eq!(ui.view_model().splash_frame, 0);
+
+        // Shutter half-press immediately dismisses the splash into LiveViewHud
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::ShutterHalfPress));
+        assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+
+        // Auto-play ticks cleanly through all 15 frames (0.5 s @ 30 fps) and hands off
+        ui.start_splash();
+        for _ in 0..(SPLASH_TOTAL_FRAMES - 1) {
+            assert!(ui.tick_splash());
+            assert_eq!(ui.active_screen, ActiveScreen::StartupSplash);
+        }
+        assert!(!ui.tick_splash());
+        assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
     }
 }

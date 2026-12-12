@@ -362,6 +362,7 @@ fn decode_button(code: i32) -> Option<PhysicalButton> {
         7 => Some(PhysicalButton::Fn1),
         8 => Some(PhysicalButton::Fn2QMenu),
         9 => Some(PhysicalButton::RearDialPush),
+        10 => Some(PhysicalButton::ShutterHalfPress),
         _ => None,
     }
 }
@@ -442,6 +443,7 @@ pub extern "C" fn gm1_on_input_event(event_kind: u32, arg0: i32, arg1: i32) -> u
         ActiveScreen::LiveViewHud => 0,
         ActiveScreen::LutQuickMenu => 1,
         ActiveScreen::LutEditorScreen => 2,
+        ActiveScreen::StartupSplash => 3,
     };
     let eff_bits: u32 = match eff {
         UiSideEffect::None => 0,
