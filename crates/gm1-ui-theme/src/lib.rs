@@ -629,7 +629,7 @@ impl ThemeColors {
         self.draw_split_pill(target, vm.split_compare)?;
 
         for (i, &field) in LutEditorField::ALL.iter().enumerate() {
-            let y = 36 + (i as i32) * 23;
+            let y = 36 + (i as i32) * 24;
             let selected = field == vm.editor_field;
             if selected {
                 Self::draw_box(
@@ -637,7 +637,7 @@ impl ThemeColors {
                     370,
                     y,
                     340,
-                    21,
+                    22,
                     self.bg_bar,
                     Some(self.accent_amber),
                 )?;
@@ -647,7 +647,7 @@ impl ThemeColors {
             } else {
                 self.text_white
             };
-            Self::draw_text(target, 380, y + 15, color, field.label())?;
+            Self::draw_text(target, 380, y + 16, color, field.label())?;
 
             let mut val = StackStr::<20>::new();
             let mut slider: Option<(i32, i32, i32, bool)> = None;
@@ -717,21 +717,156 @@ impl ThemeColors {
                 LutEditorField::Halation => {
                     let _ = write!(val, "{}", vm.lut_params.halation.label());
                 }
-                LutEditorField::GlitchMode => {
-                    let _ = write!(val, "{}", vm.lut_params.glitch_mode.label());
-                }
-                LutEditorField::GlitchAmount => {
-                    let _ = write!(val, "{}%", vm.lut_params.glitch_intensity_pct);
-                    slider = Some((vm.lut_params.glitch_intensity_pct as i32, 0, 100, false));
+                LutEditorField::GlitchRack => {
+                    let n = vm.lut_params.glitch_rack.active_count();
+                    if n == 0 {
+                        let _ = write!(val, "OFF   [OPEN >]");
+                    } else {
+                        let _ = write!(val, "[{} ON] [OPEN >]", n);
+                    }
                 }
             }
             if let Some(range) = slider {
                 self.draw_slider_bar(target, 514, y + 7, 114, 7, range, selected)?;
-                Self::draw_text(target, 638, y + 15, color, val.as_str())?;
+                Self::draw_text(target, 638, y + 16, color, val.as_str())?;
             } else {
-                Self::draw_text(target, 514, y + 15, color, val.as_str())?;
+                Self::draw_text(target, 514, y + 16, color, val.as_str())?;
             }
         }
+        Ok(())
+    }
+
+    fn render_glitch_rack<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        vm: &UiViewModel,
+        target: &mut D,
+    ) -> Result<(), D::Error> {
+        use gm1_lut::GlitchLayer;
+
+        // Right 360×480 modular Glitch Rack drawer; left half shows live stacked glitch preview.
+        Self::draw_box(
+            target,
+            360,
+            0,
+            360,
+            OSD_HEIGHT,
+            self.panel_bg,
+            Some(self.border),
+        )?;
+
+        // Header: title + [SEED] + [CLR] + [A|B]
+        Self::draw_text(target, 374, 26, self.accent_cyan, "GLITCH RACK")?;
+        self.draw_header_pill(target, 516, 56, false, "SEED")?;
+        self.draw_header_pill(target, 578, 56, false, "CLR")?;
+        self.draw_split_pill(target, vm.split_compare)?;
+
+        // Live signal-chain strip (y = 40..58)
+        let rack = vm.lut_params.glitch_rack;
+        let mut cx = 374i32;
+        for (idx, layer) in GlitchLayer::ALL.iter().enumerate() {
+            let active = rack.is_layer_on(*layer);
+            let fg = if active {
+                self.accent_amber
+            } else {
+                self.text_muted
+            };
+            Self::draw_text(target, cx, 55, fg, layer.short_tag())?;
+            cx += (layer.short_tag().len() as i32) * 9 + 4;
+            if idx < 4 {
+                Self::draw_text(target, cx, 55, self.border, ">")?;
+                cx += 13;
+            }
+        }
+
+        // 5 modular rack layer cards (y = 66 + i * 66, h = 58)
+        for (i, &layer) in GlitchLayer::ALL.iter().enumerate() {
+            let y = 66 + (i as i32) * 66;
+            let selected = layer == vm.glitch_rack_layer;
+            let active = rack.is_layer_on(layer);
+            let amt = rack.amounts[layer.index()];
+
+            let border_c = if selected {
+                self.accent_amber
+            } else if active {
+                self.accent_cyan
+            } else {
+                self.border
+            };
+            Self::draw_box(target, 370, y, 340, 58, self.bg_bar, Some(border_c))?;
+
+            // Top row inside card: stage label + percentage
+            let title_c = if selected {
+                self.accent_amber
+            } else if active {
+                self.text_white
+            } else {
+                self.text_muted
+            };
+            let mut hdr = StackStr::<24>::new();
+            let _ = write!(hdr, "{}. {}", i + 1, layer.label());
+            Self::draw_text(target, 380, y + 20, title_c, hdr.as_str())?;
+
+            let mut pct = StackStr::<8>::new();
+            let _ = write!(pct, "{}%", amt);
+            Self::draw_text(target, 660, y + 20, title_c, pct.as_str())?;
+
+            // Bottom row inside card: [ON]/[OFF] toggle badge + wide 186px touch slider
+            let badge_border = if active {
+                self.accent_cyan
+            } else {
+                self.border
+            };
+            let badge_fg = if active {
+                self.accent_cyan
+            } else {
+                self.text_muted
+            };
+            Self::draw_box(
+                target,
+                380,
+                y + 29,
+                64,
+                22,
+                self.panel_bg,
+                Some(badge_border),
+            )?;
+            Self::draw_text(
+                target,
+                if active { 398 } else { 394 },
+                y + 45,
+                badge_fg,
+                if active { "ON" } else { "OFF" },
+            )?;
+
+            self.draw_slider_bar(
+                target,
+                460,
+                y + 36,
+                186,
+                8,
+                (amt as i32, 0, 100, false),
+                selected || active,
+            )?;
+        }
+
+        // Footer bar (y = 416..466): [< BACK] + SEED #XXXX [REROLL]
+        Self::draw_box(target, 370, 418, 106, 44, self.bg_bar, Some(self.border))?;
+        Self::draw_text(target, 386, 446, self.text_white, "< BACK")?;
+
+        let mut seed_lbl = StackStr::<16>::new();
+        let _ = write!(seed_lbl, "#{:04X}", rack.seed);
+        Self::draw_text(target, 492, 446, self.text_muted, seed_lbl.as_str())?;
+
+        Self::draw_box(
+            target,
+            564,
+            418,
+            146,
+            44,
+            self.bg_bar,
+            Some(self.accent_amber),
+        )?;
+        Self::draw_text(target, 586, 446, self.accent_amber, "REROLL SEED")?;
         Ok(())
     }
 }
@@ -757,6 +892,7 @@ impl ThemeRenderer for MinimalHighContrastTheme {
             ActiveScreen::LiveViewHud => colors.render_live_view(vm, target),
             ActiveScreen::LutQuickMenu => colors.render_quick_menu(vm, target),
             ActiveScreen::LutEditorScreen => colors.render_lut_editor(vm, target),
+            ActiveScreen::GlitchRackScreen => colors.render_glitch_rack(vm, target),
         }
     }
 }

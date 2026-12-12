@@ -13,9 +13,9 @@ use embedded_graphics_core::{
 };
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
-    apply_glitch_rgb8, apply_grain_rgb8, apply_halation_rgb8, bake_working_lut,
+    apply_glitch_rack_rgb8, apply_grain_rgb8, apply_halation_rgb8, bake_working_lut,
     generate_recipe_lut_33, parse_any_lut_into_33, parse_cube_into_33, serialize_cube_33,
-    FilmRecipe, GlitchConfig, GlitchMode, GrainAlgorithm, GrainConfig, GrainStrength, HalationMode,
+    FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm, GrainConfig, GrainStrength, HalationMode,
     Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
@@ -481,16 +481,12 @@ impl SimHarness {
             );
         }
 
-        if params.glitch_mode != GlitchMode::Off && params.glitch_intensity_pct > 0 {
-            apply_glitch_rgb8(
+        if params.glitch_rack.is_active() {
+            apply_glitch_rack_rgb8(
                 &mut self.frame.rgb,
                 OSD_WIDTH as usize,
                 OSD_HEIGHT as usize,
-                GlitchConfig {
-                    mode: params.glitch_mode,
-                    intensity_pct: params.glitch_intensity_pct,
-                    seed: 0x1337,
-                },
+                params.glitch_rack,
             );
         }
 
@@ -1418,17 +1414,8 @@ impl SimHarness {
                 },
             );
         }
-        if params.glitch_mode != GlitchMode::Off && params.glitch_intensity_pct > 0 {
-            apply_glitch_rgb8(
-                &mut rgb,
-                w,
-                h,
-                GlitchConfig {
-                    mode: params.glitch_mode,
-                    intensity_pct: params.glitch_intensity_pct,
-                    seed: 42,
-                },
-            );
+        if params.glitch_rack.is_active() {
+            apply_glitch_rack_rgb8(&mut rgb, w, h, params.glitch_rack);
         }
         rgb
     }
@@ -1917,18 +1904,28 @@ impl SimHarness {
             .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
             .unwrap_or(0);
 
+        let mut rack_chroma = GlitchRack::default();
+        rack_chroma.set_layer(GlitchLayer::ChromaBend, true, 65);
+        let mut rack_bit = GlitchRack::default();
+        rack_bit.set_layer(GlitchLayer::BitBend, true, 55);
+        let mut rack_tear = GlitchRack::default();
+        rack_tear.set_layer(GlitchLayer::SyncTear, true, 60);
+        let mut rack_sort = GlitchRack::default();
+        rack_sort.set_layer(GlitchLayer::PixelSort, true, 65);
+        let mut rack_mosh = GlitchRack::default();
+        rack_mosh.set_layer(GlitchLayer::BlockMosh, true, 65);
+        let mut rack_stacked = GlitchRack::default();
+        rack_stacked.set_layer(GlitchLayer::PixelSort, true, 60);
+        rack_stacked.set_layer(GlitchLayer::SyncTear, true, 45);
+        rack_stacked.set_layer(GlitchLayer::ChromaBend, true, 65);
+
         let cols = [
-            (GlitchMode::Off, 0u8, "CLEAN (OFF)", "Baseline still"),
-            (
-                GlitchMode::ChromaBend,
-                65,
-                "CHROMA BEND",
-                "YUYV phase desync",
-            ),
-            (GlitchMode::BitBend, 55, "BIT BEND", "ADC crush & XOR"),
-            (GlitchMode::SyncTear, 60, "SYNC TEAR", "H-sync slab slip"),
-            (GlitchMode::PixelSort, 65, "PIXEL SORT", "Luma melt sort"),
-            (GlitchMode::BlockMosh, 65, "BLOCK MOSH", "16x16 macroblock"),
+            (rack_chroma, "CHROMA BEND", "YUYV phase desync"),
+            (rack_bit, "BIT BEND", "ADC crush & XOR"),
+            (rack_tear, "SYNC TEAR", "H-sync slab slip"),
+            (rack_sort, "PIXEL SORT", "Luma melt sort"),
+            (rack_mosh, "BLOCK MOSH", "16x16 macroblock"),
+            (rack_stacked, "STACKED RACK", "SORT + TEAR + CHRM"),
         ];
 
         let (tile_w, tile_h) = if fullres_raw.is_some() {
@@ -1938,20 +1935,15 @@ impl SimHarness {
         };
         let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 6, tile_h * 2);
 
-        for (col_idx, (mode, amt, title, subtitle)) in cols.iter().enumerate() {
+        for (col_idx, (rack, title, subtitle)) in cols.iter().enumerate() {
             let params = LutParams {
                 opacity_pct: 90,
                 contrast: 12,
                 highlights: -10,
                 shadows: 15,
                 saturation: 15,
-                halation: if *mode == GlitchMode::Off {
-                    HalationMode::Off
-                } else {
-                    HalationMode::Subtle
-                },
-                glitch_mode: *mode,
-                glitch_intensity_pct: *amt,
+                halation: HalationMode::Subtle,
+                glitch_rack: *rack,
                 ..LutParams::default()
             };
             {
@@ -2354,6 +2346,24 @@ impl SimHarness {
         self.rotate_dial(5); // Off -> ColorDyeCloud (auto sets Weak / Small)
         emit(self, 18)?;
         save_still(self, "lut_editor.png")?;
+
+        // Snapshot the dedicated modular Glitch Rack sub-screen (does not alter demo flow)
+        if stills_dir.is_some() {
+            let prev_screen = self.ui.active_screen;
+            let prev_rack = self.ui.active_slot().params.glitch_rack;
+            let mut demo_rack = GlitchRack::default();
+            demo_rack.set_layer(GlitchLayer::PixelSort, true, 60);
+            demo_rack.set_layer(GlitchLayer::SyncTear, true, 45);
+            demo_rack.set_layer(GlitchLayer::ChromaBend, true, 65);
+            self.ui.active_slot_mut().params.glitch_rack = demo_rack;
+            self.ui.active_screen = gm1_ui_core::ActiveScreen::GlitchRackScreen;
+            self.ui.glitch_rack_layer = GlitchLayer::ChromaBend;
+            self.render_frame();
+            save_still(self, "glitch_rack_ui.png")?;
+            self.ui.active_slot_mut().params.glitch_rack = prev_rack;
+            self.ui.active_screen = prev_screen;
+            self.render_frame();
+        }
 
         // Save C1 to SD (from GrainAlgo index 10 -> SaveCustomSlot index 14 = 4 steps)
         for _ in 0..4 {
@@ -2790,11 +2800,11 @@ mod tests {
         );
         // 1. Open LUT Editor and tap directly on slider tracks (Opacity row 1, Contrast row 2)
         sim.press_button(PhysicalButton::DpadLeft);
-        // Opacity row 1 (y = 36 + 23 + 11 = 70): tap midpoint x = 571 (~50%)
-        sim.tap(571, 70);
+        // Opacity row 1 (y = 36 + 24 + 12 = 72): tap midpoint x = 571 (~50%)
+        sim.tap(571, 72);
         assert_eq!(sim.view_model().lut_params.opacity_pct, 50);
-        // Contrast row 2 (y = 36 + 46 + 11 = 93): tap right side x = 600 (~+50)
-        sim.tap(600, 93);
+        // Contrast row 2 (y = 36 + 48 + 12 = 96): tap right side x = 600 (~+50)
+        sim.tap(600, 96);
         assert!(sim.view_model().lut_params.contrast >= 45);
 
         // 2. Return to Live View and tap [A|B] split pill (675, 20)

@@ -33,10 +33,12 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 
 Selectable in the LUT Editor (`HALATION`): **Option 2** runs a zero-allocation dual-scale exponential IIR scatter filter directly on the in-camera YUYV buffer (`.bss` scratch, 0 B stack), while **Option 3** injects additive red-orange optical scatter in linear RAW light *before* the filmic sRGB OETF and 3D LUT so bright speculars bloom authentically around dark edges.
 
-### Circuit-Bend & Datamosh Glitch Suite (`CHROMA BEND` / `BIT BEND` / `SYNC TEAR` / `PIXEL SORT` / `BLOCK MOSH`, Full Frame + 1:1 Full-Res Crop)
+### Modular Glitch Rack (`CHROMA BEND` / `BIT BEND` / `SYNC TEAR` / `PIXEL SORT` / `BLOCK MOSH` + Multi-Layer Stacking, Full Frame + 1:1 Full-Res Crop)
 ![Circuit-Bend and Datamosh Glitch Showcase](docs/media/glitch_showcase.png)
 
-Zero-allocation `#![no_std]` glitch modes selectable in the LUT Editor (`GLITCH` + `GLITCH AMT` 0–100%): YUYV chroma-byte phase desync, ADC bit-crush/MSB XOR solarization, horizontal sync-loss slab tearing, in-place vertical luminance pixel-sorting, and 16×16 macroblock displacement.
+![Modular Glitch Rack Sub-Screen](docs/media/glitch_rack_ui.png)
+
+Press `SET` on `GLITCH RACK` in the LUT Editor to open the dedicated 5-stage modular rack (`SORT -> MOSH -> TEAR -> BIT -> CHRM`) with independent per-layer ON/OFF toggles, `0–100%` intensity sliders, and one-tap `[REROLL SEED]` randomization — zero-allocation `#![no_std]` on both `YUYV` and full-res stills.
 
 ### In-Camera Live View vs. Final Captured Still (`ModeC_DualPipeline`)
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)

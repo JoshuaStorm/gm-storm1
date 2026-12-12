@@ -26,8 +26,8 @@ use gm1_lut::pipeline::{
     apply_mode_b_yuyv, bake_working_lut, HybridIspLut, LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
 use gm1_lut::{
-    apply_glitch_yuyv, apply_grain_yuyv, apply_halation_yuyv, GlitchConfig, GlitchMode,
-    GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode, Lut3DQ12,
+    apply_glitch_rack_yuyv, apply_glitch_yuyv, apply_grain_yuyv, apply_halation_yuyv, GlitchConfig,
+    GlitchMode, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode, Lut3DQ12,
     WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
@@ -445,6 +445,7 @@ pub extern "C" fn gm1_on_input_event(event_kind: u32, arg0: i32, arg1: i32) -> u
         ActiveScreen::LutQuickMenu => 1,
         ActiveScreen::LutEditorScreen => 2,
         ActiveScreen::StartupSplash => 3,
+        ActiveScreen::GlitchRackScreen => 4,
     };
     let eff_bits: u32 = match eff {
         UiSideEffect::None => 0,
@@ -622,6 +623,37 @@ pub unsafe extern "C" fn gm1_apply_glitch_yuyv(
         seed: (packed_cfg >> 16) & 0xFFFF,
     };
     apply_glitch_yuyv(buf, width, height, cfg);
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
+/// Applies the active slot's multi-layer `GlitchRack` in signal-chain order to a YUYV buffer
+/// and cleans D-cache.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_glitch_rack_yuyv")]
+pub unsafe extern "C" fn gm1_apply_glitch_rack_yuyv(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+    enabled_mask: u32,
+    seed: u32,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 4 || height < 4 {
+        return 1;
+    }
+    let len = width.saturating_mul(height).saturating_mul(2);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    let mut rack = runtime_mut().ui.active_slot().params.glitch_rack;
+    if enabled_mask != 0 {
+        rack.enabled_mask = (enabled_mask & 0x1F) as u8;
+    }
+    if seed != 0 {
+        rack.seed = (seed & 0xFFFF) as u16;
+    }
+    apply_glitch_rack_yuyv(buf, width, height, rack);
     Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     0
 }
@@ -813,6 +845,14 @@ mod tests {
         );
         assert_eq!(
             unsafe { gm1_apply_glitch_yuyv(yuyv.as_mut_ptr(), 32, 8, 1 | (60 << 8) | (42 << 16)) },
+            0
+        );
+        assert_eq!(
+            unsafe { gm1_apply_glitch_rack_yuyv(core::ptr::null_mut(), 32, 8, 0x15, 42) },
+            1
+        );
+        assert_eq!(
+            unsafe { gm1_apply_glitch_rack_yuyv(yuyv.as_mut_ptr(), 32, 8, 0x15, 42) },
             0
         );
         assert_eq!(gm1_hook_touch_hitbox(200, 400), 1);

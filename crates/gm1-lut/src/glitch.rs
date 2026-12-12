@@ -52,7 +52,210 @@ impl GlitchMode {
     }
 }
 
-/// Configuration for the circuit-bend & glitch engine.
+/// Individual layer in the modular signal-chain Glitch Rack (ordered in execution sequence).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GlitchLayer {
+    /// Stage 1: Thresholded vertical luminance pixel-sorting.
+    PixelSort = 0,
+    /// Stage 2: 16×16 macroblock displacement & luma/chroma desync.
+    BlockMosh = 1,
+    /// Stage 3: Horizontal sync-loss slab tearing & tracking slip.
+    SyncTear = 2,
+    /// Stage 4: ADC bit-crush, MSB XOR solarization, and pin faults.
+    BitBend = 3,
+    /// Stage 5: YUYV chroma-byte phase desync & composite bleed.
+    ChromaBend = 4,
+}
+
+impl GlitchLayer {
+    pub const ALL: [Self; 5] = [
+        Self::PixelSort,
+        Self::BlockMosh,
+        Self::SyncTear,
+        Self::BitBend,
+        Self::ChromaBend,
+    ];
+
+    pub const fn bit(self) -> u8 {
+        1u8 << (self as u8)
+    }
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn from_index(idx: usize) -> Self {
+        Self::ALL[idx % 5]
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PixelSort => "PIXEL SORT",
+            Self::BlockMosh => "BLOCK MOSH",
+            Self::SyncTear => "SYNC TEAR",
+            Self::BitBend => "BIT BEND",
+            Self::ChromaBend => "CHROMA BEND",
+        }
+    }
+
+    pub const fn short_tag(self) -> &'static str {
+        match self {
+            Self::PixelSort => "SORT",
+            Self::BlockMosh => "MOSH",
+            Self::SyncTear => "TEAR",
+            Self::BitBend => "BIT",
+            Self::ChromaBend => "CHRM",
+        }
+    }
+
+    pub const fn to_mode(self) -> GlitchMode {
+        match self {
+            Self::PixelSort => GlitchMode::PixelSort,
+            Self::BlockMosh => GlitchMode::BlockMosh,
+            Self::SyncTear => GlitchMode::SyncTear,
+            Self::BitBend => GlitchMode::BitBend,
+            Self::ChromaBend => GlitchMode::ChromaBend,
+        }
+    }
+}
+
+/// Multi-layer modular circuit-bend / datamosh rack (`#![no_std]`, zero heap allocation).
+/// Active layers execute sequentially in physical signal-chain order:
+/// `PIXEL SORT -> BLOCK MOSH -> SYNC TEAR -> BIT BEND -> CHROMA BEND`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlitchRack {
+    /// 5-bit bitmask of enabled layers (`GlitchLayer::bit`). `0` = bypass.
+    pub enabled_mask: u8,
+    /// Per-layer intensity (`0..=100` in 5% steps), indexed by `GlitchLayer::index()`.
+    pub amounts: [u8; 5],
+    /// Deterministic glitch pattern seed (rerollable in the Glitch Rack UI).
+    pub seed: u16,
+}
+
+impl Default for GlitchRack {
+    fn default() -> Self {
+        Self {
+            enabled_mask: 0,
+            amounts: [55; 5],
+            seed: 0x1337,
+        }
+    }
+}
+
+impl GlitchRack {
+    #[inline]
+    pub const fn is_active(&self) -> bool {
+        (self.enabled_mask & 0x1F) != 0
+    }
+
+    #[inline]
+    pub const fn is_layer_on(&self, layer: GlitchLayer) -> bool {
+        (self.enabled_mask & layer.bit()) != 0
+    }
+
+    #[inline]
+    pub fn toggle_layer(&mut self, layer: GlitchLayer) {
+        self.enabled_mask ^= layer.bit();
+    }
+
+    #[inline]
+    pub fn set_layer(&mut self, layer: GlitchLayer, enabled: bool, amount: u8) {
+        if enabled {
+            self.enabled_mask |= layer.bit();
+        } else {
+            self.enabled_mask &= !layer.bit();
+        }
+        self.amounts[layer.index()] = amount.min(100);
+    }
+
+    #[inline]
+    pub const fn active_count(&self) -> u8 {
+        (self.enabled_mask & 0x1F).count_ones() as u8
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.enabled_mask = 0;
+    }
+
+    /// Advances the deterministic seed via SplitMix32 for instant pattern rerolls.
+    #[inline]
+    pub fn reroll_seed(&mut self) {
+        let next = hash32((self.seed as u32).wrapping_add(1));
+        self.seed = ((next ^ (next >> 16)) & 0xFFFF) as u16;
+        if self.seed == 0 {
+            self.seed = 0x1337;
+        }
+    }
+
+    #[inline]
+    pub fn clamp(&mut self) {
+        self.enabled_mask &= 0x1F;
+        for a in &mut self.amounts {
+            *a = (*a).min(100);
+        }
+    }
+}
+
+/// Applies all enabled layers in `rack` sequentially in signal-chain order to an `RGB888` buffer.
+pub fn apply_glitch_rack_rgb8(rgb: &mut [u8], width: usize, height: usize, rack: GlitchRack) {
+    if !rack.is_active() || width < 4 || height < 4 || rgb.len() < width * height * 3 {
+        return;
+    }
+    for layer in GlitchLayer::ALL {
+        if rack.is_layer_on(layer) {
+            let amt = rack.amounts[layer.index()];
+            if amt > 0 {
+                let salted =
+                    (rack.seed as u32) ^ ((layer.index() as u32).wrapping_mul(0x9E37_79B9));
+                apply_glitch_rgb8(
+                    rgb,
+                    width,
+                    height,
+                    GlitchConfig {
+                        mode: layer.to_mode(),
+                        intensity_pct: amt,
+                        seed: salted,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// Applies all enabled layers in `rack` sequentially in signal-chain order to a `YUYV` buffer.
+pub fn apply_glitch_rack_yuyv(yuyv: &mut [u8], width: usize, height: usize, rack: GlitchRack) {
+    if !rack.is_active()
+        || width < 4
+        || height < 4
+        || !width.is_multiple_of(2)
+        || yuyv.len() < width * height * 2
+    {
+        return;
+    }
+    for layer in GlitchLayer::ALL {
+        if rack.is_layer_on(layer) {
+            let amt = rack.amounts[layer.index()];
+            if amt > 0 {
+                let salted =
+                    (rack.seed as u32) ^ ((layer.index() as u32).wrapping_mul(0x9E37_79B9));
+                apply_glitch_yuyv(
+                    yuyv,
+                    width,
+                    height,
+                    GlitchConfig {
+                        mode: layer.to_mode(),
+                        intensity_pct: amt,
+                        seed: salted,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// Configuration for a single circuit-bend / glitch pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlitchConfig {
     pub mode: GlitchMode,
@@ -736,5 +939,24 @@ mod tests {
         }
         assert_eq!(GlitchMode::Off.cycle(1), GlitchMode::ChromaBend);
         assert_eq!(GlitchMode::Off.cycle(-1), GlitchMode::BlockMosh);
+
+        // Multi-layer GlitchRack chains enabled layers and rerolls seed deterministically
+        let mut rack = GlitchRack::default();
+        assert!(!rack.is_active());
+        rack.set_layer(GlitchLayer::PixelSort, true, 50);
+        rack.set_layer(GlitchLayer::SyncTear, true, 45);
+        rack.set_layer(GlitchLayer::ChromaBend, true, 60);
+        assert_eq!(rack.active_count(), 3);
+        let mut stacked_rgb = base_rgb.clone();
+        apply_glitch_rack_rgb8(&mut stacked_rgb, w, h, rack);
+        assert_ne!(stacked_rgb, base_rgb);
+        let mut stacked_yuyv = base_yuyv.clone();
+        apply_glitch_rack_yuyv(&mut stacked_yuyv, w, h, rack);
+        assert_ne!(stacked_yuyv, base_yuyv);
+        let s0 = rack.seed;
+        rack.reroll_seed();
+        assert_ne!(rack.seed, s0);
+        rack.clear();
+        assert!(!rack.is_active());
     }
 }
