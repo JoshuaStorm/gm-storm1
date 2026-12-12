@@ -271,10 +271,11 @@ impl ThemeColors {
 
     fn format_top_badge(vm: &UiViewModel) -> StackStr<64> {
         let mut badge = StackStr::<64>::new();
-        let mode_tag = match vm.engine_mode {
-            LutEngineMode::ModeA_HybridIsp => "ISP",
-            LutEngineMode::ModeB_SoftwareNeon => "NEON",
-            LutEngineMode::ModeC_DualPipeline => "DUAL",
+        let mode_tag = match vm.resolved_engine_mode {
+            LutEngineMode::ModeA_HybridIsp | LutEngineMode::AutoHybrid => "ISP",
+            LutEngineMode::ModeB17_L1Cache => "17^3",
+            LutEngineMode::ModeC_DualPipeline => "33^3",
+            LutEngineMode::ModeB_SoftwareNeon => "SW33",
         };
         let grain_tag = if vm.lut_params.grain_algo != GrainAlgorithm::Off
             && vm.lut_params.grain_strength != GrainStrength::Off
@@ -356,6 +357,33 @@ impl ThemeColors {
         self.draw_header_pill(target, 584, 56, vm.zebra_enabled, "ZEB")?;
         self.draw_split_pill(target, vm.split_compare)?;
         self.draw_focus_reticle(target, vm.focus_point)?;
+
+        // Non-blocking post-shot "SAVING STILL..." progress bar when a shot is processing
+        if vm.capture_busy_frames > 0 && vm.capture_total_frames > 0 {
+            let done = vm
+                .capture_total_frames
+                .saturating_sub(vm.capture_busy_frames) as u32;
+            let total = vm.capture_total_frames as u32;
+            let bar_w = ((done * 212) / total.max(1)).min(212);
+            Self::draw_box(
+                target,
+                240,
+                52,
+                240,
+                38,
+                self.panel_bg,
+                Some(self.accent_amber),
+            )?;
+            let mut lbl = StackStr::<28>::new();
+            let s_whole = vm.estimated_shot_ms / 1000;
+            let s_tenth = (vm.estimated_shot_ms % 1000) / 100;
+            let _ = write!(lbl, "SAVING STILL ~{}.{}s", s_whole, s_tenth);
+            Self::draw_text(target, 254, 70, self.accent_amber, lbl.as_str())?;
+            Self::draw_box(target, 254, 78, 212, 6, self.border, None)?;
+            if bar_w > 0 {
+                Self::draw_box(target, 254, 78, bar_w, 6, self.accent_cyan, None)?;
+            }
+        }
 
         // Live 16-bin histogram in top-right below status bar
         let hx = 560;
@@ -622,9 +650,28 @@ impl ThemeColors {
             self.panel_bg,
             Some(self.border),
         )?;
-        let mut hdr = StackStr::<32>::new();
-        let _ = write!(hdr, "LUT EDITOR C{}", vm.active_slot + 1);
-        Self::draw_text(target, 376, 28, self.accent_cyan, hdr.as_str())?;
+        let mut hdr = StackStr::<16>::new();
+        let _ = write!(hdr, "LUT C{}", vm.active_slot + 1);
+        Self::draw_text(target, 374, 26, self.accent_cyan, hdr.as_str())?;
+
+        // Live expected 16 MP post-shot latency badge (green < 1.0s, amber 1.0-3.0s, orange-red > 3.0s)
+        let ms = vm.estimated_shot_ms;
+        let lat_color = if ms < 1000 {
+            self.af_lock_green
+        } else if ms <= 3000 {
+            self.accent_amber
+        } else {
+            self.clip_red
+        };
+        let mut lat = StackStr::<16>::new();
+        if ms == 0 {
+            let _ = write!(lat, "SHOT 0ms");
+        } else {
+            let _ = write!(lat, "SHOT {}.{}s", ms / 1000, (ms % 1000) / 100);
+        }
+        Self::draw_box(target, 452, 6, 122, 26, self.bg_bar, Some(lat_color))?;
+        Self::draw_text(target, 462, 24, lat_color, lat.as_str())?;
+
         self.draw_header_pill(target, 584, 56, false, "RST")?;
         self.draw_split_pill(target, vm.split_compare)?;
 
@@ -701,10 +748,15 @@ impl ThemeColors {
                     let _ = write!(val, "{}", vm.lut_params.grain_size.label());
                 }
                 LutEditorField::EngineMode => {
-                    let tag = match vm.engine_mode {
-                        LutEngineMode::ModeA_HybridIsp => "MODE A",
-                        LutEngineMode::ModeB_SoftwareNeon => "MODE B",
-                        LutEngineMode::ModeC_DualPipeline => "MODE C",
+                    let tag = match (vm.engine_mode, vm.resolved_engine_mode) {
+                        (LutEngineMode::AutoHybrid, LutEngineMode::ModeB17_L1Cache) => {
+                            "AUTO (17^3)"
+                        }
+                        (LutEngineMode::AutoHybrid, _) => "AUTO (ISP)",
+                        (LutEngineMode::ModeA_HybridIsp, _) => "MODE A (ISP)",
+                        (LutEngineMode::ModeB17_L1Cache, _) => "17^3 L1-FAST",
+                        (LutEngineMode::ModeC_DualPipeline, _) => "33^3 DUAL HQ",
+                        (LutEngineMode::ModeB_SoftwareNeon, _) => "33^3 SW FULL",
                     };
                     let _ = write!(val, "{}", tag);
                 }

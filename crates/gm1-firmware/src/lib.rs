@@ -26,8 +26,9 @@ use gm1_lut::pipeline::{
     apply_mode_b_yuyv, bake_working_lut, HybridIspLut, LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
 use gm1_lut::{
-    apply_glitch_rack_yuyv, apply_glitch_yuyv, apply_grain_yuyv, apply_halation_yuyv, GlitchConfig,
-    GlitchMode, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode, Lut3DQ12,
+    apply_glitch_rack_yuyv, apply_glitch_yuyv, apply_grain_yuyv, apply_halation_yuyv,
+    apply_mode_b17_yuyv, downsample_33_to_17, GlitchConfig, GlitchMode, GrainAlgorithm,
+    GrainConfig, GrainSize, GrainStrength, HalationMode, Lut3DQ12, L1_LUT_ENTRIES,
     WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
@@ -504,6 +505,29 @@ pub unsafe extern "C" fn gm1_process_yuv_capture(yuyv_ptr: *mut u8, len: usize) 
     0
 }
 
+/// Static `.bss` L1-cache-resident `17³` LUT (`29,478 B`, fits inside Cortex-A9's 32 KiB L1 D-cache).
+static mut WORKING_LUT_17: [[u16; 3]; L1_LUT_ENTRIES] = [[0; 3]; L1_LUT_ENTRIES];
+
+/// Applies the L1-cache-resident `17³` Q12 tetrahedral LUT (`ModeB17_L1Cache`) in-place to a
+/// pre-JPEG YUYV buffer and cleans D-cache.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `len` writable bytes (a multiple of 4).
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_mode_b17_yuyv")]
+pub unsafe extern "C" fn gm1_apply_mode_b17_yuyv(yuyv_ptr: *mut u8, len: usize) -> u32 {
+    if yuyv_ptr.is_null() || len < 4 {
+        return 1;
+    }
+    let rt = runtime_mut();
+    let lut_17 = &mut *addr_of_mut!(WORKING_LUT_17);
+    downsample_33_to_17(&rt.working_lut_33[..WORKING_LUT_ENTRIES], lut_17);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    apply_mode_b17_yuyv(lut_17, buf);
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
 /// Realistic LUT slider-tick workflow: re-bakes `working_lut_33` with new opacity/contrast,
 /// solves `ModeA_HybridIsp` (1D shaper + 10³ residual), uploads to ISP RAM, and cleans D-cache.
 ///
@@ -826,6 +850,14 @@ mod tests {
             unsafe { gm1_hook_pre_jpeg_yuv(yuyv.as_mut_ptr(), yuyv.len()) },
             0
         );
+        assert_eq!(
+            unsafe { gm1_apply_mode_b17_yuyv(core::ptr::null_mut(), yuyv.len()) },
+            1
+        );
+        assert_eq!(
+            unsafe { gm1_apply_mode_b17_yuyv(yuyv.as_mut_ptr(), yuyv.len()) },
+            0
+        );
         let packed_grain = 1u32 | (2 << 8) | (42 << 24);
         assert_eq!(
             unsafe { gm1_apply_grain_yuyv(yuyv.as_mut_ptr(), 32, 8, packed_grain) },
@@ -863,6 +895,14 @@ mod tests {
         assert_eq!(unsafe { gm1_render_osd_frame(fb.as_mut_ptr()) }, 0);
         assert_eq!(
             unsafe { gm1_hook_pre_jpeg_yuv(yuyv.as_mut_ptr(), yuyv.len()) },
+            0
+        );
+        assert_eq!(
+            unsafe { gm1_apply_mode_b17_yuyv(core::ptr::null_mut(), yuyv.len()) },
+            1
+        );
+        assert_eq!(
+            unsafe { gm1_apply_mode_b17_yuyv(yuyv.as_mut_ptr(), yuyv.len()) },
             0
         );
         // Stock FUN_0001371c hitbox: inside [132..=510] x [389..=431] -> 1, outside -> 0

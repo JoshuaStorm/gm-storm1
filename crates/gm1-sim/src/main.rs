@@ -405,6 +405,17 @@ fn main() {
                 Err(e) => eprintln!("Failed to load {}: {e}", p.display()),
             }
         }
+        if window.is_key_pressed(Key::C, KeyRepeat::No) {
+            sim.trigger_shutter_capture();
+            println!(
+                "Shutter capture triggered (~{} ms estimated 16 MP save)",
+                sim.ui.estimated_shot_ms()
+            );
+        }
+        if sim.ui.capture_busy_frames > 0 {
+            sim.ui.tick_capture_progress();
+            sim.render_frame();
+        }
         if window.is_key_pressed(Key::X, KeyRepeat::No) {
             match sim.export_current_frame_png(&PathBuf::from("build/exports")) {
                 Ok(p) => println!("Exported PNG frame to {}", p.display()),

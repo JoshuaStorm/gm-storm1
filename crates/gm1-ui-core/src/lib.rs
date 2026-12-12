@@ -9,8 +9,8 @@ pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalB
 
 use gm1_hal::CameraExposureState;
 use gm1_lut::{
-    GlitchLayer, GlitchRack, GrainAlgorithm, GrainSize, GrainStrength, HalationMode, LutEngineMode,
-    LutParams,
+    estimate_shot_latency_ms, GlitchLayer, GlitchRack, GrainAlgorithm, GrainSize, GrainStrength,
+    HalationMode, LutEngineMode, LutParams,
 };
 
 /// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
@@ -226,7 +226,7 @@ impl Default for CustomSlot {
             lut_b_index: 0,
             lut_name: FixedName::new("STANDARD"),
             params: LutParams::default(),
-            engine_mode: LutEngineMode::ModeC_DualPipeline,
+            engine_mode: LutEngineMode::AutoHybrid,
         }
     }
 }
@@ -291,11 +291,7 @@ impl StormConfig {
             buf[p + 7] = slot.params.wb_temp as u8;
             buf[p + 8] = slot.params.wb_tint as u8;
             buf[p + 9] = slot.params.dual_blend_pct;
-            buf[p + 10] = match slot.engine_mode {
-                LutEngineMode::ModeA_HybridIsp => 0,
-                LutEngineMode::ModeB_SoftwareNeon => 1,
-                LutEngineMode::ModeC_DualPipeline => 2,
-            };
+            buf[p + 10] = slot.engine_mode.to_u8();
             buf[p + 11] = slot.lut_b_index;
             buf[p + 12] = slot.params.grain_algo as u8;
             buf[p + 13] = (slot.params.grain_strength as u8 & 0x0F)
@@ -380,11 +376,7 @@ impl StormConfig {
             };
             params.clamp();
             slot.params = params;
-            slot.engine_mode = match buf[p + 10] {
-                0 => LutEngineMode::ModeA_HybridIsp,
-                1 => LutEngineMode::ModeB_SoftwareNeon,
-                _ => LutEngineMode::ModeC_DualPipeline,
-            };
+            slot.engine_mode = LutEngineMode::from_u8(buf[p + 10]);
             slot.lut_b_index = buf[p + 11];
             pos += 47;
         }
@@ -470,6 +462,14 @@ pub struct UiViewModel {
     pub secondary_lut_name: FixedName,
     pub lut_params: LutParams,
     pub engine_mode: LutEngineMode,
+    /// Concrete capture engine after `AutoHybrid` resolution (`ModeA_HybridIsp`, `ModeB17_L1Cache`, etc.).
+    pub resolved_engine_mode: LutEngineMode,
+    /// Estimated 16 MP post-shot processing latency in milliseconds on DMC-GM1 hardware.
+    pub estimated_shot_ms: u16,
+    /// Remaining frames of post-shot `"SAVING STILL..."` progress overlay (`0` = idle).
+    pub capture_busy_frames: u8,
+    /// Total frames of the active post-shot save progress overlay.
+    pub capture_total_frames: u8,
     pub editor_field: LutEditorField,
     pub glitch_rack_layer: GlitchLayer,
     pub catalog_count: usize,
@@ -493,6 +493,10 @@ pub struct UiController {
     pub exposure: CameraExposureState,
     pub direct_focus: DirectControlFocus,
     pub config: StormConfig,
+    /// Whether the active LUT's off-lattice probe recommends `ModeB17_L1Cache` over `ModeA`.
+    pub auto_recommend_l1_17: bool,
+    pub capture_busy_frames: u8,
+    pub capture_total_frames: u8,
     pub editor_field: LutEditorField,
     pub glitch_rack_layer: GlitchLayer,
     pub catalog_count: usize,
@@ -525,6 +529,9 @@ impl UiController {
             exposure: CameraExposureState::default(),
             direct_focus: DirectControlFocus::None,
             config: StormConfig::default(),
+            auto_recommend_l1_17: false,
+            capture_busy_frames: 0,
+            capture_total_frames: 0,
             editor_field: LutEditorField::BaseLut,
             glitch_rack_layer: GlitchLayer::PixelSort,
             catalog_count: 1,
@@ -650,6 +657,52 @@ impl UiController {
             self.splash_frame = SPLASH_TOTAL_FRAMES;
             self.active_screen = ActiveScreen::LiveViewHud;
         }
+    }
+
+    /// Resolves `AutoHybrid` to the concrete capture engine (`ModeA` or `ModeB17_L1Cache`).
+    pub fn resolved_engine_mode(&self) -> LutEngineMode {
+        match self.active_slot().engine_mode {
+            LutEngineMode::AutoHybrid => {
+                if self.auto_recommend_l1_17 {
+                    LutEngineMode::ModeB17_L1Cache
+                } else {
+                    LutEngineMode::ModeA_HybridIsp
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Updates the off-lattice auto-detection flag whenever a LUT is loaded or re-baked.
+    pub fn set_auto_recommend_l1_17(&mut self, recommend: bool) {
+        self.auto_recommend_l1_17 = recommend;
+    }
+
+    /// Returns the expected 16 MP post-shot processing latency (ms) for the active slot.
+    pub fn estimated_shot_ms(&self) -> u16 {
+        estimate_shot_latency_ms(self.resolved_engine_mode(), &self.active_slot().params)
+    }
+
+    /// Starts the realistic post-shot `"SAVING STILL..."` progress overlay at 30 fps.
+    pub fn start_capture_progress(&mut self) {
+        let ms = self.estimated_shot_ms();
+        let frames = ((ms as u32 * 30).div_ceil(1000)).clamp(4, 240) as u8;
+        self.capture_total_frames = frames;
+        self.capture_busy_frames = frames;
+        self.status_toast = FixedName::new("SAVING STILL...");
+    }
+
+    /// Advances the post-shot capture overlay by one 30 fps frame; returns `true` while busy.
+    pub fn tick_capture_progress(&mut self) -> bool {
+        if self.capture_busy_frames > 0 {
+            self.capture_busy_frames -= 1;
+            if self.capture_busy_frames == 0 {
+                self.status_toast = FixedName::new("STILL SAVED");
+                return false;
+            }
+            return true;
+        }
+        false
     }
 
     fn handle_live_view_action(&mut self, action: CameraAction) -> UiSideEffect {
@@ -1070,15 +1123,20 @@ impl UiController {
                 p.grain_size = GrainSize::from_u8(next);
             }
             LutEditorField::EngineMode => {
+                const ORDER: [LutEngineMode; 5] = [
+                    LutEngineMode::AutoHybrid,
+                    LutEngineMode::ModeA_HybridIsp,
+                    LutEngineMode::ModeB17_L1Cache,
+                    LutEngineMode::ModeC_DualPipeline,
+                    LutEngineMode::ModeB_SoftwareNeon,
+                ];
                 let slot = self.active_slot_mut();
-                slot.engine_mode = match (slot.engine_mode, d > 0) {
-                    (LutEngineMode::ModeA_HybridIsp, true) => LutEngineMode::ModeB_SoftwareNeon,
-                    (LutEngineMode::ModeB_SoftwareNeon, true) => LutEngineMode::ModeC_DualPipeline,
-                    (LutEngineMode::ModeC_DualPipeline, true) => LutEngineMode::ModeA_HybridIsp,
-                    (LutEngineMode::ModeA_HybridIsp, false) => LutEngineMode::ModeC_DualPipeline,
-                    (LutEngineMode::ModeB_SoftwareNeon, false) => LutEngineMode::ModeA_HybridIsp,
-                    (LutEngineMode::ModeC_DualPipeline, false) => LutEngineMode::ModeB_SoftwareNeon,
-                };
+                let cur = ORDER
+                    .iter()
+                    .position(|&m| m == slot.engine_mode)
+                    .unwrap_or(0) as i32;
+                let next = (cur + d).rem_euclid(ORDER.len() as i32) as usize;
+                slot.engine_mode = ORDER[next];
             }
             LutEditorField::SaveCustomSlot => {
                 self.config.active_slot = ((self.config.active_slot as i32 + d)
@@ -1266,6 +1324,10 @@ impl UiController {
             secondary_lut_name: self.catalog_names[sec_idx],
             lut_params: slot.params,
             engine_mode: slot.engine_mode,
+            resolved_engine_mode: self.resolved_engine_mode(),
+            estimated_shot_ms: self.estimated_shot_ms(),
+            capture_busy_frames: self.capture_busy_frames,
+            capture_total_frames: self.capture_total_frames,
             editor_field: self.editor_field,
             glitch_rack_layer: self.glitch_rack_layer,
             catalog_count: self.catalog_count,

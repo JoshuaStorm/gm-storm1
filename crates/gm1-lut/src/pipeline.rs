@@ -7,8 +7,10 @@
 use gm1_hal::CacheControl;
 use libm::{cosf, powf, sinf};
 
+use crate::glitch::GlitchLayer;
 use crate::grain::{GrainAlgorithm, GrainSize, GrainStrength};
-use crate::{LutEngineMode, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
+use crate::halation::HalationMode;
+use crate::{LutEngineMode, L1_LUT_ENTRIES, L1_LUT_SIZE, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
 
 /// Q12 fixed-point unit (`1.0` == `4096`, `>> 12` normalization).
 pub const Q12_ONE: u16 = 4096;
@@ -1278,21 +1280,257 @@ pub fn bake_working_lut(
 }
 
 /// High-level LUT execution controller supporting `ModeA`, `ModeB`, and `ModeC_DualPipeline`.
+/// Off-lattice fit error metrics comparing `ModeA_HybridIsp` (`1D + 10³`) against the exact
+/// `33³` working LUT across a deterministic `9³ = 729`-point probe grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LutFitMetrics {
+    /// Mean 8-bit channel error multiplied by 100 (e.g. `55` = `0.55 LSB`).
+    pub mean_err_lsb_x100: u16,
+    /// Worst-case 8-bit channel error across all 729 off-lattice probes (`0..=255`).
+    pub max_err_lsb: u8,
+    /// `true` when `ModeA` exceeds smooth-LUT tolerance (e.g. selective-hue Aerochrome LUT)
+    /// and `AutoHybrid` should automatically promote still capture to `ModeB17_L1Cache`.
+    pub recommend_l1_17: bool,
+}
+
+impl HybridIspLut {
+    /// Measures `ModeA_HybridIsp` (`1D + 10³`) fit error against `working_33` across `9³ = 729`
+    /// off-lattice midpoints (`< 0.3 ms` on Cortex-A9). Smooth film recipes pass with
+    /// `recommend_l1_17 == false` (`0 ms` ISP capture); selective-hue LUTs like Aerochrome spike
+    /// above threshold and auto-promote to `17³` L1-cache software capture.
+    pub fn measure_fit_error_vs_33(&self, working_33: &[[u16; 3]]) -> LutFitMetrics {
+        if working_33.len() < WORKING_LUT_ENTRIES {
+            return LutFitMetrics::default();
+        }
+        // 9 probe indices in 0..=32 deliberately chosen off the 10³ knot grid (including mid-gray 16)
+        const PROBES: [usize; 9] = [2, 6, 10, 14, 16, 18, 22, 26, 30];
+        let mut sum_err: u32 = 0;
+        let mut max_err: u8 = 0;
+        for &ib in &PROBES {
+            let bq = (ib << 7) as u16;
+            for &ig in &PROBES {
+                let gq = (ig << 7) as u16;
+                for &ir in &PROBES {
+                    let rq = (ir << 7) as u16;
+                    let ref_q = working_33[(ib * WORKING_LUT_SIZE + ig) * WORKING_LUT_SIZE + ir];
+                    let hyb_q = self.eval_q12([rq, gq, bq]);
+                    for c in 0..3 {
+                        let d = q12_to_u8(ref_q[c]).abs_diff(q12_to_u8(hyb_q[c]));
+                        sum_err += d as u32;
+                        if d > max_err {
+                            max_err = d;
+                        }
+                    }
+                }
+            }
+        }
+        // 729 * 3 = 2187 channel samples
+        let mean_x100 = ((sum_err * 100 + 1093) / 2187).min(u16::MAX as u32) as u16;
+        let recommend_l1_17 = max_err > 14 || mean_x100 > 200;
+        LutFitMetrics {
+            mean_err_lsb_x100: mean_x100,
+            max_err_lsb: max_err,
+            recommend_l1_17,
+        }
+    }
+}
+
+/// Downsamples a `33³` Q12 working LUT into an L1-cache-resident `17³` LUT (`29,478 B`, fitting
+/// completely inside the Cortex-A9's `32 KiB` L1 D-cache) via exact `2×` lattice stride.
+pub fn downsample_33_to_17(lut_33: &[[u16; 3]], out_17: &mut [[u16; 3]]) {
+    if lut_33.len() < WORKING_LUT_ENTRIES || out_17.len() < L1_LUT_ENTRIES {
+        return;
+    }
+    let mut dst = 0usize;
+    for b in 0..L1_LUT_SIZE {
+        let b33 = (b * 2) * WORKING_LUT_SIZE * WORKING_LUT_SIZE;
+        for g in 0..L1_LUT_SIZE {
+            let bg33 = b33 + (g * 2) * WORKING_LUT_SIZE;
+            for r in 0..L1_LUT_SIZE {
+                // SAFETY: `b, g, r < 17 => 2*b, 2*g, 2*r <= 32 < 33` and `dst < 4913`.
+                unsafe {
+                    *out_17.get_unchecked_mut(dst) = *lut_33.get_unchecked(bg33 + r * 2);
+                }
+                dst += 1;
+            }
+        }
+    }
+}
+
+/// Specialized branchless `17³` Q12 tetrahedral interpolation (`29.5 KiB` L1-cache table).
+#[inline(always)]
+pub fn tetrahedral_sample_q12_17(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
+    const STRIDE_G: u16 = L1_LUT_SIZE as u16; // 17
+    const STRIDE_B: u16 = (L1_LUT_SIZE * L1_LUT_SIZE) as u16; // 289
+    const TET_OFFSETS_17: [[u16; 2]; 8] = [
+        [STRIDE_B, STRIDE_G + STRIDE_B],
+        [STRIDE_G, STRIDE_G + STRIDE_B],
+        [STRIDE_B, 1 + STRIDE_B],
+        [STRIDE_G, 1 + STRIDE_G],
+        [STRIDE_B, STRIDE_G + STRIDE_B],
+        [1, 1 + STRIDE_B],
+        [1, 1 + STRIDE_B],
+        [1, 1 + STRIDE_G],
+    ];
+
+    let sr = (rgb[0] as u32) << 4; // * 16 (since 17 - 1 == 16!)
+    let sg = (rgb[1] as u32) << 4;
+    let sb = (rgb[2] as u32) << 4;
+
+    let r0 = (sr >> 12) as usize;
+    let g0 = (sg >> 12) as usize;
+    let b0 = (sb >> 12) as usize;
+
+    let fr = (sr & 0xFFF) as i32;
+    let fg = (sg & 0xFFF) as i32;
+    let fb = (sb & 0xFFF) as i32;
+
+    let base = (b0 * L1_LUT_SIZE + g0) * L1_LUT_SIZE + r0;
+    let step_r = usize::from(r0 < 16);
+    let step_g = if g0 < 16 { L1_LUT_SIZE } else { 0 };
+    let step_b = if b0 < 16 {
+        L1_LUT_SIZE * L1_LUT_SIZE
+    } else {
+        0
+    };
+
+    // SAFETY: `r0, g0, b0 <= 16` and `step_*` is 0 on boundary faces, so all indices < 4913.
+    let c000 = unsafe { *data.get_unchecked(base) };
+    let c111 = unsafe { *data.get_unchecked(base + step_r + step_g + step_b) };
+
+    let key =
+        ((usize::from(fr >= fg)) << 2) | ((usize::from(fg >= fb)) << 1) | usize::from(fr >= fb);
+
+    let (off1, off2) = if r0 < 16 && g0 < 16 && b0 < 16 {
+        let pair = TET_OFFSETS_17[key];
+        (pair[0] as usize, pair[1] as usize)
+    } else {
+        match key {
+            7 => (step_r, step_r + step_g),
+            5 | 6 => (step_r, step_r + step_b),
+            3 => (step_g, step_r + step_g),
+            1 => (step_g, step_g + step_b),
+            2 => (step_b, step_r + step_b),
+            _ => (step_b, step_g + step_b),
+        }
+    };
+    let ca = unsafe { *data.get_unchecked(base + off1) };
+    let cb = unsafe { *data.get_unchecked(base + off2) };
+
+    let (w0, w1, w2, w3) = match key {
+        7 => (4096 - fr, fr - fg, fg - fb, fb),
+        5 | 6 => (4096 - fr, fr - fb, fb - fg, fg),
+        3 => (4096 - fg, fg - fr, fr - fb, fb),
+        1 => (4096 - fg, fg - fb, fb - fr, fr),
+        2 => (4096 - fb, fb - fr, fr - fg, fg),
+        _ => (4096 - fb, fb - fg, fg - fr, fr),
+    };
+
+    let mut out = [0u16; 3];
+    for c in 0..3 {
+        let sum = w0 * c000[c] as i32 + w1 * ca[c] as i32 + w2 * cb[c] as i32 + w3 * c111[c] as i32;
+        out[c] = ((sum + 2048) >> 12).clamp(0, Q12_MAX as i32) as u16;
+    }
+    out
+}
+
+/// Applies an L1-cache-resident `17³` Q12 LUT in-place to a YUYV buffer (`ModeB17_L1Cache`).
+pub fn apply_mode_b17_yuyv(lut_17: &[[u16; 3]], yuyv: &mut [u8]) {
+    if lut_17.len() < L1_LUT_ENTRIES {
+        return;
+    }
+    for chunk in yuyv.chunks_exact_mut(4) {
+        let y0 = chunk[0];
+        let u = chunk[1];
+        let y1 = chunk[2];
+        let v = chunk[3];
+        let o0 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17(lut_17, yuv8_to_rgb_q12(y0, u, v)));
+        let o1 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17(lut_17, yuv8_to_rgb_q12(y1, u, v)));
+        chunk[0] = o0[0];
+        chunk[1] = ((o0[1] as u16 + o1[1] as u16 + 1) >> 1) as u8;
+        chunk[2] = o1[0];
+        chunk[3] = ((o0[2] as u16 + o1[2] as u16 + 1) >> 1) as u8;
+    }
+}
+
+/// Estimates expected 16 MP post-shot processing latency (milliseconds) on DMC-GM1 hardware,
+/// grounded in measured ARMv7-A Unicorn instruction counts.
+pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &LutParams) -> u16 {
+    let lut_ms: u16 = match resolved_mode {
+        LutEngineMode::ModeA_HybridIsp => 0,
+        LutEngineMode::ModeB17_L1Cache => 2100,
+        LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => 6200,
+        LutEngineMode::AutoHybrid => 0,
+    };
+    let grain_ms: u16 = match (params.grain_algo, params.grain_strength) {
+        (GrainAlgorithm::Off, _) | (_, GrainStrength::Off) => 0,
+        (
+            GrainAlgorithm::FastHashLuma
+            | GrainAlgorithm::OrganicHalide
+            | GrainAlgorithm::BlueNoiseDither,
+            _,
+        ) => 200,
+        (GrainAlgorithm::HalideCoprime, _) => 290,
+        (GrainAlgorithm::ColorDyeCloud, _) => 420,
+    };
+    let halation_ms: u16 = match params.halation {
+        HalationMode::Off => 0,
+        HalationMode::Subtle | HalationMode::Cine800T | HalationMode::Strong => 240,
+    };
+    let mut glitch_ms: u16 = 0;
+    let mask = params.glitch_rack.enabled_mask & 0x1F;
+    if (mask & GlitchLayer::PixelSort.bit()) != 0 {
+        glitch_ms += 950;
+    }
+    if (mask & GlitchLayer::BlockMosh.bit()) != 0 {
+        glitch_ms += 90;
+    }
+    if (mask & GlitchLayer::SyncTear.bit()) != 0 {
+        glitch_ms += 60;
+    }
+    if (mask & GlitchLayer::BitBend.bit()) != 0 {
+        glitch_ms += 70;
+    }
+    if (mask & GlitchLayer::ChromaBend.bit()) != 0 {
+        glitch_ms += 80;
+    }
+    lut_ms + grain_ms + halation_ms + glitch_ms
+}
+
 pub struct LutPipeline {
     pub mode: LutEngineMode,
     pub hybrid: HybridIspLut,
+    pub fit: LutFitMetrics,
 }
 
 impl LutPipeline {
     pub fn from_working_33(mode: LutEngineMode, working_33: &[[u16; 3]]) -> Self {
         let hybrid = HybridIspLut::solve_from_33(working_33);
-        Self { mode, hybrid }
+        let fit = hybrid.measure_fit_error_vs_33(working_33);
+        Self { mode, hybrid, fit }
+    }
+
+    /// Resolves `AutoHybrid` to the concrete capture engine (`ModeA_HybridIsp` or `ModeB17_L1Cache`).
+    pub const fn resolved_mode(&self) -> LutEngineMode {
+        match self.mode {
+            LutEngineMode::AutoHybrid => {
+                if self.fit.recommend_l1_17 {
+                    LutEngineMode::ModeB17_L1Cache
+                } else {
+                    LutEngineMode::ModeA_HybridIsp
+                }
+            }
+            other => other,
+        }
     }
 
     /// Processes a live-view preview RGB888 buffer according to `self.mode`.
     pub fn process_live_preview_rgb8(&self, working_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
         match self.mode {
-            LutEngineMode::ModeA_HybridIsp | LutEngineMode::ModeC_DualPipeline => {
+            LutEngineMode::ModeA_HybridIsp
+            | LutEngineMode::ModeC_DualPipeline
+            | LutEngineMode::ModeB17_L1Cache
+            | LutEngineMode::AutoHybrid => {
                 self.hybrid.apply_rgb8(pixels_rgb);
             }
             LutEngineMode::ModeB_SoftwareNeon => {
@@ -1301,10 +1539,10 @@ impl LutPipeline {
         }
     }
 
-    /// Processes a pre-JPEG still-capture YUYV buffer according to `self.mode`.
+    /// Processes a pre-JPEG still-capture YUYV buffer according to `self.resolved_mode()`.
     pub fn process_still_capture_yuyv(&self, working_33: &[[u16; 3]], yuyv: &mut [u8]) {
-        match self.mode {
-            LutEngineMode::ModeA_HybridIsp => {
+        match self.resolved_mode() {
+            LutEngineMode::ModeA_HybridIsp | LutEngineMode::AutoHybrid => {
                 for chunk in yuyv.chunks_exact_mut(4) {
                     let y0 = chunk[0];
                     let u = chunk[1];
@@ -1317,6 +1555,11 @@ impl LutPipeline {
                     chunk[2] = o1[0];
                     chunk[3] = ((o0[2] as u16 + o1[2] as u16 + 1) >> 1) as u8;
                 }
+            }
+            LutEngineMode::ModeB17_L1Cache => {
+                let mut lut_17 = [[0u16; 3]; L1_LUT_ENTRIES];
+                downsample_33_to_17(working_33, &mut lut_17);
+                apply_mode_b17_yuyv(&lut_17, yuyv);
             }
             LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => {
                 apply_mode_b_yuyv(working_33, yuyv);
@@ -2039,5 +2282,82 @@ mod tests {
             "pure blue U wrapped around: {:?}",
             blue_yuyv
         );
+    }
+
+    #[test]
+    fn test_auto_mode_detection_17cube_l1_and_latency_estimator() {
+        // 1. Smooth film recipe (CineStill 800T) -> AutoHybrid resolves to 0ms ModeA_HybridIsp
+        let mut cine_33 = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        crate::recipes::generate_recipe_lut_33(crate::FilmRecipe::Cinestill800T, &mut cine_33);
+        let pipe_cine = LutPipeline::from_working_33(LutEngineMode::AutoHybrid, &cine_33);
+        assert!(
+            !pipe_cine.fit.recommend_l1_17,
+            "Smooth film recipe should stay in 0ms ModeA, got {:?}",
+            pipe_cine.fit
+        );
+        assert_eq!(pipe_cine.resolved_mode(), LutEngineMode::ModeA_HybridIsp);
+
+        // 2. Selective-hue Aerochrome LUT -> AutoHybrid auto-promotes to 17³ L1-cache ModeB17
+        let mut aero_33 = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        for b in 0..WORKING_LUT_SIZE {
+            let bf = b as f32 / 32.0;
+            for g in 0..WORKING_LUT_SIZE {
+                let gf = g as f32 / 32.0;
+                for r in 0..WORKING_LUT_SIZE {
+                    let rf = r as f32 / 32.0;
+                    let green_ex = (gf - rf.max(bf)).max(0.0);
+                    let mask = (green_ex * 5.2).clamp(0.0, 1.0);
+                    let l = 0.25 * rf + 0.65 * gf + 0.10 * bf;
+                    let rr =
+                        (rf * (1.0 - mask) + (l * 1.38 + 0.06).min(1.0) * mask).clamp(0.0, 1.0);
+                    let gg = (gf * (1.0 - mask) + (l * 0.24) * mask).clamp(0.0, 1.0);
+                    let bb =
+                        (bf * (1.0 - mask) + (l * 0.34 + 0.02).min(1.0) * mask).clamp(0.0, 1.0);
+                    aero_33[(b * 33 + g) * 33 + r] = [
+                        (rr * 4096.0) as u16,
+                        (gg * 4096.0) as u16,
+                        (bb * 4096.0) as u16,
+                    ];
+                }
+            }
+        }
+        let pipe_aero = LutPipeline::from_working_33(LutEngineMode::AutoHybrid, &aero_33);
+        assert!(
+            pipe_aero.fit.recommend_l1_17,
+            "Selective-hue Aerochrome should promote to 17³ L1-cache, got {:?}",
+            pipe_aero.fit
+        );
+        assert_eq!(pipe_aero.resolved_mode(), LutEngineMode::ModeB17_L1Cache);
+
+        // 3. 17³ L1-cache evaluator matches generic tetrahedral_sample_q12(..., 17, ...) bit-for-bit
+        let mut lut_17 = vec![[0u16; 3]; L1_LUT_ENTRIES];
+        downsample_33_to_17(&aero_33, &mut lut_17);
+        for &(r, g, b) in &[
+            (0u16, 0, 0),
+            (4096, 4096, 4096),
+            (512, 3400, 700),
+            (2048, 2048, 2048),
+        ] {
+            assert_eq!(
+                tetrahedral_sample_q12_17(&lut_17, [r, g, b]),
+                tetrahedral_sample_q12(&lut_17, L1_LUT_SIZE, [r, g, b])
+            );
+        }
+        let mut yuyv = [120u8, 90, 140, 110, 200, 128, 210, 128];
+        apply_mode_b17_yuyv(&lut_17, &mut yuyv);
+        assert_ne!(yuyv, [120u8, 90, 140, 110, 200, 128, 210, 128]);
+
+        // 4. Post-shot latency estimator ordering: ModeA < ModeB17 < ModeC
+        let p = LutParams {
+            grain_algo: GrainAlgorithm::ColorDyeCloud,
+            grain_strength: GrainStrength::Weak,
+            halation: HalationMode::Cine800T,
+            ..LutParams::default()
+        };
+        let ms_a = estimate_shot_latency_ms(LutEngineMode::ModeA_HybridIsp, &p);
+        let ms_17 = estimate_shot_latency_ms(LutEngineMode::ModeB17_L1Cache, &p);
+        let ms_33 = estimate_shot_latency_ms(LutEngineMode::ModeC_DualPipeline, &p);
+        assert_eq!(ms_a, 660); // 0 + 420 grain + 240 halation
+        assert!(ms_a < ms_17 && ms_17 < ms_33);
     }
 }

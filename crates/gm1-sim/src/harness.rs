@@ -299,7 +299,7 @@ impl SimHarness {
         let base_lut_b = base_lut_a.clone();
         let working_lut = base_lut_a.clone();
         let pipeline =
-            LutPipeline::from_working_33(gm1_lut::LutEngineMode::ModeC_DualPipeline, &working_lut);
+            LutPipeline::from_working_33(gm1_lut::LutEngineMode::AutoHybrid, &working_lut);
 
         let mut harness = Self {
             ui: UiController::default(),
@@ -364,6 +364,15 @@ impl SimHarness {
         };
         bake_working_lut(&self.base_lut_a, lut_b, &slot.params, &mut self.working_lut);
         self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
+        self.ui
+            .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
+    }
+
+    /// Triggers a simulated shutter capture with realistic post-shot processing progress bar
+    /// scaled to the active slot's estimated DMC-GM1 latency (`estimated_shot_ms`).
+    pub fn trigger_shutter_capture(&mut self) {
+        self.ui.start_capture_progress();
+        self.render_frame();
     }
 
     pub fn select_secondary_lut(&mut self, index: usize) {
@@ -634,10 +643,13 @@ impl SimHarness {
     pub fn estimate_gm1_hardware_ms(&self) -> (f32, f32, f32, f32) {
         let slot = self.ui.active_slot();
         // HUD render baseline: 4.6–9.9 ms
-        let (mut lv_o, mut lv_c, mut st_o, mut st_c) = match slot.engine_mode {
-            gm1_lut::LutEngineMode::ModeA_HybridIsp => (4.7, 10.0, 0.2, 0.4),
-            gm1_lut::LutEngineMode::ModeB_SoftwareNeon => (115.0, 245.0, 5054.0, 10779.0),
-            gm1_lut::LutEngineMode::ModeC_DualPipeline => (4.7, 10.0, 5054.0, 10779.0),
+        let (mut lv_o, mut lv_c, mut st_o, mut st_c) = match self.ui.resolved_engine_mode() {
+            gm1_lut::LutEngineMode::ModeA_HybridIsp | gm1_lut::LutEngineMode::AutoHybrid => {
+                (4.7, 10.0, 0.2, 0.4)
+            }
+            gm1_lut::LutEngineMode::ModeB17_L1Cache => (4.7, 10.0, 1500.0, 3000.0),
+            gm1_lut::LutEngineMode::ModeB_SoftwareNeon => (115.0, 245.0, 4385.0, 9351.0),
+            gm1_lut::LutEngineMode::ModeC_DualPipeline => (4.7, 10.0, 4385.0, 9351.0),
         };
         if slot.params.grain_algo != GrainAlgorithm::Off
             && slot.params.grain_strength != GrainStrength::Off
