@@ -506,6 +506,14 @@ impl SimHarness {
         self.ui.update_histogram(bins, shadow_clip, highlight_clip);
 
         let vm = self.ui.view_model();
+        if vm.zebra_enabled && vm.shell_mode == gm1_ui_core::ShellMode::CustomShellActive {
+            gm1_ui_theme::apply_zebra_overlay_rgb8(
+                &mut self.frame.rgb,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+                242, // 95% IRE highlight zebra threshold
+            );
+        }
         if self.loupe_zoom {
             // 2× nearest-neighbor center magnification (360×240 -> 720×480) to inspect film grain
             let src = self.frame.rgb.clone();
@@ -577,6 +585,22 @@ impl SimHarness {
 
     pub fn toggle_perf_overlay(&mut self) {
         self.show_perf_overlay = !self.show_perf_overlay;
+        self.render_frame();
+    }
+
+    pub fn toggle_zebra(&mut self) {
+        self.ui.toggle_zebra();
+        self.render_frame();
+    }
+
+    pub fn reset_active_sliders(&mut self) {
+        let _ = self.ui.reset_active_sliders();
+        self.rebake_lut();
+        self.render_frame();
+    }
+
+    pub fn set_custom_slot_name(&mut self, name: &str) {
+        self.ui.set_custom_slot_name(name);
         self.render_frame();
     }
 
@@ -2424,5 +2448,49 @@ mod tests {
         assert_eq!(recovered.view_model().lut_params.opacity_pct, 100);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn e2e_journey_13_focus_point_zebras_reset_sliders_and_custom_slot_name() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        // 1. Default AF point at center (360, 240, unlocked)
+        let fp0 = sim.view_model().focus_point;
+        assert_eq!((fp0.x, fp0.y, fp0.locked), (360, 240, false));
+        let h_center = sim.framebuffer().pixel_hash();
+
+        // 2. Touch-to-place AF point in viewfinder (220, 180) -> green AF LOCKED
+        sim.tap(220, 180);
+        let fp1 = sim.view_model().focus_point;
+        assert_eq!((fp1.x, fp1.y, fp1.locked), (220, 180, true));
+        assert_eq!(sim.view_model().status_toast.as_str(), "AF LOCKED");
+        assert_ne!(sim.framebuffer().pixel_hash(), h_center);
+
+        // 3. Tap [ZEB] pill in top bar (610, 20) -> 95% IRE highlight zebras toggle
+        assert!(!sim.view_model().zebra_enabled);
+        sim.tap(610, 20);
+        assert!(sim.view_model().zebra_enabled);
+        assert_eq!(sim.view_model().status_toast.as_str(), "ZEBRA 95% ON");
+        sim.tap(610, 20);
+        assert!(!sim.view_model().zebra_enabled);
+
+        // 4. Open LUT Editor, tweak sliders, then tap [RST] pill (610, 20) -> resets cleanly
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.press_button(PhysicalButton::DpadDown); // Opacity
+        sim.rotate_dial(-4); // 80%
+        sim.press_button(PhysicalButton::DpadDown); // Contrast
+        sim.rotate_dial(6); // +30
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 80);
+        assert_eq!(sim.view_model().lut_params.contrast, 30);
+        sim.tap(610, 20); // [RST]
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 100);
+        assert_eq!(sim.view_model().lut_params.contrast, 0);
+        assert_eq!(sim.view_model().status_toast.as_str(), "SLIDERS RESET");
+
+        // 5. Custom slot naming persists cleanly
+        sim.set_custom_slot_name("TOKYO_GOLD");
+        assert_eq!(sim.view_model().active_lut_name.as_str(), "TOKYO_GOLD");
     }
 }

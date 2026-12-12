@@ -344,6 +344,26 @@ pub enum HudDensity {
     Clean,
 }
 
+/// Touch-to-place autofocus point indicator in `720×480` Live View coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusPoint {
+    pub x: u16,
+    pub y: u16,
+    pub locked: bool,
+    pub visible: bool,
+}
+
+impl Default for FocusPoint {
+    fn default() -> Self {
+        Self {
+            x: 360,
+            y: 240,
+            locked: false,
+            visible: true,
+        }
+    }
+}
+
 /// Pure, immutable frame snapshot passed to `gm1-ui-theme::ThemeRenderer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiViewModel {
@@ -352,6 +372,8 @@ pub struct UiViewModel {
     pub quick_menu_mode: QuickMenuMode,
     pub hud_density: HudDensity,
     pub split_compare: bool,
+    pub zebra_enabled: bool,
+    pub focus_point: FocusPoint,
     pub exposure: CameraExposureState,
     pub direct_focus: DirectControlFocus,
     pub active_slot: u8,
@@ -377,6 +399,8 @@ pub struct UiController {
     pub active_screen: ActiveScreen,
     pub hud_density: HudDensity,
     pub split_compare: bool,
+    pub zebra_enabled: bool,
+    pub focus_point: FocusPoint,
     pub exposure: CameraExposureState,
     pub direct_focus: DirectControlFocus,
     pub config: StormConfig,
@@ -405,6 +429,8 @@ impl UiController {
             active_screen: ActiveScreen::LiveViewHud,
             hud_density: HudDensity::Full,
             split_compare: false,
+            zebra_enabled: false,
+            focus_point: FocusPoint::default(),
             exposure: CameraExposureState::default(),
             direct_focus: DirectControlFocus::None,
             config: StormConfig::default(),
@@ -561,6 +587,40 @@ impl UiController {
         });
     }
 
+    /// Toggles live 95% IRE highlight zebra warnings.
+    pub fn toggle_zebra(&mut self) {
+        self.zebra_enabled = !self.zebra_enabled;
+        self.status_toast = FixedName::new(if self.zebra_enabled {
+            "ZEBRA 95% ON"
+        } else {
+            "ZEBRA OFF"
+        });
+    }
+
+    /// Moves and updates the Live View AF focus point indicator.
+    pub fn set_focus_point(&mut self, x: u16, y: u16, locked: bool) {
+        self.focus_point = FocusPoint {
+            x: x.clamp(30, 690),
+            y: y.clamp(70, 398),
+            locked,
+            visible: true,
+        };
+        self.status_toast = FixedName::new(if locked { "AF LOCKED" } else { "AF READY" });
+    }
+
+    /// Resets all active slot adjustment sliders & grain back to neutral while keeping the base LUT.
+    pub fn reset_active_sliders(&mut self) -> UiSideEffect {
+        self.active_slot_mut().params = LutParams::default();
+        self.status_toast = FixedName::new("SLIDERS RESET");
+        UiSideEffect::LutParamsChanged
+    }
+
+    /// Assigns a custom display name (up to 16 ASCII chars) to the active custom slot.
+    pub fn set_custom_slot_name(&mut self, name: &str) {
+        self.active_slot_mut().lut_name = FixedName::new(name);
+        self.status_toast = FixedName::new("RENAMED SLOT");
+    }
+
     fn cycle_custom_slot(&mut self, delta: i8) -> UiSideEffect {
         let count = CUSTOM_SLOT_COUNT as i16;
         let next = ((self.config.active_slot as i16 + delta as i16).rem_euclid(count)) as u8;
@@ -578,9 +638,19 @@ impl UiController {
             self.toggle_split_compare();
             return UiSideEffect::None;
         }
+        // Top-right [ZEB] highlight zebra toggle pill
+        if y < 44 && (580..638).contains(&x) {
+            self.toggle_zebra();
+            return UiSideEffect::None;
+        }
         // Top-left LUT badge (720×480): 1-tap cycles custom slots C1..C5
         if y < 44 && x < 240 {
             return self.cycle_custom_slot(1);
+        }
+        // Center viewfinder tap (y in 44..410): Touch-to-place AF focus point
+        if (44..410).contains(&y) {
+            self.set_focus_point(x, y, true);
+            return UiSideEffect::None;
         }
         // Bottom HUD touch targets (720×480):
         // x in 0..160 -> Aperture, 160..320 -> ISO, 320..480 -> EV, 480..720 -> Open Quick Menu
@@ -723,6 +793,10 @@ impl UiController {
         if y < 38 && x >= 638 {
             self.toggle_split_compare();
             return UiSideEffect::None;
+        }
+        // Top-right [RST] 1-click Reset Sliders pill in Editor drawer header
+        if y < 38 && (580..638).contains(&x) {
+            return self.reset_active_sliders();
         }
         if x < 360 || y < 38 {
             return UiSideEffect::None;
@@ -907,6 +981,8 @@ impl UiController {
             quick_menu_mode: self.config.quick_menu_mode,
             hud_density: self.hud_density,
             split_compare: self.split_compare,
+            zebra_enabled: self.zebra_enabled,
+            focus_point: self.focus_point,
             exposure: self.exposure,
             direct_focus: self.direct_focus,
             active_slot: self.config.active_slot,

@@ -260,6 +260,12 @@ fn main() {
         if window.is_key_pressed(Key::H, KeyRepeat::No) {
             sim.toggle_perf_overlay();
         }
+        if window.is_key_pressed(Key::K, KeyRepeat::No) {
+            sim.toggle_zebra();
+        }
+        if window.is_key_pressed(Key::R, KeyRepeat::No) {
+            sim.reset_active_sliders();
+        }
         if window.is_key_pressed(Key::N, KeyRepeat::No) && !photo_playlist.is_empty() {
             photo_idx = (photo_idx + 1) % photo_playlist.len();
             let p = &photo_playlist[photo_idx];

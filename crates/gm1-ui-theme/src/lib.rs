@@ -20,6 +20,22 @@ use gm1_ui_core::{
 pub const OSD_WIDTH: u32 = 720;
 pub const OSD_HEIGHT: u32 = 480;
 
+/// Overlays 45-degree diagonal 95% IRE highlight zebra stripes onto an RGB888 live-view frame
+/// wherever pixel luminance meets or exceeds `threshold` (e.g., `242` for 95% IRE).
+pub fn apply_zebra_overlay_rgb8(rgb: &mut [u8], width: usize, height: usize, threshold: u8) {
+    let row_bytes = width * 3;
+    for (y, row) in rgb.chunks_exact_mut(row_bytes).take(height).enumerate() {
+        for (x, px) in row.chunks_exact_mut(3).enumerate() {
+            let luma = ((px[0] as u16 * 54 + px[1] as u16 * 183 + px[2] as u16 * 19) >> 8) as u8;
+            if luma >= threshold && ((x + y) & 7) < 3 {
+                px[0] = 28;
+                px[1] = 22;
+                px[2] = 16;
+            }
+        }
+    }
+}
+
 /// Pluggable visual renderer trait decoupled from UI state.
 pub trait ThemeRenderer {
     fn render<D>(&self, vm: &UiViewModel, target: &mut D) -> Result<(), D::Error>
@@ -70,6 +86,7 @@ impl MinimalHighContrastTheme {
     const TEXT_MUTED: Rgb888 = Rgb888::new(150, 162, 180);
     const CLIP_RED: Rgb888 = Rgb888::new(240, 64, 64);
     const CLIP_BLUE: Rgb888 = Rgb888::new(72, 148, 255);
+    const AF_LOCK_GREEN: Rgb888 = Rgb888::new(64, 232, 120);
 
     fn draw_box<D: DrawTarget<Color = Rgb888>>(
         target: &mut D,
@@ -165,6 +182,56 @@ impl MinimalHighContrastTheme {
         Self::draw_text_bg(target, 660, 25, color, Self::PANEL_BG, "A|B")
     }
 
+    fn draw_header_pill<D: DrawTarget<Color = Rgb888>>(
+        target: &mut D,
+        x: i32,
+        w: u32,
+        active: bool,
+        label: &str,
+    ) -> Result<(), D::Error> {
+        let color = if active {
+            Self::ACCENT_AMBER
+        } else {
+            Self::TEXT_MUTED
+        };
+        Self::draw_box(target, x, 6, w, 28, Self::PANEL_BG, Some(color))?;
+        Self::draw_text_bg(target, x + 10, 25, color, Self::PANEL_BG, label)
+    }
+
+    /// Draws a camera-authentic corner-bracket AF focus reticle (`48×48` px, NEON `fill_solid`
+    /// bars) at `(fp.x, fp.y)`: emerald green when AF is locked, cyan when searching/ready.
+    fn draw_focus_reticle<D: DrawTarget<Color = Rgb888>>(
+        target: &mut D,
+        fp: gm1_ui_core::FocusPoint,
+    ) -> Result<(), D::Error> {
+        if !fp.visible {
+            return Ok(());
+        }
+        let color = if fp.locked {
+            Self::AF_LOCK_GREEN
+        } else {
+            Self::ACCENT_CYAN
+        };
+        let half = 24i32;
+        let leg = 12u32;
+        let t = 2u32;
+        let x0 = (fp.x as i32 - half).clamp(4, OSD_WIDTH as i32 - 52);
+        let y0 = (fp.y as i32 - half).clamp(46, OSD_HEIGHT as i32 - 96);
+        let x1 = x0 + half * 2;
+        let y1 = y0 + half * 2;
+        // 4 corner L-brackets (horizontal + vertical legs)
+        Self::draw_box(target, x0, y0, leg, t, color, None)?;
+        Self::draw_box(target, x0, y0, t, leg, color, None)?;
+        Self::draw_box(target, x1 - leg as i32, y0, leg, t, color, None)?;
+        Self::draw_box(target, x1 - t as i32, y0, t, leg, color, None)?;
+        Self::draw_box(target, x0, y1 - t as i32, leg, t, color, None)?;
+        Self::draw_box(target, x0, y1 - leg as i32, t, leg, color, None)?;
+        Self::draw_box(target, x1 - leg as i32, y1 - t as i32, leg, t, color, None)?;
+        Self::draw_box(target, x1 - t as i32, y1 - leg as i32, t, leg, color, None)?;
+        // Center crosshair dot
+        Self::draw_box(target, x0 + half - 1, y0 + half - 1, 3, 3, color, None)
+    }
+
     fn format_top_badge(vm: &UiViewModel) -> StackStr<64> {
         let mut badge = StackStr::<64>::new();
         let mode_tag = match vm.engine_mode {
@@ -211,6 +278,7 @@ impl MinimalHighContrastTheme {
         let badge = Self::format_top_badge(vm);
         if vm.hud_density == HudDensity::Minimal {
             // Minimal corner-only HUD: compact top-left recipe badge + bottom-left exposure strip
+            Self::draw_focus_reticle(target, vm.focus_point)?;
             Self::draw_box(target, 10, 8, 360, 28, Self::BG_BAR, Some(Self::BORDER))?;
             Self::draw_text(target, 18, 27, Self::ACCENT_AMBER, badge.as_str())?;
             if vm.split_compare {
@@ -230,7 +298,7 @@ impl MinimalHighContrastTheme {
             return Ok(());
         }
 
-        // Top status bar: Slot badge, Active LUT, Engine Mode, Grain indicator, Status Toast, [A|B] pill
+        // Top status bar: Slot badge, Active LUT, Engine Mode, Grain indicator, Status Toast, [ZEB] & [A|B] pills
         Self::draw_box(target, 0, 0, OSD_WIDTH, 42, Self::BG_BAR, None)?;
         Self::draw_text_bg(
             target,
@@ -242,13 +310,15 @@ impl MinimalHighContrastTheme {
         )?;
         Self::draw_text_bg(
             target,
-            492,
+            420,
             27,
             Self::TEXT_MUTED,
             Self::BG_BAR,
             vm.status_toast.as_str(),
         )?;
+        Self::draw_header_pill(target, 584, 56, vm.zebra_enabled, "ZEB")?;
         Self::draw_split_pill(target, vm.split_compare)?;
+        Self::draw_focus_reticle(target, vm.focus_point)?;
 
         // Live 16-bin histogram in top-right below status bar
         let hx = 560;
@@ -518,8 +588,9 @@ impl MinimalHighContrastTheme {
             Some(Self::BORDER),
         )?;
         let mut hdr = StackStr::<32>::new();
-        let _ = write!(hdr, "LUT EDITOR  SLOT C{}", vm.active_slot + 1);
+        let _ = write!(hdr, "LUT EDITOR C{}", vm.active_slot + 1);
         Self::draw_text(target, 376, 28, Self::ACCENT_CYAN, hdr.as_str())?;
+        Self::draw_header_pill(target, 584, 56, false, "RST")?;
         Self::draw_split_pill(target, vm.split_compare)?;
 
         for (i, &field) in LutEditorField::ALL.iter().enumerate() {
