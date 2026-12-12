@@ -26,8 +26,8 @@ use gm1_lut::pipeline::{
     apply_mode_b_yuyv, bake_working_lut, HybridIspLut, LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
 use gm1_lut::{
-    apply_grain_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, Lut3DQ12,
-    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    apply_grain_yuyv, apply_halation_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength,
+    HalationMode, Lut3DQ12, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     ActiveScreen, HardwareEvent, PhysicalButton, ShellMode, UiController, UiSideEffect,
@@ -572,6 +572,28 @@ pub unsafe extern "C" fn gm1_apply_grain_yuyv(
     0
 }
 
+/// Applies dual-scale exponential IIR analog film halation in-place to a YUYV buffer and cleans D-cache.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_halation_yuyv")]
+pub unsafe extern "C" fn gm1_apply_halation_yuyv(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+    mode_code: u32,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 2 || height < 2 {
+        return 1;
+    }
+    let len = width.saturating_mul(height).saturating_mul(2);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    apply_halation_yuyv(buf, width, height, HalationMode::from_u8(mode_code as u8));
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
 /// Fast incremental 10³-only live slider preview (sub-millisecond dial response).
 ///
 /// # Safety
@@ -743,6 +765,14 @@ mod tests {
         let packed_grain = 1u32 | (2 << 8) | (42 << 24);
         assert_eq!(
             unsafe { gm1_apply_grain_yuyv(yuyv.as_mut_ptr(), 32, 8, packed_grain) },
+            0
+        );
+        assert_eq!(
+            unsafe { gm1_apply_halation_yuyv(core::ptr::null_mut(), 32, 8, 2) },
+            1
+        );
+        assert_eq!(
+            unsafe { gm1_apply_halation_yuyv(yuyv.as_mut_ptr(), 32, 8, 2) },
             0
         );
         assert_eq!(gm1_hook_touch_hitbox(200, 400), 1);

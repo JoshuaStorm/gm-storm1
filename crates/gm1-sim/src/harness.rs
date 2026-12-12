@@ -13,9 +13,10 @@ use embedded_graphics_core::{
 };
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
-    apply_grain_rgb8, bake_working_lut, generate_recipe_lut_33, parse_any_lut_into_33,
-    parse_cube_into_33, serialize_cube_33, FilmRecipe, GrainAlgorithm, GrainConfig, GrainStrength,
-    Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    apply_grain_rgb8, apply_halation_rgb8, bake_working_lut, generate_recipe_lut_33,
+    parse_any_lut_into_33, parse_cube_into_33, serialize_cube_33, FilmRecipe, GrainAlgorithm,
+    GrainConfig, GrainStrength, HalationMode, Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES,
+    WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -439,8 +440,13 @@ impl SimHarness {
 
     pub fn render_frame(&mut self) {
         let ev_thirds = self.ui.exposure.ev_thirds;
+        let params = self.ui.active_slot().params;
         if let Some(ref raw_frame) = self.linear_raw {
-            raw_frame.develop_to_srgb8(ev_thirds, &mut self.frame.rgb);
+            raw_frame.develop_to_srgb8_with_halation(
+                ev_thirds,
+                params.halation,
+                &mut self.frame.rgb,
+            );
         } else if ev_thirds == 0 {
             self.frame.rgb.copy_from_slice(&self.source_rgb);
         } else {
@@ -452,7 +458,15 @@ impl SimHarness {
         self.pipeline
             .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
 
-        let params = self.ui.active_slot().params;
+        if self.linear_raw.is_none() && params.halation != HalationMode::Off {
+            apply_halation_rgb8(
+                &mut self.frame.rgb,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+                params.halation,
+            );
+        }
+
         if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
             apply_grain_rgb8(
                 &mut self.frame.rgb,
@@ -561,7 +575,7 @@ impl SimHarness {
                     &Rectangle::new(Point::new(350, 48), Size::new(358, 22)),
                     Rgb888::new(14, 16, 20),
                 );
-                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(64, 224, 240));
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(107, 229, 255));
                 let _ = Text::new(&label, Point::new(358, 64), style).draw(&mut self.frame);
             }
         }
@@ -1004,11 +1018,11 @@ impl SimHarness {
                 } else {
                     format!("{algo_lbl} | {col_lbl}")
                 };
-                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 200, 50));
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 158, 44));
                 for target_img in [&mut sheet_full, &mut sheet_crop] {
                     for ly in 0..22u32 {
                         for lx in 0..tile_w {
-                            target_img.put_pixel(ox + lx, oy + ly, Rgb([14, 16, 20]));
+                            target_img.put_pixel(ox + lx, oy + ly, Rgb([18, 14, 30]));
                         }
                     }
                     struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
@@ -1115,7 +1129,7 @@ impl SimHarness {
             }
             for ly in 0..22u32 {
                 for lx in 0..tile_w {
-                    sheet.put_pixel(ox + lx, oy + ly, Rgb([14, 16, 20]));
+                    sheet.put_pixel(ox + lx, oy + ly, Rgb([18, 14, 30]));
                 }
             }
             struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
@@ -1145,7 +1159,7 @@ impl SimHarness {
                 }
             }
             let caption = format!("{} | {}", recipe.name(), grain_algo.label());
-            let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 200, 50));
+            let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 158, 44));
             let mut dt = ImgTarget(&mut sheet);
             let _ =
                 Text::new(&caption, Point::new(ox as i32 + 8, oy as i32 + 16), style).draw(&mut dt);
@@ -1311,7 +1325,7 @@ impl SimHarness {
                 }
                 for ly in 0..22u32 {
                     for lx in 0..tile_w {
-                        sheet.put_pixel(ox + lx, oy + ly, Rgb([14, 16, 20]));
+                        sheet.put_pixel(ox + lx, oy + ly, Rgb([18, 14, 30]));
                     }
                 }
                 struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
@@ -1343,7 +1357,7 @@ impl SimHarness {
                         Ok(())
                     }
                 }
-                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 200, 50));
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 158, 44));
                 let mut dt = ImgTarget(&mut sheet);
                 let _ = Text::new(caption, Point::new(ox as i32 + 8, oy as i32 + 16), style)
                     .draw(&mut dt);
@@ -1477,7 +1491,7 @@ impl SimHarness {
                 |img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, y0: u32, text: &str, fg: Rgb888| {
                     for ly in 0..22u32 {
                         for lx in 0..tile_w {
-                            img.put_pixel(ox + lx, y0 + ly, Rgb([14, 16, 20]));
+                            img.put_pixel(ox + lx, y0 + ly, Rgb([18, 14, 30]));
                         }
                     }
                     struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
@@ -1514,12 +1528,177 @@ impl SimHarness {
                     let _ = Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style)
                         .draw(&mut dt);
                 };
-            draw_caption(&mut sheet, 0, title, Rgb888::new(255, 200, 50));
+            draw_caption(&mut sheet, 0, title, Rgb888::new(255, 158, 44));
             draw_caption(
                 &mut sheet,
                 tile_h,
                 &format!("2X CROP | {perf_lbl}"),
-                Rgb888::new(64, 224, 240),
+                Rgb888::new(107, 229, 255),
+            );
+        }
+
+        sheet.save(out_path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Renders a 2×4 Analog Film Halation showcase comparing all 4 `HalationMode` presets
+    /// (`OFF`, `SUBTLE`, `CINE800T`, `STRONG`) on the loaded RAW/photo scene graded with
+    /// `CINESTILL_800T` (top row: full frame, bottom row: 2× highlight crop).
+    pub fn render_halation_showcase(&mut self, out_path: &Path) -> Result<(), String> {
+        use embedded_graphics::{
+            mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+            pixelcolor::Rgb888,
+            text::Text,
+        };
+        use gm1_lut::{GrainSize, LutParams};
+
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.focus_point.visible = false;
+        let cine_idx = (0..self.ui.catalog_count)
+            .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
+            .unwrap_or(0);
+
+        use embedded_graphics::geometry::Point;
+        use embedded_graphics::Drawable;
+        let cols = [
+            (HalationMode::Off, "HALATION: OFF", "Clean baseline"),
+            (HalationMode::Subtle, "HALATION: SUBTLE", "Portra / Vision3"),
+            (
+                HalationMode::Cine800T,
+                "HALATION: CINE800T",
+                "Remjet-free 800T",
+            ),
+            (
+                HalationMode::Strong,
+                "HALATION: STRONG",
+                "Heavy tungsten glow",
+            ),
+        ];
+
+        let tile_w = 360u32;
+        let tile_h = 240u32;
+        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 4, tile_h * 2);
+
+        let mut locked_crop: Option<(usize, usize)> = None;
+        for (col_idx, (mode, title, subtitle)) in cols.iter().enumerate() {
+            {
+                let slot = self.ui.active_slot_mut();
+                slot.lut_index = cine_idx as u8;
+                slot.lut_name = gm1_ui_core::FixedName::new("CINESTILL_800T");
+                slot.params = LutParams {
+                    opacity_pct: 95,
+                    contrast: 10,
+                    highlights: -10,
+                    shadows: 15,
+                    saturation: 10,
+                    grain_algo: GrainAlgorithm::HalideCoprime,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: GrainSize::Small,
+                    halation: *mode,
+                    ..LutParams::default()
+                };
+            }
+            self.reload_active_lut();
+            self.render_frame();
+
+            let ox = col_idx as u32 * tile_w;
+            let src = &self.frame.rgb;
+            for ty in 0..tile_h {
+                let sy = (ty * 2) as usize;
+                for tx in 0..tile_w {
+                    let sx = (tx * 2) as usize;
+                    let i = (sy * OSD_WIDTH as usize + sx) * 3;
+                    sheet.put_pixel(ox + tx, ty, Rgb([src[i], src[i + 1], src[i + 2]]));
+                }
+            }
+            let (crop_x0, crop_y0) = *locked_crop.get_or_insert_with(|| {
+                let (mut sum_x, mut sum_y, mut count) = (0usize, 0usize, 0usize);
+                for y in 40..(OSD_HEIGHT as usize - 40) {
+                    for x in 60..(OSD_WIDTH as usize - 60) {
+                        let i = (y * OSD_WIDTH as usize + x) * 3;
+                        let luma = (src[i] as u32 + src[i + 1] as u32 + src[i + 2] as u32) / 3;
+                        if luma >= 235 {
+                            sum_x += x;
+                            sum_y += y;
+                            count += 1;
+                        }
+                    }
+                }
+                let cx = if count > 16 {
+                    sum_x / count
+                } else {
+                    OSD_WIDTH as usize / 2
+                };
+                let cy = if count > 16 {
+                    sum_y / count
+                } else {
+                    OSD_HEIGHT as usize / 3
+                };
+                let half_w = (tile_w / 4) as usize;
+                let half_h = (tile_h / 4) as usize;
+                (
+                    cx.saturating_sub(half_w)
+                        .min(OSD_WIDTH as usize - half_w * 2),
+                    cy.saturating_sub(half_h)
+                        .min(OSD_HEIGHT as usize - half_h * 2),
+                )
+            });
+            for ty in 0..tile_h {
+                let sy = crop_y0 + (ty / 2) as usize;
+                for tx in 0..tile_w {
+                    let sx = crop_x0 + (tx / 2) as usize;
+                    let i = (sy * OSD_WIDTH as usize + sx) * 3;
+                    sheet.put_pixel(ox + tx, tile_h + ty, Rgb([src[i], src[i + 1], src[i + 2]]));
+                }
+            }
+
+            let draw_caption =
+                |img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, y0: u32, text: &str, fg: Rgb888| {
+                    for ly in 0..22u32 {
+                        for lx in 0..tile_w {
+                            img.put_pixel(ox + lx, y0 + ly, Rgb([18, 14, 30]));
+                        }
+                    }
+                    struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+                    impl OriginDimensions for ImgTarget<'_> {
+                        fn size(&self) -> Size {
+                            Size::new(self.0.width(), self.0.height())
+                        }
+                    }
+                    impl DrawTarget for ImgTarget<'_> {
+                        type Color = Rgb888;
+                        type Error = core::convert::Infallible;
+                        fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                        where
+                            I: IntoIterator<Item = Pixel<Self::Color>>,
+                        {
+                            for Pixel(pt, c) in pixels {
+                                if pt.x >= 0
+                                    && pt.y >= 0
+                                    && (pt.x as u32) < self.0.width()
+                                    && (pt.y as u32) < self.0.height()
+                                {
+                                    self.0.put_pixel(
+                                        pt.x as u32,
+                                        pt.y as u32,
+                                        Rgb([c.r(), c.g(), c.b()]),
+                                    );
+                                }
+                            }
+                            Ok(())
+                        }
+                    }
+                    let style = MonoTextStyle::new(&FONT_9X15_BOLD, fg);
+                    let mut dt = ImgTarget(img);
+                    let _ = Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style)
+                        .draw(&mut dt);
+                };
+            draw_caption(&mut sheet, 0, title, Rgb888::new(255, 158, 44));
+            draw_caption(
+                &mut sheet,
+                tile_h,
+                &format!("2X CROP | {subtitle}"),
+                Rgb888::new(107, 229, 255),
             );
         }
 
@@ -1598,7 +1777,7 @@ impl SimHarness {
         let mut out = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(w * 2 + 4, h + 28);
         for y in 0..28 {
             for x in 0..(w * 2 + 4) {
-                out.put_pixel(x, y, Rgb([14, 16, 20]));
+                out.put_pixel(x, y, Rgb([18, 14, 30]));
             }
         }
         for y in 28..(h + 28) {
@@ -1649,7 +1828,7 @@ impl SimHarness {
             }
         }
         let mut dt = ImgTarget(&mut out);
-        let style_l = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(64, 224, 240));
+        let style_l = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(107, 229, 255));
         let style_r = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 196, 36));
         let _ = Text::new(
             "IN-CAMERA LIVE VIEW: ModeA 10^3 ISP + Fast Grain (60fps | 9-20ms)",

@@ -11,6 +11,9 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 
 *[Full-res 720×480 30 fps MP4 (3-scene RAW walkthrough)](docs/media/demo.mp4)*
 
+### 16-Bit Pixel-Art Startup Splash (1.5 s, Shutter Half-Press Dismiss)
+![GM-STORM1 Startup Splash](docs/media/splash_preview.gif)
+
 ### In-Camera Grading Styles Across 3 Sony `.ARW` RAW Scenes
 ![In-Camera Grading Styles Showcase Grid](docs/media/styles_showcase_grid.png)
 
@@ -28,6 +31,11 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 ### All 5 Film Grain Modes (Full Frame + 2× Crop)
 ![All 5 Film Grain Modes](docs/media/grain_modes_showcase.png)
 
+### Analog Film Halation (`OFF` / `SUBTLE` / `CINE800T` / `STRONG`)
+![Analog Film Halation Showcase](docs/media/halation_showcase.png)
+
+Selectable in the LUT Editor (`HALATION`): **Option 2** runs a zero-allocation dual-scale exponential IIR scatter filter directly on the in-camera YUYV buffer (`.bss` scratch, 0 B stack), while **Option 3** injects additive red-orange optical scatter in linear RAW light *before* the filmic sRGB OETF and 3D LUT so bright speculars bloom authentically around dark edges.
+
 ### In-Camera Live View vs. Final Captured Still (`ModeC_DualPipeline`)
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
 
@@ -35,8 +43,8 @@ Custom `#![no_std]` Rust LUT engine, Fuji-style film grain simulator, and L10-in
 
 ## Key Features
 - **Zero-Allocation `#![no_std]` LUT Engine (`gm1-lut`):** Supports `.cube` (1D & 3D), Panasonic `.vlt`, and `.3dl`, 12 built-in film recipes, `ModeA_HybridIsp`, `ModeB_SoftwareNeon`, `ModeC_DualPipeline`, Dual-LUT A/B blending, and `DCCMVAC` + `DSB` + `ISB` DMA cache cleans.
-- **ARMv7-A NEON Film Grain (`gm1-lut`):** 5 selectable modes (`FastHashLuma`, `OrganicHalide`, `BlueNoiseDither`, zero-tiling coprime `HalideCoprime`, and 3-layer `ColorDyeCloud`) backed by a static `LUT_ARENA` tile cache.
-- **Decoupled Camera UI (`gm1-ui-core`, `gm1-ui-theme`):** 1-button Exposure Triangle, L10-inspired Quick Menu, touch-to-place AF reticle, 95% IRE highlight zebras, in-camera LUT editor (`[A|B]` split compare, `[RST]` reset, custom slot names, `C1`–`C5` persistence in `STORM1_CFG.BIN`), data-driven `KeymapTable`, and `Fn1`-hold `StockFallbackMode`.
+- **ARMv7-A NEON Film Grain & Analog Halation (`gm1-lut`):** 5 selectable grain modes (`FastHashLuma`, `OrganicHalide`, `BlueNoiseDither`, zero-tiling coprime `HalideCoprime`, and 3-layer `ColorDyeCloud`) plus selectable remjet-free analog halation (`Off`, `Subtle`, `Cine800T`, `Strong`) via dual-scale exponential IIR (`YUYV` in-camera & linear-light RAW pre-OETF).
+- **Decoupled Camera UI (`gm1-ui-core`, `gm1-ui-theme`):** 1.5 s 16-bit pixel-art startup splash (shutter half-press instant-dismiss), selectable `StormTwilight` (default) & `ClassicHighContrast` palettes, 1-button Exposure Triangle, L10-inspired Quick Menu, touch-to-place AF reticle, 95% IRE highlight zebras, in-camera LUT editor (`[A|B]` split compare, `[RST]` reset, custom slot names, `C1`–`C5` persistence in `STORM1_CFG.BIN`), data-driven `KeymapTable`, and `Fn1`-hold `StockFallbackMode`.
 - **Formal-Methods-Backed Superoptimization (`formal/`, `tools/superopt/`):** Aggressive ARMv7-A NEON and branchless bit-twiddling optimizations are paired with machine-checked Lean 4 `bv_decide` proofs, a Z3 CEGIS superoptimizer + caller-saved NEON ABI register auditor, and a `cargo-anneal` MIR verification scaffold (native `x86_64-unknown-linux-gnu`). Commit-by-commit ARMv7-A instruction counts and latency estimates are tracked in [`notes/PERF_LOG.md`](notes/PERF_LOG.md).
 - **Desktop Film-Lab Simulator & Bring-Up Tooling (`gm1-sim`, `tools/`):** Interactive macOS simulator (`.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, SD export), 13 headless Playwright-style E2E journeys, Unicorn ARMv7-A profiler, Ghidra 12+ extractor, Day-1 `gm1_bringup.py`, and Panasonic v2 `GM1__V11.bin` packager.
 

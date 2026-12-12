@@ -50,6 +50,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--live-vs-capture")
         .map(|w| PathBuf::from(&w[1]));
+    let halation_showcase = args
+        .windows(2)
+        .find(|w| w[0] == "--halation-showcase")
+        .map(|w| PathBuf::from(&w[1]));
     let validate_lut = args
         .windows(2)
         .find(|w| w[0] == "--validate-lut")
@@ -181,6 +185,13 @@ fn main() {
         sim.render_live_vs_capture_comparison(out_p)
             .expect("failed to render live vs capture comparison");
         println!("Rendered live vs capture comparison to {}", out_p.display());
+        return;
+    }
+
+    if let Some(ref out_p) = halation_showcase {
+        sim.render_halation_showcase(out_p)
+            .expect("failed to render halation showcase");
+        println!("Rendered halation showcase to {}", out_p.display());
         return;
     }
 

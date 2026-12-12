@@ -4,6 +4,7 @@
 
 pub mod cube;
 pub mod grain;
+pub mod halation;
 pub mod pipeline;
 pub mod recipes;
 pub mod verified_kernels;
@@ -15,6 +16,9 @@ pub use cube::{
 };
 pub use grain::{
     apply_grain_rgb8, apply_grain_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength,
+};
+pub use halation::{
+    apply_halation_linear_rgb, apply_halation_rgb8, apply_halation_yuyv, HalationMode,
 };
 pub use pipeline::{
     bake_working_lut, generate_filmic_demo_lut_33, HybridIspLut, LutParams, LutPipeline, Q12_MAX,

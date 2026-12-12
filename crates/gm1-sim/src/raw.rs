@@ -79,6 +79,51 @@ impl LinearRawFrame {
             }
         }
     }
+
+    /// Develops linear scene-referred RGB into display-referred `u8` sRGB888, optionally
+    /// applying Option 3 linear-light analog film halation **before** the filmic sRGB OETF.
+    pub fn develop_to_srgb8_with_halation(
+        &self,
+        ev_thirds: i8,
+        halation: gm1_lut::HalationMode,
+        out_rgb: &mut [u8],
+    ) {
+        if halation == gm1_lut::HalationMode::Off {
+            self.develop_to_srgb8(ev_thirds, out_rgb);
+            return;
+        }
+        let gain = if ev_thirds == 0 {
+            1.0f32
+        } else {
+            2.0f32.powf(ev_thirds as f32 / 3.0)
+        };
+        let mut lin_flat = Vec::with_capacity(self.linear_srgb.len() * 3);
+        for px in &self.linear_srgb {
+            lin_flat.push(px[0] * gain);
+            lin_flat.push(px[1] * gain);
+            lin_flat.push(px[2] * gain);
+        }
+        gm1_lut::apply_halation_linear_rgb(
+            &mut lin_flat,
+            self.width as usize,
+            self.height as usize,
+            halation,
+        );
+        let scale = (OETF_LUT_LEN - 1) as f32 / OETF_MAX_LINEAR;
+        let max_idx = (OETF_LUT_LEN - 1) as f32;
+        let lut = &self.oetf_lut;
+        for (src, dst) in lin_flat.chunks_exact(3).zip(out_rgb.chunks_exact_mut(3)) {
+            let ir = (src[0] * scale).clamp(0.0, max_idx) as usize;
+            let ig = (src[1] * scale).clamp(0.0, max_idx) as usize;
+            let ib = (src[2] * scale).clamp(0.0, max_idx) as usize;
+            // SAFETY: `ir, ig, ib <= OETF_LUT_LEN - 1`.
+            unsafe {
+                dst[0] = *lut.get_unchecked(ir);
+                dst[1] = *lut.get_unchecked(ig);
+                dst[2] = *lut.get_unchecked(ib);
+            }
+        }
+    }
 }
 
 /// Builds a 4096-entry LUT combining gentle filmic highlight shoulder rolloff above `0.85`

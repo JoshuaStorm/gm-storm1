@@ -344,6 +344,7 @@ dependencies = [
 name = "gm1-sim"
 version = "0.1.0"
 dependencies = [
+ "embedded-graphics",
  "embedded-graphics-core",
  "gm1-hal",
  "gm1-lut",

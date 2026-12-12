@@ -8,7 +8,7 @@ pub mod verified_ui_kernels;
 pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalButton};
 
 use gm1_hal::CameraExposureState;
-use gm1_lut::{GrainAlgorithm, GrainSize, GrainStrength, LutEngineMode, LutParams};
+use gm1_lut::{GrainAlgorithm, GrainSize, GrainStrength, HalationMode, LutEngineMode, LutParams};
 
 /// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
 pub const MAX_CATALOG_LUTS: usize = 24;
@@ -116,10 +116,11 @@ pub enum LutEditorField {
     EngineMode,
     SaveCustomSlot,
     UiPalette,
+    Halation,
 }
 
 impl LutEditorField {
-    pub const ALL: [LutEditorField; 16] = [
+    pub const ALL: [LutEditorField; 17] = [
         Self::BaseLut,
         Self::Opacity,
         Self::Contrast,
@@ -136,6 +137,7 @@ impl LutEditorField {
         Self::EngineMode,
         Self::SaveCustomSlot,
         Self::UiPalette,
+        Self::Halation,
     ];
 
     pub fn index(self) -> usize {
@@ -164,6 +166,7 @@ impl LutEditorField {
             Self::EngineMode => "ENGINE",
             Self::SaveCustomSlot => "SAVE TO SD",
             Self::UiPalette => "UI THEME",
+            Self::Halation => "HALATION",
         }
     }
 }
@@ -283,6 +286,7 @@ impl StormConfig {
             buf[p + 12] = slot.params.grain_algo as u8;
             buf[p + 13] = (slot.params.grain_strength as u8 & 0x0F)
                 | ((slot.params.grain_size as u8 & 0x0F) << 4);
+            buf[p + 14] = slot.params.halation as u8;
             pos += 40;
         }
 
@@ -338,6 +342,7 @@ impl StormConfig {
                 grain_algo: GrainAlgorithm::from_u8(buf[p + 12]),
                 grain_strength: GrainStrength::from_u8(buf[p + 13] & 0x0F),
                 grain_size: GrainSize::from_u8((buf[p + 13] >> 4) & 0x0F),
+                halation: HalationMode::from_u8(buf[p + 14]),
             };
             params.clamp();
             slot.params = params;
@@ -896,6 +901,11 @@ impl UiController {
             self.cycle_ui_palette();
             return UiSideEffect::None;
         }
+        if field == LutEditorField::Halation {
+            let p = &mut self.active_slot_mut().params;
+            p.halation = HalationMode::from_u8((p.halation as u8 + 1) % 4);
+            return UiSideEffect::LutParamsChanged;
+        }
         if field == LutEditorField::SaveCustomSlot {
             self.status_toast = FixedName::new("SAVED CUSTOM LUT");
             return UiSideEffect::SaveCustomLutAndConfig {
@@ -1034,6 +1044,11 @@ impl UiController {
             LutEditorField::UiPalette => {
                 self.cycle_ui_palette();
                 return UiSideEffect::None;
+            }
+            LutEditorField::Halation => {
+                let p = &mut self.active_slot_mut().params;
+                let next = ((p.halation as i32 + d).rem_euclid(4)) as u8;
+                p.halation = HalationMode::from_u8(next);
             }
         }
         UiSideEffect::LutParamsChanged
@@ -1236,7 +1251,7 @@ mod tests {
         assert_eq!(verified_ui_kernels::editor_touch_row(400, 10), 255);
         assert_eq!(verified_ui_kernels::editor_touch_row(400, 470), 255);
         assert_eq!(verified_ui_kernels::editor_touch_row(400, 38), 0);
-        assert_eq!(verified_ui_kernels::editor_touch_row(400, 38 + 15 * 27), 15);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 38 + 16 * 25), 16);
         assert_eq!(verified_ui_kernels::clamp_active_slot(99), 4);
         assert_eq!(verified_ui_kernels::slider_pos_to_pct_snap5(0), 0);
         assert_eq!(verified_ui_kernels::slider_pos_to_pct_snap5(57), 50);
@@ -1270,7 +1285,7 @@ mod tests {
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
         assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
         for row in 0..LutEditorField::ALL.len() {
-            let y = 38 + (row as u16) * 27 + 10;
+            let y = 38 + (row as u16) * 25 + 10;
             ui.handle_event(HardwareEvent::TouchPoint { x: 570, y });
             ui.handle_event(HardwareEvent::RearDial(1));
             ui.handle_event(HardwareEvent::RearDial(-1));

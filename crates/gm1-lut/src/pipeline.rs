@@ -894,6 +894,8 @@ pub struct LutParams {
     pub grain_strength: GrainStrength,
     /// Fuji-style film grain particle size (`Small`, `Large`).
     pub grain_size: GrainSize,
+    /// Analog remjet-free film halation preset (`Off`, `Subtle`, `Cine800T`, `Strong`).
+    pub halation: crate::halation::HalationMode,
 }
 
 impl Default for LutParams {
@@ -911,6 +913,7 @@ impl Default for LutParams {
             grain_algo: GrainAlgorithm::Off,
             grain_strength: GrainStrength::Off,
             grain_size: GrainSize::Small,
+            halation: crate::halation::HalationMode::Off,
         }
     }
 }
