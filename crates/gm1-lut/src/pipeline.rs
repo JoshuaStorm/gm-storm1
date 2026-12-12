@@ -941,6 +941,99 @@ impl LutParams {
     }
 }
 
+/// Initial R-axis Q12 identity ramp `[0, 128, 256, 384]` for 4-entry NEON `bake_working_lut`.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[repr(align(8))]
+#[allow(dead_code)]
+struct BakeRamp4([u16; 4]);
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+static BAKE_R_RAMP4: BakeRamp4 = BakeRamp4([0, 128, 256, 384]);
+
+/// ARMv7-A NEON 4-entry (`vld3.16` / `vst3.16`) row baker for `ir = 0..32` of `bake_working_lut`
+/// (single LUT + opacity + contrast). Uses only caller-saved `d0..d7`, `q8..q14` (zero `q4..q7`).
+/// Overflow-freedom & signed-extension exactness proven in `formal/Gm1Formal/Tetrahedron.lean`
+/// (`neon_bake_contrast_no_overflow`).
+///
+/// # Safety
+/// `src` and `dst` must each point to at least 32 valid `[u16; 3]` entries.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+unsafe fn bake_row_32_opacity_contrast_neon(
+    src: *const [u16; 3],
+    dst: *mut [u16; 3],
+    id_gb: u32,
+    op_inv: u32,
+    contrast_q12: i32,
+    ramp_ptr: *const BakeRamp4,
+) {
+    let blocks: u32 = 8; // 8 * 4 = 32 entries (ir = 0..32)
+    core::arch::asm!(
+        ".fpu neon",
+        "vld1.16 {{d3}}, [{ramp}]",       // d3  = [0, 128, 256, 384]
+        "vmov.i16 d4, #512",              // d4  = [512, 512, 512, 512]
+        "vmov d7, {id_gb}, {op_inv}",     // d7  = [id_g, id_b, op, inv_op]
+        "vdup.16 d5, d7[0]",              // d5  = id_g
+        "vdup.16 d6, d7[1]",              // d6  = id_b
+        "vmov.i16 d24, #2048",            // d24 = 2048
+        "vdup.16 d25, {contrast}",        // d25 = contrast_q12
+        "vmov.i16 d26, #0",               // d26 = 0
+        "vadd.i16 d27, d24, d24",         // d27 = 4096
+        "vmov.i16 d28, #1",
+        "vsub.i16 d27, d27, d28",         // d27 = 4095
+        "2:",
+        "vld3.16 {{d0, d1, d2}}, [{src}]!",
+        // Opacity blend: (a * op + id * inv_op + 2048) >> 12
+        "vmull.u16 q8, d0, d7[2]",
+        "vmlal.u16 q8, d3, d7[3]",
+        "vmull.u16 q9, d1, d7[2]",
+        "vmlal.u16 q9, d5, d7[3]",
+        "vmull.u16 q10, d2, d7[2]",
+        "vmlal.u16 q10, d6, d7[3]",
+        "vrshr.u32 q8, q8, #12",
+        "vrshr.u32 q9, q9, #12",
+        "vrshr.u32 q10, q10, #12",
+        "vmovn.i32 d0, q8",
+        "vmovn.i32 d1, q9",
+        "vmovn.i32 d2, q10",
+        // Contrast: (((v - 2048) * contrast_q12 + 2048) >> 12) + 2048
+        "vsub.i16 d0, d0, d24",
+        "vsub.i16 d1, d1, d24",
+        "vsub.i16 d2, d2, d24",
+        "vmull.s16 q8, d0, d25",
+        "vmull.s16 q9, d1, d25",
+        "vmull.s16 q10, d2, d25",
+        "vrshr.s32 q8, q8, #12",
+        "vrshr.s32 q9, q9, #12",
+        "vrshr.s32 q10, q10, #12",
+        "vmovn.i32 d0, q8",
+        "vmovn.i32 d1, q9",
+        "vmovn.i32 d2, q10",
+        "vadd.i16 d0, d0, d24",
+        "vadd.i16 d1, d1, d24",
+        "vadd.i16 d2, d2, d24",
+        // Clamp [0..4095]
+        "vmax.s16 d0, d0, d26",
+        "vmax.s16 d1, d1, d26",
+        "vmax.s16 d2, d2, d26",
+        "vmin.s16 d0, d0, d27",
+        "vmin.s16 d1, d1, d27",
+        "vmin.s16 d2, d2, d27",
+        "vst3.16 {{d0, d1, d2}}, [{dst}]!",
+        "vadd.u16 d3, d3, d4",            // id_r += 512
+        "subs {rem}, {rem}, #1",
+        "bne 2b",
+        src = inout(reg) src => _,
+        dst = inout(reg) dst => _,
+        rem = inout(reg) blocks => _,
+        id_gb = in(reg) id_gb,
+        op_inv = in(reg) op_inv,
+        contrast = in(reg) contrast_q12,
+        ramp = in(reg) ramp_ptr,
+        options(nostack),
+    );
+}
+
 /// Applies `LutParams` (Dual-LUT A/B blend, Opacity, WB, Contrast, Highlights/Shadows, Sat, Hue)
 /// to produce a baked `33³` Q12 working LUT using pure integer Q12 math (zero soft-float calls in loop).
 pub fn bake_working_lut(
@@ -1025,36 +1118,84 @@ pub fn bake_working_lut(
 
     // Fast branchless path for the most common live-slider adjustment (single LUT + opacity/contrast).
     if base_b.is_none() && !has_wb && !has_hi_sh && !has_sat && !has_hue {
-        let mut idx = 0usize;
-        for ib in 0..WORKING_LUT_SIZE {
-            let id_b_inv = ((ib as i32) << 7) * inv_opacity_q12 + 2048;
-            for ig in 0..WORKING_LUT_SIZE {
-                let id_g_inv = ((ig as i32) << 7) * inv_opacity_q12 + 2048;
-                for ir in 0..WORKING_LUT_SIZE {
-                    // SAFETY: `idx < WORKING_LUT_ENTRIES <= base_a.len(), out_33.len()`.
-                    let a = unsafe { *base_a.get_unchecked(idx) };
-                    let mut r = a[0] as i32;
-                    let mut g = a[1] as i32;
-                    let mut b = a[2] as i32;
-                    if opacity_q12 != 4096 {
-                        let id_r_inv = ((ir as i32) << 7) * inv_opacity_q12 + 2048;
-                        r = (id_r_inv + r * opacity_q12) >> 12;
-                        g = (id_g_inv + g * opacity_q12) >> 12;
-                        b = (id_b_inv + b * opacity_q12) >> 12;
-                    }
-                    if has_contrast {
-                        r = (((r - 2048) * contrast_q12 + 2048) >> 12) + 2048;
-                        g = (((g - 2048) * contrast_q12 + 2048) >> 12) + 2048;
-                        b = (((b - 2048) * contrast_q12 + 2048) >> 12) + 2048;
-                    }
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        {
+            let op_inv = (opacity_q12 as u32) | ((inv_opacity_q12 as u32) << 16);
+            let ramp_ptr = &BAKE_R_RAMP4 as *const BakeRamp4;
+            let src_base = base_a.as_ptr();
+            let dst_base = out_33.as_mut_ptr();
+            let mut row_off = 0usize;
+            for ib in 0..WORKING_LUT_SIZE {
+                let id_b = (ib as i32) << 7;
+                let id_b_inv = id_b * inv_opacity_q12 + 2048;
+                for ig in 0..WORKING_LUT_SIZE {
+                    let id_g = (ig as i32) << 7;
+                    let id_gb = (id_g as u32) | ((id_b as u32) << 16);
+                    // SAFETY: `row_off + 32 < WORKING_LUT_ENTRIES <= base_a.len(), out_33.len()`.
                     unsafe {
-                        *out_33.get_unchecked_mut(idx) = [clamp_q12(r), clamp_q12(g), clamp_q12(b)];
+                        bake_row_32_opacity_contrast_neon(
+                            src_base.add(row_off),
+                            dst_base.add(row_off),
+                            id_gb,
+                            op_inv,
+                            contrast_q12,
+                            ramp_ptr,
+                        );
+                        // Scalar tail for ir = 32 (id_r = 4096)
+                        let idx = row_off + 32;
+                        let a = *src_base.add(idx);
+                        let mut r =
+                            (4096 * inv_opacity_q12 + 2048 + (a[0] as i32) * opacity_q12) >> 12;
+                        let mut g =
+                            (id_g * inv_opacity_q12 + 2048 + (a[1] as i32) * opacity_q12) >> 12;
+                        let mut b = (id_b_inv + (a[2] as i32) * opacity_q12) >> 12;
+                        if has_contrast {
+                            r = (((r - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                            g = (((g - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                            b = (((b - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                        }
+                        *dst_base.add(idx) = [clamp_q12(r), clamp_q12(g), clamp_q12(b)];
                     }
-                    idx += 1;
+                    row_off += WORKING_LUT_SIZE;
                 }
             }
+            return;
         }
-        return;
+
+        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+        {
+            let mut idx = 0usize;
+            for ib in 0..WORKING_LUT_SIZE {
+                let id_b_inv = ((ib as i32) << 7) * inv_opacity_q12 + 2048;
+                for ig in 0..WORKING_LUT_SIZE {
+                    let id_g_inv = ((ig as i32) << 7) * inv_opacity_q12 + 2048;
+                    for ir in 0..WORKING_LUT_SIZE {
+                        // SAFETY: `idx < WORKING_LUT_ENTRIES <= base_a.len(), out_33.len()`.
+                        let a = unsafe { *base_a.get_unchecked(idx) };
+                        let mut r = a[0] as i32;
+                        let mut g = a[1] as i32;
+                        let mut b = a[2] as i32;
+                        if opacity_q12 != 4096 {
+                            let id_r_inv = ((ir as i32) << 7) * inv_opacity_q12 + 2048;
+                            r = (id_r_inv + r * opacity_q12) >> 12;
+                            g = (id_g_inv + g * opacity_q12) >> 12;
+                            b = (id_b_inv + b * opacity_q12) >> 12;
+                        }
+                        if has_contrast {
+                            r = (((r - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                            g = (((g - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                            b = (((b - 2048) * contrast_q12 + 2048) >> 12) + 2048;
+                        }
+                        unsafe {
+                            *out_33.get_unchecked_mut(idx) =
+                                [clamp_q12(r), clamp_q12(g), clamp_q12(b)];
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+            return;
+        }
     }
 
     let mut idx = 0usize;

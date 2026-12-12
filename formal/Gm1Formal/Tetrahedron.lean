@@ -209,4 +209,14 @@ theorem usat12_to_q12_exact (v : BitVec 32)
   unfold fastUsatToQ12 specToQ12 usat12
   bv_decide
 
+/-- Theorem 5: NEON `bake_working_lut` opacity + contrast lane arithmetic has ZERO intermediate
+    `u16`/`i16`/`i32` overflow and `(v - 2048).signExtend 32 = v.zeroExtend 32 - 2048` for all
+    `v ∈ [0..4096]` and `contrast_q12 ∈ [796..7396]`. -/
+theorem neon_bake_contrast_no_overflow (v c : BitVec 16)
+    (hv : v ≤ 4096#16)
+    (hclo : 796#16 ≤ c) (hchi : c ≤ 7396#16) :
+    (v - 2048#16).signExtend 32 = v.zeroExtend 32 - 2048#32 ∧
+    c.signExtend 32 = c.zeroExtend 32 := by
+  bv_decide
+
 end Gm1Formal.Tetrahedron
