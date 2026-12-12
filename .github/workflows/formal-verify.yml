@@ -1,4 +1,4 @@
-name: Formal Verification (Lean 4 + Z3 CEGIS + Anneal)
+name: CI & Formal Verification
 
 on:
   push:
@@ -7,6 +7,54 @@ on:
   workflow_dispatch:
 
 jobs:
+  rust-and-unicorn:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GUI headers & Rust armv7a target
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libx11-dev libxkbcommon-dev
+          rustup target add armv7a-none-eabi
+          rustup component add llvm-tools-preview clippy rustfmt
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Format & Clippy lints
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust unit, color-science & headless E2E tests
+        run: cargo test --workspace
+
+      - name: Build ARMv7-A bare-metal payload (gm1-payload.bin)
+        run: |
+          cargo build -p gm1-firmware --target armv7a-none-eabi --release --bin gm1-payload
+          LLVM_BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/host:/{print $2}')/bin"
+          mkdir -p build
+          "$LLVM_BIN/llvm-objcopy" -O binary target/armv7a-none-eabi/release/gm1-payload build/gm1-payload.bin
+          echo "gm1-payload.bin size: $(wc -c < build/gm1-payload.bin | tr -d ' ') bytes"
+
+      - name: Run Unicorn ARMv7-A emulation, perf budgets & host Python tests
+        run: |
+          python3 -m pip install --quiet unicorn z3-solver
+          python3 -m unittest -v \
+            tests/e2e/test_unicorn_arm_payload.py \
+            tests/e2e/test_perf_budgets.py \
+            tests/test_symbols.py \
+            tests/test_lut_pack.py \
+            tests/test_superopt.py
+
   lean4-and-z3:
     runs-on: ubuntu-latest
     steps:
