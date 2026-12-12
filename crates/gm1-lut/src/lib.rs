@@ -81,7 +81,11 @@ impl<'a> LutArena<'a> {
     /// Allocates an aligned slice of `[u16; 3]` LUT entries from the static arena.
     pub fn alloc_rgb_q12(&mut self, count: usize) -> Result<&mut [[u16; 3]], LutError> {
         let align = core::mem::align_of::<[u16; 3]>();
-        let start = (self.offset + align - 1) & !(align - 1);
+        let pad = self.buf[self.offset..].as_mut_ptr().align_offset(align);
+        let start = self
+            .offset
+            .checked_add(pad)
+            .ok_or(LutError::ArenaExhausted)?;
         let bytes = count
             .checked_mul(core::mem::size_of::<[u16; 3]>())
             .ok_or(LutError::ArenaExhausted)?;
@@ -91,8 +95,9 @@ impl<'a> LutArena<'a> {
         }
         self.offset = end;
         let ptr = self.buf[start..end].as_mut_ptr() as *mut [u16; 3];
-        // SAFETY: `start` is aligned to `align_of::<[u16; 3]>()`, `[start..end]` is
-        // uniquely borrowed from `self.buf`, and `[u16; 3]` has no invalid bit patterns.
+        // SAFETY: `start` includes `align_offset(align)` so `ptr` is guaranteed aligned to
+        // `align_of::<[u16; 3]>()`, `[start..end]` is uniquely borrowed from `self.buf`,
+        // and `[u16; 3]` has no invalid bit patterns.
         let slice = unsafe { core::slice::from_raw_parts_mut(ptr, count) };
         Ok(slice)
     }
