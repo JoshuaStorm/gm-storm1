@@ -34,3 +34,4 @@ This enforces six layers:
   - Favor cohesive, well-scoped domain files (e.g., `cube.rs`, `pipeline.rs`, `harness.rs`) over fragmented single-class files.
   - Remove dead code, obsolete placeholders, and compiler/clippy warnings (`-D warnings`).
 - **Dated Notes (`notes/YYYYMMDD.md`):** Update after each milestone with what was achieved, what remains, and physical-camera verification items to run once hardware arrives.
+- **README.md Style Rule:** Keep all feature highlights and visual showcase subsections strictly user-facing (clear feature highlights, with at most latency or framerate — no implementation details). Consolidate all architecture, performance strategy, and verification notes into the single short `## Technical Details` section.
