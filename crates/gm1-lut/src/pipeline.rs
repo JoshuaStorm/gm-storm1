@@ -561,17 +561,15 @@ pub struct HybridIspLut {
 }
 
 impl HybridIspLut {
-    /// Identity hybrid ISP LUT.
-    pub fn identity() -> Self {
-        let mut shaper = [[0u16; SHAPER_LEN]; 3];
+    /// Writes an identity hybrid ISP LUT in-place (zero stack allocation for `Self`).
+    pub fn init_identity(&mut self) {
         for i in 0..SHAPER_LEN {
-            let v = ((i as u32 * Q12_ONE as u32 + 127) / 255) as u16;
-            for ch in &mut shaper {
+            let v = crate::verified_kernels::u8_to_q12_exact(i as u8);
+            for ch in &mut self.shaper {
                 ch[i] = v;
             }
         }
-        let mut residual_10 = [[[[0u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE];
-        for (b, plane) in residual_10.iter_mut().enumerate() {
+        for (b, plane) in self.residual_10.iter_mut().enumerate() {
             let bv = ((b as u32 * Q12_ONE as u32 + 4) / 9) as u16;
             for (g, row) in plane.iter_mut().enumerate() {
                 let gv = ((g as u32 * Q12_ONE as u32 + 4) / 9) as u16;
@@ -581,19 +579,21 @@ impl HybridIspLut {
                 }
             }
         }
-        Self {
-            shaper,
-            residual_10,
-        }
     }
 
-    /// Decomposes a `33³` Q12 LUT into 3 × 256-entry 1D shaper curves + a 10×10×10 residual 3D core.
-    ///
-    /// The 1D shaper captures non-linear tone/contrast/lift/shoulder roll-off along each channel
-    /// (regularized with a small identity blend so it remains strictly monotonic and invertible),
-    /// and the 10³ residual core samples the original 33³ LUT through the inverse shaper so
-    /// `residual(shaper(x)) ≈ lut(x)`.
-    pub fn solve_from_33(lut_33: &[[u16; 3]]) -> Self {
+    /// Identity hybrid ISP LUT.
+    pub fn identity() -> Self {
+        let mut out = Self {
+            shaper: [[0u16; SHAPER_LEN]; 3],
+            residual_10: [[[[0u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE],
+        };
+        out.init_identity();
+        out
+    }
+
+    /// Decomposes a `33³` Q12 LUT in-place into `self` (3 × 256-entry 1D shaper curves +
+    /// 10×10×10 residual 3D core), avoiding a 7.5 KiB stack copy of `HybridIspLut` on ARMv7-A.
+    pub fn solve_from_33_into(&mut self, lut_33: &[[u16; 3]]) {
         // Pure integer Q16 shaper solve (zero soft-float f32 calls on ARMv7-A):
         // Step 1: Sample marginal + neutral diagonal response across 256 levels in Q16 (0..=65536).
         let mut shaper_q16 = [[0u32; SHAPER_LEN]; 3];
@@ -617,28 +617,27 @@ impl HybridIspLut {
 
         // Step 2: Normalize to [0, 65536] and enforce strict monotonicity (min step = 0.15/255 ≈ 39 in Q16).
         // Hoist reciprocal multiplies outside the 256-entry loops to eliminate 1,536 64-bit software divisions.
-        let mut shaper = [[0u16; SHAPER_LEN]; 3];
-        for c in 0..3 {
-            let lo = shaper_q16[c][0];
-            let hi = shaper_q16[c][SHAPER_LEN - 1];
+        for (c, q16_ch) in shaper_q16.iter_mut().enumerate() {
+            let lo = q16_ch[0];
+            let hi = q16_ch[SHAPER_LEN - 1];
             let span = hi.saturating_sub(lo).max(3277); // >= 0.05 in Q16
             let inv_span = ((1u64 << 32) + ((span as u64) >> 1)) / (span as u64);
-            shaper_q16[c][0] = 0;
+            q16_ch[0] = 0;
             for i in 1..SHAPER_LEN {
-                let norm = ((shaper_q16[c][i].saturating_sub(lo) as u64) * inv_span) >> 16;
+                let norm = ((q16_ch[i].saturating_sub(lo) as u64) * inv_span) >> 16;
                 let norm_u32 = (norm as u32).min(65536);
-                let min_step = shaper_q16[c][i - 1] + 39;
-                shaper_q16[c][i] = norm_u32.max(min_step);
+                let min_step = q16_ch[i - 1] + 39;
+                q16_ch[i] = norm_u32.max(min_step);
             }
-            let max_v = shaper_q16[c][SHAPER_LEN - 1].max(1);
+            let max_v = q16_ch[SHAPER_LEN - 1].max(1);
             let inv_max = ((1u64 << 32) + ((max_v as u64) >> 1)) / (max_v as u64);
-            for i in 0..SHAPER_LEN {
-                let v = (((shaper_q16[c][i] as u64) * inv_max) >> 16).min(65536) as u32;
-                shaper_q16[c][i] = v;
-                shaper[c][i] = (((v + 8) >> 4).min(Q12_ONE as u32)) as u16;
+            for (q16_slot, shaper_slot) in q16_ch.iter_mut().zip(self.shaper[c].iter_mut()) {
+                let v = (((*q16_slot as u64) * inv_max) >> 16).min(65536) as u32;
+                *q16_slot = v;
+                *shaper_slot = (((v + 8) >> 4).min(Q12_ONE as u32)) as u16;
             }
-            shaper[c][0] = 0;
-            shaper[c][SHAPER_LEN - 1] = Q12_ONE;
+            self.shaper[c][0] = 0;
+            self.shaper[c][SHAPER_LEN - 1] = Q12_ONE;
         }
 
         // Step 3: Invert each 1D shaper at the 10 lattice nodes (integer binary search) and sample 33³ LUT.
@@ -650,20 +649,24 @@ impl HybridIspLut {
             }
         }
 
-        let mut residual_10 = [[[[0u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE];
         for b in 0..RESIDUAL_SIZE {
             for g in 0..RESIDUAL_SIZE {
                 for r in 0..RESIDUAL_SIZE {
                     let src_rgb = [inv_nodes[0][r], inv_nodes[1][g], inv_nodes[2][b]];
-                    residual_10[b][g][r] = tetrahedral_sample_q12_33(lut_33, src_rgb);
+                    self.residual_10[b][g][r] = tetrahedral_sample_q12_33(lut_33, src_rgb);
                 }
             }
         }
+    }
 
-        Self {
-            shaper,
-            residual_10,
-        }
+    /// Decomposes a `33³` Q12 LUT into 3 × 256-entry 1D shaper curves + a 10×10×10 residual 3D core.
+    pub fn solve_from_33(lut_33: &[[u16; 3]]) -> Self {
+        let mut out = Self {
+            shaper: [[0u16; SHAPER_LEN]; 3],
+            residual_10: [[[[0u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE],
+        };
+        out.solve_from_33_into(lut_33);
+        out
     }
 
     /// Evaluates the hybrid ISP pipeline (`1D shaper -> 10³ residual tetrahedral`).

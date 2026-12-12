@@ -101,8 +101,8 @@ unsafe fn runtime_mut() -> &'static mut FirmwareRuntime {
             (*ptr).working_lut_33.as_mut_ptr(),
             WORKING_LUT_ENTRIES,
         );
-        (*ptr).base_hybrid = HybridIspLut::identity();
-        (*ptr).preview_hybrid = HybridIspLut::identity();
+        (*ptr).base_hybrid.init_identity();
+        (*ptr).preview_hybrid.init_identity();
         (*ptr).initialized = true;
         RUNTIME_READY = true;
     }
@@ -394,8 +394,9 @@ pub unsafe extern "C" fn gm1_upload_identity_isp_lut(
     let shaper_ref = &mut *(dst_shaper as *mut [[u16; SHAPER_LEN]; 3]);
     let residual_ref =
         &mut *(dst_residual as *mut [[[[u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE]);
-    let hybrid = HybridIspLut::identity();
-    hybrid.upload_to_isp(&Armv7CacheControl, shaper_ref, residual_ref);
+    let rt = runtime_mut();
+    rt.base_hybrid
+        .upload_to_isp(&Armv7CacheControl, shaper_ref, residual_ref);
     0
 }
 
@@ -528,11 +529,13 @@ pub unsafe extern "C" fn gm1_benchmark_slider_rebake(
         &params,
         &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
     );
-    let hybrid = HybridIspLut::solve_from_33(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
+    rt.preview_hybrid
+        .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
     let shaper_ref = &mut *(dst_shaper as *mut [[u16; SHAPER_LEN]; 3]);
     let residual_ref =
         &mut *(dst_residual as *mut [[[[u16; 3]; RESIDUAL_SIZE]; RESIDUAL_SIZE]; RESIDUAL_SIZE]);
-    hybrid.upload_to_isp(&Armv7CacheControl, shaper_ref, residual_ref);
+    rt.preview_hybrid
+        .upload_to_isp(&Armv7CacheControl, shaper_ref, residual_ref);
     0
 }
 

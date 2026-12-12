@@ -149,9 +149,31 @@ fn gauss_2d_i16(x: u32, y: u32, seed: u32) -> i16 {
     (sum >> 1) as i16
 }
 
+/// Reusable scratch buffers for tile generation (`g0`, `b1`, `b2`, separable blur `tmp`,
+/// and output `i8` tile). Placed in `.bss` on bare-metal ARMv7-A to keep every C-ABI
+/// call-chain stack strictly under the DMC-GM1 RTOS stack budget (< 8 KiB).
+struct GrainTileScratch {
+    g0: [i16; 4096],
+    b1: [i16; 4096],
+    b2: [i16; 4096],
+    tmp: [i16; 4096],
+    out: [i8; 4096],
+}
+
+impl GrainTileScratch {
+    const fn zeroed() -> Self {
+        Self {
+            g0: [0; 4096],
+            b1: [0; 4096],
+            b2: [0; 4096],
+            tmp: [0; 4096],
+            out: [0; 4096],
+        }
+    }
+}
+
 /// Single separable periodic `[1, 2, 1] / 4` isotropic 3×3 Gaussian blur pass over a `64×64` tile.
-fn blur_64x64_pass(src: &[i16; 4096], dst: &mut [i16; 4096]) {
-    let mut tmp = [0i16; 4096];
+fn blur_64x64_pass(src: &[i16; 4096], tmp: &mut [i16; 4096], dst: &mut [i16; 4096]) {
     // Horizontal pass
     for y in 0..64 {
         let r = y * 64;
@@ -176,34 +198,38 @@ fn blur_64x64_pass(src: &[i16; 4096], dst: &mut [i16; 4096]) {
     }
 }
 
-/// Builds a seamless `64×64` Fuji-grade periodic `i8` grain tile once per frame.
+/// Builds a seamless `64×64` Fuji-grade periodic `i8` grain tile into `sc.out`.
 /// All 3 algorithms use true Gaussian noise and isotropic `[1, 2, 1]` spatial filtering
 /// (never `>> 1` pixel doubling and never repeating `8×8` checkerboards).
-fn build_grain_tile_64x64(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> [i8; 4096] {
-    let mut g0 = [0i16; 4096];
+fn build_grain_tile_64x64_into(
+    algo: GrainAlgorithm,
+    size: GrainSize,
+    seed: u32,
+    sc: &mut GrainTileScratch,
+) {
     let s = seed.wrapping_mul(0xC2B2_AE3D);
     for y in 0..64u32 {
         let r = (y as usize) * 64;
         for x in 0..64u32 {
-            g0[r + x as usize] = gauss_2d_i16(x, y, s);
+            sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
         }
     }
 
-    let mut tile = [0i8; 4096];
     match (algo, size) {
-        (GrainAlgorithm::Off, _) => {}
+        (GrainAlgorithm::Off, _) => {
+            sc.out.fill(0);
+        }
         (GrainAlgorithm::FastHashLuma, GrainSize::Small) => {
             // Crisp pure Gaussian micro-grain (Fuji Acros 100 style)
             for i in 0..4096 {
-                tile[i] = ((g0[i] as i32 * 3) >> 2).clamp(-127, 127) as i8;
+                sc.out[i] = ((sc.g0[i] as i32 * 3) >> 2).clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::FastHashLuma, GrainSize::Large) => {
             // 1-pass isotropic Gaussian blur (variance-compensated) -> round ~1.5 px grain
-            let mut b1 = [0i16; 4096];
-            blur_64x64_pass(&g0, &mut b1);
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..4096 {
-                tile[i] = ((b1[i] as i32 * 3) >> 1).clamp(-127, 127) as i8;
+                sc.out[i] = ((sc.b1[i] as i32 * 3) >> 1).clamp(-127, 127) as i8;
             }
         }
         (
@@ -213,11 +239,10 @@ fn build_grain_tile_64x64(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> [
             GrainSize::Small,
         ) => {
             // 1-pass isotropic halide clumps blended with Gaussian micro-bite
-            let mut b1 = [0i16; 4096];
-            blur_64x64_pass(&g0, &mut b1);
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..4096 {
-                let v = (b1[i] as i32 * 5 + g0[i] as i32) >> 2;
-                tile[i] = v.clamp(-127, 127) as i8;
+                let v = (sc.b1[i] as i32 * 5 + sc.g0[i] as i32) >> 2;
+                sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (
@@ -227,37 +252,37 @@ fn build_grain_tile_64x64(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> [
             GrainSize::Large,
         ) => {
             // 2-pass isotropic silver-halide clumps + 1-pass structure (round ~2.4 px clumps, zero blocks)
-            let mut b1 = [0i16; 4096];
-            let mut b2 = [0i16; 4096];
-            blur_64x64_pass(&g0, &mut b1);
-            blur_64x64_pass(&b1, &mut b2);
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..4096 {
-                let v = (b2[i] as i32 * 7 + b1[i] as i32 * 2) >> 2;
-                tile[i] = v.clamp(-127, 127) as i8;
+                let v = (sc.b2[i] as i32 * 7 + sc.b1[i] as i32 * 2) >> 2;
+                sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::BlueNoiseDither, GrainSize::Small) => {
             // True 64×64 high-pass blue noise: `gauss - blur1(gauss)` (silky, zero checkerboard!)
-            let mut b1 = [0i16; 4096];
-            blur_64x64_pass(&g0, &mut b1);
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..4096 {
-                let hp = (g0[i] as i32 - b1[i] as i32) * 5;
-                tile[i] = (hp >> 2).clamp(-127, 127) as i8;
+                let hp = (sc.g0[i] as i32 - sc.b1[i] as i32) * 5;
+                sc.out[i] = (hp >> 2).clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::BlueNoiseDither, GrainSize::Large) => {
             // Band-pass Difference-of-Gaussians (`blur1 - blur2`) -> smooth organic mid-freq blue noise
-            let mut b1 = [0i16; 4096];
-            let mut b2 = [0i16; 4096];
-            blur_64x64_pass(&g0, &mut b1);
-            blur_64x64_pass(&b1, &mut b2);
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..4096 {
-                let dog = (b1[i] as i32 - b2[i] as i32) * 7;
-                tile[i] = (dog >> 1).clamp(-127, 127) as i8;
+                let dog = (sc.b1[i] as i32 - sc.b2[i] as i32) * 7;
+                sc.out[i] = (dog >> 1).clamp(-127, 127) as i8;
             }
         }
     }
-    tile
+}
+
+fn build_grain_tile_64x64(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> [i8; 4096] {
+    let mut sc = GrainTileScratch::zeroed();
+    build_grain_tile_64x64_into(algo, size, seed, &mut sc);
+    sc.out
 }
 
 /// Coprime secondary tile dimension (`gcd(64, 53) == 1` -> `3,392 × 3,392` px non-repeating period).
@@ -265,8 +290,7 @@ const COPRIME_N: usize = 53;
 const COPRIME_LEN: usize = COPRIME_N * COPRIME_N;
 
 /// Single separable periodic `[1, 2, 1] / 4` isotropic 3×3 Gaussian blur pass over a `53×53` tile.
-fn blur_53x53_pass(src: &[i16; COPRIME_LEN], dst: &mut [i16; COPRIME_LEN]) {
-    let mut tmp = [0i16; COPRIME_LEN];
+fn blur_53x53_pass(src: &[i16], tmp: &mut [i16], dst: &mut [i16]) {
     for y in 0..COPRIME_N {
         let r = y * COPRIME_N;
         for x in 0..COPRIME_N {
@@ -291,90 +315,95 @@ fn blur_53x53_pass(src: &[i16; COPRIME_LEN], dst: &mut [i16; COPRIME_LEN]) {
     }
 }
 
-/// Builds a seamless `53×53` coprime silver-halide tile (decorrelated seed) for `HalideCoprime`
-/// and `ColorDyeCloud`.
-fn build_coprime_tile_53x53(size: GrainSize, seed: u32) -> [i8; COPRIME_LEN] {
-    let mut g0 = [0i16; COPRIME_LEN];
+/// Builds a seamless `53×53` coprime silver-halide tile (decorrelated seed) into `sc.out[..COPRIME_LEN]`.
+fn build_coprime_tile_53x53_into(size: GrainSize, seed: u32, sc: &mut GrainTileScratch) {
     let s = seed.wrapping_mul(0x9E37_79B1) ^ 0x5A5A_A5A5;
     for y in 0..COPRIME_N as u32 {
         let r = (y as usize) * COPRIME_N;
         for x in 0..COPRIME_N as u32 {
-            g0[r + x as usize] = gauss_2d_i16(x, y, s);
+            sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
         }
     }
-    let mut tile = [0i8; COPRIME_LEN];
     match size {
         GrainSize::Small => {
-            let mut b1 = [0i16; COPRIME_LEN];
-            blur_53x53_pass(&g0, &mut b1);
+            blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..COPRIME_LEN {
-                let v = (b1[i] as i32 * 5 + g0[i] as i32) >> 2;
-                tile[i] = v.clamp(-127, 127) as i8;
+                let v = (sc.b1[i] as i32 * 5 + sc.g0[i] as i32) >> 2;
+                sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         GrainSize::Large => {
-            let mut b1 = [0i16; COPRIME_LEN];
-            let mut b2 = [0i16; COPRIME_LEN];
-            blur_53x53_pass(&g0, &mut b1);
-            blur_53x53_pass(&b1, &mut b2);
+            blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_53x53_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..COPRIME_LEN {
-                let v = (b2[i] as i32 * 7 + b1[i] as i32 * 2) >> 2;
-                tile[i] = v.clamp(-127, 127) as i8;
+                let v = (sc.b2[i] as i32 * 7 + sc.b1[i] as i32 * 2) >> 2;
+                sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
     }
+}
+
+fn build_coprime_tile_53x53(size: GrainSize, seed: u32) -> [i8; COPRIME_LEN] {
+    let mut sc = GrainTileScratch::zeroed();
+    build_coprime_tile_53x53_into(size, seed, &mut sc);
+    let mut tile = [0i8; COPRIME_LEN];
+    tile.copy_from_slice(&sc.out[..COPRIME_LEN]);
     tile
 }
 
-/// Builds a softer (`2`-pass isotropic blurred) `64×64` chroma dye-cloud tile (`U` layer).
-fn build_dye_chroma_64x64(size: GrainSize, seed: u32) -> [i8; 4096] {
-    let mut g0 = [0i16; 4096];
+/// Builds a softer (`2`-pass isotropic blurred) `64×64` chroma dye-cloud tile (`U` layer) into `sc.out`.
+fn build_dye_chroma_64x64_into(size: GrainSize, seed: u32, sc: &mut GrainTileScratch) {
     let s = seed.wrapping_mul(0x27D4_EB2D) ^ 0x3C6E_F372;
     for y in 0..64u32 {
         let r = (y as usize) * 64;
         for x in 0..64u32 {
-            g0[r + x as usize] = gauss_2d_i16(x, y, s);
+            sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
         }
     }
-    let mut b1 = [0i16; 4096];
-    let mut b2 = [0i16; 4096];
-    blur_64x64_pass(&g0, &mut b1);
-    blur_64x64_pass(&b1, &mut b2);
-    let mut tile = [0i8; 4096];
+    blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+    blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
     for i in 0..4096 {
         let v = if size == GrainSize::Large {
-            (b2[i] as i32 * 5) >> 1
+            (sc.b2[i] as i32 * 5) >> 1
         } else {
-            b2[i] as i32 * 2
+            sc.b2[i] as i32 * 2
         };
-        tile[i] = v.clamp(-127, 127) as i8;
+        sc.out[i] = v.clamp(-127, 127) as i8;
     }
-    tile
 }
 
-/// Builds a softer (`2`-pass isotropic blurred) `53×53` chroma dye-cloud tile (`V` layer).
-fn build_dye_chroma_53x53(size: GrainSize, seed: u32) -> [i8; COPRIME_LEN] {
-    let mut g0 = [0i16; COPRIME_LEN];
+fn build_dye_chroma_64x64(size: GrainSize, seed: u32) -> [i8; 4096] {
+    let mut sc = GrainTileScratch::zeroed();
+    build_dye_chroma_64x64_into(size, seed, &mut sc);
+    sc.out
+}
+
+/// Builds a softer (`2`-pass isotropic blurred) `53×53` chroma dye-cloud tile (`V` layer) into `sc.out[..COPRIME_LEN]`.
+fn build_dye_chroma_53x53_into(size: GrainSize, seed: u32, sc: &mut GrainTileScratch) {
     let s = seed.wrapping_mul(0x1656_67B1) ^ 0xA5A5_5A5A;
     for y in 0..COPRIME_N as u32 {
         let r = (y as usize) * COPRIME_N;
         for x in 0..COPRIME_N as u32 {
-            g0[r + x as usize] = gauss_2d_i16(x, y, s);
+            sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
         }
     }
-    let mut b1 = [0i16; COPRIME_LEN];
-    let mut b2 = [0i16; COPRIME_LEN];
-    blur_53x53_pass(&g0, &mut b1);
-    blur_53x53_pass(&b1, &mut b2);
-    let mut tile = [0i8; COPRIME_LEN];
+    blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+    blur_53x53_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
     for i in 0..COPRIME_LEN {
         let v = if size == GrainSize::Large {
-            (b2[i] as i32 * 5) >> 1
+            (sc.b2[i] as i32 * 5) >> 1
         } else {
-            b2[i] as i32 * 2
+            sc.b2[i] as i32 * 2
         };
-        tile[i] = v.clamp(-127, 127) as i8;
+        sc.out[i] = v.clamp(-127, 127) as i8;
     }
+}
+
+fn build_dye_chroma_53x53(size: GrainSize, seed: u32) -> [i8; COPRIME_LEN] {
+    let mut sc = GrainTileScratch::zeroed();
+    build_dye_chroma_53x53_into(size, seed, &mut sc);
+    let mut tile = [0i8; COPRIME_LEN];
+    tile.copy_from_slice(&sc.out[..COPRIME_LEN]);
     tile
 }
 
@@ -813,7 +842,10 @@ static mut GRAIN_CACHE: GrainTileCache = GrainTileCache {
 };
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-fn fill_doubled_64(src: &[i8; 4096], dst: &mut [[i8; 128]; 64]) {
+static mut GRAIN_SCRATCH: GrainTileScratch = GrainTileScratch::zeroed();
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+fn fill_doubled_64(src: &[i8], dst: &mut [[i8; 128]; 64]) {
     for y in 0..64 {
         let row = &src[y * 64..y * 64 + 64];
         dst[y][..64].copy_from_slice(row);
@@ -822,7 +854,7 @@ fn fill_doubled_64(src: &[i8; 4096], dst: &mut [[i8; 128]; 64]) {
 }
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-fn fill_doubled_53(src: &[i8; COPRIME_LEN], dst: &mut [[i8; COPRIME_N * 2]; COPRIME_N]) {
+fn fill_doubled_53(src: &[i8], dst: &mut [[i8; COPRIME_N * 2]; COPRIME_N]) {
     for y in 0..COPRIME_N {
         let row = &src[y * COPRIME_N..y * COPRIME_N + COPRIME_N];
         dst[y][..COPRIME_N].copy_from_slice(row);
@@ -833,23 +865,24 @@ fn fill_doubled_53(src: &[i8; COPRIME_LEN], dst: &mut [[i8; COPRIME_N * 2]; COPR
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 unsafe fn cached_grain_tiles(cfg: GrainConfig) -> &'static GrainTileCache {
     let cache = &mut *core::ptr::addr_of_mut!(GRAIN_CACHE);
+    let sc = &mut *core::ptr::addr_of_mut!(GRAIN_SCRATCH);
     let a = cfg.algo as u8;
     let s = cfg.size as u8;
     if !cache.valid || cache.algo != a || cache.size != s || cache.seed != cfg.seed {
-        let t64 = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
-        fill_doubled_64(&t64, &mut cache.tile64_x2);
+        build_grain_tile_64x64_into(cfg.algo, cfg.size, cfg.seed, sc);
+        fill_doubled_64(&sc.out, &mut cache.tile64_x2);
         if matches!(
             cfg.algo,
             GrainAlgorithm::HalideCoprime | GrainAlgorithm::ColorDyeCloud
         ) {
-            let t53 = build_coprime_tile_53x53(cfg.size, cfg.seed);
-            fill_doubled_53(&t53, &mut cache.tile53_x2);
+            build_coprime_tile_53x53_into(cfg.size, cfg.seed, sc);
+            fill_doubled_53(&sc.out[..COPRIME_LEN], &mut cache.tile53_x2);
         }
         if cfg.algo == GrainAlgorithm::ColorDyeCloud {
-            let cu64 = build_dye_chroma_64x64(cfg.size, cfg.seed);
-            let cv53 = build_dye_chroma_53x53(cfg.size, cfg.seed);
-            fill_doubled_64(&cu64, &mut cache.chroma_u64_x2);
-            fill_doubled_53(&cv53, &mut cache.chroma_v53_x2);
+            build_dye_chroma_64x64_into(cfg.size, cfg.seed, sc);
+            fill_doubled_64(&sc.out, &mut cache.chroma_u64_x2);
+            build_dye_chroma_53x53_into(cfg.size, cfg.seed, sc);
+            fill_doubled_53(&sc.out[..COPRIME_LEN], &mut cache.chroma_v53_x2);
         }
         cache.algo = a;
         cache.size = s;

@@ -55,6 +55,7 @@ jobs:
           python3 -m unittest -v \
             tests/e2e/test_unicorn_arm_payload.py \
             tests/e2e/test_perf_budgets.py \
+            tests/test_arm_stack.py \
             tests/test_lut_pack.py \
             tests/test_superopt.py
 
