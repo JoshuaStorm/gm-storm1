@@ -21,11 +21,11 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["workflow_slider_preview_10_fast"]["insns"], 150_000)
         self.assertLess(metrics["workflow_slider_rebake_33_and_solve"]["insns"], 2_200_000)
         self.assertLess(metrics["workflow_mode_b_yuyv_720x480_est"]["insns"], 36_000_000)
-        self.assertLess(metrics["grain_fast_hash_large"]["insns"], 2_500_000)
-        self.assertLess(metrics["grain_blue_noise_large"]["insns"], 2_500_000)
-        self.assertLess(metrics["grain_organic_halide_large"]["insns"], 2_500_000)
-        self.assertLess(metrics["grain_halide_coprime_large"]["insns"], 4_500_000)
-        self.assertLess(metrics["grain_color_dye_cloud_large"]["insns"], 8_000_000)
+        self.assertLess(metrics["grain_fast_hash_large"]["insns"], 1_750_000)
+        self.assertLess(metrics["grain_blue_noise_large"]["insns"], 1_750_000)
+        self.assertLess(metrics["grain_organic_halide_large"]["insns"], 1_750_000)
+        self.assertLess(metrics["grain_halide_coprime_large"]["insns"], 3_100_000)
+        self.assertLess(metrics["grain_color_dye_cloud_large"]["insns"], 5_500_000)
 
 
 if __name__ == "__main__":

@@ -450,7 +450,50 @@ unsafe fn apply_grain_yuyv_8px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, amp
     );
 }
 
-/// Applies a 64-byte periodic signed `i8` noise row across a YUYV scanline using 8-pixel NEON.
+/// ARMv7-A NEON 16-pixel (32-byte YUYV) unrolled highlight-clean parabolic film grain kernel
+/// (`FastHashLuma`, `OrganicHalide`, `BlueNoiseDither`). Uses only caller-saved `q0..q3`, `q8..q12`.
+///
+/// # Safety
+/// - `yuyv_ptr` must point to at least 32 writable bytes.
+/// - `noise_ptr` must point to at least 16 readable `i8` bytes.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+unsafe fn apply_grain_yuyv_16px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, amp: i32) {
+    core::arch::asm!(
+        ".fpu neon",
+        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]", // q0 = 16 Y, q1 = 16 UV
+        "vld1.8 {{q8}}, [{noise}]",            // q8 = 16 signed i8 grain
+        "vdup.8 d24, {amp}",
+        "vmvn q9, q0",                         // q9 = 16 (255 - Y)
+        // --- Lower 8 pixels (d0) ---
+        "vmull.u8 q2, d0, d18",
+        "vshr.u16 q2, q2, #6",
+        "vshl.i16 q2, q2, #7",
+        "vmull.s8 q3, d16, d24",
+        "vqdmulh.s16 q3, q3, q2",
+        "vshr.s16 q3, q3, #7",
+        "vmovl.u8 q2, d0",
+        "vadd.i16 q2, q2, q3",
+        "vqmovun.s16 d0, q2",
+        // --- Upper 8 pixels (d1) ---
+        "vmull.u8 q2, d1, d19",
+        "vshr.u16 q2, q2, #6",
+        "vshl.i16 q2, q2, #7",
+        "vmull.s8 q3, d17, d24",
+        "vqdmulh.s16 q3, q3, q2",
+        "vshr.s16 q3, q3, #7",
+        "vmovl.u8 q2, d1",
+        "vadd.i16 q2, q2, q3",
+        "vqmovun.s16 d1, q2",
+        "vst2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
+        yuyv = in(reg) yuyv_ptr,
+        noise = in(reg) noise_ptr,
+        amp = in(reg) amp,
+        options(nostack),
+    );
+}
+
+/// Applies a 64-byte periodic signed `i8` noise row across a YUYV scanline using 16-pixel NEON.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
 fn apply_periodic_64_row_yuyv_neon(
@@ -465,8 +508,17 @@ fn apply_periodic_64_row_yuyv_neon(
 
     let mut off = 0usize;
     let mut tx = x_phase & 63;
+    let n32 = row.len() & !31;
+    while off < n32 {
+        // SAFETY: `off + 32 <= row.len()` and `tx + 16 <= 79 < 128`.
+        unsafe {
+            apply_grain_yuyv_16px_neon(row.as_mut_ptr().add(off), doubled.as_ptr().add(tx), amp);
+        }
+        off += 32;
+        tx = (tx + 16) & 63;
+    }
     let n16 = row.len() & !15;
-    while off < n16 {
+    if off < n16 {
         // SAFETY: `off + 16 <= row.len()` and `tx + 8 <= 71 < 128`.
         unsafe {
             apply_grain_yuyv_8px_neon(row.as_mut_ptr().add(off), doubled.as_ptr().add(tx), amp);
@@ -484,8 +536,72 @@ fn apply_periodic_64_row_yuyv_neon(
     }
 }
 
+/// ARMv7-A NEON 16-pixel (32-byte YUYV) unrolled dual-coprime (`64×64` + `53×53`) silver-halide
+/// kernel with asymmetric Zone III–V negative-film density curve.
+///
+/// Uses `vld2.8 {d0, d1, d2, d3}` (32-byte deinterleaving load) and 128-bit Q-register ops
+/// across caller-saved `q0..q3`, `q8..q15` (zero callee-saved `q4..q7` touched). Lane math is
+/// formally verified overflow-free and highlight/shadow-clean in `formal/Gm1Formal/GrainNeon.lean`.
+///
+/// # Safety
+/// - `yuyv_ptr` must point to at least 32 writable bytes.
+/// - `n64_ptr` and `n53_ptr` must each point to at least 16 readable `i8` bytes.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+unsafe fn apply_grain_yuyv_16px_coprime_neon(
+    yuyv_ptr: *mut u8,
+    n64_ptr: *const i8,
+    n53_ptr: *const i8,
+    amp_coprime: i32,
+) {
+    core::arch::asm!(
+        ".fpu neon",
+        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]", // q0 = 16 Y, q1 = 16 UV
+        "vld1.8 {{q8}}, [{n64}]",              // q8 = 16 n64
+        "vld1.8 {{q9}}, [{n53}]",              // q9 = 16 n53
+        "vhadd.s8 q8, q8, q9",                 // q8 = 16 averaged grain bytes
+        "vdup.8 d24, {amp}",
+        "vmvn q9, q0",                         // q9 = 16 inv = 255 - Y
+        "vshr.u8 q10, q9, #1",
+        "vmov.u8 q11, #64",
+        "vadd.u8 q10, q10, q11",               // q10 = 16 factor = (inv>>1) + 64
+        // --- Lower 8 pixels (d0) ---
+        "vmull.s8 q2, d16, d24",
+        "vmull.u8 q3, d0, d18",
+        "vshr.u16 q3, q3, #6",
+        "vmovl.u8 q11, d20",
+        "vmul.u16 q3, q3, q11",
+        "vshr.u16 q3, q3, #7",
+        "vshl.i16 q3, q3, #6",
+        "vqdmulh.s16 q2, q2, q3",
+        "vshr.s16 q2, q2, #6",
+        "vmovl.u8 q3, d0",
+        "vadd.i16 q3, q3, q2",
+        "vqmovun.s16 d0, q3",
+        // --- Upper 8 pixels (d1) ---
+        "vmull.s8 q2, d17, d24",
+        "vmull.u8 q3, d1, d19",
+        "vshr.u16 q3, q3, #6",
+        "vmovl.u8 q11, d21",
+        "vmul.u16 q3, q3, q11",
+        "vshr.u16 q3, q3, #7",
+        "vshl.i16 q3, q3, #6",
+        "vqdmulh.s16 q2, q2, q3",
+        "vshr.s16 q2, q2, #6",
+        "vmovl.u8 q3, d1",
+        "vadd.i16 q3, q3, q2",
+        "vqmovun.s16 d1, q3",
+        "vst2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
+        yuyv = in(reg) yuyv_ptr,
+        n64 = in(reg) n64_ptr,
+        n53 = in(reg) n53_ptr,
+        amp = in(reg) amp_coprime,
+        options(nostack),
+    );
+}
+
 /// ARMv7-A NEON 8-pixel (16-byte YUYV) dual-coprime (`64×64` + `53×53`) silver-halide kernel
-/// with asymmetric Zone III–V negative-film density curve. Preserves chroma `UV` untouched.
+/// (used for the final 8-pixel remainder when scanline width is not a multiple of 16).
 ///
 /// # Safety
 /// - `yuyv_ptr` must point to at least 16 writable bytes.
@@ -526,6 +642,93 @@ unsafe fn apply_grain_yuyv_8px_coprime_neon(
         n64 = in(reg) n64_ptr,
         n53 = in(reg) n53_ptr,
         amp = in(reg) amp_coprime,
+        options(nostack),
+    );
+}
+
+/// ARMv7-A NEON 16-pixel (32-byte YUYV) unrolled true 3-layer color negative emulsion kernel:
+/// coprime silver-halide luma + softer, weakly correlated chroma (`U`/`V`) dye-cloud offsets
+/// interleaved in-register via `vzip.8` and weighted by the asymmetric Zone III–V density curve.
+///
+/// Uses only caller-saved `q0..q3`, `q8..q15` (zero `q4..q7` touched). Lane math is formally
+/// verified in `formal/Gm1Formal/GrainNeon.lean`.
+///
+/// # Safety
+/// - `yuyv_ptr` must point to at least 32 writable bytes.
+/// - `n64_ptr` and `n53_ptr` must each point to at least 16 readable `i8` bytes.
+/// - `u_ptr` and `v_ptr` must each point to at least 8 readable `i8` bytes.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+unsafe fn apply_grain_yuyv_16px_dye_neon(
+    yuyv_ptr: *mut u8,
+    n64_ptr: *const i8,
+    n53_ptr: *const i8,
+    u_ptr: *const i8,
+    v_ptr: *const i8,
+    amp_luma: i32,
+    amp_chroma: i32,
+) {
+    core::arch::asm!(
+        ".fpu neon",
+        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]", // q0 = 16 Y, q1 = 16 UV
+        "vld1.8 {{q8}}, [{n64}]",              // q8 = 16 n64
+        "vld1.8 {{q9}}, [{n53}]",              // q9 = 16 n53
+        "vhadd.s8 q8, q8, q9",                 // q8 = 16 averaged luma grain
+        "vld1.8 {{d26}}, [{u_p}]",             // d26 = 8 U grain bytes
+        "vld1.8 {{d27}}, [{v_p}]",             // d27 = 8 V grain bytes
+        "vzip.8 d26, d27",                     // q13 = 16 interleaved UV grain bytes
+        "vdup.8 d24, {amp_l}",
+        "vdup.8 d25, {amp_c}",
+        "vmvn q9, q0",                         // q9 = 16 inv = 255 - Y
+        "vshr.u8 q10, q9, #1",
+        "vmov.u8 q11, #64",
+        "vadd.u8 q10, q10, q11",               // q10 = 16 factor = (inv>>1) + 64
+        // --- Lower 8 pixels: luma (d0) + chroma (d2) ---
+        "vmull.s8 q2, d16, d24",
+        "vmull.u8 q3, d0, d18",
+        "vshr.u16 q3, q3, #6",
+        "vmovl.u8 q11, d20",
+        "vmul.u16 q3, q3, q11",
+        "vshr.u16 q3, q3, #7",
+        "vshl.i16 q3, q3, #6",                 // q3 = asym << 6 (reused for chroma)
+        "vqdmulh.s16 q2, q2, q3",
+        "vshr.s16 q2, q2, #6",
+        "vmovl.u8 q11, d0",
+        "vadd.i16 q11, q11, q2",
+        "vqmovun.s16 d0, q11",
+        "vmull.s8 q2, d26, d25",
+        "vqdmulh.s16 q2, q2, q3",
+        "vshr.s16 q2, q2, #6",
+        "vmovl.u8 q11, d2",
+        "vadd.i16 q11, q11, q2",
+        "vqmovun.s16 d2, q11",
+        // --- Upper 8 pixels: luma (d1) + chroma (d3) ---
+        "vmull.s8 q2, d17, d24",
+        "vmull.u8 q3, d1, d19",
+        "vshr.u16 q3, q3, #6",
+        "vmovl.u8 q11, d21",
+        "vmul.u16 q3, q3, q11",
+        "vshr.u16 q3, q3, #7",
+        "vshl.i16 q3, q3, #6",
+        "vqdmulh.s16 q2, q2, q3",
+        "vshr.s16 q2, q2, #6",
+        "vmovl.u8 q11, d1",
+        "vadd.i16 q11, q11, q2",
+        "vqmovun.s16 d1, q11",
+        "vmull.s8 q2, d27, d25",
+        "vqdmulh.s16 q2, q2, q3",
+        "vshr.s16 q2, q2, #6",
+        "vmovl.u8 q11, d3",
+        "vadd.i16 q11, q11, q2",
+        "vqmovun.s16 d3, q11",
+        "vst2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
+        yuyv = in(reg) yuyv_ptr,
+        n64 = in(reg) n64_ptr,
+        n53 = in(reg) n53_ptr,
+        u_p = in(reg) u_ptr,
+        v_p = in(reg) v_ptr,
+        amp_l = in(reg) amp_luma,
+        amp_c = in(reg) amp_chroma,
         options(nostack),
     );
 }
@@ -725,8 +928,26 @@ fn apply_coprime_or_dye_yuyv(
             let mut off = 0usize;
             let mut tx64 = 0usize;
             let mut tx53 = 0usize;
+            let n32 = row.len() & !31;
+            while off < n32 {
+                // SAFETY: `off + 32 <= row.len()`, `tx64 + 16 <= 79 < 128`, `tx53 + 16 <= 68 < 106`.
+                unsafe {
+                    apply_grain_yuyv_16px_coprime_neon(
+                        row.as_mut_ptr().add(off),
+                        d64.as_ptr().add(tx64),
+                        d53.as_ptr().add(tx53),
+                        amp_coprime,
+                    );
+                }
+                off += 32;
+                tx64 = (tx64 + 16) & 63;
+                tx53 += 16;
+                if tx53 >= COPRIME_N {
+                    tx53 -= COPRIME_N;
+                }
+            }
             let n16 = row.len() & !15;
-            while off < n16 {
+            if off < n16 {
                 // SAFETY: `off + 16 <= row.len()`, `tx64 + 8 <= 71 < 128`, `tx53 + 8 <= 60 < 106`.
                 unsafe {
                     apply_grain_yuyv_8px_coprime_neon(
@@ -829,8 +1050,29 @@ fn apply_dye_yuyv_inner(
             let mut off = 0usize;
             let mut tx64 = 0usize;
             let mut tx53 = 0usize;
+            let n32 = row.len() & !31;
+            while off < n32 {
+                // SAFETY: `off + 32 <= row.len()`, `tx64 + 16 <= 79 < 128`, `tx53 + 16 <= 68 < 106`.
+                unsafe {
+                    apply_grain_yuyv_16px_dye_neon(
+                        row.as_mut_ptr().add(off),
+                        d64.as_ptr().add(tx64),
+                        d53.as_ptr().add(tx53),
+                        du64.as_ptr().add(tx64),
+                        dv53.as_ptr().add(tx53),
+                        amp_coprime,
+                        amp_chroma,
+                    );
+                }
+                off += 32;
+                tx64 = (tx64 + 16) & 63;
+                tx53 += 16;
+                if tx53 >= COPRIME_N {
+                    tx53 -= COPRIME_N;
+                }
+            }
             let n16 = row.len() & !15;
-            while off < n16 {
+            if off < n16 {
                 // SAFETY: `off + 16 <= row.len()`, `tx64 + 8 < 128`, `tx53 + 8 < 106`.
                 unsafe {
                     apply_grain_yuyv_8px_dye_neon(
