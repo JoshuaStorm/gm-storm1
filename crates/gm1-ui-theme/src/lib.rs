@@ -792,7 +792,7 @@ mod tests {
         let mut buf_s0 = TestOsdBuffer::new();
         theme.render(&ui.view_model(), &mut buf_s0).unwrap();
         assert_eq!(buf_s0.drawn_pixels, (OSD_WIDTH * OSD_HEIGHT) as usize);
-        for _ in 0..6 {
+        for _ in 0..16 {
             ui.tick_splash();
         }
         let mut buf_s6 = TestOsdBuffer::new();

@@ -17,8 +17,8 @@ pub const LUT_NAME_LEN: usize = 24;
 pub const CUSTOM_SLOT_COUNT: usize = 5;
 /// Binary config file size (`STORM1_CFG.BIN`).
 pub const STORM_CFG_BYTES: usize = 256;
-/// Startup pixel-art splash animation length (`15` frames @ 30 fps = `0.50 s`).
-pub const SPLASH_TOTAL_FRAMES: u8 = 15;
+/// Startup pixel-art splash animation length (`45` frames @ 30 fps = `1.50 s`).
+pub const SPLASH_TOTAL_FRAMES: u8 = 45;
 
 const ISO_STEPS: [u16; 10] = [100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600, 25600];
 const APERTURE_STEPS: [u16; 11] = [14, 17, 20, 28, 35, 40, 56, 80, 110, 160, 220];

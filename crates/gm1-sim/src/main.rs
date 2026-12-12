@@ -209,7 +209,7 @@ fn main() {
             sim.framebuffer()
                 .save_png(&png_path)
                 .expect("failed to write splash frame PNG");
-            if matches!(f, 0 | 4 | 6 | 9 | 14) {
+            if matches!(f, 0 | 12 | 16 | 28 | 44) {
                 let mut rgb = Vec::with_capacity((OSD_WIDTH * OSD_HEIGHT * 3) as usize);
                 for px in sim.framebuffer().to_argb32() {
                     rgb.push(((px >> 16) & 0xFF) as u8);

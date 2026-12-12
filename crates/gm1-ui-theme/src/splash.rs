@@ -122,22 +122,26 @@ fn bolt_dist(x: i32, y: i32, x0: i32, y0: i32, x1: i32, y1: i32) -> i32 {
     (x - bx).abs()
 }
 
-/// Main + forked lightning bolt geometry striking from storm clouds `(98, 0)` to the GM1 top/lens `(90, 46)`.
+/// Main + forked lightning bolt geometry striking from storm clouds `(102, 0)` to the GM1 top/lens `(90, 46)`.
+/// Paced for 45 frames (`1.50 s` @ 30 fps): lead-in (12..=13), primary strike (14..=19),
+/// brief dark flicker (20), secondary after-flash (21..=25).
 fn lightning_intensity(x: i32, y: i32, frame: u8) -> u8 {
-    // Active during frames 4..=9 (peak flash on frames 5..=7)
-    if !(4..=9).contains(&frame) {
+    if !(12..=25).contains(&frame) || frame == 20 {
         return 0;
     }
-    // Progressive downward strike on frame 4 (reaches halfway), full bolt on frames 5..=9
-    let max_y = if frame == 4 { 26 } else { 46 };
+    // Progressive downward strike on frames 12..=13, full bolt on frames 14..=25
+    let max_y = match frame {
+        12 => 18,
+        13 => 34,
+        _ => 46,
+    };
     if y > max_y {
         return 0;
     }
     // Slight horizontal jitter between frames for electric energy
-    let jx: i32 = match frame {
-        5 => 0,
-        6 => -1,
-        7 => 1,
+    let jx: i32 = match frame % 4 {
+        1 => -1,
+        3 => 1,
         _ => 0,
     };
 
@@ -148,8 +152,8 @@ fn lightning_intensity(x: i32, y: i32, frame: u8) -> u8 {
         .min(bolt_dist(x, y, 87 + jx, 33, 94 + jx, 40))
         .min(bolt_dist(x, y, 94 + jx, 40, 90, 46));
 
-    // Secondary forks on peak frames (5..=8)
-    let d_fork = if (5..=8).contains(&frame) {
+    // Secondary forks on peak frames (14..=19 and 21..=23)
+    let d_fork = if (14..=19).contains(&frame) || (21..=23).contains(&frame) {
         let f1 = bolt_dist(x, y, 93 + jx, 12, 76 + jx, 23).min(bolt_dist(
             x,
             y,
@@ -171,7 +175,7 @@ fn lightning_intensity(x: i32, y: i32, frame: u8) -> u8 {
         99
     };
 
-    let fading = frame >= 8;
+    let fading = frame >= 23;
     if d_main == 0 {
         if fading {
             2
@@ -232,7 +236,7 @@ fn cloud_layer(x: i32, y: i32, frame: u8) -> u8 {
     if y > 31 {
         return 0;
     }
-    let drift = (frame as i32) / 2;
+    let drift = (frame as i32) / 5;
     if !in_cloud_union(x, y, drift) {
         return 0;
     }
@@ -250,16 +254,11 @@ fn cloud_layer(x: i32, y: i32, frame: u8) -> u8 {
 /// Returns `Some(palette_idx)` if `(x, y)` belongs to the camera body or pancake lens.
 fn gm1_camera_pixel(x: i32, y: i32, frame: u8) -> Option<u8> {
     // Camera silhouette bounds: x in 56..=124 (69 px wide), y in 36..=76 (41 px tall)
-    // Subtle 1-pixel slide-in during frames 0..=2
-    let y_off: i32 = match frame {
-        0 => 4,
-        1 => 2,
-        2 => 1,
-        _ => 0,
-    };
+    // Smooth 1-px-per-frame slide-up during frames 0..=6
+    let y_off: i32 = 6i32.saturating_sub(frame as i32).max(0);
     let cy = y - y_off;
-    let strike_peak = (5..=7).contains(&frame);
-    let post_strike = frame >= 8;
+    let strike_peak = (14..=19).contains(&frame) || (21..=23).contains(&frame);
+    let post_strike = frame >= 24;
 
     // 1. Top-plate controls protruding above y=39:
     // Left pop-up flash bump (x=66..=80, y=37..=38)
@@ -360,7 +359,7 @@ fn gm1_camera_pixel(x: i32, y: i32, frame: u8) -> Option<u8> {
                     PAL_BOLT_CYAN
                 });
             }
-            if frame == 8 || frame == 9 {
+            if (24..=29).contains(&frame) {
                 return Some(if r2 <= 9 {
                     PAL_AMBER_HI
                 } else {
@@ -417,7 +416,7 @@ fn gm1_camera_pixel(x: i32, y: i32, frame: u8) -> Option<u8> {
     if cy <= 48 {
         // AF assist / amber power LED at (115..=117, 43..=45)
         if (115..=117).contains(&x) && (43..=45).contains(&cy) {
-            return Some(if frame >= 5 { PAL_AMBER_HI } else { PAL_AMBER });
+            return Some(if frame >= 14 { PAL_AMBER_HI } else { PAL_AMBER });
         }
         // Subtle Lumix "L" badge glint on top-left (62..=67, 43..=45)
         if (62..=67).contains(&x) && cy == 44 {
@@ -472,8 +471,8 @@ fn gm1_camera_pixel(x: i32, y: i32, frame: u8) -> Option<u8> {
 
 /// Evaluates the pixel-art `"GM-STORM1"` title (`y = 84..=97`) and `"DMC-GM1"` subtitle (`y = 104..=110`).
 fn title_pixel(x: usize, y: usize, frame: u8) -> Option<u8> {
-    // Title appears cleanly starting at frame 5 (syncs with lightning strike!)
-    if frame < 5 {
+    // Title wipes in smoothly starting at frame 15 (syncs with primary lightning strike!)
+    if frame < 15 {
         return None;
     }
 
@@ -483,9 +482,9 @@ fn title_pixel(x: usize, y: usize, frame: u8) -> Option<u8> {
     let tx0: usize = 37;
     let ty0: usize = 83;
     if y >= ty0 && y < ty0 + 15 && x >= tx0 && x < tx0 + TITLE.len() * 12 + 1 {
-        // Reveal left-to-right sweep on frames 5..=7, fully locked from frame 8 onward
-        let reveal_x = if frame <= 7 {
-            tx0 + ((frame as usize - 4) * 38)
+        // Smooth left-to-right wipe across frames 15..=24, fully locked from frame 25 onward
+        let reveal_x = if frame <= 24 {
+            tx0 + ((frame as usize - 14) * 12)
         } else {
             GRID_W
         };
@@ -508,12 +507,12 @@ fn title_pixel(x: usize, y: usize, frame: u8) -> Option<u8> {
 
             if check_glyph(x, y) {
                 let gy = (y - ty0) / 2;
-                // Electric cyan shimmer sweeping across the amber letters on frames 8..=12
-                let sweep = tx0 + ((frame as usize).saturating_sub(7)) * 22;
-                if (8..=12).contains(&frame) && x >= sweep && x < sweep + 8 {
+                // Electric cyan shimmer sweeping smoothly across the amber letters on frames 25..=35
+                let sweep = tx0 + ((frame as usize).saturating_sub(25)) * 11;
+                if (25..=35).contains(&frame) && x >= sweep && x < sweep + 8 {
                     return Some(PAL_BOLT_WHITE);
                 }
-                if (8..=12).contains(&frame) && x + 4 >= sweep && x < sweep + 12 {
+                if (25..=35).contains(&frame) && x + 4 >= sweep && x < sweep + 12 {
                     return Some(PAL_BOLT_CYAN);
                 }
                 // Classic 16-bit bevel: bright amber top highlight over burnt amber body
@@ -526,9 +525,9 @@ fn title_pixel(x: usize, y: usize, frame: u8) -> Option<u8> {
         }
     }
 
-    // 2. Sage-green retro accent rule at y = 100 (expands from center on frames 6..=11)
-    if y == 100 && frame >= 6 {
-        let half = ((frame as usize - 5) * 10).min(56);
+    // 2. Sage-green retro accent rule at y = 100 (expands smoothly from center on frames 18..=29)
+    if y == 100 && frame >= 18 {
+        let half = ((frame as usize - 17) * 5).min(56);
         let cx = GRID_W / 2;
         if x >= cx - half && x <= cx + half {
             return Some(if x == cx - half || x == cx + half {
@@ -542,7 +541,7 @@ fn title_pixel(x: usize, y: usize, frame: u8) -> Option<u8> {
     }
 
     // 3. Clean 1× pixel subtitle "DMC-GM1" at y = 104..=110 (centered at x = 69..110)
-    if frame >= 9 && (104..=110).contains(&y) {
+    if frame >= 27 && (104..=110).contains(&y) {
         const SUB: &[u8] = b"DMC-GM1";
         let sx0: usize = 69;
         if x >= sx0 && x < sx0 + SUB.len() * 6 {
@@ -565,7 +564,7 @@ fn title_pixel(x: usize, y: usize, frame: u8) -> Option<u8> {
 fn sky_pixel(x: usize, y: usize, frame: u8) -> u8 {
     let xi = x as i32;
     let yi = y as i32;
-    let strike_peak = (5..=7).contains(&frame);
+    let strike_peak = (14..=19).contains(&frame) || (21..=23).contains(&frame);
 
     // 1. Storm clouds along top edge
     let cloud = cloud_layer(xi, yi, frame);
@@ -695,9 +694,9 @@ pub fn render_startup_splash<D: DrawTarget<Color = Rgb888>>(
                 idx = PAL_STORM_BLUE;
             }
 
-            // Electric ember sparks scattering off lens rim on frames 6..=9
-            if (6..=9).contains(&f) {
-                let s = (f as i32) - 6;
+            // Electric ember sparks scattering off lens rim on frames 15..=24
+            if (15..=24).contains(&f) {
+                let s = ((f as i32) - 15) / 2;
                 let sparks = [
                     (74 - s * 3, 44 - s * 2),
                     (106 + s * 3, 45 - s * 2),
