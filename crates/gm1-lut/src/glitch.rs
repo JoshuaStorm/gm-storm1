@@ -35,6 +35,10 @@ pub enum GlitchMode {
     VHoldRoll = 11,
     /// Overloaded analog dirty video mixer: triangle wavefolder + luma-to-chroma bleed.
     WaveFold = 12,
+    /// Brutal stepped-on multi-stage wavefolder + diode comparator + S&H analog sludge.
+    SludgeFold = 13,
+    /// 1973 Rutt/Etra V4 analog CRT scanline luminance Z-extrusion synthesizer.
+    RuttEtra = 14,
 }
 
 impl GlitchMode {
@@ -52,12 +56,14 @@ impl GlitchMode {
             10 => Self::NtscVhs,
             11 => Self::VHoldRoll,
             12 => Self::WaveFold,
+            13 => Self::SludgeFold,
+            14 => Self::RuttEtra,
             _ => Self::Off,
         }
     }
 
     pub const fn cycle(self, delta: i8) -> Self {
-        let idx = (self as i8 + delta).rem_euclid(13) as u8;
+        let idx = (self as i8 + delta).rem_euclid(15) as u8;
         Self::from_u8(idx)
     }
 
@@ -76,12 +82,14 @@ impl GlitchMode {
             Self::NtscVhs => "NTSC / VHS",
             Self::VHoldRoll => "V-HOLD ROLL",
             Self::WaveFold => "WAVE FOLD",
+            Self::SludgeFold => "ACID FOLD",
+            Self::RuttEtra => "RUTT ETRA",
         }
     }
 }
 
-/// Individual layer in the 12-stage modular Glitch Rack (ordered in execution sequence).
-/// Organized into two 6-stage tabs in the UI: `[DIGITAL]` (0..6) and `[ANALOG]` (6..12).
+/// Individual layer in the 14-stage modular Glitch Rack (ordered in execution sequence).
+/// Organized into two tabs in the UI: `[DIGITAL]` (6 stages) and `[ANALOG]` (8 stages).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GlitchLayer {
@@ -92,19 +100,21 @@ pub enum GlitchLayer {
     StairEcho = 3,
     BitBend = 4,
     PinMatrix = 5,
-    // --- Tab 1: ANALOG & SENSOR ---
+    // --- Tab 1: ANALOG & VIDEO SYNTH ---
     ChromaBend = 6,
     RgbSplit = 7,
     BayerSlip = 8,
     NtscVhs = 9,
     VHoldRoll = 10,
     WaveFold = 11,
+    SludgeFold = 12,
+    RuttEtra = 13,
 }
 
 impl GlitchLayer {
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 14;
 
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::PixelSort,
         Self::BlockMosh,
         Self::SyncTear,
@@ -117,6 +127,8 @@ impl GlitchLayer {
         Self::NtscVhs,
         Self::VHoldRoll,
         Self::WaveFold,
+        Self::SludgeFold,
+        Self::RuttEtra,
     ];
 
     pub const DIGITAL_TAB: [Self; 6] = [
@@ -128,13 +140,15 @@ impl GlitchLayer {
         Self::PinMatrix,
     ];
 
-    pub const ANALOG_TAB: [Self; 6] = [
+    pub const ANALOG_TAB: [Self; 8] = [
         Self::ChromaBend,
         Self::RgbSplit,
         Self::BayerSlip,
         Self::NtscVhs,
         Self::VHoldRoll,
         Self::WaveFold,
+        Self::SludgeFold,
+        Self::RuttEtra,
     ];
 
     pub const fn bit(self) -> u16 {
@@ -163,6 +177,8 @@ impl GlitchLayer {
             Self::NtscVhs => "NTSC / VHS",
             Self::VHoldRoll => "V-HOLD ROLL",
             Self::WaveFold => "WAVE FOLD",
+            Self::SludgeFold => "ACID FOLD",
+            Self::RuttEtra => "RUTT ETRA",
         }
     }
 
@@ -180,6 +196,8 @@ impl GlitchLayer {
             Self::NtscVhs => "VHS",
             Self::VHoldRoll => "VHLD",
             Self::WaveFold => "FOLD",
+            Self::SludgeFold => "ACID",
+            Self::RuttEtra => "RUTT",
         }
     }
 
@@ -197,6 +215,8 @@ impl GlitchLayer {
             Self::NtscVhs => GlitchMode::NtscVhs,
             Self::VHoldRoll => GlitchMode::VHoldRoll,
             Self::WaveFold => GlitchMode::WaveFold,
+            Self::SludgeFold => GlitchMode::SludgeFold,
+            Self::RuttEtra => GlitchMode::RuttEtra,
         }
     }
 }
@@ -217,6 +237,10 @@ pub enum GlitchPatch {
     CyberMelt = 4,
     /// Failing CRT: V-Hold roll + H-sync tear + NTSC scanlines + bit crush.
     BrokenCrt = 5,
+    /// Brutal stepped-on diode wavefolder + analog sludge + H-sync tear + VHS bleed.
+    AcidSludge = 6,
+    /// 1973 Rutt/Etra V4 3D CRT scanline extrusion + RGB convergence drift + wavefold.
+    RuttSynth = 7,
 }
 
 impl GlitchPatch {
@@ -227,21 +251,23 @@ impl GlitchPatch {
             3 => Self::LiquidSynth,
             4 => Self::CyberMelt,
             5 => Self::BrokenCrt,
+            6 => Self::AcidSludge,
+            7 => Self::RuttSynth,
             _ => Self::Custom,
         }
     }
 
     pub const fn cycle(self, delta: i8) -> Self {
-        // Cycle through the 5 curated patches (1..=5); from Custom, +1 -> BentCmos, -1 -> BrokenCrt
+        // Cycle through the 7 curated patches (1..=7); from Custom, +1 -> BentCmos, -1 -> RuttSynth
         let next = if (self as u8) == 0 {
             if delta >= 0 {
                 1
             } else {
-                5
+                7
             }
         } else {
             let cur = (self as i8) - 1;
-            (cur + delta).rem_euclid(5) as u8 + 1
+            (cur + delta).rem_euclid(7) as u8 + 1
         };
         Self::from_u8(next)
     }
@@ -254,17 +280,19 @@ impl GlitchPatch {
             Self::LiquidSynth => "LIQUID SYNTH",
             Self::CyberMelt => "CYBER MELT",
             Self::BrokenCrt => "BROKEN CRT",
+            Self::AcidSludge => "ACID SLUDGE",
+            Self::RuttSynth => "RUTT ETRA",
         }
     }
 }
 
-/// 12-stage modular circuit-bend / datamosh rack (`#![no_std]`, zero heap allocation).
+/// 14-stage modular circuit-bend / video-synth rack (`#![no_std]`, zero heap allocation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlitchRack {
-    /// 12-bit bitmask of enabled layers (`GlitchLayer::bit`). `0` = bypass.
+    /// 14-bit bitmask of enabled layers (`GlitchLayer::bit`). `0` = bypass.
     pub enabled_mask: u16,
     /// Per-layer intensity (`0..=100` in 5% steps), indexed by `GlitchLayer::index()`.
-    pub amounts: [u8; 12],
+    pub amounts: [u8; 14],
     /// Deterministic glitch pattern seed (rerollable in the Glitch Rack UI).
     pub seed: u16,
     /// Live-View auto-drift mode: mutates `seed` continuously like a live video synth.
@@ -275,7 +303,7 @@ impl Default for GlitchRack {
     fn default() -> Self {
         Self {
             enabled_mask: 0,
-            amounts: [55; 12],
+            amounts: [55; 14],
             seed: 0x1337,
             live_drift: false,
         }
@@ -352,6 +380,18 @@ impl GlitchRack {
                 self.set_layer(GlitchLayer::NtscVhs, true, 65);
                 self.set_layer(GlitchLayer::BitBend, true, 35);
             }
+            GlitchPatch::AcidSludge => {
+                self.set_layer(GlitchLayer::SludgeFold, true, 85);
+                self.set_layer(GlitchLayer::WaveFold, true, 55);
+                self.set_layer(GlitchLayer::SyncTear, true, 45);
+                self.set_layer(GlitchLayer::NtscVhs, true, 55);
+            }
+            GlitchPatch::RuttSynth => {
+                self.set_layer(GlitchLayer::RuttEtra, true, 90);
+                self.set_layer(GlitchLayer::WaveFold, true, 35);
+                self.set_layer(GlitchLayer::RgbSplit, true, 45);
+                self.set_layer(GlitchLayer::NtscVhs, true, 40);
+            }
         }
     }
 
@@ -388,6 +428,20 @@ impl GlitchRack {
                 | GlitchLayer::BitBend.bit())
         {
             GlitchPatch::BrokenCrt
+        } else if m
+            == (GlitchLayer::SludgeFold.bit()
+                | GlitchLayer::WaveFold.bit()
+                | GlitchLayer::SyncTear.bit()
+                | GlitchLayer::NtscVhs.bit())
+        {
+            GlitchPatch::AcidSludge
+        } else if m
+            == (GlitchLayer::RuttEtra.bit()
+                | GlitchLayer::WaveFold.bit()
+                | GlitchLayer::RgbSplit.bit()
+                | GlitchLayer::NtscVhs.bit())
+        {
+            GlitchPatch::RuttSynth
         } else {
             GlitchPatch::Custom
         }
@@ -550,6 +604,8 @@ pub fn apply_glitch_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: Glitc
         GlitchMode::NtscVhs => glitch_ntsc_vhs_rgb8(rgb, width, height, amt, cfg.seed),
         GlitchMode::VHoldRoll => glitch_vhold_roll_rgb8(rgb, width, height, amt, cfg.seed),
         GlitchMode::WaveFold => glitch_wave_fold_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::SludgeFold => glitch_sludge_fold_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::RuttEtra => glitch_rutt_etra_rgb8(rgb, width, height, amt, cfg.seed),
     }
 }
 
@@ -579,6 +635,8 @@ pub fn apply_glitch_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Glit
         GlitchMode::NtscVhs => glitch_ntsc_vhs_yuyv(yuyv, width, height, amt, cfg.seed),
         GlitchMode::VHoldRoll => glitch_vhold_roll_yuyv(yuyv, width, height, amt, cfg.seed),
         GlitchMode::WaveFold => glitch_wave_fold_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::SludgeFold => glitch_sludge_fold_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::RuttEtra => glitch_rutt_etra_yuyv(yuyv, width, height, amt, cfg.seed),
     }
 }
 
@@ -1563,6 +1621,316 @@ fn glitch_wave_fold_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: 
     }
 }
 
+// ============================================================================
+// 13. ACID FOLD (SLUDGE FOLD) — Brutal stepped-on diode wavefolder & comparator
+// ============================================================================
+
+/// Asymmetric hard-clipped diode comparator + 2-stage stepped wavefold transfer.
+#[inline(always)]
+fn acid_diode_fold(v: u8, gain_q8: u32, phase: u32, mod_v: u8, grit: i32) -> u8 {
+    // Stage 1: hard overdriven fold with cross-channel FM phase
+    let s1 = triangle_fold_u8(((v as u32 * gain_q8) >> 8) + phase + ((mod_v as u32) >> 1));
+    // Stage 2: asymmetric diode clip + second brutal fold (steps on midtones hard)
+    let s2_in = (s1 as u32 * 390) >> 8;
+    let mut s2 = triangle_fold_u8(s2_in + (phase >> 1)) as i32;
+    // Harsh analog comparator bite: crush deep lows, blow out hot peaks
+    if s2 > 188 {
+        s2 = 248 + ((s2 - 188) >> 3);
+    } else if s2 < 48 {
+        s2 >>= 2;
+    } else {
+        // Stepped 5-level analog stair-quantization in the midband
+        s2 = (s2 & !0x1F) + ((s2 & 0x1F) >> 2);
+    }
+    (s2 + grit).clamp(0, 255) as u8
+}
+
+fn glitch_sludge_fold_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    // Brutal 2.4x .. 6.2x drive + horizontal sample-and-hold stepping
+    let gain_q8 = 610 + (amt as u32 * 980) / 100;
+    let mix = ((amt as u32 * 250) / 100).min(256);
+    let step = (1 + (amt / 22)).max(1);
+    let base_phase = (seed & 127) * 2;
+    let grit_shift = if amt > 60 { 2 } else { 3 };
+
+    for y in 0..h {
+        let base = y * w * 3;
+        // 60Hz analog hum + per-line phase jitter
+        let line_h = hash32(seed ^ (y as u32).wrapping_mul(0x045D_9F3B));
+        let hum = ((y as u32 * 7 + (line_h & 15)) & 63) * 2;
+        let line_jitter = if (line_h & 7) == 0 {
+            ((line_h >> 8) & 3) as usize
+        } else {
+            0
+        };
+        let mut hold_r = 0u8;
+        let mut hold_g = 0u8;
+        let mut hold_b = 0u8;
+        for x in 0..w {
+            let i = base + x * 3;
+            let r = rgb[i];
+            let g = rgb[i + 1];
+            let b = rgb[i + 2];
+            if (x + line_jitter) % step == 0 || x == 0 {
+                let n = hash32(seed ^ ((x as u32) << 12) ^ (y as u32));
+                let grit = (((n & 0xFF) as i32) - 128) >> grit_shift;
+                let ph = base_phase + hum;
+                // Cross-channel FM: G drives R, B drives G, R drives B
+                hold_r = acid_diode_fold(r, gain_q8, ph, g, grit);
+                hold_g = acid_diode_fold(g, gain_q8 + 90, ph + 73, b, grit >> 1);
+                hold_b = acid_diode_fold(b, gain_q8 + 180, ph + 151, r, -grit);
+            }
+            rgb[i] = lerp_u8(r, hold_r, mix);
+            rgb[i + 1] = lerp_u8(g, hold_g, mix);
+            rgb[i + 2] = lerp_u8(b, hold_b, mix);
+        }
+    }
+}
+
+fn glitch_sludge_fold_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let gain_q8 = 610 + (amt as u32 * 980) / 100;
+    let mix = ((amt as u32 * 250) / 100).min(256);
+    let step = (2 + (amt / 18)) & !1;
+    let step = step.max(2);
+    let base_phase = (seed & 127) * 2;
+    let grit_shift = if amt > 60 { 2 } else { 3 };
+
+    for y in 0..h {
+        let base = y * w * 2;
+        let line_h = hash32(seed ^ (y as u32).wrapping_mul(0x045D_9F3B));
+        let hum = ((y as u32 * 7 + (line_h & 15)) & 63) * 2;
+        let mut hy = 0u8;
+        let mut hu = 128u8;
+        let mut hv = 128u8;
+        for x in (0..w).step_by(2) {
+            let i = base + x * 2;
+            let y0 = yuyv[i];
+            let u = yuyv[i + 1];
+            let y1 = yuyv[i + 2];
+            let v = yuyv[i + 3];
+            if x % step == 0 || x == 0 {
+                let n = hash32(seed ^ ((x as u32) << 12) ^ (y as u32));
+                let grit = (((n & 0xFF) as i32) - 128) >> grit_shift;
+                let ph = base_phase + hum;
+                hy = acid_diode_fold(y0, gain_q8, ph, v, grit);
+                hu = acid_diode_fold(u, gain_q8 + 110, ph + 89, y0, grit >> 1);
+                hv = acid_diode_fold(v, gain_q8 + 160, ph + 167, y1, -grit);
+            }
+            yuyv[i] = lerp_u8(y0, hy, mix);
+            yuyv[i + 1] = lerp_u8(u, hu, mix);
+            yuyv[i + 2] = lerp_u8(y1, hy, mix);
+            yuyv[i + 3] = lerp_u8(v, hv, mix);
+        }
+    }
+}
+
+// ============================================================================
+// 14. RUTT ETRA — 1973 Analog CRT Scanline Luminance Z-Extrusion Synthesizer
+// ============================================================================
+
+const RUTT_MAX_H: usize = 4096;
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+static mut RUTT_COL_ARM: [[u8; 3]; RUTT_MAX_H] = [[0; 3]; RUTT_MAX_H];
+
+#[inline(always)]
+fn rutt_phosphor_color(r: u8, g: u8, b: u8, luma: u8) -> [u8; 3] {
+    // High-voltage P22 CRT phosphor boost + luminous cyan-violet wireframe floor in darks
+    let boost_r = ((r as u32 * 440) >> 8).min(255) as u8;
+    let boost_g = ((g as u32 * 460) >> 8).min(255) as u8;
+    let boost_b = ((b as u32 * 490) >> 8).min(255) as u8;
+    let floor_c = 72u8.saturating_add(luma >> 1);
+    let floor_r = 44u8.saturating_add(luma >> 2);
+    [
+        boost_r.max(floor_r),
+        boost_g.max(floor_c),
+        boost_b.max(floor_c.saturating_add(24)),
+    ]
+}
+
+fn rutt_etra_column_pass(
+    rgb: &mut [u8],
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+    col: &mut [[u8; 3]; RUTT_MAX_H],
+) {
+    let h_clamped = h.min(RUTT_MAX_H);
+    let stride = (h_clamped / 54).clamp(6, 26);
+    let beam_r = (stride / 3).clamp(2, 6);
+    let halo_r = beam_r + (beam_r >> 1).max(1);
+    let max_lift = (h_clamped * (12 + (amt * 16) / 100)) / 100;
+    // Above 85% intensity -> pure glowing CRT oscilloscope void; below -> smooth blend
+    let mix = ((amt as u32 * 300) / 100).min(256);
+    let void_c: [u8; 3] = [6, 5, 16];
+    let drift_amp = ((seed & 7) as usize) + 1;
+
+    for x in 0..w {
+        // Fill CRT phosphor void
+        for px in col.iter_mut().take(h_clamped) {
+            *px = void_c;
+        }
+        // Subtle horizontal CRT deflection ripple
+        let x_ripple = (((x / 16) + (seed as usize)) & 3) % drift_amp;
+
+        // Top-to-bottom painter's algorithm: nearer scanlines occlude background mountains
+        let mut sy = 0usize;
+        while sy < h_clamped {
+            let i = (sy * w + x) * 3;
+            let r = rgb[i];
+            let g = rgb[i + 1];
+            let b = rgb[i + 2];
+            // 3-tap horizontal luma average for smooth oscilloscope beam deflection
+            let l_c = luma_rgb_u8(r, g, b) as usize;
+            let l_l = if x > 0 {
+                let il = i - 3;
+                luma_rgb_u8(rgb[il], rgb[il + 1], rgb[il + 2]) as usize
+            } else {
+                l_c
+            };
+            let l_r = if x + 1 < w {
+                let ir = i + 3;
+                luma_rgb_u8(rgb[ir], rgb[ir + 1], rgb[ir + 2]) as usize
+            } else {
+                l_c
+            };
+            let luma = ((l_l + (l_c << 1) + l_r) >> 2) as u8;
+            let lift = ((luma as usize * max_lift) >> 8) + x_ripple;
+            let dy = sy.saturating_sub(lift);
+
+            // Occlusion skirt: foreground bright ridges physically hide background scanlines
+            let occ_start = (dy + beam_r).min(h_clamped);
+            let occ_end = (sy + stride).min(h_clamped);
+            for px in col.iter_mut().take(occ_end).skip(occ_start) {
+                *px = void_c;
+            }
+
+            // Stamp glowing phosphor beam core + soft phosphor halo above/below
+            let core = rutt_phosphor_color(r, g, b, luma);
+            let glow = [
+                ((core[0] as u32 * 165) >> 8) as u8,
+                ((core[1] as u32 * 165) >> 8) as u8,
+                ((core[2] as u32 * 185) >> 8) as u8,
+            ];
+            let y_top = dy.saturating_sub(halo_r);
+            let y_bot = (dy + halo_r).min(h_clamped - 1);
+            for (yy, px) in col.iter_mut().enumerate().take(y_bot + 1).skip(y_top) {
+                let dist = yy.abs_diff(dy);
+                if dist < beam_r {
+                    *px = core;
+                } else {
+                    px[0] = px[0].max(glow[0]);
+                    px[1] = px[1].max(glow[1]);
+                    px[2] = px[2].max(glow[2]);
+                }
+            }
+            sy += stride;
+        }
+
+        // Write displaced CRT column back into RGB888
+        for (y, px) in col.iter().enumerate().take(h_clamped) {
+            let i = (y * w + x) * 3;
+            rgb[i] = lerp_u8(rgb[i], px[0], mix);
+            rgb[i + 1] = lerp_u8(rgb[i + 1], px[1], mix);
+            rgb[i + 2] = lerp_u8(rgb[i + 2], px[2], mix);
+        }
+    }
+}
+
+fn glitch_rutt_etra_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        // SAFETY: Bare-metal single-threaded ARMv7-A capture path; static .bss avoids stack use.
+        let col = unsafe { &mut *core::ptr::addr_of_mut!(RUTT_COL_ARM) };
+        rutt_etra_column_pass(rgb, w, h, amt, seed, col);
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    {
+        let mut col = [[0u8; 3]; RUTT_MAX_H];
+        rutt_etra_column_pass(rgb, w, h, amt, seed, &mut col);
+    }
+}
+
+fn rutt_etra_yuyv_pass(
+    yuyv: &mut [u8],
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+    col: &mut [[u8; 3]; RUTT_MAX_H],
+) {
+    let h_clamped = h.min(RUTT_MAX_H);
+    let stride = (h_clamped / 54).clamp(6, 26);
+    let beam_r = (stride / 3).clamp(2, 6);
+    let halo_r = beam_r + (beam_r >> 1).max(1);
+    let max_lift = (h_clamped * (12 + (amt * 16) / 100)) / 100;
+    let mix = ((amt as u32 * 300) / 100).min(256);
+    let void_yuv: [u8; 3] = [8, 134, 126]; // Deep CRT phosphor void in YUV
+    let drift_amp = ((seed & 7) as usize) + 1;
+
+    for x in (0..w).step_by(2) {
+        for px in col.iter_mut().take(h_clamped) {
+            *px = void_yuv;
+        }
+        let x_ripple = (((x / 16) + (seed as usize)) & 3) % drift_amp;
+        let mut sy = 0usize;
+        while sy < h_clamped {
+            let i = (sy * w + x) * 2;
+            let y0 = yuyv[i];
+            let u = yuyv[i + 1];
+            let y1 = yuyv[i + 2];
+            let v = yuyv[i + 3];
+            let luma = ((y0 as usize + y1 as usize) >> 1) as u8;
+            let lift = ((luma as usize * max_lift) >> 8) + x_ripple;
+            let dy = sy.saturating_sub(lift);
+
+            let occ_start = (dy + beam_r).min(h_clamped);
+            let occ_end = (sy + stride).min(h_clamped);
+            for px in col.iter_mut().take(occ_end).skip(occ_start) {
+                *px = void_yuv;
+            }
+
+            let beam_y = ((luma as u32 * 450) >> 8).clamp(88, 255) as u8;
+            let core = [beam_y, u, v];
+            let glow = [((beam_y as u32 * 165) >> 8) as u8, u, v];
+            let y_top = dy.saturating_sub(halo_r);
+            let y_bot = (dy + halo_r).min(h_clamped - 1);
+            for (yy, px) in col.iter_mut().enumerate().take(y_bot + 1).skip(y_top) {
+                let dist = yy.abs_diff(dy);
+                if dist < beam_r {
+                    *px = core;
+                } else if glow[0] > px[0] {
+                    *px = glow;
+                }
+            }
+            sy += stride;
+        }
+
+        for (y, px) in col.iter().enumerate().take(h_clamped) {
+            let i = (y * w + x) * 2;
+            yuyv[i] = lerp_u8(yuyv[i], px[0], mix);
+            yuyv[i + 1] = lerp_u8(yuyv[i + 1], px[1], mix);
+            yuyv[i + 2] = lerp_u8(yuyv[i + 2], px[0], mix);
+            yuyv[i + 3] = lerp_u8(yuyv[i + 3], px[2], mix);
+        }
+    }
+}
+
+fn glitch_rutt_etra_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        // SAFETY: Bare-metal single-threaded ARMv7-A capture path; static .bss avoids stack use.
+        let col = unsafe { &mut *core::ptr::addr_of_mut!(RUTT_COL_ARM) };
+        rutt_etra_yuyv_pass(yuyv, w, h, amt, seed, col);
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    {
+        let mut col = [[0u8; 3]; RUTT_MAX_H];
+        rutt_etra_yuyv_pass(yuyv, w, h, amt, seed, &mut col);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -1625,6 +1993,8 @@ mod tests {
             GlitchMode::NtscVhs,
             GlitchMode::VHoldRoll,
             GlitchMode::WaveFold,
+            GlitchMode::SludgeFold,
+            GlitchMode::RuttEtra,
         ];
         for mode in modes {
             let cfg = GlitchConfig {
@@ -1644,7 +2014,7 @@ mod tests {
             assert!(!mode.label().is_empty());
         }
         assert_eq!(GlitchMode::Off.cycle(1), GlitchMode::ChromaBend);
-        assert_eq!(GlitchMode::Off.cycle(-1), GlitchMode::WaveFold);
+        assert_eq!(GlitchMode::Off.cycle(-1), GlitchMode::RuttEtra);
 
         // Curated 1-tap GlitchPatch presets match & apply cleanly
         for patch in [
@@ -1653,6 +2023,8 @@ mod tests {
             GlitchPatch::LiquidSynth,
             GlitchPatch::CyberMelt,
             GlitchPatch::BrokenCrt,
+            GlitchPatch::AcidSludge,
+            GlitchPatch::RuttSynth,
         ] {
             let mut pr = GlitchRack::default();
             pr.apply_patch(patch);

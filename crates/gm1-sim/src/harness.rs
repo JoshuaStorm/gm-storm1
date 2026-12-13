@@ -2083,20 +2083,20 @@ impl SimHarness {
                 "WAVE FOLD | Dirty mixer fold",
             ),
             (
-                make_single(GlitchLayer::PixelSort, 65),
-                "PIXEL SORT | Vertical melt",
+                make_single(GlitchLayer::SludgeFold, 85),
+                "ACID FOLD | Brutal diode sludge",
             ),
             (
-                make_single(GlitchLayer::BlockMosh, 65),
-                "BLOCK MOSH | 16x16 macroblock",
+                make_single(GlitchLayer::RuttEtra, 92),
+                "RUTT ETRA | 3D CRT scanlines",
             ),
             (
-                make_patch(gm1_lut::GlitchPatch::BentCmos),
-                "PATCH: BENT CMOS (PIN+CFA+TEAR)",
+                make_patch(gm1_lut::GlitchPatch::AcidSludge),
+                "PATCH: ACID SLUDGE (ACID+FOLD+VHS)",
             ),
             (
-                make_patch(gm1_lut::GlitchPatch::VhsDrift),
-                "PATCH: VHS DRIFT (VHS+VHLD+CHRM)",
+                make_patch(gm1_lut::GlitchPatch::RuttSynth),
+                "PATCH: RUTT ETRA (RUTT+FOLD+RGB)",
             ),
             (
                 make_patch(gm1_lut::GlitchPatch::LiquidSynth),
@@ -3563,12 +3563,24 @@ mod tests {
             sim.view_model().glitch_rack_tab,
             gm1_ui_core::GlitchRackTab::Analog
         );
-        sim.tap(600, 98 + 5 * 48 + 20); // WaveFold slider touch
+        sim.tap(600, 98 + 5 * 36 + 16); // WaveFold slider touch
+        sim.tap(610, 98 + 6 * 36 + 16); // AcidFold (SludgeFold) slider touch
+        sim.tap(620, 98 + 7 * 36 + 16); // RuttEtra slider touch
         assert!(sim
             .view_model()
             .lut_params
             .glitch_rack
             .is_layer_on(GlitchLayer::WaveFold));
+        assert!(sim
+            .view_model()
+            .lut_params
+            .glitch_rack
+            .is_layer_on(GlitchLayer::SludgeFold));
+        assert!(sim
+            .view_model()
+            .lut_params
+            .glitch_rack
+            .is_layer_on(GlitchLayer::RuttEtra));
 
         // 5. Return to Editor -> Save to 512-byte STORM1_CFG.BIN -> reboot -> verify full persistence
         sim.tap(420, 446); // [< BACK]

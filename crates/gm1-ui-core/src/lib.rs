@@ -126,10 +126,17 @@ impl GlitchRackTab {
         }
     }
 
-    pub const fn layers(self) -> &'static [GlitchLayer; 6] {
+    pub const fn layers(self) -> &'static [GlitchLayer] {
         match self {
             Self::Digital => &GlitchLayer::DIGITAL_TAB,
             Self::Analog => &GlitchLayer::ANALOG_TAB,
+        }
+    }
+
+    pub const fn row_step(self) -> u16 {
+        match self {
+            Self::Digital => 48,
+            Self::Analog => 36,
         }
     }
 }
@@ -502,7 +509,7 @@ impl StormConfig {
                 (slot.params.glitch_rack.enabled_mask & GlitchRack::MASK_ALL).to_le_bytes();
             buf[p + 15] = mask_le[0];
             buf[p + 16] = mask_le[1];
-            buf[p + 17..p + 29].copy_from_slice(&slot.params.glitch_rack.amounts);
+            buf[p + 17..p + 29].copy_from_slice(&slot.params.glitch_rack.amounts[..12]);
             let seed_le = slot.params.glitch_rack.seed.to_le_bytes();
             buf[p + 29] = seed_le[0];
             buf[p + 30] = seed_le[1];
@@ -513,6 +520,8 @@ impl StormConfig {
             };
             buf[p + 32] = slot.params.neural_look as u8;
             buf[p + 33] = slot.params.date_stamp as u8;
+            buf[p + 34] = slot.params.glitch_rack.amounts[12];
+            buf[p + 35] = slot.params.glitch_rack.amounts[13];
             pos += 80;
         }
 
@@ -555,12 +564,16 @@ impl StormConfig {
             bytes.copy_from_slice(&buf[pos + 2..pos + 2 + LUT_NAME_LEN]);
             slot.lut_name = FixedName { bytes, len };
             let p = pos + 2 + LUT_NAME_LEN;
-            let mut amounts = [55u8; 12];
+            let mut amounts = [55u8; 14];
             let raw_amounts = &buf[p + 17..p + 29];
             if raw_amounts.iter().any(|&v| v != 0) {
-                for i in 0..12 {
-                    amounts[i] = raw_amounts[i].min(100);
+                for (dst, &src) in amounts.iter_mut().zip(raw_amounts.iter()) {
+                    *dst = src.min(100);
                 }
+            }
+            if buf[p + 34] != 0 || buf[p + 35] != 0 {
+                amounts[12] = buf[p + 34].min(100);
+                amounts[13] = buf[p + 35].min(100);
             }
             let stored_seed = u16::from_le_bytes([buf[p + 29], buf[p + 30]]);
             let glitch_seed = if stored_seed == 0 {
@@ -1522,11 +1535,13 @@ impl UiController {
                 UiSideEffect::None
             }
             CameraAction::NavigateUp => {
-                self.glitch_rack_layer = layers[(cur_pos + 5) % 6];
+                let n = layers.len();
+                self.glitch_rack_layer = layers[(cur_pos + n - 1) % n];
                 UiSideEffect::None
             }
             CameraAction::NavigateDown => {
-                self.glitch_rack_layer = layers[(cur_pos + 1) % 6];
+                let n = layers.len();
+                self.glitch_rack_layer = layers[(cur_pos + 1) % n];
                 UiSideEffect::None
             }
             CameraAction::Confirm => {
@@ -1630,11 +1645,12 @@ impl UiController {
             self.active_screen = ActiveScreen::LutEditorScreen;
             return UiSideEffect::None;
         }
-        // 6 chunky 48px rack rows (y = 98 + row * 48)
+        // Rack rows (Digital: 6 × 48px, Analog: 8 × 36px; both end cleanly at y = 386)
         if y >= 98 {
-            let row = ((y - 98) / 48) as usize;
-            if row < 6 {
-                let layer = self.glitch_rack_tab.layers()[row];
+            let layers = self.glitch_rack_tab.layers();
+            let row = ((y - 98) / self.glitch_rack_tab.row_step()) as usize;
+            if row < layers.len() {
+                let layer = layers[row];
                 self.glitch_rack_layer = layer;
                 // Tap slider track (x in 524..=664) -> set intensity & enable
                 if (524..=664).contains(&x) {

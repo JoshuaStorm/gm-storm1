@@ -1256,9 +1256,15 @@ impl ThemeColors {
             "ANALOG",
         )?;
 
-        // 6 chunky 44px rack cards for the active tab (y = 98 + i * 48)
+        // Rack cards for the active tab (Digital: 6 × 48px, Analog: 8 × 36px; both end at y = 386)
+        let row_step = vm.glitch_rack_tab.row_step() as i32;
+        let card_h: u32 = if row_step >= 44 { 44 } else { 33 };
+        let dot_dy: i32 = if row_step >= 44 { 15 } else { 10 };
+        let dot_h: u32 = if row_step >= 44 { 14 } else { 12 };
+        let text_dy: i32 = if row_step >= 44 { 28 } else { 23 };
+        let slider_dy: i32 = if row_step >= 44 { 18 } else { 13 };
         for (i, &layer) in vm.glitch_rack_tab.layers().iter().enumerate() {
-            let y = 98 + (i as i32) * 48;
+            let y = 98 + (i as i32) * row_step;
             let selected = layer == vm.glitch_rack_layer;
             let active = rack.is_layer_on(layer);
             let amt = rack.amounts[layer.index()];
@@ -1270,15 +1276,15 @@ impl ThemeColors {
             } else {
                 self.border
             };
-            Self::draw_box(target, 370, y, 340, 44, self.bg_bar, Some(border_c))?;
+            Self::draw_box(target, 370, y, 340, card_h, self.bg_bar, Some(border_c))?;
 
             // ON/OFF indicator dot
             Self::draw_box(
                 target,
                 378,
-                y + 15,
+                y + dot_dy,
                 10,
-                14,
+                dot_h,
                 if active {
                     self.accent_cyan
                 } else {
@@ -1294,12 +1300,19 @@ impl ThemeColors {
             } else {
                 self.text_muted
             };
-            Self::draw_text_bg(target, 396, y + 28, title_c, self.bg_bar, layer.label())?;
+            Self::draw_text_bg(
+                target,
+                396,
+                y + text_dy,
+                title_c,
+                self.bg_bar,
+                layer.label(),
+            )?;
 
             self.draw_slider_bar(
                 target,
                 528,
-                y + 18,
+                y + slider_dy,
                 132,
                 8,
                 (amt as i32, 0, 100, false),
@@ -1308,7 +1321,7 @@ impl ThemeColors {
 
             let mut pct = StackStr::<8>::new();
             let _ = write!(pct, "{:>3}%", amt);
-            Self::draw_text_bg(target, 666, y + 28, title_c, self.bg_bar, pct.as_str())?;
+            Self::draw_text_bg(target, 666, y + text_dy, title_c, self.bg_bar, pct.as_str())?;
         }
 
         // Active signal-chain summary bar (y = 390..418)
