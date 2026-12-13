@@ -296,6 +296,14 @@ def run_layer2_unicorn_arm_cov() -> dict:
         packed_tail = algo | (1 << 8) | (0 << 16) | (7 << 24)
         call_fn("gm1_apply_grain_yuyv", YUYV_ADDR, 70, 8, packed_tail)
 
+    # Exercise 17^3 L1-cache LUT, Halation, Light Leak, and 12-stage Glitch Rack C-ABI hooks
+    call_fn("gm1_apply_mode_b17_yuyv", YUYV_ADDR, 32 * 8 * 2)
+    for hal_mode in (0, 1, 2, 3):
+        call_fn("gm1_apply_halation_yuyv", YUYV_ADDR, 32, 16, hal_mode)
+    for leak_mode in (0, 1, 2, 3, 4):
+        call_fn("gm1_apply_light_leak_yuyv", YUYV_ADDR, 32, 16, leak_mode)
+    call_fn("gm1_apply_glitch_rack_yuyv", YUYV_ADDR, 32, 16, 0x0FFF)
+
     # Summarize per-function and overall ARMv7-A instruction coverage
     gm1_funcs = {
         fn: pcs

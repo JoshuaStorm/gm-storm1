@@ -1500,18 +1500,91 @@ pub fn tetrahedral_sample_q12_17(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
     out
 }
 
+/// Fast branchless interior `17³` Q12 tetrahedral sampler for `rgb[c] in 0..=4095`.
+/// Since `sr = rgb << 4`, `r0 = sr >> 12 <= 15` unconditionally, so `base + 1 + 17 + 289 < 4913`
+/// with zero boundary branches.
+#[inline(always)]
+fn tetrahedral_sample_q12_17_interior(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
+    const STRIDE_G: u16 = L1_LUT_SIZE as u16; // 17
+    const STRIDE_B: u16 = (L1_LUT_SIZE * L1_LUT_SIZE) as u16; // 289
+    const TET_OFFSETS_17: [[u16; 2]; 8] = [
+        [STRIDE_B, STRIDE_G + STRIDE_B],
+        [STRIDE_G, STRIDE_G + STRIDE_B],
+        [STRIDE_B, 1 + STRIDE_B],
+        [STRIDE_G, 1 + STRIDE_G],
+        [STRIDE_B, STRIDE_G + STRIDE_B],
+        [1, 1 + STRIDE_B],
+        [1, 1 + STRIDE_B],
+        [1, 1 + STRIDE_G],
+    ];
+
+    let sr = ((rgb[0] & 0x0FFF) as u32) << 4;
+    let sg = ((rgb[1] & 0x0FFF) as u32) << 4;
+    let sb = ((rgb[2] & 0x0FFF) as u32) << 4;
+
+    let r0 = (sr >> 12) as usize;
+    let g0 = (sg >> 12) as usize;
+    let b0 = (sb >> 12) as usize;
+
+    let fr = (sr & 0xFFF) as i32;
+    let fg = (sg & 0xFFF) as i32;
+    let fb = (sb & 0xFFF) as i32;
+
+    let base = (b0 * L1_LUT_SIZE + g0) * L1_LUT_SIZE + r0;
+    let key =
+        ((usize::from(fr >= fg)) << 2) | ((usize::from(fg >= fb)) << 1) | usize::from(fr >= fb);
+    let pair = TET_OFFSETS_17[key];
+    // SAFETY: `r0, g0, b0 <= 15`, so `base + 1 + 17 + 289 <= 4912 < L1_LUT_ENTRIES`.
+    let c000 = unsafe { *data.get_unchecked(base) };
+    let ca = unsafe { *data.get_unchecked(base + pair[0] as usize) };
+    let cb = unsafe { *data.get_unchecked(base + pair[1] as usize) };
+    let c111 = unsafe { *data.get_unchecked(base + 1 + L1_LUT_SIZE + L1_LUT_SIZE * L1_LUT_SIZE) };
+
+    let (w0, w1, w2, w3) = match key {
+        7 => (4096 - fr, fr - fg, fg - fb, fb),
+        5 | 6 => (4096 - fr, fr - fb, fb - fg, fg),
+        3 => (4096 - fg, fg - fr, fr - fb, fb),
+        1 => (4096 - fg, fg - fb, fb - fr, fr),
+        2 => (4096 - fb, fb - fr, fr - fg, fg),
+        _ => (4096 - fb, fb - fg, fg - fr, fr),
+    };
+
+    [
+        ((w0 * c000[0] as i32 + w1 * ca[0] as i32 + w2 * cb[0] as i32 + w3 * c111[0] as i32 + 2048)
+            >> 12) as u16,
+        ((w0 * c000[1] as i32 + w1 * ca[1] as i32 + w2 * cb[1] as i32 + w3 * c111[1] as i32 + 2048)
+            >> 12) as u16,
+        ((w0 * c000[2] as i32 + w1 * ca[2] as i32 + w2 * cb[2] as i32 + w3 * c111[2] as i32 + 2048)
+            >> 12) as u16,
+    ]
+}
+
 /// Applies an L1-cache-resident `17³` Q12 LUT in-place to a YUYV buffer (`ModeB17_L1Cache`).
 pub fn apply_mode_b17_yuyv(lut_17: &[[u16; 3]], yuyv: &mut [u8]) {
     if lut_17.len() < L1_LUT_ENTRIES {
         return;
     }
     for chunk in yuyv.chunks_exact_mut(4) {
-        let y0 = chunk[0];
-        let u = chunk[1];
-        let y1 = chunk[2];
-        let v = chunk[3];
-        let o0 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17(lut_17, yuv8_to_rgb_q12(y0, u, v)));
-        let o1 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17(lut_17, yuv8_to_rgb_q12(y1, u, v)));
+        let u = chunk[1] as i32 - 128;
+        let v = chunk[3] as i32 - 128;
+        let rv = (359 * v + 128) >> 8;
+        let guv = (88 * u + 183 * v + 128) >> 8;
+        let bu = (454 * u + 128) >> 8;
+
+        let y0 = chunk[0] as i32;
+        let rgb0 = [
+            ((y0 + rv).clamp(0, 255) as u16) * 16,
+            ((y0 - guv).clamp(0, 255) as u16) * 16,
+            ((y0 + bu).clamp(0, 255) as u16) * 16,
+        ];
+        let y1 = chunk[2] as i32;
+        let rgb1 = [
+            ((y1 + rv).clamp(0, 255) as u16) * 16,
+            ((y1 - guv).clamp(0, 255) as u16) * 16,
+            ((y1 + bu).clamp(0, 255) as u16) * 16,
+        ];
+        let o0 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17_interior(lut_17, rgb0));
+        let o1 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17_interior(lut_17, rgb1));
         chunk[0] = o0[0];
         chunk[1] = ((o0[1] as u16 + o1[1] as u16 + 1) >> 1) as u8;
         chunk[2] = o1[0];

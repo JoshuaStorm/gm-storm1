@@ -338,8 +338,24 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
 
     fx_w, fx_h = 64, 32
     fx_buf = bytes([(i * 29) & 0xFF for i in range(fx_w * fx_h * 2)])
+    # Halation uses a fixed 180x120 scatter field, so profile on 180x120 to avoid 10.5x small-tile skew
+    hal_w, hal_h = 180, 120
+    hal_buf = bytes([(i * 29) & 0xFF for i in range(hal_w * hal_h * 2)])
+    prof.mu.mem_write(MOCK_YUYV_ADDR, hal_buf)
+    rc_hal, insns_hal, _ = prof.profile_call(prof.fn_apply_halation, MOCK_YUYV_ADDR, hal_w, hal_h, 2, 0)
+    assert rc_hal == 0
+    ipp_hal = insns_hal / (hal_w * hal_h)
+    live_hal = int(ipp_hal * GM1_OSD_PIXELS)
+    lhal_mc, lhal_mo = estimate_ms(live_hal, (GM1_OSD_PIXELS * 2) // 32)
+    metrics.append({
+        "name": "fx_halation_cine800t",
+        "value": f"{ipp_hal:.1f} insns/px | 720x480: {lhal_mo:.1f}-{lhal_mc:.1f} ms",
+        "insns": live_hal,
+        "ms_cons": lhal_mc,
+        "ms_opt": lhal_mo,
+    })
+
     for fx_name, fn_addr, r3, arg4 in [
-        ("fx_halation_cine800t", prof.fn_apply_halation, 2, 0),
         ("fx_light_leak_dual", prof.fn_apply_light_leak, 3, 42),
         ("fx_glitch_bent_cmos", prof.fn_apply_glitch_rack, (1 << 5) | (1 << 8) | (1 << 2), 0x1337),
     ]:

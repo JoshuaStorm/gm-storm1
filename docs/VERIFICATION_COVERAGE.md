@@ -6,39 +6,43 @@ all `#![no_std]` firmware crates.
 
 ## Summary
 
-- **Anneal MIR Profile v1 (`formal/anneal/{lut_v1,ui_v1}/`):** 20 production scalar kernels verified (unconditional panic/overflow/UB freedom)
+- **Anneal MIR Profile v1 (`formal/anneal/{lut_v1,ui_v1}/`):** 23 production scalar kernels verified (unconditional panic/overflow/UB freedom)
 - **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** 1 `unsafe` raw-pointer kernel verified (`SpecsV2` + `BehaviorV2`)
 - **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 13 machine-checked bitvector theorems (0 `sorry`s)
 - **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** 11 `.fpu neon` `asm!` blocks audited (0 ABI violations)
 - **Miri UB Detection (CI):** `cargo +nightly miri test -p gm1-lut -p gm1-ui-core`
-- **Unicorn ARMv7-A Bare-Metal Reachability:** 6815/8892 `gm1_*` instructions (76.6%), 42/44 `gm1_*` functions executed
+- **Unicorn ARMv7-A Bare-Metal Reachability:** 10926/15093 `gm1_*` instructions (72.4%), 54/64 `gm1_*` functions executed
 
 ## Layer 1 — Host LLVM Source Coverage (Line & Execution-Path Region %)
 
 | Crate | Lines | Regions (Paths) | Functions |
 |---|---:|---:|---:|
-| `gm1-firmware` | 390/401 (**97.3%**) | 582/603 (**96.5%**) | 21/23 (91.3%) |
+| `gm1-firmware` | 505/517 (**97.7%**) | 781/805 (**97.0%**) | 26/28 (92.9%) |
 | `gm1-hal` | 8/8 (**100.0%**) | 3/3 (**100.0%**) | 1/1 (100.0%) |
-| `gm1-lut` | 2412/2572 (**93.8%**) | 4160/4422 (**94.1%**) | 132/145 (91.0%) |
-| `gm1-sim` | 1054/2592 (**40.7%**) | 1830/4349 (**42.1%**) | 63/178 (35.4%) |
-| `gm1-ui-core` | 863/921 (**93.7%**) | 1144/1206 (**94.9%**) | 65/65 (100.0%) |
-| `gm1-ui-theme` | 958/1050 (**91.2%**) | 1617/1780 (**90.8%**) | 33/34 (97.1%) |
+| `gm1-lut` | 4350/4623 (**94.1%**) | 7764/8174 (**95.0%**) | 235/250 (94.0%) |
+| `gm1-sim` | 1157/3458 (**33.5%**) | 1997/5547 (**36.0%**) | 65/221 (29.4%) |
+| `gm1-ui-core` | 1176/1314 (**89.5%**) | 1585/1741 (**91.0%**) | 90/93 (96.8%) |
+| `gm1-ui-theme` | 1355/1512 (**89.6%**) | 2157/2418 (**89.2%**) | 39/40 (97.5%) |
 
 ## Layer 2 — Unicorn ARMv7-A Bare-Metal Reachability (`gm1-payload`)
 
-- Total `.text` instructions executed: **8586/12206 (70.3%)**
-- `gm1_*` firmware instructions executed: **6815/8892 (76.6%)**
+- Total `.text` instructions executed: **12376/18300 (67.6%)**
+- `gm1_*` firmware instructions executed: **10926/15093 (72.4%)**
 
 | Exported C-ABI Entry | Executed / Total Insns | Reachability |
 |---|---:|---:|
+| `gm1_apply_glitch_rack_yuyv` | 94/94 | **100.0%** |
 | `gm1_apply_grain_yuyv` | 642/776 | **82.7%** |
-| `gm1_benchmark_slider_rebake` | 887/1012 | **87.6%** |
+| `gm1_apply_halation_yuyv` | 302/321 | **94.1%** |
+| `gm1_apply_light_leak_yuyv` | 334/353 | **94.6%** |
+| `gm1_apply_mode_b17_yuyv` | 456/465 | **98.1%** |
+| `gm1_benchmark_slider_rebake` | 885/1007 | **87.9%** |
 | `gm1_clean_dcache_range` | 4/4 | **100.0%** |
-| `gm1_hook_pre_jpeg_yuv` | 16/16 | **100.0%** |
-| `gm1_hook_touch_hitbox` | 17/28 | **60.7%** |
-| `gm1_on_input_event` | 577/963 | **59.9%** |
+| `gm1_hook_pre_jpeg_yuv` | 15/15 | **100.0%** |
+| `gm1_hook_touch_hitbox` | 16/27 | **59.3%** |
+| `gm1_on_input_event` | 548/1361 | **40.3%** |
 | `gm1_process_yuv_capture` | 201/201 | **100.0%** |
-| `gm1_render_osd_frame` | 1465/2694 | **54.4%** |
+| `gm1_render_osd_frame` | 291/303 | **96.0%** |
 | `gm1_slider_preview_10` | 124/124 | **100.0%** |
 | `gm1_storm1_entry` | 5/5 | **100.0%** |
 | `gm1_upload_identity_isp_lut` | 15/16 | **93.8%** |
@@ -48,10 +52,10 @@ all `#![no_std]` firmware crates.
 | Crate | `fn` | `unsafe fn` | `unsafe {}` | `asm!` | Anneal v1 | Anneal v2 |
 |---|---:|---:|---:|---:|---:|---:|
 | `gm1-hal` | 6 | 1 | 0 | 0 | 0 | 0 |
-| `gm1-lut` | 81 | 8 | 14 | 6 | 14 | 1 |
-| `gm1-ui-core` | 55 | 0 | 0 | 0 | 6 | 0 |
-| `gm1-ui-theme` | 30 | 0 | 0 | 0 | 0 | 0 |
-| `gm1-firmware` | 24 | 12 | 8 | 5 | 0 | 0 |
+| `gm1-lut` | 168 | 8 | 15 | 6 | 17 | 1 |
+| `gm1-ui-core` | 78 | 0 | 0 | 0 | 6 | 0 |
+| `gm1-ui-theme` | 34 | 0 | 0 | 0 | 0 | 0 |
+| `gm1-firmware` | 29 | 17 | 8 | 5 | 0 | 0 |
 
 ### Inline Assembly (`asm!`) Coverage
 
@@ -63,13 +67,14 @@ all `#![no_std]` firmware crates.
 | `crates/gm1-lut/src/grain.rs:634` | `apply_grain_yuyv_8px_coprime_neon` | NEON (Z3 ABI + Lean4 bv_decide) |
 | `crates/gm1-lut/src/grain.rs:688` | `apply_grain_yuyv_16px_dye_neon` | NEON (Z3 ABI + Lean4 bv_decide) |
 | `crates/gm1-lut/src/grain.rs:772` | `apply_grain_yuyv_8px_dye_neon` | NEON (Z3 ABI + Lean4 bv_decide) |
-| `crates/gm1-firmware/src/lib.rs:128` | `clean_dcache_range` | ARMv7 CP15 cache/barrier (Unicorn) |
-| `crates/gm1-firmware/src/lib.rs:143` | `clean_dcache_range` | ARMv7 CP15 cache/barrier (Unicorn) |
-| `crates/gm1-firmware/src/lib.rs:150` | `clean_dcache_range` | ARMv7 CP15 cache/barrier (Unicorn) |
-| `crates/gm1-firmware/src/lib.rs:188` | `fill_u32_neon` | NEON (Z3 ABI + Lean4 bv_decide) |
-| `crates/gm1-firmware/src/lib.rs:205` | `fill_u32_neon` | NEON (Z3 ABI + Lean4 bv_decide) |
+| `crates/gm1-firmware/src/lib.rs:138` | `clean_dcache_range` | ARMv7 CP15 cache/barrier (Unicorn) |
+| `crates/gm1-firmware/src/lib.rs:153` | `clean_dcache_range` | ARMv7 CP15 cache/barrier (Unicorn) |
+| `crates/gm1-firmware/src/lib.rs:160` | `clean_dcache_range` | ARMv7 CP15 cache/barrier (Unicorn) |
+| `crates/gm1-firmware/src/lib.rs:198` | `fill_u32_neon` | NEON (Z3 ABI + Lean4 bv_decide) |
+| `crates/gm1-firmware/src/lib.rs:215` | `fill_u32_neon` | NEON (Z3 ABI + Lean4 bv_decide) |
 
 ### Remaining Verification Blind Spots (Tracked)
 
 1. **Looping `unsafe` slice/pointer kernels** (`tetrahedral_sample_q12_33`, `LutArena::alloc_rgb_q12`, `apply_mode_b_yuyv`): currently covered by Miri + Unicorn E2E + Lean 4 `bv_decide` index bounds; upgrading to Anneal Profile v2 loop-invariant proofs is tracked as future work.
 2. **Hardware MMIO & RTOS hook addresses (`gm1-hal` / `gm1-firmware`):** verified against Ghidra `GM1__V11.bin` disassembly and Unicorn emulation; physical-camera live-memory validation awaits hardware arrival.
+
