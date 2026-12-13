@@ -67,7 +67,7 @@ class ArmProfiler:
         if not payload_path.is_file():
             raise FileNotFoundError(f"Missing {payload_path}; build gm1-payload first")
         self.payload = payload_path.read_bytes()
-        header_words = struct.unpack_from("<10I", self.payload, 0)
+        header_words = struct.unpack_from("<16I", self.payload, 0)
         if header_words[0] != 0x53545231:
             raise ValueError("Invalid GM1_DISPATCH magic")
         (
@@ -81,6 +81,12 @@ class ArmProfiler:
             self.fn_slider_rebake,
             self.fn_apply_grain,
             self.fn_slider_preview_10,
+            _fn_hook_touch,
+            _fn_hook_jpeg,
+            self.fn_apply_mode_b17,
+            self.fn_apply_halation,
+            self.fn_apply_light_leak,
+            self.fn_apply_glitch_rack,
         ) = header_words
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -108,6 +114,7 @@ class ArmProfiler:
         r1: int = 0,
         r2: int = 0,
         r3: int = 0,
+        arg4: int = 0,
         count_dccmvac: bool = False,
     ) -> tuple[int, int, int]:
         self._insns = 0
@@ -120,7 +127,9 @@ class ArmProfiler:
                     if (word & INSN_DCCMVAC_MASK) == (INSN_DCCMVAC_VAL & INSN_DCCMVAC_MASK):
                         self._dccmvac += 1
             code_hook = self.mu.hook_add(UC_HOOK_CODE, hook_code)
-        self.mu.reg_write(UC_ARM_REG_SP, ARENA_BASE + ARENA_SIZE - 0x100)
+        sp = ARENA_BASE + ARENA_SIZE - 0x100
+        self.mu.mem_write(sp, struct.pack("<I", arg4 & 0xFFFFFFFF))
+        self.mu.reg_write(UC_ARM_REG_SP, sp)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_LR)
         self.mu.reg_write(UC_ARM_REG_R0, r0)
         self.mu.reg_write(UC_ARM_REG_R1, r1)
@@ -299,6 +308,53 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
             "insns": live_i,
             "ms_cons": l_mc,
             "ms_opt": l_mo,
+        })
+
+    # 8. New Creative FX & 17^3 L1-Cache LUT hooks (per-pixel throughput extrapolated to 720x480)
+    prof.mu.mem_write(MOCK_YUYV_ADDR, tile)
+    rc, insns_17, _ = prof.profile_call(prof.fn_apply_mode_b17, MOCK_YUYV_ADDR, tile_bytes)
+    assert rc == 0
+    # Differential against 2x tile removes fixed 33^3 -> 17^3 downsample overhead
+    tile2_px = 2048
+    tile2 = bytes([(i * 37) & 0xFF for i in range(tile2_px * 2)])
+    prof.mu.mem_write(MOCK_YUYV_ADDR, tile2)
+    rc2, insns_17_2, _ = prof.profile_call(prof.fn_apply_mode_b17, MOCK_YUYV_ADDR, tile2_px * 2)
+    assert rc2 == 0
+    ipp_17 = max(1.0, (insns_17_2 - insns_17) / (tile2_px - tile_px))
+    live_17 = int(ipp_17 * GM1_OSD_PIXELS)
+    still_17 = int(ipp_17 * GM1_STILL_16MP_PIXELS)
+    l17_mc, l17_mo = estimate_ms(live_17, (GM1_OSD_PIXELS * 2) // 32)
+    s17_mc, s17_mo = estimate_ms(still_17, (GM1_STILL_16MP_PIXELS * 2) // 32)
+    metrics.append({
+        "name": "workflow_mode_b17_l1_est",
+        "value": (
+            f"{ipp_17:.1f} insns/px | 720x480: {l17_mo:.1f}-{l17_mc:.1f} ms | "
+            f"16MP: {s17_mo:.0f}-{s17_mc:.0f} ms"
+        ),
+        "insns": live_17,
+        "ms_cons": l17_mc,
+        "ms_opt": l17_mo,
+    })
+
+    fx_w, fx_h = 64, 32
+    fx_buf = bytes([(i * 29) & 0xFF for i in range(fx_w * fx_h * 2)])
+    for fx_name, fn_addr, r3, arg4 in [
+        ("fx_halation_cine800t", prof.fn_apply_halation, 2, 0),
+        ("fx_light_leak_dual", prof.fn_apply_light_leak, 3, 42),
+        ("fx_glitch_bent_cmos", prof.fn_apply_glitch_rack, (1 << 5) | (1 << 8) | (1 << 2), 0x1337),
+    ]:
+        prof.mu.mem_write(MOCK_YUYV_ADDR, fx_buf)
+        rc_fx, insns_fx, _ = prof.profile_call(fn_addr, MOCK_YUYV_ADDR, fx_w, fx_h, r3, arg4)
+        assert rc_fx == 0
+        ipp_fx = insns_fx / (fx_w * fx_h)
+        live_fx = int(ipp_fx * GM1_OSD_PIXELS)
+        lfx_mc, lfx_mo = estimate_ms(live_fx, (GM1_OSD_PIXELS * 2) // 32)
+        metrics.append({
+            "name": fx_name,
+            "value": f"{ipp_fx:.1f} insns/px | 720x480: {lfx_mo:.1f}-{lfx_mc:.1f} ms",
+            "insns": live_fx,
+            "ms_cons": lfx_mc,
+            "ms_opt": lfx_mo,
         })
 
     return metrics

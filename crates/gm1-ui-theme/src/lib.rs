@@ -216,8 +216,8 @@ impl ThemeColors {
         Ok(())
     }
 
-    /// Fast opaque text blit matching the underlying HUD bar/panel fill color, enabling
-    /// `embedded_graphics` to use `DrawTarget::fill_contiguous` instead of per-pixel `draw_iter`.
+    /// Fast bit-exact `FONT_9X18_BOLD` opaque text blitter matching `embedded_graphics::text::Text`
+    /// pixel-for-pixel while bypassing `SubImage`/`BinaryColor` per-pixel iterator overhead.
     fn draw_text_bg<D: DrawTarget<Color = Rgb888>>(
         target: &mut D,
         x: i32,
@@ -226,12 +226,82 @@ impl ThemeColors {
         bg: Rgb888,
         text: &str,
     ) -> Result<(), D::Error> {
-        let style = MonoTextStyleBuilder::new()
-            .font(&FONT_9X18_BOLD)
-            .text_color(color)
-            .background_color(bg)
-            .build();
-        Text::new(text, Point::new(x, y), style).draw(target)?;
+        const FONT_9X18_RAW: &[u8; 1944] = include_bytes!("font_9x18_bold.raw");
+        const GLYPH_W: usize = 9;
+        const GLYPH_H: usize = 18;
+        const CHARS_PER_ROW: usize = 16;
+        const STRIDE_BYTES: usize = (CHARS_PER_ROW * GLYPH_W) / 8; // 18 bytes/row (144 px)
+        let top_y = y - FONT_9X18_BOLD.baseline as i32;
+
+        struct GlyphRowIter {
+            data: &'static [u8; 1944],
+            byte_x: usize,
+            bit_shift: u32,
+            img_y: usize,
+            row: usize,
+            bits: u16,
+            col: usize,
+            fg: Rgb888,
+            bg: Rgb888,
+        }
+
+        impl Iterator for GlyphRowIter {
+            type Item = Rgb888;
+            #[inline(always)]
+            fn next(&mut self) -> Option<Rgb888> {
+                if self.row >= GLYPH_H {
+                    return None;
+                }
+                if self.col == 0 {
+                    let off = (self.img_y + self.row) * STRIDE_BYTES + self.byte_x;
+                    let w = u16::from_be_bytes([self.data[off], self.data[off + 1]]);
+                    self.bits = w << self.bit_shift;
+                }
+                let px = if (self.bits & 0x8000) != 0 {
+                    self.fg
+                } else {
+                    self.bg
+                };
+                self.bits <<= 1;
+                self.col += 1;
+                if self.col == GLYPH_W {
+                    self.col = 0;
+                    self.row += 1;
+                }
+                Some(px)
+            }
+        }
+
+        let mut cx = x;
+        for ch in text.chars() {
+            let code = ch as u32;
+            let idx = if (0x20..=0x7E).contains(&code) {
+                (code - 0x20) as usize
+            } else {
+                (b'?' - 0x20) as usize
+            };
+            let gx_px = (idx & (CHARS_PER_ROW - 1)) * GLYPH_W;
+            let gy_px = (idx / CHARS_PER_ROW) * GLYPH_H;
+            let iter = GlyphRowIter {
+                data: FONT_9X18_RAW,
+                byte_x: gx_px >> 3,
+                bit_shift: (gx_px & 7) as u32,
+                img_y: gy_px,
+                row: 0,
+                bits: 0,
+                col: 0,
+                fg: color,
+                bg,
+            };
+            target.fill_contiguous(
+                &Rectangle::new(
+                    Point::new(cx, top_y),
+                    Size::new(GLYPH_W as u32, GLYPH_H as u32),
+                ),
+                iter,
+            )?;
+            cx += GLYPH_W as i32;
+        }
         Ok(())
     }
 
@@ -1428,5 +1498,34 @@ mod tests {
         let mut buf_fb = TestOsdBuffer::new();
         theme.render(&ui.view_model(), &mut buf_fb).unwrap();
         assert_eq!(buf_fb.drawn_pixels, 0);
+    }
+
+    #[test]
+    fn test_fast_draw_text_bg_bit_exact_parity_with_embedded_graphics() {
+        let fg = Rgb888::new(255, 196, 36);
+        let bg = Rgb888::new(18, 14, 30);
+        // Verify all 95 printable ASCII characters (0x20..=0x7E) pixel-for-pixel
+        let mut all_ascii = [0u8; 95];
+        for (i, b) in all_ascii.iter_mut().enumerate() {
+            *b = 0x20u8 + i as u8;
+        }
+        for chunk in all_ascii.chunks(32) {
+            let s = core::str::from_utf8(chunk).unwrap();
+            let mut fast_buf = TestOsdBuffer::new();
+            let mut ref_buf = TestOsdBuffer::new();
+            ThemeColors::draw_text_bg(&mut fast_buf, 16, 40, fg, bg, s).unwrap();
+            let style = MonoTextStyleBuilder::new()
+                .font(&FONT_9X18_BOLD)
+                .text_color(fg)
+                .background_color(bg)
+                .build();
+            Text::new(s, Point::new(16, 40), style)
+                .draw(&mut ref_buf)
+                .unwrap();
+            assert_eq!(
+                fast_buf.pixels, ref_buf.pixels,
+                "fast draw_text_bg diverged from FONT_9X18_BOLD on '{s}'"
+            );
+        }
     }
 }
