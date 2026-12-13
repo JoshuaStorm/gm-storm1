@@ -280,8 +280,8 @@ fn build_builtin_net(mode: NeuralLookMode) -> Int8AffineNet {
     net.b1[5] = 127 * 64;
 
     // Layer 2 pass-through of spatial basis neurons 0..6 (Q6 identity = 64)
-    for k in 0..6 {
-        net.w2[k][k] = 64;
+    for (k, row) in net.w2.iter_mut().enumerate().take(6) {
+        row[k] = 64;
     }
 
     // Layer 3 (`32 -> 12`): style-specific affine color head
