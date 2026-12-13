@@ -416,7 +416,25 @@ impl SimHarness {
                 let cfg_bytes = self.ui.config.encode();
                 let _ = self.sd.write_file(CFG_PATH, &cfg_bytes);
             }
+            UiSideEffect::CloneLookRequested => {
+                let ref_rgb = self.source_rgb.clone();
+                self.clone_look_from_rgb(&ref_rgb, "CLONED_LOOK");
+            }
         }
+        self.render_frame();
+    }
+
+    /// Live `COLOR CLONE`: extracts Oklab color statistics from `ref_rgb`, synthesizes a
+    /// `33³` Q12 LUT, solves it into the `0 ms` hardware ISP, adapts the `Cloned` spatial
+    /// neural head, and activates it in the current custom slot.
+    pub fn clone_look_from_rgb(&mut self, ref_rgb: &[u8], slot_label: &str) {
+        let src_stats = gm1_lut::extract_oklab_stats_rgb8(&self.source_rgb);
+        let ref_stats = gm1_lut::extract_oklab_stats_rgb8(ref_rgb);
+        gm1_lut::synthesize_color_clone_lut33_into(src_stats, ref_stats, &mut self.base_lut_a);
+        self.rebake_lut();
+        gm1_lut::adapt_cloned_neural_head(ref_stats);
+        self.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new(slot_label);
+        self.ui.status_toast = gm1_ui_core::FixedName::new("CLONED -> 0ms ISP");
         self.render_frame();
     }
 
@@ -509,6 +527,26 @@ impl SimHarness {
                 OSD_WIDTH as usize,
                 OSD_HEIGHT as usize,
                 params.glitch_rack,
+            );
+        }
+
+        if params.neural_look != gm1_lut::NeuralLookMode::Off {
+            gm1_lut::apply_neural_look_rgb8(
+                &mut self.frame.rgb,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+                params.neural_look,
+            );
+        }
+
+        let retro_mode =
+            gm1_lut::RetroDitherMode::from_recipe_name(self.ui.active_slot().lut_name.as_str());
+        if retro_mode != gm1_lut::RetroDitherMode::Off {
+            gm1_lut::apply_retro_dither_rgb8(
+                &mut self.frame.rgb,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+                retro_mode,
             );
         }
 
@@ -1487,6 +1525,14 @@ impl SimHarness {
         }
         if params.glitch_rack.is_active() {
             apply_glitch_rack_rgb8(&mut rgb, w, h, params.glitch_rack);
+        }
+        if params.neural_look != gm1_lut::NeuralLookMode::Off {
+            gm1_lut::apply_neural_look_rgb8(&mut rgb, w, h, params.neural_look);
+        }
+        let retro_mode =
+            gm1_lut::RetroDitherMode::from_recipe_name(self.ui.active_slot().lut_name.as_str());
+        if retro_mode != gm1_lut::RetroDitherMode::Off {
+            gm1_lut::apply_retro_dither_rgb8(&mut rgb, w, h, retro_mode);
         }
         rgb
     }

@@ -807,15 +807,16 @@ impl ThemeColors {
         } else {
             self.clip_red
         };
-        let mut lat = StackStr::<16>::new();
+        let mut lat = StackStr::<12>::new();
         if ms == 0 {
-            let _ = write!(lat, "SHOT 0ms");
+            let _ = write!(lat, "0ms");
         } else {
-            let _ = write!(lat, "SHOT {}.{}s", ms / 1000, (ms % 1000) / 100);
+            let _ = write!(lat, "{}.{}s", ms / 1000, (ms % 1000) / 100);
         }
-        Self::draw_box(target, 452, 6, 122, 26, self.bg_bar, Some(lat_color))?;
-        Self::draw_text(target, 462, 24, lat_color, lat.as_str())?;
+        Self::draw_box(target, 434, 6, 80, 28, self.bg_bar, Some(lat_color))?;
+        Self::draw_text_bg(target, 448, 25, lat_color, self.bg_bar, lat.as_str())?;
 
+        self.draw_header_pill(target, 522, 56, false, "CLN")?;
         self.draw_header_pill(target, 584, 56, false, "RST")?;
         self.draw_split_pill(target, vm.split_compare)?;
 
@@ -988,6 +989,9 @@ impl ThemeColors {
                     } else {
                         let _ = write!(val, "[{} ON] [OPEN >]", n);
                     }
+                }
+                LutEditorField::NeuralLook => {
+                    let _ = write!(val, "{}", vm.lut_params.neural_look.label());
                 }
                 LutEditorField::FocusPeaking => {
                     let _ = write!(val, "{}", vm.focus_peaking.label());

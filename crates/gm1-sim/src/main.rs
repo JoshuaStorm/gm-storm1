@@ -429,6 +429,11 @@ fn main() {
             sim.ui.toggle_zone_focus();
             sim.render_frame();
         }
+        if window.is_key_pressed(Key::L, KeyRepeat::No) {
+            let cur = sim.framebuffer().rgb.clone();
+            sim.clone_look_from_rgb(&cur, "CLONED_LOOK");
+            println!("COLOR CLONE synthesized 33^3 LUT -> 0ms hardware ISP!");
+        }
         if window.is_key_pressed(Key::C, KeyRepeat::No) {
             sim.trigger_shutter_capture();
             println!(

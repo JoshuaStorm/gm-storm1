@@ -7,7 +7,7 @@ use crate::grain::{GrainAlgorithm, GrainSize, GrainStrength};
 use crate::pipeline::{generate_filmic_demo_lut_33, Q12_ONE};
 use crate::{WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
 
-/// Built-in curated film simulation recipes (13 classic film, cinema, B&W, and retro CCD stocks).
+/// Built-in curated film simulation recipes (15 classic film, cinema, B&W, and retro hardware stocks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilmRecipe {
     Kodak2383,
@@ -23,10 +23,12 @@ pub enum FilmRecipe {
     TriX400,
     IlfordHp5,
     Digicam2003,
+    Mac1984Atkinson,
+    GameBoy1998,
 }
 
 impl FilmRecipe {
-    pub const ALL: [FilmRecipe; 13] = [
+    pub const ALL: [FilmRecipe; 15] = [
         Self::Kodak2383,
         Self::ClassicChrome,
         Self::Portra400,
@@ -40,6 +42,8 @@ impl FilmRecipe {
         Self::TriX400,
         Self::IlfordHp5,
         Self::Digicam2003,
+        Self::Mac1984Atkinson,
+        Self::GameBoy1998,
     ];
 
     pub fn name(self) -> &'static str {
@@ -57,6 +61,8 @@ impl FilmRecipe {
             Self::TriX400 => "TRIX_400",
             Self::IlfordHp5 => "ILFORD_HP5",
             Self::Digicam2003 => "DIGICAM_2003",
+            Self::Mac1984Atkinson => "MAC_1984_1BIT",
+            Self::GameBoy1998 => "GAMEBOY_1998",
         }
     }
 
@@ -128,6 +134,9 @@ impl FilmRecipe {
                 GrainStrength::Weak,
                 GrainSize::Small,
             ),
+            Self::Mac1984Atkinson | Self::GameBoy1998 => {
+                (GrainAlgorithm::Off, GrainStrength::Off, GrainSize::Small)
+            }
         }
     }
 }
@@ -279,6 +288,21 @@ pub fn generate_recipe_lut_33(recipe: FilmRecipe, out: &mut [[u16; 3]]) {
                         b = (luma + (b - luma) * 1.12 - 0.010 * sh + 0.015 * hi).clamp(0.0, 1.0);
                         (r, g, b)
                     }
+                    FilmRecipe::Mac1984Atkinson => {
+                        // Crisp high-contrast monochrome curve pre-conditioning for 1984 Atkinson 1-bit dither
+                        let y = (0.30 * rf + 0.59 * gf + 0.11 * bf).clamp(0.0, 1.0);
+                        let sc = (y * y * (3.0 - 2.0 * y) * 0.45 + y * 0.55).clamp(0.0, 1.0);
+                        (sc, sc, sc)
+                    }
+                    FilmRecipe::GameBoy1998 => {
+                        // Olive-green DMG monochrome tone base pre-conditioning for 1998 Game Boy Camera Bayer dither
+                        let y = (0.30 * rf + 0.59 * gf + 0.11 * bf).clamp(0.0, 1.0);
+                        (
+                            (0.06 + 0.55 * y).clamp(0.0, 1.0),
+                            (0.22 + 0.52 * y).clamp(0.0, 1.0),
+                            (0.06 + 0.06 * y).clamp(0.0, 1.0),
+                        )
+                    }
                 };
                 out[idx] = [to_q12(r), to_q12(g), to_q12(b)];
                 idx += 1;
@@ -316,10 +340,16 @@ mod tests {
                     recipe.name()
                 );
             }
-            // Verify every recipe has a non-Off recommended grain pairing
+            // Verify film/CCD recipes pair with grain, while retro 1-bit/4-shade dither recipes keep grain Off
             let (algo, strength, _size) = recipe.recommended_grain();
-            assert_ne!(algo, GrainAlgorithm::Off);
-            assert_ne!(strength, GrainStrength::Off);
+            if crate::retro::RetroDitherMode::from_recipe_name(recipe.name())
+                != crate::retro::RetroDitherMode::Off
+            {
+                assert_eq!(algo, GrainAlgorithm::Off);
+            } else {
+                assert_ne!(algo, GrainAlgorithm::Off);
+                assert_ne!(strength, GrainStrength::Off);
+            }
         }
     }
 }

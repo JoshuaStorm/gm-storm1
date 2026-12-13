@@ -940,6 +940,9 @@ pub struct LutParams {
     pub light_leak: LightLeakMode,
     /// Multi-layer modular circuit-bend / datamosh Glitch Rack.
     pub glitch_rack: crate::glitch::GlitchRack,
+    /// Optional HDRnet `int8` spatial Neural Look (isolated removable feature).
+    #[cfg(feature = "neural-look")]
+    pub neural_look: crate::neural::NeuralLookMode,
 }
 
 impl Default for LutParams {
@@ -961,6 +964,8 @@ impl Default for LutParams {
             color_chrome: ColorChromeEffect::Off,
             light_leak: LightLeakMode::Off,
             glitch_rack: crate::glitch::GlitchRack::default(),
+            #[cfg(feature = "neural-look")]
+            neural_look: crate::neural::NeuralLookMode::Off,
         }
     }
 }
@@ -1621,23 +1626,20 @@ pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &Lut
         _ => 40,
     };
     let mut glitch_ms: u16 = 0;
-    let mask = params.glitch_rack.enabled_mask & 0x1F;
+    let mask = params.glitch_rack.enabled_mask & crate::glitch::GlitchRack::MASK_ALL;
     if (mask & GlitchLayer::PixelSort.bit()) != 0 {
         glitch_ms += 950;
     }
-    if (mask & GlitchLayer::BlockMosh.bit()) != 0 {
-        glitch_ms += 90;
-    }
-    if (mask & GlitchLayer::SyncTear.bit()) != 0 {
-        glitch_ms += 60;
-    }
-    if (mask & GlitchLayer::BitBend.bit()) != 0 {
-        glitch_ms += 70;
-    }
-    if (mask & GlitchLayer::ChromaBend.bit()) != 0 {
-        glitch_ms += 80;
-    }
-    lut_ms + grain_ms + halation_ms + leak_ms + glitch_ms
+    let other_glitch = (mask & !GlitchLayer::PixelSort.bit()).count_ones() as u16;
+    glitch_ms += other_glitch * 75;
+    #[cfg(feature = "neural-look")]
+    let neural_ms: u16 = match params.neural_look {
+        crate::neural::NeuralLookMode::Off => 0,
+        _ => 260,
+    };
+    #[cfg(not(feature = "neural-look"))]
+    let neural_ms: u16 = 0;
+    lut_ms + grain_ms + halation_ms + leak_ms + glitch_ms + neural_ms
 }
 
 pub struct LutPipeline {

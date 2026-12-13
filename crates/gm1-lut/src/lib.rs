@@ -2,16 +2,24 @@
 
 //! `#![no_std]` 3D `.cube` parser, 1D+10³ Hybrid ISP solver, and NEON Q12 tetrahedral interpolator.
 
+pub mod color_clone;
 pub mod cube;
 pub mod glitch;
 pub mod grain;
 pub mod halation;
 pub mod light_leak;
+#[cfg(feature = "neural-look")]
+pub mod neural;
 pub mod pipeline;
 pub mod recipes;
+pub mod retro;
 pub mod verified_kernels;
 pub mod verified_ptr_kernels;
 
+pub use color_clone::{
+    extract_oklab_stats_rgb8, extract_oklab_stats_yuyv, synthesize_color_clone_lut33_into,
+    OklabStats,
+};
 pub use cube::{
     parse_3dl_into_33, parse_any_lut_into_33, parse_cube_header, parse_cube_into_33,
     parse_vlt_into_33, serialize_cube_33, CubeHeader,
@@ -27,12 +35,18 @@ pub use halation::{
     apply_halation_linear_rgb, apply_halation_rgb8, apply_halation_yuyv, HalationMode,
 };
 pub use light_leak::{apply_light_leak_rgb8, apply_light_leak_yuyv, LightLeakMode};
+#[cfg(feature = "neural-look")]
+pub use neural::{
+    adapt_cloned_neural_head, apply_neural_look_rgb8, apply_neural_look_yuyv,
+    load_custom_neural_model, Int8AffineNet, NeuralLookMode, NEURAL_MODEL_BYTES,
+};
 pub use pipeline::{
     apply_mode_b17_yuyv, bake_working_lut, downsample_33_to_17, estimate_shot_latency_ms,
     generate_filmic_demo_lut_33, ColorChromeEffect, HybridIspLut, LutFitMetrics, LutParams,
     LutPipeline, Q12_MAX, Q12_ONE, SHAPER_LEN,
 };
 pub use recipes::{generate_recipe_lut_33, FilmRecipe};
+pub use retro::{apply_retro_dither_rgb8, apply_retro_dither_yuyv, RetroDitherMode};
 
 /// Default static LUT arena budget (1 MiB), zero dynamic heap allocation.
 pub const MAX_LUT_ARENA_BYTES: usize = 1_048_576;

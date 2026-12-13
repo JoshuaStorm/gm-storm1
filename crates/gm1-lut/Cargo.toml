@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["neural-look"]
+neural-look = []
+
 [dependencies]
 gm1-hal = { workspace = true }
 libm = "0.2"

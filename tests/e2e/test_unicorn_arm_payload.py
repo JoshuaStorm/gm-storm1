@@ -46,7 +46,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.payload = PAYLOAD_BIN.read_bytes()
         self.assertLessEqual(len(self.payload), 440 * 1024, "Payload exceeds 440 KiB code cave")
 
-        # Parse 64-byte DispatchTable at CODE_BASE (16 x u32)
+        # Parse 76-byte DispatchTable at CODE_BASE (19 x u32)
         (
             self.magic,
             self.fn_entry,
@@ -64,7 +64,10 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.fn_apply_halation,
             self.fn_apply_light_leak,
             self.fn_apply_glitch_rack,
-        ) = struct.unpack_from("<16I", self.payload, 0)
+            self.fn_apply_retro_dither,
+            self.fn_clone_look,
+            self.fn_apply_neural_look,
+        ) = struct.unpack_from("<19I", self.payload, 0)
         self.assertEqual(self.magic, 0x53545231)
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -234,6 +237,23 @@ class TestUnicornArmPayload(unittest.TestCase):
         )
         glitch_out = bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes))
         self.assertNotEqual(glitch_out, bytes(seed_buf))
+
+        # 5. Retro hardware dithering (MAC_1984_1BIT = 1 & GAMEBOY_1998 = 2)
+        for retro_code in (1, 2):
+            self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
+            self.assertEqual(
+                self._call(self.fn_apply_retro_dither, MOCK_YUYV_ADDR, w, h, retro_code), 0
+            )
+            self.assertNotEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes)), bytes(seed_buf))
+
+        # 6. Live in-camera COLOR CLONE (Oklab stats -> 33^3 LUT -> 0ms ISP + Cloned neural head)
+        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
+        self.assertEqual(self._call(self.fn_clone_look, MOCK_YUYV_ADDR, nbytes), 0)
+
+        # 7. HDRnet int8 spatial Neural Look (GoldenHour = 1)
+        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
+        self.assertEqual(self._call(self.fn_apply_neural_look, MOCK_YUYV_ADDR, w, h, 1), 0)
+        self.assertNotEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes)), bytes(seed_buf))
 
 
 if __name__ == "__main__":

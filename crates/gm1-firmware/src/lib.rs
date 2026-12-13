@@ -26,10 +26,12 @@ use gm1_lut::pipeline::{
     apply_mode_b_yuyv, bake_working_lut, HybridIspLut, LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
 use gm1_lut::{
-    apply_glitch_rack_yuyv, apply_glitch_yuyv, apply_grain_yuyv, apply_halation_yuyv,
-    apply_light_leak_yuyv, apply_mode_b17_yuyv, downsample_33_to_17, GlitchConfig, GlitchMode,
-    GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12,
-    L1_LUT_ENTRIES, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    adapt_cloned_neural_head, apply_glitch_rack_yuyv, apply_glitch_yuyv, apply_grain_yuyv,
+    apply_halation_yuyv, apply_light_leak_yuyv, apply_mode_b17_yuyv, apply_neural_look_yuyv,
+    apply_retro_dither_yuyv, downsample_33_to_17, extract_oklab_stats_yuyv,
+    synthesize_color_clone_lut33_into, GlitchConfig, GlitchMode, GrainAlgorithm, GrainConfig,
+    GrainSize, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, NeuralLookMode, OklabStats,
+    RetroDitherMode, L1_LUT_ENTRIES, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     ActiveScreen, HardwareEvent, PhysicalButton, ShellMode, UiController, UiSideEffect,
@@ -61,6 +63,9 @@ pub struct DispatchTable {
     pub apply_halation_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
     pub apply_light_leak_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32, u32) -> u32,
     pub apply_glitch_rack_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32, u32) -> u32,
+    pub apply_retro_dither_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
+    pub clone_look_from_yuyv: unsafe extern "C" fn(*const u8, usize) -> u32,
+    pub apply_neural_look_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
 }
 
 #[no_mangle]
@@ -82,6 +87,9 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     apply_halation_yuyv: gm1_apply_halation_yuyv,
     apply_light_leak_yuyv: gm1_apply_light_leak_yuyv,
     apply_glitch_rack_yuyv: gm1_apply_glitch_rack_yuyv,
+    apply_retro_dither_yuyv: gm1_apply_retro_dither_yuyv,
+    clone_look_from_yuyv: gm1_clone_look_from_yuyv,
+    apply_neural_look_yuyv: gm1_apply_neural_look_yuyv,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -462,6 +470,7 @@ pub extern "C" fn gm1_on_input_event(event_kind: u32, arg0: i32, arg1: i32) -> u
         UiSideEffect::SetStockOsdSuppressed(true) => 2,
         UiSideEffect::LutSelectionChanged { .. } | UiSideEffect::LutParamsChanged => 3,
         UiSideEffect::SaveCustomLutAndConfig { .. } => 4,
+        UiSideEffect::CloneLookRequested => 5,
     };
     let iso_bits = rt.ui.exposure.iso as u32;
 
@@ -715,6 +724,81 @@ pub unsafe extern "C" fn gm1_apply_glitch_rack_yuyv(
         rack.seed = (seed & 0xFFFF) as u16;
     }
     apply_glitch_rack_yuyv(buf, width, height, rack);
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
+/// Applies retro hardware dithering (`1 = MAC_1984_1BIT`, `2 = GAMEBOY_1998`) in-place to YUYV.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_retro_dither_yuyv")]
+pub unsafe extern "C" fn gm1_apply_retro_dither_yuyv(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+    mode_code: u32,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 2 || height < 2 {
+        return 1;
+    }
+    let len = width.saturating_mul(height).saturating_mul(2);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    apply_retro_dither_yuyv(
+        buf,
+        width,
+        height,
+        RetroDitherMode::from_u8(mode_code as u8),
+    );
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
+/// Live in-camera `COLOR CLONE`: extracts Oklab stats from a live `YUYV` frame, synthesizes
+/// a new `33³` Q12 LUT in `RUNTIME.working_lut_33`, solves `base_hybrid` for `0 ms` ISP,
+/// and adapts the `Cloned` spatial neural head.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `len` readable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_clone_look_from_yuyv")]
+pub unsafe extern "C" fn gm1_clone_look_from_yuyv(yuyv_ptr: *const u8, len: usize) -> u32 {
+    if yuyv_ptr.is_null() || len < 16 {
+        return 1;
+    }
+    let buf = core::slice::from_raw_parts(yuyv_ptr, len);
+    let stats = extract_oklab_stats_yuyv(buf);
+    let rt = runtime_mut();
+    synthesize_color_clone_lut33_into(
+        OklabStats::neutral_baseline(),
+        stats,
+        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+    );
+    rt.base_hybrid
+        .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
+    adapt_cloned_neural_head(stats);
+    0
+}
+
+/// Applies the isolated HDRnet `int8` spatial Neural Look in-place to a `YUYV` buffer.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_neural_look_yuyv")]
+pub unsafe extern "C" fn gm1_apply_neural_look_yuyv(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+    mode_code: u32,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 4 || height < 4 {
+        return 1;
+    }
+    let len = width.saturating_mul(height).saturating_mul(2);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    apply_neural_look_yuyv(buf, width, height, NeuralLookMode::from_u8(mode_code as u8));
     Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     0
 }

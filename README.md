@@ -25,7 +25,7 @@ Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real
 ### Before / After Split-Screen Compare
 ![Before / After Split Compare](docs/media/split_compare.png)
 
-### Built-In Film Recipes (13 Presets Including 2003 CCD Digicam)
+### Built-In Film Recipes (15 Presets Including 2003 CCD, 1984 Mac 1-Bit & 1998 Game Boy Camera)
 ![12 Curated Film Recipes](docs/media/recipes_12_sheet.png)
 
 ### Retro CCD, Color Chrome & Analog Light Leaks (Full Frame + 1:1 Full-Res Crop)
@@ -56,8 +56,8 @@ A dedicated two-tab **12-stage** circuit-bend & video-synth rack (`PIXEL SORT`, 
 Smooth 60 fps live view while framing, paired with full-precision grading and grain on every captured still.
 
 ## Key Features
-- **In-Camera Film Grading:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 13 built-in film recipes (including `DIGICAM_2003`), dual-LUT A/B blending, `0 ms` **Color Chrome Effect**, live post-shot latency readout, and full tone/color sliders saved across 5 custom slots (`C1`–`C5`).
-- **Analog Film Grain, Halation & Light Leaks:** 5 selectable film grain textures, 4 remjet-free analog halation presets, and 4 organic film-door light leak modes (`LEFT WARM`, `RIGHT AMBER`, `DUAL EDGE`, `RANDOM`).
+- **In-Camera Film Grading & Live `COLOR CLONE`:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in film & retro recipes (including `DIGICAM_2003`, `MAC_1984_1BIT` Atkinson 1-bit, and `GAMEBOY_1998`), live **`[CLN]` Color Clone** (point at any scene/photo to synthesize a `0 ms` `.cube` LUT on-camera), dual-LUT A/B blending, `0 ms` **Color Chrome Effect**, live post-shot latency readout, and full tone/color sliders saved across 5 custom slots (`C1`–`C5`).
+- **Analog Film Grain, Halation, Light Leaks & Spatial Neural Looks:** 5 selectable film grain textures, 4 remjet-free analog halation presets, 4 organic film-door light leak modes, and an optional spatial **Neural Look** engine (`GOLDEN HR`, `CINEMA`, `NOIR`, `CLONED NN`, plus drop-in SD `.nn` models).
 - **12-Stage Modular Glitch Rack:** 12 stackable hardware circuit-bend, datamosh, and analog video-synth effects across `[DIGITAL]` and `[ANALOG]` tabs with 1-tap curated patches, live-view `DRIFT` auto-mutation, per-stage `0–100%` sliders, and instant pattern rerolling.
 - **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, edge-detect **Focus Peaking** (`CYAN`/`AMBER`/`RED`), live **Hyperfocal / Zone-Focus DOF bar** (default `20mm` pancake lens), touch-to-place AF reticle, 95% IRE highlight zebras, live `[A|B]` split compare, and instant `Fn1`-hold fallback to stock Panasonic menus.
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD card recipe export.

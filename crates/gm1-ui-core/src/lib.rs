@@ -11,7 +11,7 @@ use gm1_hal::CameraExposureState;
 use gm1_lut::{
     estimate_shot_latency_ms, ColorChromeEffect, GlitchLayer, GlitchPatch, GlitchRack,
     GrainAlgorithm, GrainSize, GrainStrength, HalationMode, LightLeakMode, LutEngineMode,
-    LutParams,
+    LutParams, NeuralLookMode,
 };
 
 /// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
@@ -262,6 +262,7 @@ pub enum LutEditorField {
     Halation,
     LightLeak,
     GlitchRack,
+    NeuralLook,
     FocusPeaking,
     ZoneFocus,
     LensFocalMm,
@@ -285,20 +286,21 @@ impl LutEditorField {
         Self::SaveCustomSlot,
     ];
 
-    pub const FX_TAB: [LutEditorField; 10] = [
+    pub const FX_TAB: [LutEditorField; 11] = [
         Self::GrainAlgo,
         Self::GrainStrength,
         Self::GrainSize,
         Self::Halation,
         Self::LightLeak,
         Self::GlitchRack,
+        Self::NeuralLook,
         Self::FocusPeaking,
         Self::ZoneFocus,
         Self::LensFocalMm,
         Self::UiPalette,
     ];
 
-    pub const ALL: [LutEditorField; 23] = [
+    pub const ALL: [LutEditorField; 24] = [
         Self::BaseLut,
         Self::Opacity,
         Self::Contrast,
@@ -318,6 +320,7 @@ impl LutEditorField {
         Self::Halation,
         Self::LightLeak,
         Self::GlitchRack,
+        Self::NeuralLook,
         Self::FocusPeaking,
         Self::ZoneFocus,
         Self::LensFocalMm,
@@ -368,6 +371,7 @@ impl LutEditorField {
             Self::Halation => "HALATION",
             Self::LightLeak => "LIGHT LEAK",
             Self::GlitchRack => "GLITCH RACK",
+            Self::NeuralLook => "NEURAL LOOK",
             Self::FocusPeaking => "FOCUS PEAK",
             Self::ZoneFocus => "HYPERFOCAL",
             Self::LensFocalMm => "LENS FOCAL",
@@ -503,6 +507,7 @@ impl StormConfig {
             } else {
                 0
             };
+            buf[p + 32] = slot.params.neural_look as u8;
             pos += 80;
         }
 
@@ -581,6 +586,7 @@ impl StormConfig {
                     seed: glitch_seed,
                     live_drift: buf[p + 31] != 0,
                 },
+                neural_look: NeuralLookMode::from_u8(buf[p + 32]),
             };
             params.clamp();
             slot.params = params;
@@ -618,6 +624,7 @@ pub enum UiSideEffect {
     LutSelectionChanged { index: usize },
     LutParamsChanged,
     SaveCustomLutAndConfig { slot: u8 },
+    CloneLookRequested,
 }
 
 /// Live View HUD density level cycled via the `Display` button.
@@ -1237,7 +1244,11 @@ impl UiController {
             self.toggle_split_compare();
             return UiSideEffect::None;
         }
-        // Top-right [RST] 1-click Reset Sliders pill in Editor drawer header
+        // Top-right [CLN] Color Clone pill (x in 522..578) & [RST] Reset Sliders pill (x in 580..638)
+        if y < 38 && (522..578).contains(&x) {
+            self.status_toast = FixedName::new("CLONING LOOK...");
+            return UiSideEffect::CloneLookRequested;
+        }
         if y < 38 && (580..638).contains(&x) {
             return self.reset_active_sliders();
         }
@@ -1291,6 +1302,11 @@ impl UiController {
         if field == LutEditorField::GlitchRack {
             self.active_screen = ActiveScreen::GlitchRackScreen;
             return UiSideEffect::None;
+        }
+        if field == LutEditorField::NeuralLook {
+            let p = &mut self.active_slot_mut().params;
+            p.neural_look = p.neural_look.cycle(1);
+            return UiSideEffect::LutParamsChanged;
         }
         if field == LutEditorField::SaveCustomSlot {
             self.status_toast = FixedName::new("SAVED CUSTOM LUT");
@@ -1465,6 +1481,10 @@ impl UiController {
             LutEditorField::GlitchRack => {
                 self.active_screen = ActiveScreen::GlitchRackScreen;
                 return UiSideEffect::None;
+            }
+            LutEditorField::NeuralLook => {
+                let p = &mut self.active_slot_mut().params;
+                p.neural_look = p.neural_look.cycle(delta);
             }
         }
         UiSideEffect::LutParamsChanged
