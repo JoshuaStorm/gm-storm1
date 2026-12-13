@@ -18,7 +18,7 @@ open Trusted.MirAst Trusted.MirSemantics
     valid Rust inputs (`safety := True`). -/
 def specs : Specs where
   safety := fun _ _ => True
-  property := fun program => program.bodies.length = 17
+  property := fun program => program.bodies.length = 14
 
 end Spec
 

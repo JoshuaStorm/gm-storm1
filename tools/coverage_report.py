@@ -341,8 +341,13 @@ def run_layer3_formal_matrix() -> dict:
 
     anneal_v1 = json.loads((ROOT / "formal" / "anneal" / "lut_v1" / "request.json").read_text())
     anneal_ui = json.loads((ROOT / "formal" / "anneal" / "ui_v1" / "request.json").read_text())
+    anneal_glitch = json.loads((ROOT / "formal" / "anneal" / "glitch_v1" / "request.json").read_text())
     anneal_v2 = json.loads((ROOT / "formal" / "anneal" / "ptr_v2" / "request.json").read_text())
-    v1_roots = set(anneal_v1["scope"]["roots"]) | set(anneal_ui["scope"]["roots"])
+    v1_roots = (
+        set(anneal_v1["scope"]["roots"])
+        | set(anneal_ui["scope"]["roots"])
+        | set(anneal_glitch["scope"]["roots"])
+    )
     v2_roots = set(anneal_v2["scope"]["roots"])
 
     # Scan Lean 4 theorems in formal/Gm1Formal/*.lean
@@ -440,7 +445,7 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
         "",
         "## Summary",
         "",
-        f"- **Anneal MIR Profile v1 (`formal/anneal/{{lut_v1,ui_v1}}/`):** {len(layer3['anneal_v1_roots'])} production scalar kernels verified (unconditional panic/overflow/UB freedom)",
+        f"- **Anneal MIR Profile v1 (`formal/anneal/{{lut_v1,ui_v1,glitch_v1}}/`):** {len(layer3['anneal_v1_roots'])} production scalar kernels verified (unconditional panic/overflow/UB freedom)",
         f"- **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** {len(layer3['anneal_v2_roots'])} `unsafe` raw-pointer kernel verified (`SpecsV2` + `BehaviorV2`)",
         f"- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** {layer3['lean_theorem_count']} machine-checked bitvector theorems (0 `sorry`s)",
         f"- **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** {layer3['neon_abi_blocks_audited']} `.fpu neon` `asm!` blocks audited ({layer3['neon_abi_violations']} ABI violations)",

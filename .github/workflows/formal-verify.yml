@@ -119,6 +119,13 @@ jobs:
             --receipt-out /tmp/anneal_receipt_ui.json \
             -v
 
+      - name: Verify Profile v1 Glitch scalar MIR kernels (gm1-lut)
+        run: |
+          cargo anneal verify \
+            --request formal/anneal/glitch_v1/request.json \
+            --receipt-out /tmp/anneal_receipt_glitch.json \
+            -v
+
       - name: Verify Profile v2 unsafe pointer MIR kernels (gm1-lut)
         run: |
           cargo anneal verify \
@@ -134,6 +141,7 @@ jobs:
           path: |
             /tmp/anneal_receipt_v1.json
             /tmp/anneal_receipt_ui.json
+            /tmp/anneal_receipt_glitch.json
             /tmp/anneal_receipt_v2.json
 
   miri-ub-check:
