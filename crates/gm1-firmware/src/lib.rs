@@ -57,6 +57,10 @@ pub struct DispatchTable {
     pub slider_preview_10: unsafe extern "C" fn(*mut u16, *mut u16, u8, i8) -> u32,
     pub hook_touch_hitbox: extern "C" fn(i32, i32) -> u32,
     pub hook_pre_jpeg_yuv: unsafe extern "C" fn(*mut u8, usize) -> u32,
+    pub apply_mode_b17_yuyv: unsafe extern "C" fn(*mut u8, usize) -> u32,
+    pub apply_halation_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
+    pub apply_light_leak_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32, u32) -> u32,
+    pub apply_glitch_rack_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32, u32) -> u32,
 }
 
 #[no_mangle]
@@ -74,6 +78,10 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     slider_preview_10: gm1_slider_preview_10,
     hook_touch_hitbox: gm1_hook_touch_hitbox,
     hook_pre_jpeg_yuv: gm1_hook_pre_jpeg_yuv,
+    apply_mode_b17_yuyv: gm1_apply_mode_b17_yuyv,
+    apply_halation_yuyv: gm1_apply_halation_yuyv,
+    apply_light_leak_yuyv: gm1_apply_light_leak_yuyv,
+    apply_glitch_rack_yuyv: gm1_apply_glitch_rack_yuyv,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).

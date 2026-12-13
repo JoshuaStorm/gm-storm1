@@ -232,13 +232,17 @@ impl GlitchPatch {
     }
 
     pub const fn cycle(self, delta: i8) -> Self {
-        // Cycle through the 5 curated patches (1..=5)
-        let cur = if (self as u8) == 0 {
-            0i8
+        // Cycle through the 5 curated patches (1..=5); from Custom, +1 -> BentCmos, -1 -> BrokenCrt
+        let next = if (self as u8) == 0 {
+            if delta >= 0 {
+                1
+            } else {
+                5
+            }
         } else {
-            (self as i8) - 1
+            let cur = (self as i8) - 1;
+            (cur + delta).rem_euclid(5) as u8 + 1
         };
-        let next = (cur + delta).rem_euclid(5) as u8 + 1;
         Self::from_u8(next)
     }
 
@@ -1094,39 +1098,12 @@ fn glitch_block_mosh_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
 
 #[inline(always)]
 const fn short_bus_byte(v: u8, topo: u32) -> u8 {
-    match topo & 3 {
-        // D6 shorted to D4 + D5 XOR D7 (classic high-bit bus bridge)
-        0 => {
-            let d4 = (v >> 4) & 1;
-            let d7 = (v >> 7) & 1;
-            (v | (d4 << 6)) ^ (d7 << 5)
-        }
-        // D7 bridged with (D5 & D3), D6 pulled to D5
-        1 => {
-            let b = ((v >> 5) & (v >> 3)) & 1;
-            let d5 = (v >> 5) & 1;
-            (v ^ (b << 7)) | (d5 << 6)
-        }
-        // Bit-line swap D6 <-> D4 + D3 stuck high on brights
-        2 => {
-            let d6 = (v >> 6) & 1;
-            let d4 = (v >> 4) & 1;
-            let swapped = (v & !0x50) | (d4 << 6) | (d6 << 4);
-            swapped | if v > 140 { 0x08 } else { 0 }
-        }
-        // Complementary bus short: D7 ^= D4, D6 ^= D5
-        _ => {
-            let d4 = (v >> 4) & 1;
-            let d5 = (v >> 5) & 1;
-            v ^ (d4 << 7) ^ (d5 << 6)
-        }
-    }
+    crate::verified_kernels::glitch_short_bus_byte(v, topo)
 }
 
 #[inline(always)]
 const fn lerp_u8(a: u8, b: u8, w_256: u32) -> u8 {
-    let inv = 256 - w_256;
-    ((a as u32 * inv + b as u32 * w_256 + 128) >> 8) as u8
+    crate::verified_kernels::glitch_lerp_u8(a, b, w_256)
 }
 
 fn glitch_pin_matrix_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
@@ -1537,12 +1514,7 @@ fn glitch_vhold_roll_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
 
 #[inline(always)]
 const fn triangle_fold_u8(v: u32) -> u8 {
-    let m = v & 511;
-    if m > 255 {
-        (511 - m) as u8
-    } else {
-        m as u8
-    }
+    crate::verified_kernels::glitch_triangle_fold_u8(v)
 }
 
 fn glitch_wave_fold_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {

@@ -177,6 +177,50 @@ pub const fn grain_asym_film_scale(y: u8, amp: u16) -> u16 {
     (((amp as u32) * asym) >> 4) as u16
 }
 
+/// CMOS parallel data-bus pin-shorting topology (`D0..D7` cross-wired bit lines).
+/// Unconditionally panic-free and overflow-free for every `(u8, u32)`.
+#[inline(always)]
+pub const fn glitch_short_bus_byte(v: u8, topo: u32) -> u8 {
+    let t = topo & 3;
+    if t == 0 {
+        let d4 = (v >> 4) & 1;
+        let d7 = (v >> 7) & 1;
+        (v | (d4 << 6)) ^ (d7 << 5)
+    } else if t == 1 {
+        let b = ((v >> 5) & (v >> 3)) & 1;
+        let d5 = (v >> 5) & 1;
+        (v ^ (b << 7)) | (d5 << 6)
+    } else if t == 2 {
+        let d6 = (v >> 6) & 1;
+        let d4 = (v >> 4) & 1;
+        let swapped = (v & !0x50) | (d4 << 6) | (d6 << 4);
+        swapped | if v > 140 { 0x08 } else { 0 }
+    } else {
+        let d4 = (v >> 4) & 1;
+        let d5 = (v >> 5) & 1;
+        v ^ (d4 << 7) ^ (d5 << 6)
+    }
+}
+
+/// Analog dirty-mixer triangle wavefolder (`[0, 511] -> [0, 255]`, periodic).
+#[inline(always)]
+pub const fn glitch_triangle_fold_u8(v: u32) -> u8 {
+    let m = v & 511;
+    if m > 255 {
+        (511 - m) as u8
+    } else {
+        m as u8
+    }
+}
+
+/// Fixed-point Q8 channel blend (`w_256` clamped to `0..=256`), unconditionally underflow/overflow-free.
+#[inline(always)]
+pub const fn glitch_lerp_u8(a: u8, b: u8, w_256: u32) -> u8 {
+    let w = if w_256 > 256 { 256 } else { w_256 };
+    let inv = 256 - w;
+    ((a as u32 * inv + b as u32 * w + 128) >> 8) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

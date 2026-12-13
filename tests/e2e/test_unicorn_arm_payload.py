@@ -12,6 +12,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_R0,
     UC_ARM_REG_R1,
     UC_ARM_REG_R2,
+    UC_ARM_REG_R3,
     UC_ARM_REG_SP,
     UC_ARM_REG_LR,
 )
@@ -45,7 +46,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.payload = PAYLOAD_BIN.read_bytes()
         self.assertLessEqual(len(self.payload), 440 * 1024, "Payload exceeds 440 KiB code cave")
 
-        # Parse 28-byte DispatchTable at CODE_BASE
+        # Parse 64-byte DispatchTable at CODE_BASE (16 x u32)
         (
             self.magic,
             self.fn_entry,
@@ -54,7 +55,16 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.fn_on_input,
             self.fn_render_osd,
             self.fn_process_yuv,
-        ) = struct.unpack_from("<7I", self.payload, 0)
+            _fn_bench_rebake,
+            _fn_grain,
+            _fn_preview10,
+            _fn_hook_touch,
+            _fn_hook_jpeg,
+            self.fn_apply_mode_b17,
+            self.fn_apply_halation,
+            self.fn_apply_light_leak,
+            self.fn_apply_glitch_rack,
+        ) = struct.unpack_from("<16I", self.payload, 0)
         self.assertEqual(self.magic, 0x53545231)
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -65,12 +75,23 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)
         self.mu.mem_write(CODE_BASE, self.payload)
 
-    def _call(self, fn_addr: int, r0: int = 0, r1: int = 0, r2: int = 0) -> int:
-        self.mu.reg_write(UC_ARM_REG_SP, ARENA_BASE + ARENA_SIZE - 0x100)
+    def _call(
+        self,
+        fn_addr: int,
+        r0: int = 0,
+        r1: int = 0,
+        r2: int = 0,
+        r3: int = 0,
+        arg4: int = 0,
+    ) -> int:
+        sp = ARENA_BASE + ARENA_SIZE - 0x100
+        self.mu.mem_write(sp, struct.pack("<I", arg4 & 0xFFFFFFFF))
+        self.mu.reg_write(UC_ARM_REG_SP, sp)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_LR)
         self.mu.reg_write(UC_ARM_REG_R0, r0)
         self.mu.reg_write(UC_ARM_REG_R1, r1)
         self.mu.reg_write(UC_ARM_REG_R2, r2)
+        self.mu.reg_write(UC_ARM_REG_R3, r3)
         self.mu.emu_start(fn_addr, SENTINEL_LR)
         return int(self.mu.reg_read(UC_ARM_REG_R0))
 
@@ -171,6 +192,48 @@ class TestUnicornArmPayload(unittest.TestCase):
         yuyv_out = bytes(self.mu.mem_read(MOCK_YUYV_ADDR, len(yuyv_in)))
         # Identity LUT preserves luma ordering (y1 > y0)
         self.assertGreater(yuyv_out[2], yuyv_out[0])
+
+
+    def test_new_fx_hooks_mode_b17_halation_light_leak_and_glitch_rack(self) -> None:
+        from unicorn.arm_const import UC_ARM_REG_R3  # noqa: F401 (imported at top)
+
+        w, h = 32, 16
+        nbytes = w * h * 2
+        # Seed a high-contrast YUYV buffer (bright center specular + midtone edges)
+        seed_buf = bytearray(nbytes)
+        for y in range(h):
+            for x in range(0, w, 2):
+                i = (y * w + x) * 2
+                bright = 250 if (12 <= x < 20 and 5 <= y < 11) else 110
+                seed_buf[i] = bright
+                seed_buf[i + 1] = 128
+                seed_buf[i + 2] = bright
+                seed_buf[i + 3] = 128
+
+        # 1. ModeB17 L1-cache 17^3 LUT pass
+        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
+        self.assertEqual(self._call(self.fn_apply_mode_b17, MOCK_YUYV_ADDR, nbytes), 0)
+
+        # 2. Analog Film Halation (Cine800T = 2)
+        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
+        self.assertEqual(self._call(self.fn_apply_halation, MOCK_YUYV_ADDR, w, h, 2), 0)
+        hal_out = bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes))
+        self.assertNotEqual(hal_out, bytes(seed_buf))
+
+        # 3. Analog Light Leak (DualEdge = 3, seed = 42)
+        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
+        self.assertEqual(self._call(self.fn_apply_light_leak, MOCK_YUYV_ADDR, w, h, 3, 42), 0)
+        leak_out = bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes))
+        self.assertNotEqual(leak_out, bytes(seed_buf))
+
+        # 4. 12-stage Modular Glitch Rack (PIN MATRIX + BAYER SLIP + WAVE FOLD = bits 5,8,11)
+        mask = (1 << 5) | (1 << 8) | (1 << 11)
+        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
+        self.assertEqual(
+            self._call(self.fn_apply_glitch_rack, MOCK_YUYV_ADDR, w, h, mask, 0x1337), 0
+        )
+        glitch_out = bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes))
+        self.assertNotEqual(glitch_out, bytes(seed_buf))
 
 
 if __name__ == "__main__":

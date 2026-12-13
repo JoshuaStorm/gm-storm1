@@ -22,7 +22,10 @@
       "bt601_rgb_to_u_u8",
       "bt601_rgb_to_v_u8",
       "grain_luma_bell_scale",
-      "grain_asym_film_scale"
+      "grain_asym_film_scale",
+      "glitch_short_bus_byte",
+      "glitch_triangle_fold_u8",
+      "glitch_lerp_u8"
     ]
   },
   "proof": {

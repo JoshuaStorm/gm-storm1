@@ -3416,4 +3416,99 @@ mod tests {
         sim.set_custom_slot_name("TOKYO_GOLD");
         assert_eq!(sim.view_model().active_lut_name.as_str(), "TOKYO_GOLD");
     }
+
+    #[test]
+    fn e2e_journey_14_creative_fx_two_tab_glitch_rack_and_512b_persistence() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+
+        // 1. Live View: toggle Focus Peaking via top-bar [PEAK] pill (548, 20) & verify pixel delta
+        let h_clean = sim.framebuffer().pixel_hash();
+        assert_eq!(
+            sim.view_model().focus_peaking,
+            gm1_ui_core::FocusPeakingMode::Off
+        );
+        sim.tap(548, 20);
+        assert_eq!(
+            sim.view_model().focus_peaking,
+            gm1_ui_core::FocusPeakingMode::Cyan
+        );
+        assert_ne!(sim.framebuffer().pixel_hash(), h_clean);
+
+        // 2. Verify default 20mm Hyperfocal / Zone-Focus HUD is enabled and computes valid DOF
+        assert!(sim.view_model().zone_focus.enabled);
+        assert_eq!(sim.view_model().zone_focus.focal_len_mm, 20);
+        let (h_dm, near_dm, far_dm) = sim.view_model().zone_focus.dof_bracket_dm(20);
+        assert!(h_dm > 100 && near_dm < far_dm);
+
+        // 3. Open LUT Editor -> Color Chrome on [GRADE] tab -> switch to [FX & HUD] tab ->
+        //    enable Halation + Light Leak -> open 12-stage Glitch Rack
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.tap(500, 68 + 9 * 30 + 12); // Color Chrome row (tap selects & steps Off -> Weak)
+        assert_eq!(
+            sim.view_model().lut_params.color_chrome,
+            ColorChromeEffect::Weak
+        );
+        sim.tap(620, 50); // [FX & HUD] tab
+        sim.tap(500, 68 + 3 * 30 + 12); // Halation row (Off -> Subtle)
+        sim.rotate_dial(1); // Cine800T
+        sim.tap(500, 68 + 4 * 30 + 12); // Light Leak row (Off -> LeftWarm)
+        sim.rotate_dial(2); // DualEdge
+        assert_eq!(sim.view_model().lut_params.halation, HalationMode::Cine800T);
+        assert_eq!(
+            sim.view_model().lut_params.light_leak,
+            gm1_lut::LightLeakMode::DualEdge
+        );
+
+        // 4. Open Glitch Rack -> tap PATCH cycler (BENT CMOS) + [DRIFT] toggle -> switch to [ANALOG] tab
+        sim.tap(500, 68 + 5 * 30 + 12); // Glitch Rack [OPEN >]
+        assert_eq!(
+            sim.view_model().active_screen,
+            gm1_ui_core::ActiveScreen::GlitchRackScreen
+        );
+        sim.tap(460, 48); // PATCH -> BENT CMOS (PIN + CFA + TEAR)
+        assert_eq!(
+            sim.view_model().lut_params.glitch_rack.matched_patch(),
+            gm1_lut::GlitchPatch::BentCmos
+        );
+        sim.tap(640, 48); // [DRIFT] ON
+        assert!(sim.view_model().lut_params.glitch_rack.live_drift);
+        let seed_before = sim.view_model().lut_params.glitch_rack.seed;
+        assert!(sim.ui.tick_live_drift());
+        assert_ne!(sim.view_model().lut_params.glitch_rack.seed, seed_before);
+
+        sim.tap(620, 78); // [ANALOG] tab
+        assert_eq!(
+            sim.view_model().glitch_rack_tab,
+            gm1_ui_core::GlitchRackTab::Analog
+        );
+        sim.tap(600, 98 + 5 * 48 + 20); // WaveFold slider touch
+        assert!(sim
+            .view_model()
+            .lut_params
+            .glitch_rack
+            .is_layer_on(GlitchLayer::WaveFold));
+
+        // 5. Return to Editor -> Save to 512-byte STORM1_CFG.BIN -> reboot -> verify full persistence
+        sim.tap(420, 446); // [< BACK]
+        sim.tap(440, 50); // [GRADE] tab
+        sim.tap(500, 68 + 12 * 30 + 12); // [SAVE C1]
+        let mut cfg_buf = [0u8; gm1_ui_core::STORM_CFG_BYTES];
+        let cfg_len = sim
+            .sd
+            .read_file(CFG_PATH, &mut cfg_buf)
+            .expect("STORM1_CFG.BIN written");
+        assert_eq!(cfg_len, gm1_ui_core::STORM_CFG_BYTES);
+        assert_eq!(cfg_len, 512);
+
+        let saved_rack = sim.view_model().lut_params.glitch_rack;
+        sim.reboot();
+        let reloaded = sim.view_model().lut_params;
+        assert_eq!(reloaded.color_chrome, ColorChromeEffect::Weak);
+        assert_eq!(reloaded.halation, HalationMode::Cine800T);
+        assert_eq!(reloaded.light_leak, gm1_lut::LightLeakMode::DualEdge);
+        assert_eq!(reloaded.glitch_rack, saved_rack);
+    }
 }
