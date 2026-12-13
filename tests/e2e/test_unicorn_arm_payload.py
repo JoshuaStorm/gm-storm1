@@ -46,7 +46,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.payload = PAYLOAD_BIN.read_bytes()
         self.assertLessEqual(len(self.payload), 440 * 1024, "Payload exceeds 440 KiB code cave")
 
-        # Parse 76-byte DispatchTable at CODE_BASE (19 x u32)
+        # Parse 80-byte DispatchTable at CODE_BASE (20 x u32)
         (
             self.magic,
             self.fn_entry,
@@ -67,7 +67,8 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.fn_apply_retro_dither,
             self.fn_clone_look,
             self.fn_apply_neural_look,
-        ) = struct.unpack_from("<19I", self.payload, 0)
+            self.fn_apply_date_stamp,
+        ) = struct.unpack_from("<20I", self.payload, 0)
         self.assertEqual(self.magic, 0x53545231)
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -254,6 +255,14 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
         self.assertEqual(self._call(self.fn_apply_neural_look, MOCK_YUYV_ADDR, w, h, 1), 0)
         self.assertNotEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes)), bytes(seed_buf))
+
+        # 8. 1990s Analog Quartz-Date Stamp with red-orange halation (64x48 min ROI)
+        dw, dh = 64, 48
+        dbytes = dw * dh * 2
+        dark_buf = bytes([24, 128] * (dw * dh))
+        self.mu.mem_write(MOCK_YUYV_ADDR, dark_buf)
+        self.assertEqual(self._call(self.fn_apply_date_stamp, MOCK_YUYV_ADDR, dw, dh, 1), 0)
+        self.assertNotEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, dbytes)), dark_buf)
 
 
 if __name__ == "__main__":

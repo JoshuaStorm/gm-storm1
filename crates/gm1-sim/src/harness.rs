@@ -550,6 +550,16 @@ impl SimHarness {
             );
         }
 
+        if params.date_stamp != gm1_lut::DateStampMode::Off {
+            gm1_lut::apply_date_stamp_rgb8(
+                &mut self.frame.rgb,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+                params.date_stamp,
+                gm1_lut::StampDate::default(),
+            );
+        }
+
         // Live-view-only manual focus peaking overlay (never baked into saved stills)
         if self.ui.focus_peaking != gm1_ui_core::FocusPeakingMode::Off {
             gm1_ui_theme::apply_focus_peaking_rgb8(
@@ -1534,6 +1544,15 @@ impl SimHarness {
         if retro_mode != gm1_lut::RetroDitherMode::Off {
             gm1_lut::apply_retro_dither_rgb8(&mut rgb, w, h, retro_mode);
         }
+        if params.date_stamp != gm1_lut::DateStampMode::Off {
+            gm1_lut::apply_date_stamp_rgb8(
+                &mut rgb,
+                w,
+                h,
+                params.date_stamp,
+                gm1_lut::StampDate::default(),
+            );
+        }
         rgb
     }
 
@@ -2239,11 +2258,11 @@ impl SimHarness {
                 "PORTRA_400",
                 LutParams {
                     opacity_pct: 90,
-                    light_leak: LightLeakMode::RightAmber,
+                    date_stamp: gm1_lut::DateStampMode::Quartz90s,
                     ..LutParams::default()
                 },
-                "LEAK: RIGHT AMBER",
-                "Golden spool leak",
+                "QUARTZ DATE '90s",
+                "LED stamp + halation",
             ),
             (
                 "CINESTILL_800T",
@@ -2292,8 +2311,17 @@ impl SimHarness {
             Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, 0, tile_w, tile_h);
 
             if fullres_raw.is_some() {
-                let crop_x0 = ((src_w * 20) / 100).min(src_w.saturating_sub(tile_w as usize));
-                let crop_y0 = ((src_h * 18) / 100).min(src_h.saturating_sub(tile_h as usize));
+                let (crop_x0, crop_y0) = if params.date_stamp != gm1_lut::DateStampMode::Off {
+                    (
+                        src_w.saturating_sub(tile_w as usize + (src_w / 24)),
+                        src_h.saturating_sub(tile_h as usize + (src_h / 32)),
+                    )
+                } else {
+                    (
+                        ((src_w * 20) / 100).min(src_w.saturating_sub(tile_w as usize)),
+                        ((src_h * 18) / 100).min(src_h.saturating_sub(tile_h as usize)),
+                    )
+                };
                 for ty in 0..tile_h as usize {
                     let row = (crop_y0 + ty) * src_w;
                     for tx in 0..tile_w as usize {
@@ -3508,8 +3536,13 @@ mod tests {
             gm1_lut::LightLeakMode::DualEdge
         );
 
-        // 4. Open Glitch Rack -> tap PATCH cycler (BENT CMOS) + [DRIFT] toggle -> switch to [ANALOG] tab
-        sim.tap(500, 68 + 5 * 30 + 12); // Glitch Rack [OPEN >]
+        // 4. Enable 90s Quartz Date Stamp -> open Glitch Rack -> tap PATCH cycler (BENT CMOS) + [DRIFT] toggle
+        sim.tap(500, 68 + 5 * 30 + 12); // Date Stamp row (Off -> Quartz90s)
+        assert_eq!(
+            sim.view_model().lut_params.date_stamp,
+            gm1_lut::DateStampMode::Quartz90s
+        );
+        sim.tap(500, 68 + 6 * 30 + 12); // Glitch Rack [OPEN >]
         assert_eq!(
             sim.view_model().active_screen,
             gm1_ui_core::ActiveScreen::GlitchRackScreen
@@ -3555,6 +3588,7 @@ mod tests {
         assert_eq!(reloaded.color_chrome, ColorChromeEffect::Weak);
         assert_eq!(reloaded.halation, HalationMode::Cine800T);
         assert_eq!(reloaded.light_leak, gm1_lut::LightLeakMode::DualEdge);
+        assert_eq!(reloaded.date_stamp, gm1_lut::DateStampMode::Quartz90s);
         assert_eq!(reloaded.glitch_rack, saved_rack);
     }
 }

@@ -4,6 +4,7 @@
 
 pub mod color_clone;
 pub mod cube;
+pub mod date_stamp;
 pub mod glitch;
 pub mod grain;
 pub mod halation;
@@ -24,6 +25,7 @@ pub use cube::{
     parse_3dl_into_33, parse_any_lut_into_33, parse_cube_header, parse_cube_into_33,
     parse_vlt_into_33, serialize_cube_33, CubeHeader,
 };
+pub use date_stamp::{apply_date_stamp_rgb8, apply_date_stamp_yuyv, DateStampMode, StampDate};
 pub use glitch::{
     apply_glitch_rack_rgb8, apply_glitch_rack_yuyv, apply_glitch_rgb8, apply_glitch_yuyv,
     GlitchConfig, GlitchLayer, GlitchMode, GlitchPatch, GlitchRack,

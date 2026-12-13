@@ -26,12 +26,12 @@ use gm1_lut::pipeline::{
     apply_mode_b_yuyv, bake_working_lut, HybridIspLut, LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
 use gm1_lut::{
-    adapt_cloned_neural_head, apply_glitch_rack_yuyv, apply_glitch_yuyv, apply_grain_yuyv,
-    apply_halation_yuyv, apply_light_leak_yuyv, apply_mode_b17_yuyv, apply_neural_look_yuyv,
-    apply_retro_dither_yuyv, downsample_33_to_17, extract_oklab_stats_yuyv,
-    synthesize_color_clone_lut33_into, GlitchConfig, GlitchMode, GrainAlgorithm, GrainConfig,
-    GrainSize, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, NeuralLookMode, OklabStats,
-    RetroDitherMode, L1_LUT_ENTRIES, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    adapt_cloned_neural_head, apply_date_stamp_yuyv, apply_glitch_rack_yuyv, apply_glitch_yuyv,
+    apply_grain_yuyv, apply_halation_yuyv, apply_light_leak_yuyv, apply_mode_b17_yuyv,
+    apply_neural_look_yuyv, apply_retro_dither_yuyv, downsample_33_to_17, extract_oklab_stats_yuyv,
+    synthesize_color_clone_lut33_into, DateStampMode, GlitchConfig, GlitchMode, GrainAlgorithm,
+    GrainConfig, GrainSize, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, NeuralLookMode,
+    OklabStats, RetroDitherMode, StampDate, L1_LUT_ENTRIES, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     ActiveScreen, HardwareEvent, PhysicalButton, ShellMode, UiController, UiSideEffect,
@@ -66,6 +66,7 @@ pub struct DispatchTable {
     pub apply_retro_dither_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
     pub clone_look_from_yuyv: unsafe extern "C" fn(*const u8, usize) -> u32,
     pub apply_neural_look_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
+    pub apply_date_stamp_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
 }
 
 #[no_mangle]
@@ -90,6 +91,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     apply_retro_dither_yuyv: gm1_apply_retro_dither_yuyv,
     clone_look_from_yuyv: gm1_clone_look_from_yuyv,
     apply_neural_look_yuyv: gm1_apply_neural_look_yuyv,
+    apply_date_stamp_yuyv: gm1_apply_date_stamp_yuyv,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -799,6 +801,34 @@ pub unsafe extern "C" fn gm1_apply_neural_look_yuyv(
     let len = width.saturating_mul(height).saturating_mul(2);
     let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
     apply_neural_look_yuyv(buf, width, height, NeuralLookMode::from_u8(mode_code as u8));
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
+/// Applies the 1990s analog quartz-date LED stamp with red-orange film halation in-place to YUYV.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_date_stamp_yuyv")]
+pub unsafe extern "C" fn gm1_apply_date_stamp_yuyv(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+    mode_code: u32,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 64 || height < 48 {
+        return 1;
+    }
+    let len = width.saturating_mul(height).saturating_mul(2);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    apply_date_stamp_yuyv(
+        buf,
+        width,
+        height,
+        DateStampMode::from_u8(mode_code as u8),
+        StampDate::default(),
+    );
     Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     0
 }

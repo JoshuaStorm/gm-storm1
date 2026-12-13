@@ -982,6 +982,9 @@ impl ThemeColors {
                 LutEditorField::LightLeak => {
                     let _ = write!(val, "{}", vm.lut_params.light_leak.label());
                 }
+                LutEditorField::DateStamp => {
+                    let _ = write!(val, "{}", vm.lut_params.date_stamp.label());
+                }
                 LutEditorField::GlitchRack => {
                     let n = vm.lut_params.glitch_rack.active_count();
                     if n == 0 {

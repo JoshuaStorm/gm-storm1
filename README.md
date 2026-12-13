@@ -28,10 +28,10 @@ Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real
 ### Built-In Film Recipes (15 Presets Including 2003 CCD, 1984 Mac 1-Bit & 1998 Game Boy Camera)
 ![12 Curated Film Recipes](docs/media/recipes_12_sheet.png)
 
-### Retro CCD, Color Chrome & Analog Light Leaks (Full Frame + 1:1 Full-Res Crop)
+### Retro CCD, Color Chrome, Analog Light Leaks & Quartz Date Stamp (Full Frame + 1:1 Full-Res Crop)
 ![Analog FX Showcase](docs/media/analog_fx_showcase.png)
 
-Early-2000s CCD digicam look (`DIGICAM_2003`), Fuji-style **Color Chrome Effect** (`0 ms` shot latency), and organic film-door **Analog Light Leaks** (`LEFT WARM`, `RIGHT AMBER`, `DUAL EDGE`, and `RANDOM` per-shot mode).
+Early-2000s CCD digicam look (`DIGICAM_2003`), Fuji-style **Color Chrome Effect** (`0 ms` shot latency), organic film-door **Analog Light Leaks** (`LEFT WARM`, `RIGHT AMBER`, `DUAL EDGE`, and `RANDOM` per-shot mode), and a 1990s **Quartz-Date LED Stamp** (`'26 12 12`, `2026.12.12`, or `12 12 21:10`) with glowing red-orange film-emulsion halation.
 
 ### All 5 Film Grain Modes (Full Frame + 1:1 Full-Res Crop)
 ![All 5 Film Grain Modes](docs/media/grain_modes_showcase.png)
@@ -57,7 +57,7 @@ Smooth 60 fps live view while framing, paired with full-precision grading and gr
 
 ## Key Features
 - **In-Camera Film Grading & Live `COLOR CLONE`:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in film & retro recipes (including `DIGICAM_2003`, `MAC_1984_1BIT` Atkinson 1-bit, and `GAMEBOY_1998`), live **`[CLN]` Color Clone** (point at any scene/photo to synthesize a `0 ms` `.cube` LUT on-camera), dual-LUT A/B blending, `0 ms` **Color Chrome Effect**, live post-shot latency readout, and full tone/color sliders saved across 5 custom slots (`C1`–`C5`).
-- **Analog Film Grain, Halation, Light Leaks & Spatial Neural Looks:** 5 selectable film grain textures, 4 remjet-free analog halation presets, 4 organic film-door light leak modes, and an optional spatial **Neural Look** engine (`GOLDEN HR`, `CINEMA`, `NOIR`, `CLONED NN`, plus drop-in SD `.nn` models).
+- **Analog Film Grain, Halation, Light Leaks, Quartz Date Stamp & Spatial Neural Looks:** 5 selectable film grain textures, 4 remjet-free analog halation presets, 4 organic film-door light leak modes, a 1990s **Quartz-Date LED Stamp** (`'90s QUARTZ`, `FULL DATE`, `DATE+TIME`) with red-orange film halation, and an optional spatial **Neural Look** engine (`GOLDEN HR`, `CINEMA`, `NOIR`, `CLONED NN`, plus drop-in SD `.nn` models).
 - **12-Stage Modular Glitch Rack:** 12 stackable hardware circuit-bend, datamosh, and analog video-synth effects across `[DIGITAL]` and `[ANALOG]` tabs with 1-tap curated patches, live-view `DRIFT` auto-mutation, per-stage `0–100%` sliders, and instant pattern rerolling.
 - **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, edge-detect **Focus Peaking** (`CYAN`/`AMBER`/`RED`), live **Hyperfocal / Zone-Focus DOF bar** (default `20mm` pancake lens), touch-to-place AF reticle, 95% IRE highlight zebras, live `[A|B]` split compare, and instant `Fn1`-hold fallback to stock Panasonic menus.
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD card recipe export.

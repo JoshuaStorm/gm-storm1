@@ -943,6 +943,8 @@ pub struct LutParams {
     /// Optional HDRnet `int8` spatial Neural Look (isolated removable feature).
     #[cfg(feature = "neural-look")]
     pub neural_look: crate::neural::NeuralLookMode,
+    /// 1990s Analog Quartz-Date film back stamp with red-orange emulsion halation.
+    pub date_stamp: crate::date_stamp::DateStampMode,
 }
 
 impl Default for LutParams {
@@ -966,6 +968,7 @@ impl Default for LutParams {
             glitch_rack: crate::glitch::GlitchRack::default(),
             #[cfg(feature = "neural-look")]
             neural_look: crate::neural::NeuralLookMode::Off,
+            date_stamp: crate::date_stamp::DateStampMode::Off,
         }
     }
 }

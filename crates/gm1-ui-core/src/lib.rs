@@ -9,9 +9,9 @@ pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalB
 
 use gm1_hal::CameraExposureState;
 use gm1_lut::{
-    estimate_shot_latency_ms, ColorChromeEffect, GlitchLayer, GlitchPatch, GlitchRack,
-    GrainAlgorithm, GrainSize, GrainStrength, HalationMode, LightLeakMode, LutEngineMode,
-    LutParams, NeuralLookMode,
+    estimate_shot_latency_ms, ColorChromeEffect, DateStampMode, GlitchLayer, GlitchPatch,
+    GlitchRack, GrainAlgorithm, GrainSize, GrainStrength, HalationMode, LightLeakMode,
+    LutEngineMode, LutParams, NeuralLookMode,
 };
 
 /// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
@@ -261,6 +261,7 @@ pub enum LutEditorField {
     GrainSize,
     Halation,
     LightLeak,
+    DateStamp,
     GlitchRack,
     NeuralLook,
     FocusPeaking,
@@ -286,12 +287,13 @@ impl LutEditorField {
         Self::SaveCustomSlot,
     ];
 
-    pub const FX_TAB: [LutEditorField; 11] = [
+    pub const FX_TAB: [LutEditorField; 12] = [
         Self::GrainAlgo,
         Self::GrainStrength,
         Self::GrainSize,
         Self::Halation,
         Self::LightLeak,
+        Self::DateStamp,
         Self::GlitchRack,
         Self::NeuralLook,
         Self::FocusPeaking,
@@ -300,7 +302,7 @@ impl LutEditorField {
         Self::UiPalette,
     ];
 
-    pub const ALL: [LutEditorField; 24] = [
+    pub const ALL: [LutEditorField; 25] = [
         Self::BaseLut,
         Self::Opacity,
         Self::Contrast,
@@ -319,6 +321,7 @@ impl LutEditorField {
         Self::GrainSize,
         Self::Halation,
         Self::LightLeak,
+        Self::DateStamp,
         Self::GlitchRack,
         Self::NeuralLook,
         Self::FocusPeaking,
@@ -370,6 +373,7 @@ impl LutEditorField {
             Self::GrainSize => "GRAIN SIZE",
             Self::Halation => "HALATION",
             Self::LightLeak => "LIGHT LEAK",
+            Self::DateStamp => "DATE STAMP",
             Self::GlitchRack => "GLITCH RACK",
             Self::NeuralLook => "NEURAL LOOK",
             Self::FocusPeaking => "FOCUS PEAK",
@@ -508,6 +512,7 @@ impl StormConfig {
                 0
             };
             buf[p + 32] = slot.params.neural_look as u8;
+            buf[p + 33] = slot.params.date_stamp as u8;
             pos += 80;
         }
 
@@ -587,6 +592,7 @@ impl StormConfig {
                     live_drift: buf[p + 31] != 0,
                 },
                 neural_look: NeuralLookMode::from_u8(buf[p + 32]),
+                date_stamp: DateStampMode::from_u8(buf[p + 33]),
             };
             params.clamp();
             slot.params = params;
@@ -1287,6 +1293,11 @@ impl UiController {
             p.light_leak = p.light_leak.cycle(1);
             return UiSideEffect::LutParamsChanged;
         }
+        if field == LutEditorField::DateStamp {
+            let p = &mut self.active_slot_mut().params;
+            p.date_stamp = p.date_stamp.cycle(1);
+            return UiSideEffect::LutParamsChanged;
+        }
         if field == LutEditorField::FocusPeaking {
             self.cycle_focus_peaking();
             return UiSideEffect::None;
@@ -1464,6 +1475,10 @@ impl UiController {
             LutEditorField::LightLeak => {
                 let p = &mut self.active_slot_mut().params;
                 p.light_leak = p.light_leak.cycle(delta);
+            }
+            LutEditorField::DateStamp => {
+                let p = &mut self.active_slot_mut().params;
+                p.date_stamp = p.date_stamp.cycle(delta);
             }
             LutEditorField::FocusPeaking => {
                 self.focus_peaking = self.focus_peaking.cycle(delta);
