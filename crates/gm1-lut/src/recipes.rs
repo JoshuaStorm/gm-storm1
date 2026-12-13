@@ -7,7 +7,7 @@ use crate::grain::{GrainAlgorithm, GrainSize, GrainStrength};
 use crate::pipeline::{generate_filmic_demo_lut_33, Q12_ONE};
 use crate::{WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
 
-/// Built-in curated film simulation recipes (12 classic color negative, slide, cinema, and B&W stocks).
+/// Built-in curated film simulation recipes (13 classic film, cinema, B&W, and retro CCD stocks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilmRecipe {
     Kodak2383,
@@ -22,10 +22,11 @@ pub enum FilmRecipe {
     FujiVelvia50,
     TriX400,
     IlfordHp5,
+    Digicam2003,
 }
 
 impl FilmRecipe {
-    pub const ALL: [FilmRecipe; 12] = [
+    pub const ALL: [FilmRecipe; 13] = [
         Self::Kodak2383,
         Self::ClassicChrome,
         Self::Portra400,
@@ -38,6 +39,7 @@ impl FilmRecipe {
         Self::FujiVelvia50,
         Self::TriX400,
         Self::IlfordHp5,
+        Self::Digicam2003,
     ];
 
     pub fn name(self) -> &'static str {
@@ -54,6 +56,7 @@ impl FilmRecipe {
             Self::FujiVelvia50 => "FUJI_VELVIA_50",
             Self::TriX400 => "TRIX_400",
             Self::IlfordHp5 => "ILFORD_HP5",
+            Self::Digicam2003 => "DIGICAM_2003",
         }
     }
 
@@ -119,6 +122,11 @@ impl FilmRecipe {
                 GrainAlgorithm::HalideCoprime,
                 GrainStrength::Weak,
                 GrainSize::Large,
+            ),
+            Self::Digicam2003 => (
+                GrainAlgorithm::BlueNoiseDither,
+                GrainStrength::Weak,
+                GrainSize::Small,
             ),
         }
     }
@@ -254,6 +262,22 @@ pub fn generate_recipe_lut_33(recipe: FilmRecipe, out: &mut [[u16; 3]]) {
                         let y = (0.28 * rf + 0.60 * gf + 0.12 * bf).clamp(0.0, 1.0);
                         let out_y = (0.045 + 0.905 * powf(y, 0.94)).clamp(0.0, 1.0);
                         (out_y, out_y, out_y)
+                    }
+                    FilmRecipe::Digicam2003 => {
+                        // Early-2000s compact CCD (PowerShot SD1000 / Cybershot):
+                        // lifted black floor, warm-greenish CCD shadow tint, punchy reds/cyans, soft highlight rolloff
+                        let lift = |x: f32| (0.028 + 0.962 * powf(x, 0.93)).clamp(0.0, 1.0);
+                        let mut r = lift(rf);
+                        let mut g = lift(gf);
+                        let mut b = lift(bf);
+                        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                        let sh = (1.0 - luma).clamp(0.0, 1.0);
+                        let hi = luma.clamp(0.0, 1.0);
+                        // Classic CCD color matrix: slightly punchy sat + subtle green-warm shadows & cyan skies
+                        r = (luma + (r - luma) * 1.18 + 0.014 * sh + 0.012 * hi).clamp(0.0, 1.0);
+                        g = (luma + (g - luma) * 1.14 + 0.018 * sh).clamp(0.0, 1.0);
+                        b = (luma + (b - luma) * 1.12 - 0.010 * sh + 0.015 * hi).clamp(0.0, 1.0);
+                        (r, g, b)
                     }
                 };
                 out[idx] = [to_q12(r), to_q12(g), to_q12(b)];

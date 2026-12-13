@@ -9,8 +9,8 @@ pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalB
 
 use gm1_hal::CameraExposureState;
 use gm1_lut::{
-    estimate_shot_latency_ms, GlitchLayer, GlitchRack, GrainAlgorithm, GrainSize, GrainStrength,
-    HalationMode, LutEngineMode, LutParams,
+    estimate_shot_latency_ms, ColorChromeEffect, GlitchLayer, GlitchRack, GrainAlgorithm,
+    GrainSize, GrainStrength, HalationMode, LightLeakMode, LutEngineMode, LutParams,
 };
 
 /// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
@@ -100,7 +100,120 @@ impl UiPalette {
     }
 }
 
-/// Editable fields in `LutEditorScreen`.
+/// Two-tab LUT Editor drawer pages (`[GRADE]` and `[FX]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditorTab {
+    #[default]
+    Grade,
+    Fx,
+}
+
+/// Edge-detect manual focus peaking overlay color (Live View aid, not baked into stills).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum FocusPeakingMode {
+    #[default]
+    Off = 0,
+    Cyan = 1,
+    Amber = 2,
+    Red = 3,
+}
+
+impl FocusPeakingMode {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Cyan,
+            2 => Self::Amber,
+            3 => Self::Red,
+            _ => Self::Off,
+        }
+    }
+
+    pub const fn cycle(self, delta: i8) -> Self {
+        let idx = (self as i8 + delta).rem_euclid(4) as u8;
+        Self::from_u8(idx)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Cyan => "CYAN",
+            Self::Amber => "AMBER",
+            Self::Red => "RED",
+        }
+    }
+}
+
+/// Hyperfocal / Zone-Focus HUD state for Micro Four Thirds (`CoC = 0.015 mm`).
+/// Defaults to the Panasonic Lumix G 20mm f/1.7 pancake lens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneFocusState {
+    pub enabled: bool,
+    /// Lens focal length in mm (`12`, `14`, `20`, `25`, `42`).
+    pub focal_len_mm: u8,
+    /// Zone focus distance in decimeters (`10` = 1.0m, `20` = 2.0m, `30` = 3.0m, `50` = 5.0m, `0` = ∞).
+    pub focus_dist_dm: u16,
+}
+
+impl Default for ZoneFocusState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            focal_len_mm: 20,
+            focus_dist_dm: 20,
+        }
+    }
+}
+
+impl ZoneFocusState {
+    const FOCAL_STEPS: [u8; 5] = [12, 14, 20, 25, 42];
+    const DIST_STEPS_DM: [u16; 6] = [10, 15, 20, 30, 50, 0];
+
+    pub fn cycle_focal(&mut self, delta: i8) {
+        let cur = Self::FOCAL_STEPS
+            .iter()
+            .position(|&f| f == self.focal_len_mm)
+            .unwrap_or(2) as i32;
+        let next = (cur + delta as i32).rem_euclid(Self::FOCAL_STEPS.len() as i32) as usize;
+        self.focal_len_mm = Self::FOCAL_STEPS[next];
+    }
+
+    pub fn cycle_distance(&mut self, delta: i8) {
+        let cur = Self::DIST_STEPS_DM
+            .iter()
+            .position(|&d| d == self.focus_dist_dm)
+            .unwrap_or(2) as i32;
+        let next = (cur + delta as i32).rem_euclid(Self::DIST_STEPS_DM.len() as i32) as usize;
+        self.focus_dist_dm = Self::DIST_STEPS_DM[next];
+    }
+
+    /// Computes MFT `(hyperfocal_dm, near_dm, far_dm)` for the given `aperture_tenths`
+    /// (`CoC = 0.015 mm`). `far_dm == 0` represents infinity (`∞`).
+    pub const fn dof_bracket_dm(self, aperture_tenths: u16) -> (u16, u16, u16) {
+        let f = self.focal_len_mm as u64;
+        let n10 = if aperture_tenths < 10 {
+            10u64
+        } else {
+            aperture_tenths as u64
+        };
+        let raw_h = (f * f * 100) / (n10 * 15);
+        let h_dm = if raw_h < 5 { 5 } else { raw_h };
+        if self.focus_dist_dm == 0 {
+            return (h_dm as u16, h_dm as u16, 0);
+        }
+        let s = self.focus_dist_dm as u64;
+        let raw_near = (h_dm * s) / (h_dm + s);
+        let near = if raw_near < 1 { 1 } else { raw_near };
+        let far = if s >= h_dm {
+            0
+        } else {
+            (h_dm * s) / (h_dm - s)
+        };
+        (h_dm as u16, near as u16, far as u16)
+    }
+}
+
+/// Editable fields in `LutEditorScreen` across the two tabs (`[GRADE]` and `[FX]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LutEditorField {
     #[default]
@@ -113,19 +226,24 @@ pub enum LutEditorField {
     HueShift,
     WbTemp,
     WbTint,
+    ColorChrome,
     DualBlend,
+    EngineMode,
+    SaveCustomSlot,
     GrainAlgo,
     GrainStrength,
     GrainSize,
-    EngineMode,
-    SaveCustomSlot,
-    UiPalette,
     Halation,
+    LightLeak,
     GlitchRack,
+    FocusPeaking,
+    ZoneFocus,
+    LensFocalMm,
+    UiPalette,
 }
 
 impl LutEditorField {
-    pub const ALL: [LutEditorField; 18] = [
+    pub const GRADE_TAB: [LutEditorField; 13] = [
         Self::BaseLut,
         Self::Opacity,
         Self::Contrast,
@@ -135,16 +253,65 @@ impl LutEditorField {
         Self::HueShift,
         Self::WbTemp,
         Self::WbTint,
+        Self::ColorChrome,
         Self::DualBlend,
+        Self::EngineMode,
+        Self::SaveCustomSlot,
+    ];
+
+    pub const FX_TAB: [LutEditorField; 10] = [
         Self::GrainAlgo,
         Self::GrainStrength,
         Self::GrainSize,
+        Self::Halation,
+        Self::LightLeak,
+        Self::GlitchRack,
+        Self::FocusPeaking,
+        Self::ZoneFocus,
+        Self::LensFocalMm,
+        Self::UiPalette,
+    ];
+
+    pub const ALL: [LutEditorField; 23] = [
+        Self::BaseLut,
+        Self::Opacity,
+        Self::Contrast,
+        Self::Highlights,
+        Self::Shadows,
+        Self::Saturation,
+        Self::HueShift,
+        Self::WbTemp,
+        Self::WbTint,
+        Self::ColorChrome,
+        Self::DualBlend,
         Self::EngineMode,
         Self::SaveCustomSlot,
-        Self::UiPalette,
+        Self::GrainAlgo,
+        Self::GrainStrength,
+        Self::GrainSize,
         Self::Halation,
+        Self::LightLeak,
         Self::GlitchRack,
+        Self::FocusPeaking,
+        Self::ZoneFocus,
+        Self::LensFocalMm,
+        Self::UiPalette,
     ];
+
+    pub fn tab(self) -> EditorTab {
+        if Self::FX_TAB.contains(&self) {
+            EditorTab::Fx
+        } else {
+            EditorTab::Grade
+        }
+    }
+
+    pub fn fields_for_tab(tab: EditorTab) -> &'static [LutEditorField] {
+        match tab {
+            EditorTab::Grade => &Self::GRADE_TAB,
+            EditorTab::Fx => &Self::FX_TAB,
+        }
+    }
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|&f| f == self).unwrap_or(0)
@@ -165,15 +332,20 @@ impl LutEditorField {
             Self::HueShift => "HUE SHIFT",
             Self::WbTemp => "WB TEMP",
             Self::WbTint => "WB TINT",
+            Self::ColorChrome => "COLOR CHROME",
             Self::DualBlend => "DUAL BLEND",
+            Self::EngineMode => "ENGINE",
+            Self::SaveCustomSlot => "SAVE TO SD",
             Self::GrainAlgo => "GRAIN ALGO",
             Self::GrainStrength => "GRAIN STR",
             Self::GrainSize => "GRAIN SIZE",
-            Self::EngineMode => "ENGINE",
-            Self::SaveCustomSlot => "SAVE TO SD",
-            Self::UiPalette => "UI THEME",
             Self::Halation => "HALATION",
+            Self::LightLeak => "LIGHT LEAK",
             Self::GlitchRack => "GLITCH RACK",
+            Self::FocusPeaking => "FOCUS PEAK",
+            Self::ZoneFocus => "HYPERFOCAL",
+            Self::LensFocalMm => "LENS FOCAL",
+            Self::UiPalette => "UI THEME",
         }
     }
 }
@@ -296,7 +468,9 @@ impl StormConfig {
             buf[p + 12] = slot.params.grain_algo as u8;
             buf[p + 13] = (slot.params.grain_strength as u8 & 0x0F)
                 | ((slot.params.grain_size as u8 & 0x0F) << 4);
-            buf[p + 14] = slot.params.halation as u8;
+            buf[p + 14] = (slot.params.halation as u8 & 0x03)
+                | ((slot.params.color_chrome as u8 & 0x03) << 2)
+                | ((slot.params.light_leak as u8 & 0x07) << 4);
             buf[p + 15] = slot.params.glitch_rack.enabled_mask & 0x1F;
             buf[p + 16..p + 21].copy_from_slice(&slot.params.glitch_rack.amounts);
             pos += 47;
@@ -367,7 +541,9 @@ impl StormConfig {
                 grain_algo: GrainAlgorithm::from_u8(buf[p + 12]),
                 grain_strength: GrainStrength::from_u8(buf[p + 13] & 0x0F),
                 grain_size: GrainSize::from_u8((buf[p + 13] >> 4) & 0x0F),
-                halation: HalationMode::from_u8(buf[p + 14]),
+                halation: HalationMode::from_u8(buf[p + 14] & 0x03),
+                color_chrome: ColorChromeEffect::from_u8((buf[p + 14] >> 2) & 0x03),
+                light_leak: LightLeakMode::from_u8((buf[p + 14] >> 4) & 0x07),
                 glitch_rack: GlitchRack {
                     enabled_mask: buf[p + 15] & 0x1F,
                     amounts,
@@ -452,6 +628,8 @@ pub struct UiViewModel {
     pub hud_density: HudDensity,
     pub split_compare: bool,
     pub zebra_enabled: bool,
+    pub focus_peaking: FocusPeakingMode,
+    pub zone_focus: ZoneFocusState,
     pub focus_point: FocusPoint,
     pub exposure: CameraExposureState,
     pub direct_focus: DirectControlFocus,
@@ -470,6 +648,7 @@ pub struct UiViewModel {
     pub capture_busy_frames: u8,
     /// Total frames of the active post-shot save progress overlay.
     pub capture_total_frames: u8,
+    pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
     pub glitch_rack_layer: GlitchLayer,
     pub catalog_count: usize,
@@ -489,6 +668,8 @@ pub struct UiController {
     pub hud_density: HudDensity,
     pub split_compare: bool,
     pub zebra_enabled: bool,
+    pub focus_peaking: FocusPeakingMode,
+    pub zone_focus: ZoneFocusState,
     pub focus_point: FocusPoint,
     pub exposure: CameraExposureState,
     pub direct_focus: DirectControlFocus,
@@ -497,6 +678,7 @@ pub struct UiController {
     pub auto_recommend_l1_17: bool,
     pub capture_busy_frames: u8,
     pub capture_total_frames: u8,
+    pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
     pub glitch_rack_layer: GlitchLayer,
     pub catalog_count: usize,
@@ -525,6 +707,8 @@ impl UiController {
             hud_density: HudDensity::Full,
             split_compare: false,
             zebra_enabled: false,
+            focus_peaking: FocusPeakingMode::Off,
+            zone_focus: ZoneFocusState::default(),
             focus_point: FocusPoint::default(),
             exposure: CameraExposureState::default(),
             direct_focus: DirectControlFocus::None,
@@ -532,6 +716,7 @@ impl UiController {
             auto_recommend_l1_17: false,
             capture_busy_frames: 0,
             capture_total_frames: 0,
+            editor_tab: EditorTab::Grade,
             editor_field: LutEditorField::BaseLut,
             glitch_rack_layer: GlitchLayer::PixelSort,
             catalog_count: 1,
@@ -781,6 +966,35 @@ impl UiController {
         });
     }
 
+    /// Cycles live edge-detect focus peaking (`OFF -> CYAN -> AMBER -> RED`).
+    pub fn cycle_focus_peaking(&mut self) {
+        self.focus_peaking = self.focus_peaking.cycle(1);
+        self.status_toast = FixedName::new(match self.focus_peaking {
+            FocusPeakingMode::Off => "PEAKING OFF",
+            FocusPeakingMode::Cyan => "PEAK CYAN",
+            FocusPeakingMode::Amber => "PEAK AMBER",
+            FocusPeakingMode::Red => "PEAK RED",
+        });
+    }
+
+    /// Toggles the Hyperfocal / Zone-Focus distance bar in Live View.
+    pub fn toggle_zone_focus(&mut self) {
+        self.zone_focus.enabled = !self.zone_focus.enabled;
+        self.status_toast = FixedName::new(if self.zone_focus.enabled {
+            "HYPERFOCAL ON"
+        } else {
+            "HYPERFOCAL OFF"
+        });
+    }
+
+    /// Switches the active two-tab LUT Editor page (`[GRADE]` or `[FX]`).
+    pub fn set_editor_tab(&mut self, tab: EditorTab) {
+        self.editor_tab = tab;
+        if self.editor_field.tab() != tab {
+            self.editor_field = LutEditorField::fields_for_tab(tab)[0];
+        }
+    }
+
     /// Moves and updates the Live View AF focus point indicator.
     pub fn set_focus_point(&mut self, x: u16, y: u16, locked: bool) {
         self.focus_point = FocusPoint {
@@ -825,6 +1039,11 @@ impl UiController {
         // Top-right [ZEB] highlight zebra toggle pill
         if y < 44 && (580..638).contains(&x) {
             self.toggle_zebra();
+            return UiSideEffect::None;
+        }
+        // Top-right [PEAK] focus peaking toggle pill
+        if y < 44 && (518..580).contains(&x) {
+            self.cycle_focus_peaking();
             return UiSideEffect::None;
         }
         // Top-left LUT badge (720×480): 1-tap cycles custom slots C1..C5
@@ -941,10 +1160,12 @@ impl UiController {
                 let idx = self.editor_field.index();
                 let next = (idx + LutEditorField::ALL.len() - 1) % LutEditorField::ALL.len();
                 self.editor_field = LutEditorField::from_index(next);
+                self.editor_tab = self.editor_field.tab();
             }
             CameraAction::NavigateDown => {
                 let idx = self.editor_field.index();
                 self.editor_field = LutEditorField::from_index(idx + 1);
+                self.editor_tab = self.editor_field.tab();
             }
             CameraAction::NavigateLeft => {
                 return self.adjust_editor_field(-1);
@@ -985,20 +1206,52 @@ impl UiController {
         if y < 38 && (580..638).contains(&x) {
             return self.reset_active_sliders();
         }
-        let row = verified_ui_kernels::editor_touch_row(x, y) as usize;
-        if row >= LutEditorField::ALL.len() {
+        // Two-tab bar (y in 36..66): [GRADE] x in 360..540, [FX] x in 540..720
+        if (36..66).contains(&y) && x >= 360 {
+            if x < 540 {
+                self.set_editor_tab(EditorTab::Grade);
+            } else {
+                self.set_editor_tab(EditorTab::Fx);
+            }
             return UiSideEffect::None;
         }
-        let field = LutEditorField::ALL[row];
+        let row = verified_ui_kernels::editor_touch_row(x, y) as usize;
+        let fields = LutEditorField::fields_for_tab(self.editor_tab);
+        if row >= fields.len() {
+            return UiSideEffect::None;
+        }
+        let field = fields[row];
         self.editor_field = field;
         if field == LutEditorField::UiPalette {
             self.cycle_ui_palette();
             return UiSideEffect::None;
         }
+        if field == LutEditorField::ColorChrome {
+            let p = &mut self.active_slot_mut().params;
+            p.color_chrome = p.color_chrome.cycle(1);
+            return UiSideEffect::LutParamsChanged;
+        }
         if field == LutEditorField::Halation {
             let p = &mut self.active_slot_mut().params;
             p.halation = HalationMode::from_u8((p.halation as u8 + 1) % 4);
             return UiSideEffect::LutParamsChanged;
+        }
+        if field == LutEditorField::LightLeak {
+            let p = &mut self.active_slot_mut().params;
+            p.light_leak = p.light_leak.cycle(1);
+            return UiSideEffect::LutParamsChanged;
+        }
+        if field == LutEditorField::FocusPeaking {
+            self.cycle_focus_peaking();
+            return UiSideEffect::None;
+        }
+        if field == LutEditorField::ZoneFocus {
+            self.toggle_zone_focus();
+            return UiSideEffect::None;
+        }
+        if field == LutEditorField::LensFocalMm {
+            self.zone_focus.cycle_focal(1);
+            return UiSideEffect::None;
         }
         if field == LutEditorField::GlitchRack {
             self.active_screen = ActiveScreen::GlitchRackScreen;
@@ -1148,10 +1401,31 @@ impl UiController {
                 self.cycle_ui_palette();
                 return UiSideEffect::None;
             }
+            LutEditorField::ColorChrome => {
+                let p = &mut self.active_slot_mut().params;
+                p.color_chrome = p.color_chrome.cycle(delta);
+            }
             LutEditorField::Halation => {
                 let p = &mut self.active_slot_mut().params;
                 let next = ((p.halation as i32 + d).rem_euclid(4)) as u8;
                 p.halation = HalationMode::from_u8(next);
+            }
+            LutEditorField::LightLeak => {
+                let p = &mut self.active_slot_mut().params;
+                p.light_leak = p.light_leak.cycle(delta);
+            }
+            LutEditorField::FocusPeaking => {
+                self.focus_peaking = self.focus_peaking.cycle(delta);
+                return UiSideEffect::None;
+            }
+            LutEditorField::ZoneFocus => {
+                self.zone_focus.cycle_distance(delta);
+                self.zone_focus.enabled = true;
+                return UiSideEffect::None;
+            }
+            LutEditorField::LensFocalMm => {
+                self.zone_focus.cycle_focal(delta);
+                return UiSideEffect::None;
             }
             LutEditorField::GlitchRack => {
                 self.active_screen = ActiveScreen::GlitchRackScreen;
@@ -1314,6 +1588,8 @@ impl UiController {
             hud_density: self.hud_density,
             split_compare: self.split_compare,
             zebra_enabled: self.zebra_enabled,
+            focus_peaking: self.focus_peaking,
+            zone_focus: self.zone_focus,
             focus_point: self.focus_point,
             exposure: self.exposure,
             direct_focus: self.direct_focus,
@@ -1328,6 +1604,7 @@ impl UiController {
             estimated_shot_ms: self.estimated_shot_ms(),
             capture_busy_frames: self.capture_busy_frames,
             capture_total_frames: self.capture_total_frames,
+            editor_tab: self.editor_tab,
             editor_field: self.editor_field,
             glitch_rack_layer: self.glitch_rack_layer,
             catalog_count: self.catalog_count,
@@ -1468,8 +1745,8 @@ mod tests {
         assert_eq!(verified_ui_kernels::editor_touch_row(100, 100), 255);
         assert_eq!(verified_ui_kernels::editor_touch_row(400, 10), 255);
         assert_eq!(verified_ui_kernels::editor_touch_row(400, 470), 255);
-        assert_eq!(verified_ui_kernels::editor_touch_row(400, 36), 0);
-        assert_eq!(verified_ui_kernels::editor_touch_row(400, 36 + 17 * 24), 17);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 68), 0);
+        assert_eq!(verified_ui_kernels::editor_touch_row(400, 68 + 12 * 30), 12);
         assert_eq!(verified_ui_kernels::clamp_active_slot(99), 4);
         assert_eq!(verified_ui_kernels::slider_pos_to_pct_snap5(0), 0);
         assert_eq!(verified_ui_kernels::slider_pos_to_pct_snap5(57), 50);
@@ -1502,20 +1779,25 @@ mod tests {
         ui.set_catalog(&["STANDARD", "KODAK_2383", "CLASSIC_CHROME"]);
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
         assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
-        for row in 0..LutEditorField::ALL.len() {
-            let y = 36 + (row as u16) * 24 + 10;
-            ui.handle_event(HardwareEvent::TouchPoint { x: 570, y });
-            if ui.active_screen == ActiveScreen::GlitchRackScreen {
-                // Exercise Glitch Rack screen toggles, slider touch, seed reroll, clear & return
-                ui.handle_event(HardwareEvent::TouchPoint { x: 400, y: 80 });
-                ui.handle_event(HardwareEvent::TouchPoint { x: 560, y: 150 });
-                ui.handle_event(HardwareEvent::RearDial(1));
-                ui.handle_event(HardwareEvent::TouchPoint { x: 540, y: 15 }); // [SEED]
-                ui.handle_event(HardwareEvent::TouchPoint { x: 600, y: 15 }); // [CLR]
-                ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
-            } else {
-                ui.handle_event(HardwareEvent::RearDial(1));
-                ui.handle_event(HardwareEvent::RearDial(-1));
+        // Exercise both GRADE and FX tabs via touch + dial
+        for tab in [EditorTab::Grade, EditorTab::Fx] {
+            let tab_x = if tab == EditorTab::Grade { 440 } else { 620 };
+            ui.handle_event(HardwareEvent::TouchPoint { x: tab_x, y: 50 });
+            assert_eq!(ui.editor_tab, tab);
+            for row in 0..LutEditorField::fields_for_tab(tab).len() {
+                let y = 68 + (row as u16) * 30 + 12;
+                ui.handle_event(HardwareEvent::TouchPoint { x: 570, y });
+                if ui.active_screen == ActiveScreen::GlitchRackScreen {
+                    ui.handle_event(HardwareEvent::TouchPoint { x: 400, y: 80 });
+                    ui.handle_event(HardwareEvent::TouchPoint { x: 560, y: 150 });
+                    ui.handle_event(HardwareEvent::RearDial(1));
+                    ui.handle_event(HardwareEvent::TouchPoint { x: 540, y: 15 }); // [SEED]
+                    ui.handle_event(HardwareEvent::TouchPoint { x: 600, y: 15 }); // [CLR]
+                    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+                } else {
+                    ui.handle_event(HardwareEvent::RearDial(1));
+                    ui.handle_event(HardwareEvent::RearDial(-1));
+                }
             }
         }
         // Reset + A|B header pills in editor + live view touch pills

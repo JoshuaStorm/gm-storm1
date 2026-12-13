@@ -27,9 +27,9 @@ use gm1_lut::pipeline::{
 };
 use gm1_lut::{
     apply_glitch_rack_yuyv, apply_glitch_yuyv, apply_grain_yuyv, apply_halation_yuyv,
-    apply_mode_b17_yuyv, downsample_33_to_17, GlitchConfig, GlitchMode, GrainAlgorithm,
-    GrainConfig, GrainSize, GrainStrength, HalationMode, Lut3DQ12, L1_LUT_ENTRIES,
-    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    apply_light_leak_yuyv, apply_mode_b17_yuyv, downsample_33_to_17, GlitchConfig, GlitchMode,
+    GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12,
+    L1_LUT_ENTRIES, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     ActiveScreen, HardwareEvent, PhysicalButton, ShellMode, UiController, UiSideEffect,
@@ -620,6 +620,35 @@ pub unsafe extern "C" fn gm1_apply_halation_yuyv(
     0
 }
 
+/// Applies a procedural analog film-door light leak in-place to a YUYV buffer and cleans D-cache.
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_light_leak_yuyv")]
+pub unsafe extern "C" fn gm1_apply_light_leak_yuyv(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+    mode_code: u32,
+    seed: u32,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 2 || height < 2 {
+        return 1;
+    }
+    let len = width.saturating_mul(height).saturating_mul(2);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    apply_light_leak_yuyv(
+        buf,
+        width,
+        height,
+        LightLeakMode::from_u8(mode_code as u8),
+        seed,
+    );
+    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    0
+}
+
 /// Applies a zero-allocation circuit-bend / datamosh glitch mode in-place to a YUYV buffer
 /// and cleans D-cache.
 ///
@@ -869,6 +898,14 @@ mod tests {
         );
         assert_eq!(
             unsafe { gm1_apply_halation_yuyv(yuyv.as_mut_ptr(), 32, 8, 2) },
+            0
+        );
+        assert_eq!(
+            unsafe { gm1_apply_light_leak_yuyv(core::ptr::null_mut(), 32, 8, 1, 42) },
+            1
+        );
+        assert_eq!(
+            unsafe { gm1_apply_light_leak_yuyv(yuyv.as_mut_ptr(), 32, 8, 1, 42) },
             0
         );
         assert_eq!(

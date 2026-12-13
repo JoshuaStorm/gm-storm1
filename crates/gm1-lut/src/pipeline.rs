@@ -10,6 +10,7 @@ use libm::{cosf, powf, sinf};
 use crate::glitch::GlitchLayer;
 use crate::grain::{GrainAlgorithm, GrainSize, GrainStrength};
 use crate::halation::HalationMode;
+use crate::light_leak::LightLeakMode;
 use crate::{LutEngineMode, L1_LUT_ENTRIES, L1_LUT_SIZE, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
 
 /// Q12 fixed-point unit (`1.0` == `4096`, `>> 12` normalization).
@@ -869,6 +870,41 @@ fn invert_monotonic_curve_q16(curve: &[u32; SHAPER_LEN], target_y: u32) -> u16 {
     ((pos_q12 + 127) / ((SHAPER_LEN - 1) as u64)).min(Q12_ONE as u64) as u16
 }
 
+/// Fujifilm-inspired Color Chrome Effect: deepens luminance on hyper-saturated colors (vivid reds,
+/// blues, greens) during LUT baking so saturated subjects keep tonal depth instead of clipping flat.
+/// Costs `0 ms` post-shot because it bakes directly into the 3D LUT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum ColorChromeEffect {
+    #[default]
+    Off = 0,
+    Weak = 1,
+    Strong = 2,
+}
+
+impl ColorChromeEffect {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Weak,
+            2 => Self::Strong,
+            _ => Self::Off,
+        }
+    }
+
+    pub const fn cycle(self, delta: i8) -> Self {
+        let idx = (self as i8 + delta).rem_euclid(3) as u8;
+        Self::from_u8(idx)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Weak => "WEAK",
+            Self::Strong => "STRONG",
+        }
+    }
+}
+
 /// In-camera LUT adjustment parameters (Lumix L10-inspired editor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LutParams {
@@ -898,6 +934,10 @@ pub struct LutParams {
     pub grain_size: GrainSize,
     /// Analog remjet-free film halation preset (`Off`, `Subtle`, `Cine800T`, `Strong`).
     pub halation: crate::halation::HalationMode,
+    /// Fujifilm-inspired Color Chrome Effect (`Off`, `Weak`, `Strong`, 0 ms post-shot).
+    pub color_chrome: ColorChromeEffect,
+    /// Procedural analog film-door light leak (`Off`, `LeftWarm`, `RightAmber`, `DualEdge`, `Random`).
+    pub light_leak: LightLeakMode,
     /// Multi-layer modular circuit-bend / datamosh Glitch Rack.
     pub glitch_rack: crate::glitch::GlitchRack,
 }
@@ -918,6 +958,8 @@ impl Default for LutParams {
             grain_strength: GrainStrength::Off,
             grain_size: GrainSize::Small,
             halation: crate::halation::HalationMode::Off,
+            color_chrome: ColorChromeEffect::Off,
+            light_leak: LightLeakMode::Off,
             glitch_rack: crate::glitch::GlitchRack::default(),
         }
     }
@@ -1065,6 +1107,12 @@ pub fn bake_working_lut(
     let has_hi_sh = params.highlights != 0 || params.shadows != 0;
     let has_sat = params.saturation != 0;
     let has_hue = params.hue_shift_deg != 0;
+    let has_chrome = params.color_chrome != ColorChromeEffect::Off;
+    let chrome_strength_q12: i32 = match params.color_chrome {
+        ColorChromeEffect::Off => 0,
+        ColorChromeEffect::Weak => 620, // ~15% max luma deepening at full chroma
+        ColorChromeEffect::Strong => 1120, // ~27% max luma deepening at full chroma
+    };
 
     let (m00, m01, m02, m10, m11, m12, m20, m21, m22) = if has_hue {
         let hue_rad = (params.hue_shift_deg as f32) * (core::f32::consts::PI / 180.0);
@@ -1114,7 +1162,7 @@ pub fn bake_working_lut(
     }
 
     // Fast branchless path for the most common live-slider adjustment (single LUT + opacity/contrast).
-    if base_b.is_none() && !has_wb && !has_hi_sh && !has_sat && !has_hue {
+    if base_b.is_none() && !has_wb && !has_hi_sh && !has_sat && !has_hue && !has_chrome {
         #[cfg(all(target_arch = "arm", target_os = "none"))]
         {
             let op_inv = (opacity_q12 as u32) | ((inv_opacity_q12 as u32) << 16);
@@ -1267,6 +1315,24 @@ pub fn bake_working_lut(
                     r = nr;
                     g = ng;
                     b = nb;
+                }
+
+                // Color Chrome Effect: deepen luminance proportionally to chroma squared
+                // so hyper-saturated reds/greens/blues keep rich tonal texture (0 ms post-shot).
+                if has_chrome {
+                    let cr = r.clamp(0, 4096);
+                    let cg = g.clamp(0, 4096);
+                    let cb = b.clamp(0, 4096);
+                    let cmax = cr.max(cg).max(cb);
+                    let cmin = cr.min(cg).min(cb);
+                    let chroma = cmax - cmin; // 0..=4096
+                    if chroma > 512 {
+                        let chroma_sq = (chroma * chroma) >> 12; // 0..=4096
+                        let gain = 4096 - ((chroma_sq * chrome_strength_q12) >> 12);
+                        r = (r * gain + 2048) >> 12;
+                        g = (g * gain + 2048) >> 12;
+                        b = (b * gain + 2048) >> 12;
+                    }
                 }
 
                 // SAFETY: `idx < WORKING_LUT_ENTRIES <= out_33.len()`.
@@ -1477,6 +1543,10 @@ pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &Lut
         HalationMode::Off => 0,
         HalationMode::Subtle | HalationMode::Cine800T | HalationMode::Strong => 240,
     };
+    let leak_ms: u16 = match params.light_leak {
+        LightLeakMode::Off => 0,
+        _ => 40,
+    };
     let mut glitch_ms: u16 = 0;
     let mask = params.glitch_rack.enabled_mask & 0x1F;
     if (mask & GlitchLayer::PixelSort.bit()) != 0 {
@@ -1494,7 +1564,7 @@ pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &Lut
     if (mask & GlitchLayer::ChromaBend.bit()) != 0 {
         glitch_ms += 80;
     }
-    lut_ms + grain_ms + halation_ms + glitch_ms
+    lut_ms + grain_ms + halation_ms + leak_ms + glitch_ms
 }
 
 pub struct LutPipeline {

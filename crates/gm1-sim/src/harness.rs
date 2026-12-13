@@ -15,10 +15,11 @@ use embedded_graphics_core::{
 };
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
-    apply_glitch_rack_rgb8, apply_grain_rgb8, apply_halation_rgb8, bake_working_lut,
-    generate_recipe_lut_33, parse_any_lut_into_33, parse_cube_into_33, serialize_cube_33,
-    FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm, GrainConfig, GrainStrength, HalationMode,
-    Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    apply_glitch_rack_rgb8, apply_grain_rgb8, apply_halation_rgb8, apply_light_leak_rgb8,
+    bake_working_lut, generate_recipe_lut_33, parse_any_lut_into_33, parse_cube_into_33,
+    serialize_cube_33, ColorChromeEffect, FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm,
+    GrainConfig, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, LutPipeline,
+    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -492,12 +493,32 @@ impl SimHarness {
             );
         }
 
+        if params.light_leak != LightLeakMode::Off {
+            apply_light_leak_rgb8(
+                &mut self.frame.rgb,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+                params.light_leak,
+                params.glitch_rack.seed as u32,
+            );
+        }
+
         if params.glitch_rack.is_active() {
             apply_glitch_rack_rgb8(
                 &mut self.frame.rgb,
                 OSD_WIDTH as usize,
                 OSD_HEIGHT as usize,
                 params.glitch_rack,
+            );
+        }
+
+        // Live-view-only manual focus peaking overlay (never baked into saved stills)
+        if self.ui.focus_peaking != gm1_ui_core::FocusPeakingMode::Off {
+            gm1_ui_theme::apply_focus_peaking_rgb8(
+                &mut self.frame.rgb,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+                self.ui.focus_peaking,
             );
         }
 
@@ -1455,6 +1476,15 @@ impl SimHarness {
                 },
             );
         }
+        if params.light_leak != LightLeakMode::Off {
+            apply_light_leak_rgb8(
+                &mut rgb,
+                w,
+                h,
+                params.light_leak,
+                params.glitch_rack.seed as u32,
+            );
+        }
         if params.glitch_rack.is_active() {
             apply_glitch_rack_rgb8(&mut rgb, w, h, params.glitch_rack);
         }
@@ -2102,6 +2132,208 @@ impl SimHarness {
         Ok(())
     }
 
+    /// Renders a 2×5 full-res Analog FX & Retro CCD showcase (`2400×640`) showing:
+    /// `DIGICAM 2003`, `COLOR CHROME (STRONG)`, `LEAK: LEFT WARM`, `LEAK: RIGHT AMBER`,
+    /// and `LEAK: DUAL EDGE` (top row: full frame, bottom row: true 1:1 native pixel crop).
+    pub fn render_analog_fx_showcase(
+        &mut self,
+        fullres_raw: Option<&LinearRawFrame>,
+        out_path: &Path,
+    ) -> Result<(), String> {
+        use embedded_graphics::{
+            geometry::Point,
+            mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+            pixelcolor::Rgb888,
+            text::Text,
+            Drawable,
+        };
+        use gm1_lut::{GrainSize, LutParams};
+
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.focus_point.visible = false;
+        self.ui.focus_peaking = gm1_ui_core::FocusPeakingMode::Off;
+        let names = self.sd.list_cube_names();
+        let find_lut = |name: &str| names.iter().position(|n| n == name).unwrap_or(0);
+
+        let cols = [
+            (
+                "DIGICAM_2003",
+                LutParams {
+                    opacity_pct: 95,
+                    halation: HalationMode::Subtle,
+                    grain_algo: GrainAlgorithm::BlueNoiseDither,
+                    grain_strength: GrainStrength::Weak,
+                    grain_size: GrainSize::Small,
+                    ..LutParams::default()
+                },
+                "DIGICAM 2003",
+                "Early-2000s CCD",
+            ),
+            (
+                "FUJI_VELVIA_50",
+                LutParams {
+                    opacity_pct: 95,
+                    saturation: 20,
+                    color_chrome: ColorChromeEffect::Strong,
+                    ..LutParams::default()
+                },
+                "COLOR CHROME",
+                "Deep chroma (0ms)",
+            ),
+            (
+                "KODAK_GOLD_200",
+                LutParams {
+                    opacity_pct: 90,
+                    light_leak: LightLeakMode::LeftWarm,
+                    ..LutParams::default()
+                },
+                "LEAK: LEFT WARM",
+                "Crimson hinge leak",
+            ),
+            (
+                "PORTRA_400",
+                LutParams {
+                    opacity_pct: 90,
+                    light_leak: LightLeakMode::RightAmber,
+                    ..LutParams::default()
+                },
+                "LEAK: RIGHT AMBER",
+                "Golden spool leak",
+            ),
+            (
+                "CINESTILL_800T",
+                LutParams {
+                    opacity_pct: 90,
+                    halation: HalationMode::Subtle,
+                    light_leak: LightLeakMode::DualEdge,
+                    ..LutParams::default()
+                },
+                "LEAK: DUAL EDGE",
+                "Dual film-door leak",
+            ),
+        ];
+
+        let (tile_w, tile_h) = if fullres_raw.is_some() {
+            (480u32, 320u32)
+        } else {
+            (360u32, 240u32)
+        };
+        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 5, tile_h * 2);
+
+        for (col_idx, (lut_name, params, title, subtitle)) in cols.iter().enumerate() {
+            {
+                let slot = self.ui.active_slot_mut();
+                slot.lut_index = find_lut(lut_name) as u8;
+                slot.lut_name = gm1_ui_core::FixedName::new(lut_name);
+                slot.params = *params;
+            }
+            self.reload_active_lut();
+
+            let ox = col_idx as u32 * tile_w;
+            let (full_buf, src_w, src_h) = if let Some(raw) = fullres_raw {
+                (
+                    self.render_fullres_still_rgb(raw, params),
+                    raw.width as usize,
+                    raw.height as usize,
+                )
+            } else {
+                self.render_frame();
+                (
+                    self.frame.rgb.clone(),
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                )
+            };
+            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, 0, tile_w, tile_h);
+
+            if fullres_raw.is_some() {
+                let crop_x0 = ((src_w * 20) / 100).min(src_w.saturating_sub(tile_w as usize));
+                let crop_y0 = ((src_h * 18) / 100).min(src_h.saturating_sub(tile_h as usize));
+                for ty in 0..tile_h as usize {
+                    let row = (crop_y0 + ty) * src_w;
+                    for tx in 0..tile_w as usize {
+                        let i = (row + crop_x0 + tx) * 3;
+                        sheet.put_pixel(
+                            ox + tx as u32,
+                            tile_h + ty as u32,
+                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                        );
+                    }
+                }
+            } else {
+                for ty in 0..tile_h {
+                    let sy = 80 + (ty / 2) as usize;
+                    for tx in 0..tile_w {
+                        let sx = 120 + (tx / 2) as usize;
+                        let i = (sy * src_w + sx) * 3;
+                        sheet.put_pixel(
+                            ox + tx,
+                            tile_h + ty,
+                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                        );
+                    }
+                }
+            }
+
+            let draw_caption =
+                |img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, y0: u32, text: &str, fg: Rgb888| {
+                    for ly in 0..22u32 {
+                        for lx in 0..tile_w {
+                            img.put_pixel(ox + lx, y0 + ly, Rgb([18, 14, 30]));
+                        }
+                    }
+                    struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+                    impl OriginDimensions for ImgTarget<'_> {
+                        fn size(&self) -> Size {
+                            Size::new(self.0.width(), self.0.height())
+                        }
+                    }
+                    impl DrawTarget for ImgTarget<'_> {
+                        type Color = Rgb888;
+                        type Error = core::convert::Infallible;
+                        fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                        where
+                            I: IntoIterator<Item = Pixel<Self::Color>>,
+                        {
+                            for Pixel(pt, c) in pixels {
+                                if pt.x >= 0
+                                    && pt.y >= 0
+                                    && (pt.x as u32) < self.0.width()
+                                    && (pt.y as u32) < self.0.height()
+                                {
+                                    self.0.put_pixel(
+                                        pt.x as u32,
+                                        pt.y as u32,
+                                        Rgb([c.r(), c.g(), c.b()]),
+                                    );
+                                }
+                            }
+                            Ok(())
+                        }
+                    }
+                    let style = MonoTextStyle::new(&FONT_9X15_BOLD, fg);
+                    let mut dt = ImgTarget(img);
+                    let _ = Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style)
+                        .draw(&mut dt);
+                };
+            let crop_tag = if fullres_raw.is_some() {
+                "1:1 CROP"
+            } else {
+                "2X CROP"
+            };
+            draw_caption(&mut sheet, 0, title, Rgb888::new(255, 158, 44));
+            draw_caption(
+                &mut sheet,
+                tile_h,
+                &format!("{crop_tag} | {subtitle}"),
+                Rgb888::new(107, 229, 255),
+            );
+        }
+
+        sheet.save(out_path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Renders a side-by-side comparison (`1444×508`) of In-Camera Live View (`ModeA` 10³ Hybrid
     /// ISP + fast 4.8 insns/px grain @ 60 fps) vs Final Captured Still (`ModeB` 33³ Q12 NEON
     /// Tetrahedral + 3-layer `DYECLOUD` grain @ ±1 LSB fidelity).
@@ -2380,13 +2612,18 @@ impl SimHarness {
         self.press_button(PhysicalButton::DpadDown);
         self.rotate_dial(3);
         emit(self, 10)?;
-        // Skip WB Tint & Dual Blend -> GrainAlgo -> DYECLOUD (5), Weak, Small
+        // Skip WB Tint -> ColorChrome (WEAK) -> snapshot GRADE tab -> switch to FX & HUD tab -> DYECLOUD
         self.press_button(PhysicalButton::DpadDown);
-        self.press_button(PhysicalButton::DpadDown);
-        self.press_button(PhysicalButton::DpadDown);
+        self.press_button(PhysicalButton::DpadDown); // ColorChrome
+        self.rotate_dial(1); // Off -> Weak
+        emit(self, 12)?;
+        save_still(self, "lut_editor.png")?;
+
+        // Switch to FX & HUD tab -> GrainAlgo -> DYECLOUD (5)
+        self.tap(620, 50);
         self.rotate_dial(5); // Off -> ColorDyeCloud (auto sets Weak / Small)
         emit(self, 18)?;
-        save_still(self, "lut_editor.png")?;
+        save_still(self, "lut_editor_fx_tab.png")?;
 
         // Snapshot the dedicated modular Glitch Rack sub-screen (does not alter demo flow)
         if stills_dir.is_some() {
@@ -2406,11 +2643,9 @@ impl SimHarness {
             self.render_frame();
         }
 
-        // Save C1 to SD (from GrainAlgo index 10 -> SaveCustomSlot index 14 = 4 steps)
-        for _ in 0..4 {
-            self.press_button(PhysicalButton::DpadDown);
-        }
-        self.press_button(PhysicalButton::MenuSet);
+        // Return to GRADE tab & Save C1 to SD (tap row 12 = SaveCustomSlot)
+        self.tap(440, 50);
+        self.tap(500, 68 + 12 * 30 + 12);
         emit(self, 18)?;
 
         // Live View [A|B] Split-Screen Compare on Castle (Clean RAW vs Warm Golden Film)
@@ -2616,8 +2851,8 @@ mod tests {
         sim.press_button(PhysicalButton::DpadDown); // Contrast
         sim.rotate_dial(5); // 0 -> +25
 
-        // Navigate down to SaveCustomSlot (index 14; currently at index 2 -> 12 steps)
-        for _ in 0..12 {
+        // Navigate down to SaveCustomSlot (index 12; currently at index 2 -> 10 steps)
+        for _ in 0..10 {
             sim.press_button(PhysicalButton::DpadDown);
         }
         sim.press_button(PhysicalButton::MenuSet); // Save custom .cube + STORM1_CFG.BIN
@@ -2688,7 +2923,7 @@ mod tests {
         assert_eq!(sim.view_model().secondary_lut_name.as_str(), "CLASSIC_NEG");
 
         sim.press_button(PhysicalButton::DpadLeft); // Open LUT Editor
-        for _ in 0..9 {
+        for _ in 0..10 {
             sim.press_button(PhysicalButton::DpadDown);
         }
         sim.rotate_dial(10); // 0% -> 50%
@@ -2726,22 +2961,18 @@ mod tests {
         );
         let hash_clean = sim.framebuffer().pixel_hash();
 
-        // Open LUT Editor -> navigate to GrainAlgo (index 10) -> OrganicHalide + Strong + Large
+        // Open LUT Editor -> switch to FX & HUD tab (GrainAlgo is row 0) -> OrganicHalide + Strong + Large
         sim.press_button(PhysicalButton::DpadLeft);
-        for _ in 0..10 {
-            sim.press_button(PhysicalButton::DpadDown);
-        }
+        sim.tap(620, 50); // Switch to FX & HUD tab
         sim.rotate_dial(2); // Off -> FastHashLuma -> OrganicHalide
         sim.press_button(PhysicalButton::DpadDown); // GrainStrength
         sim.rotate_dial(1); // Weak -> Strong
         sim.press_button(PhysicalButton::DpadDown); // GrainSize
         sim.rotate_dial(1); // Small -> Large
 
-        // Save to SD (index 14; currently at 12 -> 2 steps)
-        for _ in 0..2 {
-            sim.press_button(PhysicalButton::DpadDown);
-        }
-        sim.press_button(PhysicalButton::MenuSet);
+        // Switch back to GRADE tab and tap SaveCustomSlot (row 12)
+        sim.tap(440, 50);
+        sim.tap(500, 68 + 12 * 30 + 12);
         sim.press_button(PhysicalButton::Playback);
 
         let hash_grain = sim.framebuffer().pixel_hash();
@@ -2841,11 +3072,11 @@ mod tests {
         );
         // 1. Open LUT Editor and tap directly on slider tracks (Opacity row 1, Contrast row 2)
         sim.press_button(PhysicalButton::DpadLeft);
-        // Opacity row 1 (y = 36 + 24 + 12 = 72): tap midpoint x = 571 (~50%)
-        sim.tap(571, 72);
+        // Opacity row 1 (y = 68 + 30 + 14 = 112): tap midpoint x = 571 (~50%)
+        sim.tap(571, 112);
         assert_eq!(sim.view_model().lut_params.opacity_pct, 50);
-        // Contrast row 2 (y = 36 + 48 + 12 = 96): tap right side x = 600 (~+50)
-        sim.tap(600, 96);
+        // Contrast row 2 (y = 68 + 60 + 14 = 142): tap right side x = 600 (~+50)
+        sim.tap(600, 142);
         assert!(sim.view_model().lut_params.contrast >= 45);
 
         // 2. Return to Live View and tap [A|B] split pill (675, 20)

@@ -6,6 +6,7 @@ pub mod cube;
 pub mod glitch;
 pub mod grain;
 pub mod halation;
+pub mod light_leak;
 pub mod pipeline;
 pub mod recipes;
 pub mod verified_kernels;
@@ -25,10 +26,11 @@ pub use grain::{
 pub use halation::{
     apply_halation_linear_rgb, apply_halation_rgb8, apply_halation_yuyv, HalationMode,
 };
+pub use light_leak::{apply_light_leak_rgb8, apply_light_leak_yuyv, LightLeakMode};
 pub use pipeline::{
     apply_mode_b17_yuyv, bake_working_lut, downsample_33_to_17, estimate_shot_latency_ms,
-    generate_filmic_demo_lut_33, HybridIspLut, LutFitMetrics, LutParams, LutPipeline, Q12_MAX,
-    Q12_ONE, SHAPER_LEN,
+    generate_filmic_demo_lut_33, ColorChromeEffect, HybridIspLut, LutFitMetrics, LutParams,
+    LutPipeline, Q12_MAX, Q12_ONE, SHAPER_LEN,
 };
 pub use recipes::{generate_recipe_lut_33, FilmRecipe};
 

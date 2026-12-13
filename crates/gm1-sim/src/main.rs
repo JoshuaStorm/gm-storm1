@@ -58,6 +58,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--glitch-showcase")
         .map(|w| PathBuf::from(&w[1]));
+    let analog_fx_showcase = args
+        .windows(2)
+        .find(|w| w[0] == "--analog-fx-showcase")
+        .map(|w| PathBuf::from(&w[1]));
     let validate_lut = args
         .windows(2)
         .find(|w| w[0] == "--validate-lut")
@@ -219,6 +223,17 @@ fn main() {
         sim.render_glitch_showcase(fullres.as_ref(), out_p)
             .expect("failed to render glitch showcase");
         println!("Rendered glitch showcase to {}", out_p.display());
+        return;
+    }
+
+    if let Some(ref out_p) = analog_fx_showcase {
+        let fullres = img_path
+            .as_ref()
+            .filter(|p| is_raw_extension(p))
+            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+        sim.render_analog_fx_showcase(fullres.as_ref(), out_p)
+            .expect("failed to render analog fx showcase");
+        println!("Rendered analog fx showcase to {}", out_p.display());
         return;
     }
 
@@ -404,6 +419,14 @@ fn main() {
                 Ok(()) => println!("Loaded photo: {}", p.display()),
                 Err(e) => eprintln!("Failed to load {}: {e}", p.display()),
             }
+        }
+        if window.is_key_pressed(Key::K, KeyRepeat::No) {
+            sim.ui.cycle_focus_peaking();
+            sim.render_frame();
+        }
+        if window.is_key_pressed(Key::D, KeyRepeat::No) {
+            sim.ui.toggle_zone_focus();
+            sim.render_frame();
         }
         if window.is_key_pressed(Key::C, KeyRepeat::No) {
             sim.trigger_shutter_capture();

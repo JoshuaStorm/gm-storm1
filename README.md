@@ -14,16 +14,24 @@ Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real
 ### In-Camera Grading Styles Across 3 Sony `.ARW` RAW Scenes
 ![In-Camera Grading Styles Showcase Grid](docs/media/styles_showcase_grid.png)
 
-| Live View HUD (1-Button Exposure Triangle) | L10 Quick Menu (Split View) |
+| Live View HUD (Exposure Triangle + 20mm Hyperfocal Bar) | L10 Quick Menu (Split View) |
 | :---: | :---: |
 | ![Live View HUD](docs/media/hud_live_view.png) | ![L10 Quick Menu](docs/media/qmenu_l10.png) |
 
-| In-Camera LUT Editor (`KODAK_GOLD_200` + `DYECLOUD`) | Before / After Split-Screen Compare |
+| LUT Editor — `[GRADE]` Tab | LUT Editor — `[FX & HUD]` Tab |
 | :---: | :---: |
-| ![LUT Editor](docs/media/lut_editor.png) | ![Before / After Split Compare](docs/media/split_compare.png) |
+| ![LUT Editor Grade Tab](docs/media/lut_editor.png) | ![LUT Editor FX and HUD Tab](docs/media/lut_editor_fx_tab.png) |
 
-### All 12 Built-In Film Recipes
+### Before / After Split-Screen Compare
+![Before / After Split Compare](docs/media/split_compare.png)
+
+### Built-In Film Recipes (13 Presets Including 2003 CCD Digicam)
 ![12 Curated Film Recipes](docs/media/recipes_12_sheet.png)
+
+### Retro CCD, Color Chrome & Analog Light Leaks (Full Frame + 1:1 Full-Res Crop)
+![Analog FX Showcase](docs/media/analog_fx_showcase.png)
+
+Early-2000s CCD digicam look (`DIGICAM_2003`), Fuji-style **Color Chrome Effect** (`0 ms` shot latency), and organic film-door **Analog Light Leaks** (`LEFT WARM`, `RIGHT AMBER`, `DUAL EDGE`, and `RANDOM` per-shot mode).
 
 ### All 5 Film Grain Modes (Full Frame + 1:1 Full-Res Crop)
 ![All 5 Film Grain Modes](docs/media/grain_modes_showcase.png)
@@ -46,10 +54,10 @@ A dedicated 5-stage circuit-bend & datamosh rack (`PIXEL SORT`, `BLOCK MOSH`, `S
 Smooth 60 fps live view while framing, paired with full-precision grading and grain on every captured still.
 
 ## Key Features
-- **In-Camera Film Grading:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 12 built-in film recipes, dual-LUT A/B blending, and full tone/color sliders (`Opacity`, `Contrast`, `Highlights`, `Shadows`, `Saturation`, `Hue`, `WB Temp/Tint`) saved across 5 custom slots (`C1`–`C5`).
-- **Analog Film Grain & Halation:** 5 selectable film grain textures (from fast luma grain to organic silver-halide and 3-layer color dye-cloud) plus 4 remjet-free analog halation presets.
+- **In-Camera Film Grading:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 13 built-in film recipes (including `DIGICAM_2003`), dual-LUT A/B blending, `0 ms` **Color Chrome Effect**, live post-shot latency readout, and full tone/color sliders saved across 5 custom slots (`C1`–`C5`).
+- **Analog Film Grain, Halation & Light Leaks:** 5 selectable film grain textures, 4 remjet-free analog halation presets, and 4 organic film-door light leak modes (`LEFT WARM`, `RIGHT AMBER`, `DUAL EDGE`, `RANDOM`).
 - **Modular Glitch Rack:** 5 stackable circuit-bend and datamosh effects with independent per-layer ON/OFF toggles, intensity sliders, and instant pattern rerolling.
-- **Fast Camera UI:** 1-button Exposure Triangle, L10-inspired Quick Menu, touch-to-place AF reticle, 95% IRE highlight zebras, live `[A|B]` split compare, selectable `StormTwilight` & `ClassicHighContrast` palettes, and instant `Fn1`-hold fallback to stock Panasonic menus.
+- **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, edge-detect **Focus Peaking** (`CYAN`/`AMBER`/`RED`), live **Hyperfocal / Zone-Focus DOF bar** (default `20mm` pancake lens), touch-to-place AF reticle, 95% IRE highlight zebras, live `[A|B]` split compare, and instant `Fn1`-hold fallback to stock Panasonic menus.
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD card recipe export.
 
 ## Technical Details

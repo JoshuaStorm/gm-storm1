@@ -15,12 +15,67 @@ use embedded_graphics::{
 };
 use gm1_lut::{GrainAlgorithm, GrainStrength, LutEngineMode};
 use gm1_ui_core::{
-    ActiveScreen, DirectControlFocus, HudDensity, LutEditorField, QuickMenuMode, ShellMode,
-    UiPalette, UiViewModel,
+    ActiveScreen, DirectControlFocus, EditorTab, FocusPeakingMode, HudDensity, LutEditorField,
+    QuickMenuMode, ShellMode, UiPalette, UiViewModel,
 };
 
 pub const OSD_WIDTH: u32 = 720;
 pub const OSD_HEIGHT: u32 = 480;
+
+/// Overlays real-time Sobel edge-detect manual focus peaking onto an RGB888 live-view frame
+/// (strictly a Live View shooting aid — never baked into saved stills).
+pub fn apply_focus_peaking_rgb8(
+    rgb: &mut [u8],
+    width: usize,
+    height: usize,
+    mode: FocusPeakingMode,
+) {
+    if mode == FocusPeakingMode::Off || width < 4 || height < 4 || rgb.len() < width * height * 3 {
+        return;
+    }
+    let (pr, pg, pb) = match mode {
+        FocusPeakingMode::Off => return,
+        FocusPeakingMode::Cyan => (64u8, 235u8, 255u8),
+        FocusPeakingMode::Amber => (255u8, 170u8, 32u8),
+        FocusPeakingMode::Red => (255u8, 56u8, 56u8),
+    };
+    let row_bytes = width * 3;
+    // Fast horizontal + vertical gradient (|L(x+1)-L(x-1)| + |L(y+1)-L(y-1)|) with 0 heap alloc.
+    // Scan bottom-up, right-to-left? No — just compute edge from luma using a 1-row rolling check
+    // or in-place forward/backward? Better: keep a small 720-byte prev-row luma buffer on stack!
+    let mut prev_luma = [0u8; OSD_WIDTH as usize];
+    let mut cur_luma = [0u8; OSD_WIDTH as usize];
+    let w_clamped = width.min(OSD_WIDTH as usize);
+
+    for (x, slot) in prev_luma.iter_mut().enumerate().take(w_clamped) {
+        let p = x * 3;
+        *slot =
+            ((77 * rgb[p] as u32 + 150 * rgb[p + 1] as u32 + 29 * rgb[p + 2] as u32) >> 8) as u8;
+    }
+    for y in 1..(height - 1) {
+        let row_off = y * row_bytes;
+        let next_off = (y + 1) * row_bytes;
+        for (x, slot) in cur_luma.iter_mut().enumerate().take(w_clamped) {
+            let p = row_off + x * 3;
+            *slot = ((77 * rgb[p] as u32 + 150 * rgb[p + 1] as u32 + 29 * rgb[p + 2] as u32) >> 8)
+                as u8;
+        }
+        for x in 1..(w_clamped - 1) {
+            let gx = cur_luma[x + 1].abs_diff(cur_luma[x - 1]) as u16;
+            let np = next_off + x * 3;
+            let nl = ((77 * rgb[np] as u32 + 150 * rgb[np + 1] as u32 + 29 * rgb[np + 2] as u32)
+                >> 8) as u8;
+            let gy = nl.abs_diff(prev_luma[x]) as u16;
+            if gx + gy >= 84 {
+                let dp = row_off + x * 3;
+                rgb[dp] = pr;
+                rgb[dp + 1] = pg;
+                rgb[dp + 2] = pb;
+            }
+        }
+        prev_luma[..w_clamped].copy_from_slice(&cur_luma[..w_clamped]);
+    }
+}
 
 /// Overlays 45-degree diagonal 95% IRE highlight zebra stripes onto an RGB888 live-view frame
 /// wherever pixel luminance meets or exceeds `threshold` (e.g., `242` for 95% IRE).
@@ -348,15 +403,27 @@ impl ThemeColors {
         )?;
         Self::draw_text_bg(
             target,
-            420,
+            378,
             27,
             self.text_muted,
             self.bg_bar,
             vm.status_toast.as_str(),
         )?;
+        self.draw_header_pill(
+            target,
+            520,
+            58,
+            vm.focus_peaking != FocusPeakingMode::Off,
+            "PEAK",
+        )?;
         self.draw_header_pill(target, 584, 56, vm.zebra_enabled, "ZEB")?;
         self.draw_split_pill(target, vm.split_compare)?;
         self.draw_focus_reticle(target, vm.focus_point)?;
+
+        // Sleek Hyperfocal / Zone-Focus distance bar just above the bottom exposure strip
+        if vm.zone_focus.enabled {
+            self.draw_hyperfocal_bar(target, vm)?;
+        }
 
         // Non-blocking post-shot "SAVING STILL..." progress bar when a shot is processing
         if vm.capture_busy_frames > 0 && vm.capture_total_frames > 0 {
@@ -414,7 +481,14 @@ impl ThemeColors {
 
         let mut s_shutter = StackStr::<16>::new();
         let _ = write!(s_shutter, "1/{}", vm.exposure.shutter_denom);
-        Self::draw_text(target, 16, 457, self.text_white, s_shutter.as_str())?;
+        Self::draw_text_bg(
+            target,
+            16,
+            457,
+            self.text_white,
+            self.bg_bar,
+            s_shutter.as_str(),
+        )?;
 
         let mut s_ap = StackStr::<16>::new();
         let _ = write!(
@@ -460,7 +534,7 @@ impl ThemeColors {
         let sign = if vm.exposure.ev_thirds < 0 { "-" } else { "+" };
         let abs_ev = vm.exposure.ev_thirds.unsigned_abs();
         let _ = write!(s_ev, "EV {}{}.{}", sign, abs_ev / 3, (abs_ev % 3) * 3);
-        Self::draw_text(target, 456, 449, ev_fg, s_ev.as_str())?;
+        Self::draw_text_bg(target, 456, 449, ev_fg, self.panel_bg, s_ev.as_str())?;
         // Analog scale ticks (-3..+3 EV = 7 major ticks across x = 440..556)
         let scale_y = 459;
         Self::draw_box(target, 440, scale_y + 2, 116, 2, self.border, None)?;
@@ -493,7 +567,7 @@ impl ThemeColors {
             self.panel_bg,
             Some(self.accent_cyan),
         )?;
-        Self::draw_text(target, 608, 457, self.accent_cyan, "Q.LUT")?;
+        Self::draw_text_bg(target, 608, 457, self.accent_cyan, self.panel_bg, "Q.LUT")?;
         Ok(())
     }
 
@@ -675,8 +749,70 @@ impl ThemeColors {
         self.draw_header_pill(target, 584, 56, false, "RST")?;
         self.draw_split_pill(target, vm.split_compare)?;
 
-        for (i, &field) in LutEditorField::ALL.iter().enumerate() {
-            let y = 36 + (i as i32) * 24;
+        // Two-tab selector bar: [GRADE] | [FX]
+        let grade_active = vm.editor_tab == EditorTab::Grade;
+        Self::draw_box(
+            target,
+            370,
+            36,
+            166,
+            26,
+            if grade_active {
+                self.bg_bar
+            } else {
+                self.panel_bg
+            },
+            Some(if grade_active {
+                self.accent_cyan
+            } else {
+                self.border
+            }),
+        )?;
+        Self::draw_text(
+            target,
+            418,
+            54,
+            if grade_active {
+                self.accent_cyan
+            } else {
+                self.text_muted
+            },
+            "GRADE",
+        )?;
+        Self::draw_box(
+            target,
+            544,
+            36,
+            166,
+            26,
+            if !grade_active {
+                self.bg_bar
+            } else {
+                self.panel_bg
+            },
+            Some(if !grade_active {
+                self.accent_amber
+            } else {
+                self.border
+            }),
+        )?;
+        Self::draw_text(
+            target,
+            584,
+            54,
+            if !grade_active {
+                self.accent_amber
+            } else {
+                self.text_muted
+            },
+            "FX & HUD",
+        )?;
+
+        for (i, &field) in LutEditorField::fields_for_tab(vm.editor_tab)
+            .iter()
+            .enumerate()
+        {
+            let y = 68 + (i as i32) * 30;
             let selected = field == vm.editor_field;
             if selected {
                 Self::draw_box(
@@ -684,7 +820,7 @@ impl ThemeColors {
                     370,
                     y,
                     340,
-                    22,
+                    27,
                     self.bg_bar,
                     Some(self.accent_amber),
                 )?;
@@ -694,7 +830,7 @@ impl ThemeColors {
             } else {
                 self.text_white
             };
-            Self::draw_text(target, 380, y + 16, color, field.label())?;
+            Self::draw_text(target, 380, y + 19, color, field.label())?;
 
             let mut val = StackStr::<20>::new();
             let mut slider: Option<(i32, i32, i32, bool)> = None;
@@ -734,6 +870,9 @@ impl ThemeColors {
                     let _ = write!(val, "{:+}", vm.lut_params.wb_tint);
                     slider = Some((vm.lut_params.wb_tint as i32, -100, 100, true));
                 }
+                LutEditorField::ColorChrome => {
+                    let _ = write!(val, "{}", vm.lut_params.color_chrome.label());
+                }
                 LutEditorField::DualBlend => {
                     let _ = write!(val, "{}%", vm.lut_params.dual_blend_pct);
                     slider = Some((vm.lut_params.dual_blend_pct as i32, 0, 100, false));
@@ -769,6 +908,9 @@ impl ThemeColors {
                 LutEditorField::Halation => {
                     let _ = write!(val, "{}", vm.lut_params.halation.label());
                 }
+                LutEditorField::LightLeak => {
+                    let _ = write!(val, "{}", vm.lut_params.light_leak.label());
+                }
                 LutEditorField::GlitchRack => {
                     let n = vm.lut_params.glitch_rack.active_count();
                     if n == 0 {
@@ -777,14 +919,103 @@ impl ThemeColors {
                         let _ = write!(val, "[{} ON] [OPEN >]", n);
                     }
                 }
+                LutEditorField::FocusPeaking => {
+                    let _ = write!(val, "{}", vm.focus_peaking.label());
+                }
+                LutEditorField::ZoneFocus => {
+                    if !vm.zone_focus.enabled {
+                        let _ = write!(val, "OFF");
+                    } else if vm.zone_focus.focus_dist_dm == 0 {
+                        let _ = write!(val, "INF");
+                    } else {
+                        let _ = write!(
+                            val,
+                            "{}.{}m",
+                            vm.zone_focus.focus_dist_dm / 10,
+                            vm.zone_focus.focus_dist_dm % 10
+                        );
+                    }
+                }
+                LutEditorField::LensFocalMm => {
+                    let _ = write!(val, "{}mm", vm.zone_focus.focal_len_mm);
+                }
             }
             if let Some(range) = slider {
-                self.draw_slider_bar(target, 514, y + 7, 114, 7, range, selected)?;
-                Self::draw_text(target, 638, y + 16, color, val.as_str())?;
+                self.draw_slider_bar(target, 514, y + 10, 114, 7, range, selected)?;
+                Self::draw_text(target, 638, y + 19, color, val.as_str())?;
             } else {
-                Self::draw_text(target, 514, y + 16, color, val.as_str())?;
+                Self::draw_text(target, 514, y + 19, color, val.as_str())?;
             }
         }
+        Ok(())
+    }
+
+    fn draw_hyperfocal_bar<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        target: &mut D,
+        vm: &UiViewModel,
+    ) -> Result<(), D::Error> {
+        let (h_dm, near_dm, far_dm) = vm.zone_focus.dof_bracket_dm(vm.exposure.aperture_tenths);
+        Self::draw_box(target, 10, 402, 700, 22, self.bg_bar, Some(self.border))?;
+
+        let mut txt = StackStr::<40>::new();
+        if far_dm == 0 {
+            let _ = write!(
+                txt,
+                "{}mm DOF {}.{}m-INF (H:{}.{}m)",
+                vm.zone_focus.focal_len_mm,
+                near_dm / 10,
+                near_dm % 10,
+                h_dm / 10,
+                h_dm % 10
+            );
+        } else {
+            let _ = write!(
+                txt,
+                "{}mm DOF {}.{}-{}.{}m (H:{}.{}m)",
+                vm.zone_focus.focal_len_mm,
+                near_dm / 10,
+                near_dm % 10,
+                far_dm / 10,
+                far_dm % 10,
+                h_dm / 10,
+                h_dm % 10
+            );
+        }
+        Self::draw_text_bg(
+            target,
+            18,
+            418,
+            self.af_lock_green,
+            self.bg_bar,
+            txt.as_str(),
+        )?;
+
+        // Visual logarithmic-feel distance track (x = 390..696, w = 306px, 0.5m..INF)
+        let track_x = 390i32;
+        let track_w = 306i32;
+        let dm_to_x = |dm: u16| -> i32 {
+            if dm == 0 {
+                return track_x + track_w;
+            }
+            // Map 5..=100 dm smoothly onto 0..=track_w
+            let clamped = (dm as i32).clamp(5, 100);
+            track_x + ((clamped - 5) * track_w) / 95
+        };
+        Self::draw_box(target, track_x, 411, track_w as u32, 4, self.border, None)?;
+        let nx = dm_to_x(near_dm);
+        let fx = dm_to_x(far_dm).max(nx + 4);
+        Self::draw_box(
+            target,
+            nx,
+            409,
+            (fx - nx).max(4) as u32,
+            8,
+            self.accent_cyan,
+            None,
+        )?;
+        let foc_x = dm_to_x(vm.zone_focus.focus_dist_dm);
+        Self::draw_box(target, foc_x - 2, 407, 4, 12, self.accent_amber, None)?;
         Ok(())
     }
 
