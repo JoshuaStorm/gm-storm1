@@ -1,20 +1,20 @@
 # GM-STORM1 (`gm-storm1`)
 
-Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real-time in-camera film LUTs, analog film grain & halation, a modular circuit-bend/datamosh Glitch Rack, and a modern L10-inspired UI — built on [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research).
+Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real-time in-camera film LUTs, analog film effects, a modular circuit-bend Glitch Rack, and a fast L10-inspired UI — built on [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research).
 
 > **Status:** Pre-hardware development & verification complete. Hardware bring-up checklists are tracked in [`notes/`](notes/).
 > **Warning:** Flashing camera firmware carries brick risk. Always capture a Service-USB backup and verify stock restore on a fully charged battery before flashing custom builds.
 
-## Simulator Demo & Film Grading Showcase
+## Simulator Demo & Visual Showcase
 
 ![GM-STORM1 Interactive UI Demo](docs/media/demo.gif)
 
-*[Full-res 720×480 30 fps MP4 (3-scene RAW walkthrough)](docs/media/demo.mp4)*
+*[Full-res 720×480 30 fps MP4 walkthrough](docs/media/demo.mp4)*
 
-### In-Camera Grading Styles Across 3 Sony `.ARW` RAW Scenes
+### In-Camera Grading Styles
 ![In-Camera Grading Styles Showcase Grid](docs/media/styles_showcase_grid.png)
 
-| Live View HUD (Exposure Triangle + 20mm Hyperfocal Bar) | L10 Quick Menu (Split View) |
+| Live View HUD (Exposure Triangle + Hyperfocal Bar) | L10 Quick Menu |
 | :---: | :---: |
 | ![Live View HUD](docs/media/hud_live_view.png) | ![L10 Quick Menu](docs/media/qmenu_l10.png) |
 
@@ -25,42 +25,44 @@ Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real
 ### Before / After Split-Screen Compare
 ![Before / After Split Compare](docs/media/split_compare.png)
 
-### Built-In Film Recipes (15 Presets Including 2003 CCD, 1984 Mac 1-Bit & 1998 Game Boy Camera)
-![12 Curated Film Recipes](docs/media/recipes_12_sheet.png)
+### Built-In Film & Retro Recipes
+![Built-In Film Recipes](docs/media/recipes_12_sheet.png)
 
-### Retro CCD, Color Chrome, Analog Light Leaks & Quartz Date Stamp (Full Frame + 1:1 Full-Res Crop)
+15 curated presets spanning classic 35mm color and B&W film stocks, early-2000s CCD digicams, and vintage monochrome hardware looks.
+
+### Analog FX & Retro Looks
 ![Analog FX Showcase](docs/media/analog_fx_showcase.png)
 
-Early-2000s CCD digicam look (`DIGICAM_2003`), Fuji-style **Color Chrome Effect** (`0 ms` shot latency), organic film-door **Analog Light Leaks** (`LEFT WARM`, `RIGHT AMBER`, `DUAL EDGE`, and `RANDOM` per-shot mode), and a 1990s **Quartz-Date LED Stamp** (`'26 12 12`, `2026.12.12`, or `12 12 21:10`) with glowing red-orange film-emulsion halation.
+In-camera Color Chrome Effect (`0 ms` shot latency), organic film-door light leaks, and a 1990s quartz-date LED stamp with film-emulsion halation (shown full frame and 1:1 crop).
 
-### All 5 Film Grain Modes (Full Frame + 1:1 Full-Res Crop)
+### Film Grain
 ![All 5 Film Grain Modes](docs/media/grain_modes_showcase.png)
 
-### Analog Film Halation (`OFF` / `SUBTLE` / `CINE800T` / `STRONG`, Full Frame + 1:1 Full-Res Crop)
+### Film Halation
 ![Analog Film Halation Showcase](docs/media/halation_showcase.png)
 
-Remjet-free highlight bloom selectable directly in the LUT Editor — from subtle Portra/Vision3 edge warmth to dramatic CineStill 800T red-orange glow around bright speculars.
+Remjet-free highlight bloom from subtle edge warmth to dramatic CineStill 800T red-orange glow.
 
-### 12-Stage Modular Glitch Rack & Circuit-Bend Suite (Full-Res Showcase)
+### Modular Glitch Rack
 ![Circuit-Bend and Datamosh Glitch Showcase](docs/media/glitch_showcase.png)
 
-| Glitch Rack — `[DIGITAL]` Tab (`PATCH: BENT CMOS` + `DRIFT ON`) | Glitch Rack — `[ANALOG]` Tab (`PATCH: VHS DRIFT`) |
+| Glitch Rack — `[DIGITAL]` Tab | Glitch Rack — `[ANALOG]` Tab |
 | :---: | :---: |
 | ![Modular Glitch Rack Digital Tab](docs/media/glitch_rack_ui.png) | ![Modular Glitch Rack Analog Tab](docs/media/glitch_rack_analog_ui.png) |
 
-A dedicated two-tab **12-stage** circuit-bend & video-synth rack (`PIXEL SORT`, `BLOCK MOSH`, `SYNC TEAR`, `STAIR ECHO`, `BIT BEND`, `PIN MATRIX` + `CHROMA BEND`, `RGB SPLIT`, `BAYER SLIP`, `NTSC / VHS`, `V-HOLD ROLL`, `WAVE FOLD`) with 1-tap curated patches (`BENT CMOS`, `VHS DRIFT`, `LIQUID SYNTH`, `CYBER MELT`, `BROKEN CRT`), live-view `DRIFT` auto-mutation, independent `0–100%` sliders, and one-tap seed randomization.
+12 stackable circuit-bend, datamosh, and analog video-synth effects with 1-tap curated patches, live-view `DRIFT` auto-mutation, per-stage intensity sliders, and seed randomization.
 
 ### Live View vs. Final Captured Still
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
 
-Smooth 60 fps live view while framing, paired with full-precision grading and grain on every captured still.
+60 fps live view while framing, paired with full-precision grading and grain on captured stills.
 
 ## Key Features
-- **In-Camera Film Grading & Live `COLOR CLONE`:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in film & retro recipes (including `DIGICAM_2003`, `MAC_1984_1BIT` Atkinson 1-bit, and `GAMEBOY_1998`), live **`[CLN]` Color Clone** (point at any scene/photo to synthesize a `0 ms` `.cube` LUT on-camera), dual-LUT A/B blending, `0 ms` **Color Chrome Effect**, live post-shot latency readout, and full tone/color sliders saved across 5 custom slots (`C1`–`C5`).
-- **Analog Film Grain, Halation, Light Leaks, Quartz Date Stamp & Spatial Neural Looks:** 5 selectable film grain textures, 4 remjet-free analog halation presets, 4 organic film-door light leak modes, a 1990s **Quartz-Date LED Stamp** (`'90s QUARTZ`, `FULL DATE`, `DATE+TIME`) with red-orange film halation, and an optional spatial **Neural Look** engine (`GOLDEN HR`, `CINEMA`, `NOIR`, `CLONED NN`, plus drop-in SD `.nn` models).
-- **12-Stage Modular Glitch Rack:** 12 stackable hardware circuit-bend, datamosh, and analog video-synth effects across `[DIGITAL]` and `[ANALOG]` tabs with 1-tap curated patches, live-view `DRIFT` auto-mutation, per-stage `0–100%` sliders, and instant pattern rerolling.
-- **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, edge-detect **Focus Peaking** (`CYAN`/`AMBER`/`RED`), live **Hyperfocal / Zone-Focus DOF bar** (default `20mm` pancake lens), touch-to-place AF reticle, 95% IRE highlight zebras, live `[A|B]` split compare, and instant `Fn1`-hold fallback to stock Panasonic menus.
-- **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD card recipe export.
+- **In-Camera Film Grading & Color Clone:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in recipes, point-and-shoot **`[CLN]` Color Clone** (`0 ms` on-camera LUT synthesis), dual-LUT A/B blending, Color Chrome Effect, and 5 custom slots (`C1`–`C5`) with live post-shot latency readout.
+- **Analog Film Effects:** 5 film grain textures, 4 highlight halation presets, 4 film-door light leak modes, a 1990s quartz-date LED stamp, and an optional spatial Neural Look engine (with drop-in SD `.nn` models).
+- **12-Stage Modular Glitch Rack:** Stackable digital circuit-bend and analog video-synth stages across `[DIGITAL]` and `[ANALOG]` tabs with curated patches and live-view `DRIFT`.
+- **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, edge-detect Focus Peaking, live Hyperfocal DOF bar (`20mm` default), touch AF reticle, highlight zebras, `[A|B]` split compare, and `Fn1`-hold fallback to stock Panasonic menus.
+- **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD recipe export.
 
 ## Technical Details
 This project was developed with AI code assistance by a professional low-latency developer. Feature choice was human driven. While I am a professional developer, this is a hobby project so I did not focus on code readability, and instead aimed to achieve maintainability with Formal Methods and general modularization rather than close review of every line of implementation code.
