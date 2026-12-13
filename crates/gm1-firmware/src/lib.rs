@@ -701,7 +701,7 @@ pub unsafe extern "C" fn gm1_apply_glitch_rack_yuyv(
     let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
     let mut rack = runtime_mut().ui.active_slot().params.glitch_rack;
     if enabled_mask != 0 {
-        rack.enabled_mask = (enabled_mask & 0x1F) as u8;
+        rack.enabled_mask = (enabled_mask & gm1_lut::GlitchRack::MASK_ALL as u32) as u16;
     }
     if seed != 0 {
         rack.seed = (seed & 0xFFFF) as u16;

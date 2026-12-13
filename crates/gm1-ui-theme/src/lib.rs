@@ -1025,8 +1025,9 @@ impl ThemeColors {
         target: &mut D,
     ) -> Result<(), D::Error> {
         use gm1_lut::GlitchLayer;
+        use gm1_ui_core::GlitchRackTab;
 
-        // Right 360×480 modular Glitch Rack drawer; left half shows live stacked glitch preview.
+        // Right 360×480 two-tab 12-stage modular Glitch Rack drawer; left half shows live preview.
         Self::draw_box(
             target,
             360,
@@ -1037,33 +1038,150 @@ impl ThemeColors {
             Some(self.border),
         )?;
 
-        // Header: title + [SEED] + [CLR] + [A|B]
-        Self::draw_text(target, 374, 26, self.accent_cyan, "GLITCH RACK")?;
-        self.draw_header_pill(target, 516, 56, false, "SEED")?;
-        self.draw_header_pill(target, 578, 56, false, "CLR")?;
+        // Header: title + [CLR] + [A|B]
+        Self::draw_text_bg(
+            target,
+            374,
+            26,
+            self.accent_cyan,
+            self.panel_bg,
+            "GLITCH RACK",
+        )?;
+        self.draw_header_pill(target, 584, 56, false, "CLR")?;
         self.draw_split_pill(target, vm.split_compare)?;
 
-        // Live signal-chain strip (y = 40..58)
         let rack = vm.lut_params.glitch_rack;
-        let mut cx = 374i32;
-        for (idx, layer) in GlitchLayer::ALL.iter().enumerate() {
-            let active = rack.is_layer_on(*layer);
-            let fg = if active {
+
+        // Instrument Bar (y = 36..62): 1-tap PATCH cycler + [DRIFT] live-mutate toggle
+        let patch = rack.matched_patch();
+        Self::draw_box(
+            target,
+            370,
+            36,
+            228,
+            26,
+            self.bg_bar,
+            Some(if rack.is_active() {
+                self.accent_amber
+            } else {
+                self.border
+            }),
+        )?;
+        let mut patch_lbl = StackStr::<24>::new();
+        let _ = write!(patch_lbl, "PATCH: {}", patch.label());
+        Self::draw_text_bg(
+            target,
+            378,
+            54,
+            if rack.is_active() {
                 self.accent_amber
             } else {
                 self.text_muted
-            };
-            Self::draw_text(target, cx, 55, fg, layer.short_tag())?;
-            cx += (layer.short_tag().len() as i32) * 9 + 4;
-            if idx < 4 {
-                Self::draw_text(target, cx, 55, self.border, ">")?;
-                cx += 13;
-            }
-        }
+            },
+            self.bg_bar,
+            patch_lbl.as_str(),
+        )?;
 
-        // 5 modular rack layer cards (y = 66 + i * 66, h = 58)
-        for (i, &layer) in GlitchLayer::ALL.iter().enumerate() {
-            let y = 66 + (i as i32) * 66;
+        let drift_c = if rack.live_drift {
+            self.accent_amber
+        } else {
+            self.text_muted
+        };
+        Self::draw_box(
+            target,
+            604,
+            36,
+            106,
+            26,
+            self.bg_bar,
+            Some(if rack.live_drift {
+                self.accent_amber
+            } else {
+                self.border
+            }),
+        )?;
+        Self::draw_text_bg(
+            target,
+            614,
+            54,
+            drift_c,
+            self.bg_bar,
+            if rack.live_drift { "DRIFT ON" } else { "DRIFT" },
+        )?;
+
+        // Two-Tab Bar (y = 66..92): [DIGITAL] | [ANALOG]
+        let dig_active = vm.glitch_rack_tab == GlitchRackTab::Digital;
+        Self::draw_box(
+            target,
+            370,
+            66,
+            166,
+            26,
+            if dig_active {
+                self.bg_bar
+            } else {
+                self.panel_bg
+            },
+            Some(if dig_active {
+                self.accent_cyan
+            } else {
+                self.border
+            }),
+        )?;
+        Self::draw_text_bg(
+            target,
+            418,
+            84,
+            if dig_active {
+                self.accent_cyan
+            } else {
+                self.text_muted
+            },
+            if dig_active {
+                self.bg_bar
+            } else {
+                self.panel_bg
+            },
+            "DIGITAL",
+        )?;
+
+        Self::draw_box(
+            target,
+            544,
+            66,
+            166,
+            26,
+            if !dig_active {
+                self.bg_bar
+            } else {
+                self.panel_bg
+            },
+            Some(if !dig_active {
+                self.accent_amber
+            } else {
+                self.border
+            }),
+        )?;
+        Self::draw_text_bg(
+            target,
+            596,
+            84,
+            if !dig_active {
+                self.accent_amber
+            } else {
+                self.text_muted
+            },
+            if !dig_active {
+                self.bg_bar
+            } else {
+                self.panel_bg
+            },
+            "ANALOG",
+        )?;
+
+        // 6 chunky 44px rack cards for the active tab (y = 98 + i * 48)
+        for (i, &layer) in vm.glitch_rack_tab.layers().iter().enumerate() {
+            let y = 98 + (i as i32) * 48;
             let selected = layer == vm.glitch_rack_layer;
             let active = rack.is_layer_on(layer);
             let amt = rack.amounts[layer.index()];
@@ -1075,9 +1193,23 @@ impl ThemeColors {
             } else {
                 self.border
             };
-            Self::draw_box(target, 370, y, 340, 58, self.bg_bar, Some(border_c))?;
+            Self::draw_box(target, 370, y, 340, 44, self.bg_bar, Some(border_c))?;
 
-            // Top row inside card: stage label + percentage
+            // ON/OFF indicator dot
+            Self::draw_box(
+                target,
+                378,
+                y + 15,
+                10,
+                14,
+                if active {
+                    self.accent_cyan
+                } else {
+                    self.border
+                },
+                None,
+            )?;
+
             let title_c = if selected {
                 self.accent_amber
             } else if active {
@@ -1085,71 +1217,84 @@ impl ThemeColors {
             } else {
                 self.text_muted
             };
-            let mut hdr = StackStr::<24>::new();
-            let _ = write!(hdr, "{}. {}", i + 1, layer.label());
-            Self::draw_text(target, 380, y + 20, title_c, hdr.as_str())?;
-
-            let mut pct = StackStr::<8>::new();
-            let _ = write!(pct, "{}%", amt);
-            Self::draw_text(target, 660, y + 20, title_c, pct.as_str())?;
-
-            // Bottom row inside card: [ON]/[OFF] toggle badge + wide 186px touch slider
-            let badge_border = if active {
-                self.accent_cyan
-            } else {
-                self.border
-            };
-            let badge_fg = if active {
-                self.accent_cyan
-            } else {
-                self.text_muted
-            };
-            Self::draw_box(
-                target,
-                380,
-                y + 29,
-                64,
-                22,
-                self.panel_bg,
-                Some(badge_border),
-            )?;
-            Self::draw_text(
-                target,
-                if active { 398 } else { 394 },
-                y + 45,
-                badge_fg,
-                if active { "ON" } else { "OFF" },
-            )?;
+            Self::draw_text_bg(target, 396, y + 28, title_c, self.bg_bar, layer.label())?;
 
             self.draw_slider_bar(
                 target,
-                460,
-                y + 36,
-                186,
+                528,
+                y + 18,
+                132,
                 8,
                 (amt as i32, 0, 100, false),
                 selected || active,
             )?;
+
+            let mut pct = StackStr::<8>::new();
+            let _ = write!(pct, "{:>3}%", amt);
+            Self::draw_text_bg(target, 666, y + 28, title_c, self.bg_bar, pct.as_str())?;
         }
 
-        // Footer bar (y = 416..466): [< BACK] + SEED #XXXX [REROLL]
-        Self::draw_box(target, 370, 418, 106, 44, self.bg_bar, Some(self.border))?;
-        Self::draw_text(target, 386, 446, self.text_white, "< BACK")?;
+        // Active signal-chain summary bar (y = 390..418)
+        let mut chain = StackStr::<36>::new();
+        let mut first = true;
+        for layer in GlitchLayer::ALL {
+            if rack.is_layer_on(layer) {
+                if !first {
+                    let _ = write!(chain, "+");
+                }
+                let _ = write!(chain, "{}", layer.short_tag());
+                first = false;
+            }
+        }
+        if first {
+            let _ = write!(chain, "BYPASS (TAP STAGE OR PATCH)");
+        }
+        Self::draw_box(target, 370, 390, 340, 26, self.bg_bar, Some(self.border))?;
+        Self::draw_text_bg(
+            target,
+            378,
+            408,
+            if rack.is_active() {
+                self.af_lock_green
+            } else {
+                self.text_muted
+            },
+            self.bg_bar,
+            chain.as_str(),
+        )?;
+
+        // Footer bar (y = 426..466): [< BACK] + #SEED + [REROLL SEED]
+        Self::draw_box(target, 370, 426, 104, 40, self.bg_bar, Some(self.border))?;
+        Self::draw_text_bg(target, 384, 452, self.text_white, self.bg_bar, "< BACK")?;
 
         let mut seed_lbl = StackStr::<16>::new();
         let _ = write!(seed_lbl, "#{:04X}", rack.seed);
-        Self::draw_text(target, 492, 446, self.text_muted, seed_lbl.as_str())?;
+        Self::draw_text_bg(
+            target,
+            486,
+            452,
+            self.text_muted,
+            self.panel_bg,
+            seed_lbl.as_str(),
+        )?;
 
         Self::draw_box(
             target,
-            564,
-            418,
-            146,
-            44,
+            552,
+            426,
+            158,
+            40,
             self.bg_bar,
             Some(self.accent_amber),
         )?;
-        Self::draw_text(target, 586, 446, self.accent_amber, "REROLL SEED")?;
+        Self::draw_text_bg(
+            target,
+            574,
+            452,
+            self.accent_amber,
+            self.bg_bar,
+            "REROLL SEED",
+        )?;
         Ok(())
     }
 }

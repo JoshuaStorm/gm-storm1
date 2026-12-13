@@ -18,7 +18,7 @@ pub use cube::{
 };
 pub use glitch::{
     apply_glitch_rack_rgb8, apply_glitch_rack_yuyv, apply_glitch_rgb8, apply_glitch_yuyv,
-    GlitchConfig, GlitchLayer, GlitchMode, GlitchRack,
+    GlitchConfig, GlitchLayer, GlitchMode, GlitchPatch, GlitchRack,
 };
 pub use grain::{
     apply_grain_rgb8, apply_grain_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength,

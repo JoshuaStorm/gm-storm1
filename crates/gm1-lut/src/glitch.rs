@@ -21,6 +21,20 @@ pub enum GlitchMode {
     PixelSort = 4,
     /// 16×16 macroblock displacement & luma/chroma block header desync.
     BlockMosh = 5,
+    /// CMOS parallel data-bus pin shorting (`D0..D7` cross-wired bit-line faults).
+    PinMatrix = 6,
+    /// Sensor Bayer CFA clock slip (`RGGB` phase flip) + vertical column-amp streaks.
+    BayerSlip = 7,
+    /// Independent R/G/B channel bus skew with sinusoidal drift.
+    RgbSplit = 8,
+    /// DMA line-stride buffer overflow: diagonal cascading stair-step echoes.
+    StairEcho = 9,
+    /// Analog NTSC/VHS composite rightward chroma bleed, dot-crawl & CRT scanlines.
+    NtscVhs = 10,
+    /// CRT vertical-hold sync failure: in-place vertical roll + blanking bar + top skew.
+    VHoldRoll = 11,
+    /// Overloaded analog dirty video mixer: triangle wavefolder + luma-to-chroma bleed.
+    WaveFold = 12,
 }
 
 impl GlitchMode {
@@ -31,12 +45,19 @@ impl GlitchMode {
             3 => Self::SyncTear,
             4 => Self::PixelSort,
             5 => Self::BlockMosh,
+            6 => Self::PinMatrix,
+            7 => Self::BayerSlip,
+            8 => Self::RgbSplit,
+            9 => Self::StairEcho,
+            10 => Self::NtscVhs,
+            11 => Self::VHoldRoll,
+            12 => Self::WaveFold,
             _ => Self::Off,
         }
     }
 
     pub const fn cycle(self, delta: i8) -> Self {
-        let idx = (self as i8 + delta).rem_euclid(6) as u8;
+        let idx = (self as i8 + delta).rem_euclid(13) as u8;
         Self::from_u8(idx)
     }
 
@@ -48,37 +69,76 @@ impl GlitchMode {
             Self::SyncTear => "SYNC TEAR",
             Self::PixelSort => "PIXEL SORT",
             Self::BlockMosh => "BLOCK MOSH",
+            Self::PinMatrix => "PIN MATRIX",
+            Self::BayerSlip => "BAYER SLIP",
+            Self::RgbSplit => "RGB SPLIT",
+            Self::StairEcho => "STAIR ECHO",
+            Self::NtscVhs => "NTSC / VHS",
+            Self::VHoldRoll => "V-HOLD ROLL",
+            Self::WaveFold => "WAVE FOLD",
         }
     }
 }
 
-/// Individual layer in the modular signal-chain Glitch Rack (ordered in execution sequence).
+/// Individual layer in the 12-stage modular Glitch Rack (ordered in execution sequence).
+/// Organized into two 6-stage tabs in the UI: `[DIGITAL]` (0..6) and `[ANALOG]` (6..12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GlitchLayer {
-    /// Stage 1: Thresholded vertical luminance pixel-sorting.
+    // --- Tab 0: DIGITAL & BUS ---
     PixelSort = 0,
-    /// Stage 2: 16×16 macroblock displacement & luma/chroma desync.
     BlockMosh = 1,
-    /// Stage 3: Horizontal sync-loss slab tearing & tracking slip.
     SyncTear = 2,
-    /// Stage 4: ADC bit-crush, MSB XOR solarization, and pin faults.
-    BitBend = 3,
-    /// Stage 5: YUYV chroma-byte phase desync & composite bleed.
-    ChromaBend = 4,
+    StairEcho = 3,
+    BitBend = 4,
+    PinMatrix = 5,
+    // --- Tab 1: ANALOG & SENSOR ---
+    ChromaBend = 6,
+    RgbSplit = 7,
+    BayerSlip = 8,
+    NtscVhs = 9,
+    VHoldRoll = 10,
+    WaveFold = 11,
 }
 
 impl GlitchLayer {
-    pub const ALL: [Self; 5] = [
+    pub const COUNT: usize = 12;
+
+    pub const ALL: [Self; 12] = [
         Self::PixelSort,
         Self::BlockMosh,
         Self::SyncTear,
+        Self::StairEcho,
         Self::BitBend,
+        Self::PinMatrix,
         Self::ChromaBend,
+        Self::RgbSplit,
+        Self::BayerSlip,
+        Self::NtscVhs,
+        Self::VHoldRoll,
+        Self::WaveFold,
     ];
 
-    pub const fn bit(self) -> u8 {
-        1u8 << (self as u8)
+    pub const DIGITAL_TAB: [Self; 6] = [
+        Self::PixelSort,
+        Self::BlockMosh,
+        Self::SyncTear,
+        Self::StairEcho,
+        Self::BitBend,
+        Self::PinMatrix,
+    ];
+
+    pub const ANALOG_TAB: [Self; 6] = [
+        Self::ChromaBend,
+        Self::RgbSplit,
+        Self::BayerSlip,
+        Self::NtscVhs,
+        Self::VHoldRoll,
+        Self::WaveFold,
+    ];
+
+    pub const fn bit(self) -> u16 {
+        1u16 << (self as u8)
     }
 
     pub const fn index(self) -> usize {
@@ -86,7 +146,7 @@ impl GlitchLayer {
     }
 
     pub const fn from_index(idx: usize) -> Self {
-        Self::ALL[idx % 5]
+        Self::ALL[idx % Self::COUNT]
     }
 
     pub const fn label(self) -> &'static str {
@@ -94,8 +154,15 @@ impl GlitchLayer {
             Self::PixelSort => "PIXEL SORT",
             Self::BlockMosh => "BLOCK MOSH",
             Self::SyncTear => "SYNC TEAR",
+            Self::StairEcho => "STAIR ECHO",
             Self::BitBend => "BIT BEND",
+            Self::PinMatrix => "PIN MATRIX",
             Self::ChromaBend => "CHROMA BEND",
+            Self::RgbSplit => "RGB SPLIT",
+            Self::BayerSlip => "BAYER SLIP",
+            Self::NtscVhs => "NTSC / VHS",
+            Self::VHoldRoll => "V-HOLD ROLL",
+            Self::WaveFold => "WAVE FOLD",
         }
     }
 
@@ -104,8 +171,15 @@ impl GlitchLayer {
             Self::PixelSort => "SORT",
             Self::BlockMosh => "MOSH",
             Self::SyncTear => "TEAR",
+            Self::StairEcho => "ECHO",
             Self::BitBend => "BIT",
+            Self::PinMatrix => "PIN",
             Self::ChromaBend => "CHRM",
+            Self::RgbSplit => "RGB",
+            Self::BayerSlip => "CFA",
+            Self::NtscVhs => "VHS",
+            Self::VHoldRoll => "VHLD",
+            Self::WaveFold => "FOLD",
         }
     }
 
@@ -114,39 +188,102 @@ impl GlitchLayer {
             Self::PixelSort => GlitchMode::PixelSort,
             Self::BlockMosh => GlitchMode::BlockMosh,
             Self::SyncTear => GlitchMode::SyncTear,
+            Self::StairEcho => GlitchMode::StairEcho,
             Self::BitBend => GlitchMode::BitBend,
+            Self::PinMatrix => GlitchMode::PinMatrix,
             Self::ChromaBend => GlitchMode::ChromaBend,
+            Self::RgbSplit => GlitchMode::RgbSplit,
+            Self::BayerSlip => GlitchMode::BayerSlip,
+            Self::NtscVhs => GlitchMode::NtscVhs,
+            Self::VHoldRoll => GlitchMode::VHoldRoll,
+            Self::WaveFold => GlitchMode::WaveFold,
         }
     }
 }
 
-/// Multi-layer modular circuit-bend / datamosh rack (`#![no_std]`, zero heap allocation).
-/// Active layers execute sequentially in physical signal-chain order:
-/// `PIXEL SORT -> BLOCK MOSH -> SYNC TEAR -> BIT BEND -> CHROMA BEND`.
+/// 1-tap curated multi-stage circuit-bend & video-synth patches for the Glitch Rack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum GlitchPatch {
+    #[default]
+    Custom = 0,
+    /// Shorted CMOS parallel bus + CFA clock slip + H-sync tear.
+    BentCmos = 1,
+    /// Analog VHS composite bleed + CRT V-Hold roll + chroma drift.
+    VhsDrift = 2,
+    /// Dirty video mixer wavefolder + RGB bus skew + diagonal stair echo.
+    LiquidSynth = 3,
+    /// Vertical luminance melt + 16×16 macroblock mosh + RGB split.
+    CyberMelt = 4,
+    /// Failing CRT: V-Hold roll + H-sync tear + NTSC scanlines + bit crush.
+    BrokenCrt = 5,
+}
+
+impl GlitchPatch {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::BentCmos,
+            2 => Self::VhsDrift,
+            3 => Self::LiquidSynth,
+            4 => Self::CyberMelt,
+            5 => Self::BrokenCrt,
+            _ => Self::Custom,
+        }
+    }
+
+    pub const fn cycle(self, delta: i8) -> Self {
+        // Cycle through the 5 curated patches (1..=5)
+        let cur = if (self as u8) == 0 {
+            0i8
+        } else {
+            (self as i8) - 1
+        };
+        let next = (cur + delta).rem_euclid(5) as u8 + 1;
+        Self::from_u8(next)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Custom => "CUSTOM",
+            Self::BentCmos => "BENT CMOS",
+            Self::VhsDrift => "VHS DRIFT",
+            Self::LiquidSynth => "LIQUID SYNTH",
+            Self::CyberMelt => "CYBER MELT",
+            Self::BrokenCrt => "BROKEN CRT",
+        }
+    }
+}
+
+/// 12-stage modular circuit-bend / datamosh rack (`#![no_std]`, zero heap allocation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlitchRack {
-    /// 5-bit bitmask of enabled layers (`GlitchLayer::bit`). `0` = bypass.
-    pub enabled_mask: u8,
+    /// 12-bit bitmask of enabled layers (`GlitchLayer::bit`). `0` = bypass.
+    pub enabled_mask: u16,
     /// Per-layer intensity (`0..=100` in 5% steps), indexed by `GlitchLayer::index()`.
-    pub amounts: [u8; 5],
+    pub amounts: [u8; 12],
     /// Deterministic glitch pattern seed (rerollable in the Glitch Rack UI).
     pub seed: u16,
+    /// Live-View auto-drift mode: mutates `seed` continuously like a live video synth.
+    pub live_drift: bool,
 }
 
 impl Default for GlitchRack {
     fn default() -> Self {
         Self {
             enabled_mask: 0,
-            amounts: [55; 5],
+            amounts: [55; 12],
             seed: 0x1337,
+            live_drift: false,
         }
     }
 }
 
 impl GlitchRack {
+    pub const MASK_ALL: u16 = (1u16 << GlitchLayer::COUNT) - 1;
+
     #[inline]
     pub const fn is_active(&self) -> bool {
-        (self.enabled_mask & 0x1F) != 0
+        (self.enabled_mask & Self::MASK_ALL) != 0
     }
 
     #[inline]
@@ -171,12 +308,85 @@ impl GlitchRack {
 
     #[inline]
     pub const fn active_count(&self) -> u8 {
-        (self.enabled_mask & 0x1F).count_ones() as u8
+        (self.enabled_mask & Self::MASK_ALL).count_ones() as u8
     }
 
     #[inline]
     pub fn clear(&mut self) {
         self.enabled_mask = 0;
+        self.live_drift = false;
+    }
+
+    /// Loads a 1-tap curated multi-stage circuit-bend preset into the rack.
+    pub fn apply_patch(&mut self, patch: GlitchPatch) {
+        self.enabled_mask = 0;
+        match patch {
+            GlitchPatch::Custom => {}
+            GlitchPatch::BentCmos => {
+                self.set_layer(GlitchLayer::PinMatrix, true, 65);
+                self.set_layer(GlitchLayer::BayerSlip, true, 55);
+                self.set_layer(GlitchLayer::SyncTear, true, 40);
+            }
+            GlitchPatch::VhsDrift => {
+                self.set_layer(GlitchLayer::NtscVhs, true, 70);
+                self.set_layer(GlitchLayer::VHoldRoll, true, 35);
+                self.set_layer(GlitchLayer::ChromaBend, true, 45);
+            }
+            GlitchPatch::LiquidSynth => {
+                self.set_layer(GlitchLayer::WaveFold, true, 60);
+                self.set_layer(GlitchLayer::RgbSplit, true, 50);
+                self.set_layer(GlitchLayer::StairEcho, true, 45);
+            }
+            GlitchPatch::CyberMelt => {
+                self.set_layer(GlitchLayer::PixelSort, true, 60);
+                self.set_layer(GlitchLayer::BlockMosh, true, 50);
+                self.set_layer(GlitchLayer::RgbSplit, true, 45);
+            }
+            GlitchPatch::BrokenCrt => {
+                self.set_layer(GlitchLayer::VHoldRoll, true, 55);
+                self.set_layer(GlitchLayer::SyncTear, true, 50);
+                self.set_layer(GlitchLayer::NtscVhs, true, 65);
+                self.set_layer(GlitchLayer::BitBend, true, 35);
+            }
+        }
+    }
+
+    /// Detects whether the current enabled layers match a curated `GlitchPatch`.
+    pub const fn matched_patch(&self) -> GlitchPatch {
+        let m = self.enabled_mask & Self::MASK_ALL;
+        if m == (GlitchLayer::PinMatrix.bit()
+            | GlitchLayer::BayerSlip.bit()
+            | GlitchLayer::SyncTear.bit())
+        {
+            GlitchPatch::BentCmos
+        } else if m
+            == (GlitchLayer::NtscVhs.bit()
+                | GlitchLayer::VHoldRoll.bit()
+                | GlitchLayer::ChromaBend.bit())
+        {
+            GlitchPatch::VhsDrift
+        } else if m
+            == (GlitchLayer::WaveFold.bit()
+                | GlitchLayer::RgbSplit.bit()
+                | GlitchLayer::StairEcho.bit())
+        {
+            GlitchPatch::LiquidSynth
+        } else if m
+            == (GlitchLayer::PixelSort.bit()
+                | GlitchLayer::BlockMosh.bit()
+                | GlitchLayer::RgbSplit.bit())
+        {
+            GlitchPatch::CyberMelt
+        } else if m
+            == (GlitchLayer::VHoldRoll.bit()
+                | GlitchLayer::SyncTear.bit()
+                | GlitchLayer::NtscVhs.bit()
+                | GlitchLayer::BitBend.bit())
+        {
+            GlitchPatch::BrokenCrt
+        } else {
+            GlitchPatch::Custom
+        }
     }
 
     /// Advances the deterministic seed via SplitMix32 for instant pattern rerolls.
@@ -191,7 +401,7 @@ impl GlitchRack {
 
     #[inline]
     pub fn clamp(&mut self) {
-        self.enabled_mask &= 0x1F;
+        self.enabled_mask &= Self::MASK_ALL;
         for a in &mut self.amounts {
             *a = (*a).min(100);
         }
@@ -329,6 +539,13 @@ pub fn apply_glitch_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: Glitc
         GlitchMode::SyncTear => glitch_sync_tear_rgb8(rgb, width, height, amt, cfg.seed),
         GlitchMode::PixelSort => glitch_pixel_sort_rgb8(rgb, width, height, amt),
         GlitchMode::BlockMosh => glitch_block_mosh_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::PinMatrix => glitch_pin_matrix_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::BayerSlip => glitch_bayer_slip_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::RgbSplit => glitch_rgb_split_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::StairEcho => glitch_stair_echo_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::NtscVhs => glitch_ntsc_vhs_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::VHoldRoll => glitch_vhold_roll_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::WaveFold => glitch_wave_fold_rgb8(rgb, width, height, amt, cfg.seed),
     }
 }
 
@@ -351,6 +568,13 @@ pub fn apply_glitch_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Glit
         GlitchMode::SyncTear => glitch_sync_tear_yuyv(yuyv, width, height, amt, cfg.seed),
         GlitchMode::PixelSort => glitch_pixel_sort_yuyv(yuyv, width, height, amt),
         GlitchMode::BlockMosh => glitch_block_mosh_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::PinMatrix => glitch_pin_matrix_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::BayerSlip => glitch_bayer_slip_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::RgbSplit => glitch_rgb_split_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::StairEcho => glitch_stair_echo_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::NtscVhs => glitch_ntsc_vhs_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::VHoldRoll => glitch_vhold_roll_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::WaveFold => glitch_wave_fold_yuyv(yuyv, width, height, amt, cfg.seed),
     }
 }
 
@@ -864,6 +1088,509 @@ fn glitch_block_mosh_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
     }
 }
 
+// ============================================================================
+// 6. PIN MATRIX — CMOS parallel data-bus pin shorting (D0..D7 cross-wired lines)
+// ============================================================================
+
+#[inline(always)]
+const fn short_bus_byte(v: u8, topo: u32) -> u8 {
+    match topo & 3 {
+        // D6 shorted to D4 + D5 XOR D7 (classic high-bit bus bridge)
+        0 => {
+            let d4 = (v >> 4) & 1;
+            let d7 = (v >> 7) & 1;
+            (v | (d4 << 6)) ^ (d7 << 5)
+        }
+        // D7 bridged with (D5 & D3), D6 pulled to D5
+        1 => {
+            let b = ((v >> 5) & (v >> 3)) & 1;
+            let d5 = (v >> 5) & 1;
+            (v ^ (b << 7)) | (d5 << 6)
+        }
+        // Bit-line swap D6 <-> D4 + D3 stuck high on brights
+        2 => {
+            let d6 = (v >> 6) & 1;
+            let d4 = (v >> 4) & 1;
+            let swapped = (v & !0x50) | (d4 << 6) | (d6 << 4);
+            swapped | if v > 140 { 0x08 } else { 0 }
+        }
+        // Complementary bus short: D7 ^= D4, D6 ^= D5
+        _ => {
+            let d4 = (v >> 4) & 1;
+            let d5 = (v >> 5) & 1;
+            v ^ (d4 << 7) ^ (d5 << 6)
+        }
+    }
+}
+
+#[inline(always)]
+const fn lerp_u8(a: u8, b: u8, w_256: u32) -> u8 {
+    let inv = 256 - w_256;
+    ((a as u32 * inv + b as u32 * w_256 + 128) >> 8) as u8
+}
+
+fn glitch_pin_matrix_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let mix = ((amt as u32 * 256) / 100).min(256);
+    let band_h = (h / 18).max(2);
+    let topo = seed & 3;
+    for y in 0..h {
+        let band_hsh = hash32((y / band_h) as u32 ^ seed.wrapping_mul(0x045D_9F3B));
+        let band_active = (band_hsh & 255) < (70 + amt as u32 * 2);
+        let row_topo = if band_active {
+            (topo + (band_hsh >> 8)) & 3
+        } else {
+            topo
+        };
+        let row_mix = if band_active { mix } else { mix >> 2 };
+        let base = y * w * 3;
+        for x in 0..w {
+            let i = base + x * 3;
+            let r = rgb[i];
+            let g = rgb[i + 1];
+            let b = rgb[i + 2];
+            let sr = short_bus_byte(r, row_topo);
+            let sg = short_bus_byte(g, row_topo.wrapping_add(1));
+            let sb = short_bus_byte(b, row_topo.wrapping_add(2));
+            rgb[i] = lerp_u8(r, sr, row_mix);
+            rgb[i + 1] = lerp_u8(g, sg, row_mix);
+            rgb[i + 2] = lerp_u8(b, sb, row_mix);
+        }
+    }
+}
+
+fn glitch_pin_matrix_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let mix = ((amt as u32 * 256) / 100).min(256);
+    let band_h = (h / 18).max(2);
+    let topo = seed & 3;
+    for y in 0..h {
+        let band_hsh = hash32((y / band_h) as u32 ^ seed.wrapping_mul(0x045D_9F3B));
+        let band_active = (band_hsh & 255) < (70 + amt as u32 * 2);
+        let row_topo = if band_active {
+            (topo + (band_hsh >> 8)) & 3
+        } else {
+            topo
+        };
+        let row_mix = if band_active { mix } else { mix >> 2 };
+        let base = y * w * 2;
+        for x in (0..w).step_by(2) {
+            let i = base + x * 2;
+            yuyv[i] = lerp_u8(yuyv[i], short_bus_byte(yuyv[i], row_topo), row_mix);
+            yuyv[i + 1] = lerp_u8(
+                yuyv[i + 1],
+                short_bus_byte(yuyv[i + 1], row_topo.wrapping_add(1)),
+                row_mix,
+            );
+            yuyv[i + 2] = lerp_u8(yuyv[i + 2], short_bus_byte(yuyv[i + 2], row_topo), row_mix);
+            yuyv[i + 3] = lerp_u8(
+                yuyv[i + 3],
+                short_bus_byte(yuyv[i + 3], row_topo.wrapping_add(2)),
+                row_mix,
+            );
+        }
+    }
+}
+
+// ============================================================================
+// 7. BAYER SLIP — Sensor CFA phase slip (RGGB -> BGGR/GRBG) + hot column streaks
+// ============================================================================
+
+fn glitch_bayer_slip_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let band_h = (h / 20).max(2);
+    let prob = (45 + amt * 2).min(220) as u32;
+    let mix = ((amt as u32 * 220) / 100).min(256);
+    for y in 0..h {
+        let bh = hash32((y / band_h) as u32 ^ seed.wrapping_mul(0x27D4_EB2D));
+        let slip_band = (bh & 255) < prob;
+        let phase = (bh >> 8) & 1;
+        let base = y * w * 3;
+        for x in 0..w {
+            let i = base + x * 3;
+            let mut r = rgb[i];
+            let mut g = rgb[i + 1];
+            let mut b = rgb[i + 2];
+            if slip_band {
+                // CFA phase misalignment: magenta/emerald false-color zipper
+                let cell = ((x + y) & 1) as u32 ^ phase;
+                let (nr, ng, nb) = if cell == 0 {
+                    (b.saturating_add(36), g / 2, r.saturating_add(36))
+                } else {
+                    (r / 2, g.saturating_add(48), b / 2)
+                };
+                r = lerp_u8(r, nr, mix);
+                g = lerp_u8(g, ng, mix);
+                b = lerp_u8(b, nb, mix);
+            }
+            // Occasional vertical CMOS column-amp bleed streaks
+            let col_h = hash32((x / 2) as u32 ^ seed.wrapping_mul(0x1656_67B1));
+            if (col_h & 511) < (amt as u32 / 12).max(1) {
+                let streak = ((col_h >> 10) & 63) as u8;
+                r = r.saturating_add(streak);
+                g = g.saturating_add(streak >> 1);
+                b = b.saturating_add(streak);
+            }
+            rgb[i] = r;
+            rgb[i + 1] = g;
+            rgb[i + 2] = b;
+        }
+    }
+}
+
+fn glitch_bayer_slip_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let band_h = (h / 20).max(2);
+    let prob = (45 + amt * 2).min(220) as u32;
+    for y in 0..h {
+        let bh = hash32((y / band_h) as u32 ^ seed.wrapping_mul(0x27D4_EB2D));
+        let slip_band = (bh & 255) < prob;
+        let base = y * w * 2;
+        for x in (0..w).step_by(2) {
+            let i = base + x * 2;
+            if slip_band {
+                let u = yuyv[i + 1];
+                let v = yuyv[i + 3];
+                if ((x >> 1) ^ y) & 1 == 0 {
+                    yuyv[i + 1] = 255u8.saturating_sub(v);
+                    yuyv[i + 3] = 255u8.saturating_sub(u);
+                } else {
+                    yuyv[i + 1] = v;
+                    yuyv[i + 3] = u;
+                }
+            }
+            let col_h = hash32((x >> 1) as u32 ^ seed.wrapping_mul(0x1656_67B1));
+            if (col_h & 511) < (amt as u32 / 12).max(1) {
+                let streak = ((col_h >> 10) & 63) as u8;
+                yuyv[i] = yuyv[i].saturating_add(streak);
+                yuyv[i + 2] = yuyv[i + 2].saturating_add(streak);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 8. RGB SPLIT — Independent R/B horizontal bus skew (0 B scratch, in-place)
+// ============================================================================
+
+fn glitch_rgb_split_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let max_dx = ((w * (2 + amt / 5)) / 720).max(2).min(w / 4);
+    for y in 0..h {
+        let wave = hash32(((y / 6) as u32).wrapping_add(seed)) & 7;
+        let dx_r = (max_dx + (wave as usize * max_dx) / 16).min(w - 1);
+        let dx_b = (max_dx / 2 + ((7 - wave) as usize * max_dx) / 12).min(w - 1);
+        let base = y * w * 3;
+        // Shift R rightward in-place (scan right-to-left)
+        for x in (dx_r..w).rev() {
+            rgb[base + x * 3] = rgb[base + (x - dx_r) * 3];
+        }
+        // Shift B leftward in-place (scan left-to-right)
+        for x in 0..(w - dx_b) {
+            rgb[base + x * 3 + 2] = rgb[base + (x + dx_b) * 3 + 2];
+        }
+    }
+}
+
+fn glitch_rgb_split_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let pairs = w / 2;
+    let max_dp = ((pairs * (2 + amt / 5)) / 360).max(1).min(pairs / 4);
+    for y in 0..h {
+        let wave = hash32(((y / 6) as u32).wrapping_add(seed)) & 3;
+        let dp = (max_dp + wave as usize).min(pairs - 1);
+        let base = y * w * 2;
+        // Shift V rightward and U leftward in-place
+        for p in (dp..pairs).rev() {
+            yuyv[base + p * 4 + 3] = yuyv[base + (p - dp) * 4 + 3];
+        }
+        for p in 0..(pairs - dp) {
+            yuyv[base + p * 4 + 1] = yuyv[base + (p + dp) * 4 + 1];
+        }
+    }
+}
+
+// ============================================================================
+// 9. STAIR ECHO — DMA line-stride buffer-overflow diagonal cascading echoes
+// ============================================================================
+
+fn glitch_stair_echo_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let num_slices = 2 + (amt / 22);
+    let step_x = ((w * (6 + amt / 8)) / 720).max(3).min(w / 5);
+    let step_y = ((h * (4 + amt / 12)) / 480).max(2).min(h / 6);
+    let mix = ((amt as u32 * 210) / 100).min(230);
+    for s in 0..num_slices {
+        let hs = hash32(seed.wrapping_add(s as u32 * 0x517C_C1B7));
+        let y0 = ((hs as usize) % (h - step_y.max(2))).max(step_y);
+        let slice_h = ((h / 10) + ((hs >> 8) as usize % (h / 8).max(4))).min(h - y0);
+        // Iterate forward so each echoed stair feeds the next (true recursive DMA feedback!)
+        for y in y0..(y0 + slice_h) {
+            let src_y = y - step_y;
+            let dst_row = y * w * 3;
+            let src_row = src_y * w * 3;
+            for x in step_x..w {
+                let d = dst_row + x * 3;
+                let sr = src_row + (x - step_x) * 3;
+                rgb[d] = lerp_u8(rgb[d], rgb[sr], mix);
+                rgb[d + 1] = lerp_u8(rgb[d + 1], rgb[sr + 1], mix);
+                rgb[d + 2] = lerp_u8(rgb[d + 2], rgb[sr + 2], mix);
+            }
+        }
+    }
+}
+
+fn glitch_stair_echo_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let num_slices = 2 + (amt / 22);
+    let step_x = (((w * (6 + amt / 8)) / 720).max(4) & !1).min((w / 5) & !1);
+    let step_y = ((h * (4 + amt / 12)) / 480).max(2).min(h / 6);
+    let mix = ((amt as u32 * 210) / 100).min(230);
+    if step_x == 0 {
+        return;
+    }
+    for s in 0..num_slices {
+        let hs = hash32(seed.wrapping_add(s as u32 * 0x517C_C1B7));
+        let y0 = ((hs as usize) % (h - step_y.max(2))).max(step_y);
+        let slice_h = ((h / 10) + ((hs >> 8) as usize % (h / 8).max(4))).min(h - y0);
+        for y in y0..(y0 + slice_h) {
+            let dst_row = y * w * 2;
+            let src_row = (y - step_y) * w * 2;
+            for x in (step_x..w).step_by(2) {
+                let d = dst_row + x * 2;
+                let sr = src_row + (x - step_x) * 2;
+                for k in 0..4 {
+                    yuyv[d + k] = lerp_u8(yuyv[d + k], yuyv[sr + k], mix);
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 10. NTSC / VHS — Composite rightward chroma bleed + dot crawl + CRT scanlines
+// ============================================================================
+
+fn glitch_ntsc_vhs_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    // Low-pass chroma bleed factor (higher = longer VHS smear tail)
+    let alpha = ((20 + amt * 2) as i32).min(235);
+    let inv_a = 256 - alpha;
+    let scan_dim = (256 - (amt as u32 * 72) / 100) as i32; // up to ~28% alternating scanline dim
+    let dot_amp = (amt as i32 / 8).max(2);
+    for y in 0..h {
+        let base = y * w * 3;
+        let odd_scan = (y & 1) == 1;
+        let row_jitter = ((hash32(y as u32 ^ seed) & 7) as i32) - 3;
+        let mut u_acc = 128i32 << 8;
+        let mut v_acc = 128i32 << 8;
+        for x in 0..w {
+            let i = base + x * 3;
+            let (mut yy, u, v) = rgb_to_yuv_u8(rgb[i], rgb[i + 1], rgb[i + 2]);
+            // Rightward composite chroma smear
+            u_acc = (u_acc * alpha + ((u as i32) << 8) * inv_a) >> 8;
+            v_acc = (v_acc * alpha + ((v as i32) << 8) * inv_a) >> 8;
+            // Subcarrier dot crawl
+            let crawl = if ((x + y) & 1) == 0 {
+                dot_amp
+            } else {
+                -dot_amp
+            };
+            let mut yi = yy as i32 + ((crawl + row_jitter) >> 1);
+            if odd_scan {
+                yi = (yi * scan_dim) >> 8;
+            }
+            yy = yi.clamp(0, 255) as u8;
+            let (nr, ng, nb) = yuv_to_rgb_u8(
+                yy,
+                (u_acc >> 8).clamp(0, 255) as u8,
+                (v_acc >> 8).clamp(0, 255) as u8,
+            );
+            rgb[i] = nr;
+            rgb[i + 1] = ng;
+            rgb[i + 2] = nb;
+        }
+    }
+}
+
+fn glitch_ntsc_vhs_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let alpha = ((20 + amt * 2) as i32).min(235);
+    let inv_a = 256 - alpha;
+    let scan_dim = (256 - (amt as u32 * 72) / 100) as i32;
+    let dot_amp = (amt as i32 / 10).max(1);
+    for y in 0..h {
+        let base = y * w * 2;
+        let odd_scan = (y & 1) == 1;
+        let mut u_acc = 128i32 << 8;
+        let mut v_acc = 128i32 << 8;
+        let jitter = ((hash32(y as u32 ^ seed) & 3) as i32) - 1;
+        for x in (0..w).step_by(2) {
+            let i = base + x * 2;
+            u_acc = (u_acc * alpha + ((yuyv[i + 1] as i32) << 8) * inv_a) >> 8;
+            v_acc = (v_acc * alpha + ((yuyv[i + 3] as i32) << 8) * inv_a) >> 8;
+            let mut y0 = yuyv[i] as i32 + dot_amp + jitter;
+            let mut y1 = yuyv[i + 2] as i32 - dot_amp + jitter;
+            if odd_scan {
+                y0 = (y0 * scan_dim) >> 8;
+                y1 = (y1 * scan_dim) >> 8;
+            }
+            yuyv[i] = y0.clamp(0, 255) as u8;
+            yuyv[i + 1] = (u_acc >> 8).clamp(0, 255) as u8;
+            yuyv[i + 2] = y1.clamp(0, 255) as u8;
+            yuyv[i + 3] = (v_acc >> 8).clamp(0, 255) as u8;
+        }
+    }
+}
+
+// ============================================================================
+// 11. V-HOLD ROLL — In-place vertical sync roll + blanking bar + top skew
+// ============================================================================
+
+const fn gcd_usize(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+fn glitch_vhold_roll_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let roll = ((h * (8 + amt / 2)) / 100 + (hash32(seed) as usize % (h / 5).max(1))) % h;
+    if roll == 0 {
+        return;
+    }
+    // Exact O(1)-stack in-place vertical cyclic rotation by `roll` rows
+    let cycles = gcd_usize(h, roll);
+    let row_bytes = w * 3;
+    for start in 0..cycles {
+        // Rotate each byte offset along the vertical cycle (zero heap / zero row buffer!)
+        for byte_x in 0..row_bytes {
+            let saved = rgb[start * row_bytes + byte_x];
+            let mut cur = start;
+            loop {
+                let next = (cur + h - roll) % h;
+                if next == start {
+                    rgb[cur * row_bytes + byte_x] = saved;
+                    break;
+                }
+                rgb[cur * row_bytes + byte_x] = rgb[next * row_bytes + byte_x];
+                cur = next;
+            }
+        }
+    }
+    // Dark analog vertical-blanking bar at seam `roll`
+    let bar_h = (h / 28).max(2);
+    for dy in 0..bar_h {
+        let y = (roll + dy) % h;
+        let row = &mut rgb[y * row_bytes..(y + 1) * row_bytes];
+        for px in row.iter_mut() {
+            *px >>= 3;
+        }
+    }
+    // Top-of-frame H-sync flagging/skew just below blanking bar
+    let flag_h = (h / 18).max(4);
+    for dy in 0..flag_h {
+        let y = (roll + bar_h + dy) % h;
+        let decay = flag_h - dy;
+        let shift = ((w * decay * (amt + 20)) / (flag_h * 900)).min(w / 4);
+        if shift > 0 {
+            let base = y * row_bytes;
+            for x in (shift..w).rev() {
+                rgb[base + x * 3] = rgb[base + (x - shift) * 3];
+                rgb[base + x * 3 + 1] = rgb[base + (x - shift) * 3 + 1];
+                rgb[base + x * 3 + 2] = rgb[base + (x - shift) * 3 + 2];
+            }
+        }
+    }
+}
+
+fn glitch_vhold_roll_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let roll = ((h * (8 + amt / 2)) / 100 + (hash32(seed) as usize % (h / 5).max(1))) % h;
+    if roll == 0 {
+        return;
+    }
+    let cycles = gcd_usize(h, roll);
+    let row_bytes = w * 2;
+    for start in 0..cycles {
+        for byte_x in 0..row_bytes {
+            let saved = yuyv[start * row_bytes + byte_x];
+            let mut cur = start;
+            loop {
+                let next = (cur + h - roll) % h;
+                if next == start {
+                    yuyv[cur * row_bytes + byte_x] = saved;
+                    break;
+                }
+                yuyv[cur * row_bytes + byte_x] = yuyv[next * row_bytes + byte_x];
+                cur = next;
+            }
+        }
+    }
+    let bar_h = (h / 28).max(2);
+    for dy in 0..bar_h {
+        let y = (roll + dy) % h;
+        let base = y * row_bytes;
+        for x in (0..w).step_by(2) {
+            yuyv[base + x * 2] >>= 3;
+            yuyv[base + x * 2 + 1] = 128;
+            yuyv[base + x * 2 + 2] >>= 3;
+            yuyv[base + x * 2 + 3] = 128;
+        }
+    }
+}
+
+// ============================================================================
+// 12. WAVE FOLD — Overloaded analog dirty video mixer triangle wavefolder
+// ============================================================================
+
+#[inline(always)]
+const fn triangle_fold_u8(v: u32) -> u8 {
+    let m = v & 511;
+    if m > 255 {
+        (511 - m) as u8
+    } else {
+        m as u8
+    }
+}
+
+fn glitch_wave_fold_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    // Gain in Q8: 1.3x .. 3.8x
+    let gain_q8 = 330 + (amt as u32 * 640) / 100;
+    let mix = ((amt as u32 * 240) / 100).min(256);
+    let phase = (seed & 63) * 3;
+    for y in 0..h {
+        let base = y * w * 3;
+        for x in 0..w {
+            let i = base + x * 3;
+            let r = rgb[i];
+            let g = rgb[i + 1];
+            let b = rgb[i + 2];
+            let fr = triangle_fold_u8(((r as u32 * gain_q8) >> 8) + phase);
+            let fg = triangle_fold_u8(((g as u32 * gain_q8) >> 8) + (phase >> 1));
+            let fb = triangle_fold_u8(((b as u32 * gain_q8) >> 8) + ((r as u32) >> 1));
+            rgb[i] = lerp_u8(r, fr, mix);
+            rgb[i + 1] = lerp_u8(g, fg, mix);
+            rgb[i + 2] = lerp_u8(b, fb, mix);
+        }
+    }
+}
+
+fn glitch_wave_fold_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let gain_q8 = 330 + (amt as u32 * 640) / 100;
+    let mix = ((amt as u32 * 240) / 100).min(256);
+    let phase = (seed & 63) * 3;
+    for y in 0..h {
+        let base = y * w * 2;
+        for x in (0..w).step_by(2) {
+            let i = base + x * 2;
+            let y0 = yuyv[i];
+            let u = yuyv[i + 1];
+            let y1 = yuyv[i + 2];
+            let v = yuyv[i + 3];
+            let fy0 = triangle_fold_u8(((y0 as u32 * gain_q8) >> 8) + phase);
+            let fy1 = triangle_fold_u8(((y1 as u32 * gain_q8) >> 8) + phase);
+            let fu = triangle_fold_u8(((u as u32 * gain_q8) >> 8) + (y0 as u32 >> 1));
+            let fv = triangle_fold_u8(((v as u32 * gain_q8) >> 8) + (y1 as u32 >> 1));
+            yuyv[i] = lerp_u8(y0, fy0, mix);
+            yuyv[i + 1] = lerp_u8(u, fu, mix);
+            yuyv[i + 2] = lerp_u8(y1, fy1, mix);
+            yuyv[i + 3] = lerp_u8(v, fv, mix);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -919,6 +1646,13 @@ mod tests {
             GlitchMode::SyncTear,
             GlitchMode::PixelSort,
             GlitchMode::BlockMosh,
+            GlitchMode::PinMatrix,
+            GlitchMode::BayerSlip,
+            GlitchMode::RgbSplit,
+            GlitchMode::StairEcho,
+            GlitchMode::NtscVhs,
+            GlitchMode::VHoldRoll,
+            GlitchMode::WaveFold,
         ];
         for mode in modes {
             let cfg = GlitchConfig {
@@ -938,7 +1672,21 @@ mod tests {
             assert!(!mode.label().is_empty());
         }
         assert_eq!(GlitchMode::Off.cycle(1), GlitchMode::ChromaBend);
-        assert_eq!(GlitchMode::Off.cycle(-1), GlitchMode::BlockMosh);
+        assert_eq!(GlitchMode::Off.cycle(-1), GlitchMode::WaveFold);
+
+        // Curated 1-tap GlitchPatch presets match & apply cleanly
+        for patch in [
+            GlitchPatch::BentCmos,
+            GlitchPatch::VhsDrift,
+            GlitchPatch::LiquidSynth,
+            GlitchPatch::CyberMelt,
+            GlitchPatch::BrokenCrt,
+        ] {
+            let mut pr = GlitchRack::default();
+            pr.apply_patch(patch);
+            assert_eq!(pr.matched_patch(), patch);
+            assert!(pr.active_count() >= 3);
+        }
 
         // Multi-layer GlitchRack chains enabled layers and rerolls seed deterministically
         let mut rack = GlitchRack::default();

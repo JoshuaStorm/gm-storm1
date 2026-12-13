@@ -1975,28 +1975,68 @@ impl SimHarness {
             .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
             .unwrap_or(0);
 
-        let mut rack_chroma = GlitchRack::default();
-        rack_chroma.set_layer(GlitchLayer::ChromaBend, true, 65);
-        let mut rack_bit = GlitchRack::default();
-        rack_bit.set_layer(GlitchLayer::BitBend, true, 55);
-        let mut rack_tear = GlitchRack::default();
-        rack_tear.set_layer(GlitchLayer::SyncTear, true, 60);
-        let mut rack_sort = GlitchRack::default();
-        rack_sort.set_layer(GlitchLayer::PixelSort, true, 65);
-        let mut rack_mosh = GlitchRack::default();
-        rack_mosh.set_layer(GlitchLayer::BlockMosh, true, 65);
-        let mut rack_stacked = GlitchRack::default();
-        rack_stacked.set_layer(GlitchLayer::PixelSort, true, 60);
-        rack_stacked.set_layer(GlitchLayer::SyncTear, true, 45);
-        rack_stacked.set_layer(GlitchLayer::ChromaBend, true, 65);
+        let make_single = |layer: GlitchLayer, amt: u8| {
+            let mut r = GlitchRack::default();
+            r.set_layer(layer, true, amt);
+            r
+        };
+        let make_patch = |patch: gm1_lut::GlitchPatch| {
+            let mut r = GlitchRack::default();
+            r.apply_patch(patch);
+            r
+        };
 
-        let cols = [
-            (rack_chroma, "CHROMA BEND", "YUYV phase desync"),
-            (rack_bit, "BIT BEND", "ADC crush & XOR"),
-            (rack_tear, "SYNC TEAR", "H-sync slab slip"),
-            (rack_sort, "PIXEL SORT", "Luma melt sort"),
-            (rack_mosh, "BLOCK MOSH", "16x16 macroblock"),
-            (rack_stacked, "STACKED RACK", "SORT + TEAR + CHRM"),
+        let tiles = [
+            // Row 0: 6 new hardware sensor/bus & analog video-synth bends
+            (
+                make_single(GlitchLayer::PinMatrix, 70),
+                "PIN MATRIX | CMOS data-bus short",
+            ),
+            (
+                make_single(GlitchLayer::BayerSlip, 65),
+                "BAYER SLIP | CFA clock slip",
+            ),
+            (
+                make_single(GlitchLayer::RgbSplit, 65),
+                "RGB SPLIT | R/B channel skew",
+            ),
+            (
+                make_single(GlitchLayer::StairEcho, 65),
+                "STAIR ECHO | DMA stride echo",
+            ),
+            (
+                make_single(GlitchLayer::NtscVhs, 75),
+                "NTSC / VHS | Composite + CRT",
+            ),
+            (
+                make_single(GlitchLayer::VHoldRoll, 60),
+                "V-HOLD ROLL | V-sync blanking",
+            ),
+            // Row 1: Wave Fold + classic datamosh + 3 curated 1-tap Glitch Patches
+            (
+                make_single(GlitchLayer::WaveFold, 65),
+                "WAVE FOLD | Dirty mixer fold",
+            ),
+            (
+                make_single(GlitchLayer::PixelSort, 65),
+                "PIXEL SORT | Vertical melt",
+            ),
+            (
+                make_single(GlitchLayer::BlockMosh, 65),
+                "BLOCK MOSH | 16x16 macroblock",
+            ),
+            (
+                make_patch(gm1_lut::GlitchPatch::BentCmos),
+                "PATCH: BENT CMOS (PIN+CFA+TEAR)",
+            ),
+            (
+                make_patch(gm1_lut::GlitchPatch::VhsDrift),
+                "PATCH: VHS DRIFT (VHS+VHLD+CHRM)",
+            ),
+            (
+                make_patch(gm1_lut::GlitchPatch::LiquidSynth),
+                "PATCH: LIQUID SYNTH (FOLD+RGB+ECHO)",
+            ),
         ];
 
         let (tile_w, tile_h) = if fullres_raw.is_some() {
@@ -2006,7 +2046,7 @@ impl SimHarness {
         };
         let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 6, tile_h * 2);
 
-        for (col_idx, (rack, title, subtitle)) in cols.iter().enumerate() {
+        for (idx, (rack, caption)) in tiles.iter().enumerate() {
             let params = LutParams {
                 opacity_pct: 90,
                 contrast: 12,
@@ -2025,7 +2065,10 @@ impl SimHarness {
             }
             self.reload_active_lut();
 
+            let col_idx = idx % 6;
+            let row_idx = idx / 6;
             let ox = col_idx as u32 * tile_w;
+            let oy = row_idx as u32 * tile_h;
             let (full_buf, src_w, src_h) = if let Some(raw) = fullres_raw {
                 (
                     self.render_fullres_still_rgb(raw, &params),
@@ -2040,92 +2083,48 @@ impl SimHarness {
                     OSD_HEIGHT as usize,
                 )
             };
-            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, 0, tile_w, tile_h);
+            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, oy, tile_w, tile_h);
 
-            if fullres_raw.is_some() {
-                let crop_x0 = ((src_w * 34) / 100).min(src_w.saturating_sub(tile_w as usize));
-                let crop_y0 = ((src_h * 18) / 100).min(src_h.saturating_sub(tile_h as usize));
-                for ty in 0..tile_h as usize {
-                    let row = (crop_y0 + ty) * src_w;
-                    for tx in 0..tile_w as usize {
-                        let i = (row + crop_x0 + tx) * 3;
-                        sheet.put_pixel(
-                            ox + tx as u32,
-                            tile_h + ty as u32,
-                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
-                        );
-                    }
-                }
-            } else {
-                let crop_x0 = 220usize;
-                let crop_y0 = 80usize;
-                for ty in 0..tile_h {
-                    let sy = crop_y0 + (ty / 2) as usize;
-                    for tx in 0..tile_w {
-                        let sx = crop_x0 + (tx / 2) as usize;
-                        let i = (sy * src_w + sx) * 3;
-                        sheet.put_pixel(
-                            ox + tx,
-                            tile_h + ty,
-                            Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
-                        );
-                    }
+            for ly in 0..22u32 {
+                for lx in 0..tile_w {
+                    sheet.put_pixel(ox + lx, oy + ly, Rgb([18, 14, 30]));
                 }
             }
-
-            let draw_caption =
-                |img: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, y0: u32, text: &str, fg: Rgb888| {
-                    for ly in 0..22u32 {
-                        for lx in 0..tile_w {
-                            img.put_pixel(ox + lx, y0 + ly, Rgb([18, 14, 30]));
-                        }
-                    }
-                    struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
-                    impl OriginDimensions for ImgTarget<'_> {
-                        fn size(&self) -> Size {
-                            Size::new(self.0.width(), self.0.height())
-                        }
-                    }
-                    impl DrawTarget for ImgTarget<'_> {
-                        type Color = Rgb888;
-                        type Error = core::convert::Infallible;
-                        fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
-                        where
-                            I: IntoIterator<Item = Pixel<Self::Color>>,
+            struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+            impl OriginDimensions for ImgTarget<'_> {
+                fn size(&self) -> Size {
+                    Size::new(self.0.width(), self.0.height())
+                }
+            }
+            impl DrawTarget for ImgTarget<'_> {
+                type Color = Rgb888;
+                type Error = core::convert::Infallible;
+                fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                where
+                    I: IntoIterator<Item = Pixel<Self::Color>>,
+                {
+                    for Pixel(pt, c) in pixels {
+                        if pt.x >= 0
+                            && pt.y >= 0
+                            && (pt.x as u32) < self.0.width()
+                            && (pt.y as u32) < self.0.height()
                         {
-                            for Pixel(pt, c) in pixels {
-                                if pt.x >= 0
-                                    && pt.y >= 0
-                                    && (pt.x as u32) < self.0.width()
-                                    && (pt.y as u32) < self.0.height()
-                                {
-                                    self.0.put_pixel(
-                                        pt.x as u32,
-                                        pt.y as u32,
-                                        Rgb([c.r(), c.g(), c.b()]),
-                                    );
-                                }
-                            }
-                            Ok(())
+                            self.0
+                                .put_pixel(pt.x as u32, pt.y as u32, Rgb([c.r(), c.g(), c.b()]));
                         }
                     }
-                    let style = MonoTextStyle::new(&FONT_9X15_BOLD, fg);
-                    let mut dt = ImgTarget(img);
-                    let _ = Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style)
-                        .draw(&mut dt);
-                };
-            let crop_tag = if fullres_raw.is_some() {
-                "1:1 CROP"
+                    Ok(())
+                }
+            }
+            let fg = if idx >= 9 {
+                Rgb888::new(107, 229, 255)
             } else {
-                "2X CROP"
+                Rgb888::new(255, 158, 44)
             };
-            draw_caption(&mut sheet, 0, title, Rgb888::new(255, 158, 44));
-            draw_caption(
-                &mut sheet,
-                tile_h,
-                &format!("{crop_tag} | {subtitle}"),
-                Rgb888::new(107, 229, 255),
-            );
+            let style = MonoTextStyle::new(&FONT_9X15_BOLD, fg);
+            let mut dt = ImgTarget(&mut sheet);
+            let _ =
+                Text::new(caption, Point::new(ox as i32 + 8, oy as i32 + 16), style).draw(&mut dt);
         }
 
         sheet.save(out_path).map_err(|e| e.to_string())?;
@@ -2625,19 +2624,28 @@ impl SimHarness {
         emit(self, 18)?;
         save_still(self, "lut_editor_fx_tab.png")?;
 
-        // Snapshot the dedicated modular Glitch Rack sub-screen (does not alter demo flow)
+        // Snapshot both tabs of the 12-stage modular Glitch Rack sub-screen
         if stills_dir.is_some() {
             let prev_screen = self.ui.active_screen;
             let prev_rack = self.ui.active_slot().params.glitch_rack;
             let mut demo_rack = GlitchRack::default();
-            demo_rack.set_layer(GlitchLayer::PixelSort, true, 60);
-            demo_rack.set_layer(GlitchLayer::SyncTear, true, 45);
-            demo_rack.set_layer(GlitchLayer::ChromaBend, true, 65);
+            demo_rack.apply_patch(gm1_lut::GlitchPatch::BentCmos);
+            demo_rack.live_drift = true;
             self.ui.active_slot_mut().params.glitch_rack = demo_rack;
             self.ui.active_screen = gm1_ui_core::ActiveScreen::GlitchRackScreen;
-            self.ui.glitch_rack_layer = GlitchLayer::ChromaBend;
+            self.ui.glitch_rack_tab = gm1_ui_core::GlitchRackTab::Digital;
+            self.ui.glitch_rack_layer = GlitchLayer::PinMatrix;
             self.render_frame();
             save_still(self, "glitch_rack_ui.png")?;
+
+            let mut analog_rack = GlitchRack::default();
+            analog_rack.apply_patch(gm1_lut::GlitchPatch::VhsDrift);
+            self.ui.active_slot_mut().params.glitch_rack = analog_rack;
+            self.ui.glitch_rack_tab = gm1_ui_core::GlitchRackTab::Analog;
+            self.ui.glitch_rack_layer = GlitchLayer::NtscVhs;
+            self.render_frame();
+            save_still(self, "glitch_rack_analog_ui.png")?;
+
             self.ui.active_slot_mut().params.glitch_rack = prev_rack;
             self.ui.active_screen = prev_screen;
             self.render_frame();

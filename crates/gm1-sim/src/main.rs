@@ -355,6 +355,7 @@ fn main() {
     sim.ui.start_splash();
     let mut splash_tick_div: u8 = 0;
     let mut mouse_was_down = false;
+    let mut drift_frame_div: u8 = 0;
     while window.is_open() {
         let key_map = [
             (Key::Up, PhysicalButton::DpadUp),
@@ -437,6 +438,10 @@ fn main() {
         }
         if sim.ui.capture_busy_frames > 0 {
             sim.ui.tick_capture_progress();
+            sim.render_frame();
+        }
+        drift_frame_div = drift_frame_div.wrapping_add(1);
+        if drift_frame_div.is_multiple_of(6) && sim.ui.tick_live_drift() {
             sim.render_frame();
         }
         if window.is_key_pressed(Key::X, KeyRepeat::No) {

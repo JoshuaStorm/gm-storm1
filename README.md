@@ -41,12 +41,14 @@ Early-2000s CCD digicam look (`DIGICAM_2003`), Fuji-style **Color Chrome Effect*
 
 Remjet-free highlight bloom selectable directly in the LUT Editor — from subtle Portra/Vision3 edge warmth to dramatic CineStill 800T red-orange glow around bright speculars.
 
-### Modular Glitch Rack (Full Frame + 1:1 Full-Res Crop)
+### 12-Stage Modular Glitch Rack & Circuit-Bend Suite (Full-Res Showcase)
 ![Circuit-Bend and Datamosh Glitch Showcase](docs/media/glitch_showcase.png)
 
-![Modular Glitch Rack Sub-Screen](docs/media/glitch_rack_ui.png)
+| Glitch Rack — `[DIGITAL]` Tab (`PATCH: BENT CMOS` + `DRIFT ON`) | Glitch Rack — `[ANALOG]` Tab (`PATCH: VHS DRIFT`) |
+| :---: | :---: |
+| ![Modular Glitch Rack Digital Tab](docs/media/glitch_rack_ui.png) | ![Modular Glitch Rack Analog Tab](docs/media/glitch_rack_analog_ui.png) |
 
-A dedicated 5-stage circuit-bend & datamosh rack (`PIXEL SORT`, `BLOCK MOSH`, `SYNC TEAR`, `BIT BEND`, `CHROMA BEND`) where any combination of effects can be layered with independent `0–100%` intensity sliders and one-tap seed randomization.
+A dedicated two-tab **12-stage** circuit-bend & video-synth rack (`PIXEL SORT`, `BLOCK MOSH`, `SYNC TEAR`, `STAIR ECHO`, `BIT BEND`, `PIN MATRIX` + `CHROMA BEND`, `RGB SPLIT`, `BAYER SLIP`, `NTSC / VHS`, `V-HOLD ROLL`, `WAVE FOLD`) with 1-tap curated patches (`BENT CMOS`, `VHS DRIFT`, `LIQUID SYNTH`, `CYBER MELT`, `BROKEN CRT`), live-view `DRIFT` auto-mutation, independent `0–100%` sliders, and one-tap seed randomization.
 
 ### Live View vs. Final Captured Still
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
@@ -56,7 +58,7 @@ Smooth 60 fps live view while framing, paired with full-precision grading and gr
 ## Key Features
 - **In-Camera Film Grading:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 13 built-in film recipes (including `DIGICAM_2003`), dual-LUT A/B blending, `0 ms` **Color Chrome Effect**, live post-shot latency readout, and full tone/color sliders saved across 5 custom slots (`C1`–`C5`).
 - **Analog Film Grain, Halation & Light Leaks:** 5 selectable film grain textures, 4 remjet-free analog halation presets, and 4 organic film-door light leak modes (`LEFT WARM`, `RIGHT AMBER`, `DUAL EDGE`, `RANDOM`).
-- **Modular Glitch Rack:** 5 stackable circuit-bend and datamosh effects with independent per-layer ON/OFF toggles, intensity sliders, and instant pattern rerolling.
+- **12-Stage Modular Glitch Rack:** 12 stackable hardware circuit-bend, datamosh, and analog video-synth effects across `[DIGITAL]` and `[ANALOG]` tabs with 1-tap curated patches, live-view `DRIFT` auto-mutation, per-stage `0–100%` sliders, and instant pattern rerolling.
 - **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, edge-detect **Focus Peaking** (`CYAN`/`AMBER`/`RED`), live **Hyperfocal / Zone-Focus DOF bar** (default `20mm` pancake lens), touch-to-place AF reticle, 95% IRE highlight zebras, live `[A|B]` split compare, and instant `Fn1`-hold fallback to stock Panasonic menus.
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD card recipe export.
 

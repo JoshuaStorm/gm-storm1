@@ -9,8 +9,9 @@ pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalB
 
 use gm1_hal::CameraExposureState;
 use gm1_lut::{
-    estimate_shot_latency_ms, ColorChromeEffect, GlitchLayer, GlitchRack, GrainAlgorithm,
-    GrainSize, GrainStrength, HalationMode, LightLeakMode, LutEngineMode, LutParams,
+    estimate_shot_latency_ms, ColorChromeEffect, GlitchLayer, GlitchPatch, GlitchRack,
+    GrainAlgorithm, GrainSize, GrainStrength, HalationMode, LightLeakMode, LutEngineMode,
+    LutParams,
 };
 
 /// Maximum number of `.cube` entries tracked in the zero-allocation SD catalog.
@@ -19,8 +20,8 @@ pub const MAX_CATALOG_LUTS: usize = 24;
 pub const LUT_NAME_LEN: usize = 24;
 /// Number of Lumix-style Custom Mode slots (`C1`–`C5`).
 pub const CUSTOM_SLOT_COUNT: usize = 5;
-/// Binary config file size (`STORM1_CFG.BIN`).
-pub const STORM_CFG_BYTES: usize = 256;
+/// Binary config file size (`STORM1_CFG.BIN` — exactly 1 FAT32 disk sector).
+pub const STORM_CFG_BYTES: usize = 512;
 /// Startup pixel-art splash animation length (`45` frames @ 30 fps = `1.50 s`).
 pub const SPLASH_TOTAL_FRAMES: u8 = 45;
 
@@ -106,6 +107,31 @@ pub enum EditorTab {
     #[default]
     Grade,
     Fx,
+}
+
+/// Active tab inside the two-tab 12-stage Modular Glitch Rack sub-screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum GlitchRackTab {
+    #[default]
+    Digital = 0,
+    Analog = 1,
+}
+
+impl GlitchRackTab {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Digital => Self::Analog,
+            Self::Analog => Self::Digital,
+        }
+    }
+
+    pub const fn layers(self) -> &'static [GlitchLayer; 6] {
+        match self {
+            Self::Digital => &GlitchLayer::DIGITAL_TAB,
+            Self::Analog => &GlitchLayer::ANALOG_TAB,
+        }
+    }
 }
 
 /// Edge-detect manual focus peaking overlay color (Live View aid, not baked into stills).
@@ -427,7 +453,7 @@ impl StormConfig {
     const MAGIC: [u8; 4] = *b"STM1";
     const VERSION: u8 = 1;
 
-    /// Serializes `StormConfig` into a fixed 256-byte binary buffer with CRC32 integrity check.
+    /// Serializes `StormConfig` into a fixed 512-byte (1-sector) binary buffer with CRC32 integrity check.
     pub fn encode(&self) -> [u8; STORM_CFG_BYTES] {
         let mut buf = [0u8; STORM_CFG_BYTES];
         buf[0..4].copy_from_slice(&Self::MAGIC);
@@ -438,13 +464,6 @@ impl StormConfig {
             QuickMenuMode::Mode2CompactTopBar => 1,
         };
         buf[7] = self.ui_palette as u8;
-        let seed_bytes = self.slots[self.active_slot.min(4) as usize]
-            .params
-            .glitch_rack
-            .seed
-            .to_le_bytes();
-        buf[8] = seed_bytes[0];
-        buf[9] = seed_bytes[1];
 
         let mut pos = 16usize;
         for slot in &self.slots {
@@ -471,9 +490,20 @@ impl StormConfig {
             buf[p + 14] = (slot.params.halation as u8 & 0x03)
                 | ((slot.params.color_chrome as u8 & 0x03) << 2)
                 | ((slot.params.light_leak as u8 & 0x07) << 4);
-            buf[p + 15] = slot.params.glitch_rack.enabled_mask & 0x1F;
-            buf[p + 16..p + 21].copy_from_slice(&slot.params.glitch_rack.amounts);
-            pos += 47;
+            let mask_le =
+                (slot.params.glitch_rack.enabled_mask & GlitchRack::MASK_ALL).to_le_bytes();
+            buf[p + 15] = mask_le[0];
+            buf[p + 16] = mask_le[1];
+            buf[p + 17..p + 29].copy_from_slice(&slot.params.glitch_rack.amounts);
+            let seed_le = slot.params.glitch_rack.seed.to_le_bytes();
+            buf[p + 29] = seed_le[0];
+            buf[p + 30] = seed_le[1];
+            buf[p + 31] = if slot.params.glitch_rack.live_drift {
+                1
+            } else {
+                0
+            };
+            pos += 80;
         }
 
         let crc = crc32_ieee(&buf[..STORM_CFG_BYTES - 4]);
@@ -505,12 +535,6 @@ impl StormConfig {
             _ => QuickMenuMode::Mode1SplitPreviewGrid,
         };
         let ui_palette = UiPalette::from_u8(buf[7]);
-        let stored_seed = u16::from_le_bytes([buf[8], buf[9]]);
-        let glitch_seed = if stored_seed == 0 {
-            0x1337
-        } else {
-            stored_seed
-        };
 
         let mut slots = [CustomSlot::default(); CUSTOM_SLOT_COUNT];
         let mut pos = 16usize;
@@ -521,13 +545,19 @@ impl StormConfig {
             bytes.copy_from_slice(&buf[pos + 2..pos + 2 + LUT_NAME_LEN]);
             slot.lut_name = FixedName { bytes, len };
             let p = pos + 2 + LUT_NAME_LEN;
-            let mut amounts = [55u8; 5];
-            let raw_amounts = &buf[p + 16..p + 21];
+            let mut amounts = [55u8; 12];
+            let raw_amounts = &buf[p + 17..p + 29];
             if raw_amounts.iter().any(|&v| v != 0) {
-                for i in 0..5 {
+                for i in 0..12 {
                     amounts[i] = raw_amounts[i].min(100);
                 }
             }
+            let stored_seed = u16::from_le_bytes([buf[p + 29], buf[p + 30]]);
+            let glitch_seed = if stored_seed == 0 {
+                0x1337
+            } else {
+                stored_seed
+            };
             let mut params = LutParams {
                 opacity_pct: buf[p],
                 contrast: buf[p + 1] as i8,
@@ -545,16 +575,18 @@ impl StormConfig {
                 color_chrome: ColorChromeEffect::from_u8((buf[p + 14] >> 2) & 0x03),
                 light_leak: LightLeakMode::from_u8((buf[p + 14] >> 4) & 0x07),
                 glitch_rack: GlitchRack {
-                    enabled_mask: buf[p + 15] & 0x1F,
+                    enabled_mask: u16::from_le_bytes([buf[p + 15], buf[p + 16]])
+                        & GlitchRack::MASK_ALL,
                     amounts,
                     seed: glitch_seed,
+                    live_drift: buf[p + 31] != 0,
                 },
             };
             params.clamp();
             slot.params = params;
             slot.engine_mode = LutEngineMode::from_u8(buf[p + 10]);
             slot.lut_b_index = buf[p + 11];
-            pos += 47;
+            pos += 80;
         }
 
         Some(Self {
@@ -650,6 +682,7 @@ pub struct UiViewModel {
     pub capture_total_frames: u8,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
+    pub glitch_rack_tab: GlitchRackTab,
     pub glitch_rack_layer: GlitchLayer,
     pub catalog_count: usize,
     pub catalog_names: [FixedName; MAX_CATALOG_LUTS],
@@ -680,6 +713,7 @@ pub struct UiController {
     pub capture_total_frames: u8,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
+    pub glitch_rack_tab: GlitchRackTab,
     pub glitch_rack_layer: GlitchLayer,
     pub catalog_count: usize,
     pub catalog_names: [FixedName; MAX_CATALOG_LUTS],
@@ -718,6 +752,7 @@ impl UiController {
             capture_total_frames: 0,
             editor_tab: EditorTab::Grade,
             editor_field: LutEditorField::BaseLut,
+            glitch_rack_tab: GlitchRackTab::Digital,
             glitch_rack_layer: GlitchLayer::PixelSort,
             catalog_count: 1,
             catalog_names,
@@ -1436,19 +1471,27 @@ impl UiController {
     }
 
     fn handle_glitch_rack_action(&mut self, action: CameraAction) -> UiSideEffect {
+        let layers = self.glitch_rack_tab.layers();
+        let cur_pos = layers
+            .iter()
+            .position(|&l| l == self.glitch_rack_layer)
+            .unwrap_or(0);
         match action {
             CameraAction::Back | CameraAction::OpenLutQuickMenu => {
                 self.active_screen = ActiveScreen::LutEditorScreen;
                 UiSideEffect::None
             }
+            CameraAction::ToggleQuickMenuMode => {
+                self.glitch_rack_tab = self.glitch_rack_tab.toggle();
+                self.glitch_rack_layer = self.glitch_rack_tab.layers()[0];
+                UiSideEffect::None
+            }
             CameraAction::NavigateUp => {
-                let idx = self.glitch_rack_layer.index();
-                self.glitch_rack_layer = GlitchLayer::from_index((idx + 4) % 5);
+                self.glitch_rack_layer = layers[(cur_pos + 5) % 6];
                 UiSideEffect::None
             }
             CameraAction::NavigateDown => {
-                let idx = self.glitch_rack_layer.index();
-                self.glitch_rack_layer = GlitchLayer::from_index((idx + 1) % 5);
+                self.glitch_rack_layer = layers[(cur_pos + 1) % 6];
                 UiSideEffect::None
             }
             CameraAction::Confirm => {
@@ -1483,31 +1526,68 @@ impl UiController {
         UiSideEffect::LutParamsChanged
     }
 
+    /// Advances live-view glitch auto-drift when enabled on the active slot.
+    pub fn tick_live_drift(&mut self) -> bool {
+        let rack = &mut self.active_slot_mut().params.glitch_rack;
+        if rack.is_active() && rack.live_drift {
+            rack.reroll_seed();
+            return true;
+        }
+        false
+    }
+
     fn handle_glitch_rack_touch(&mut self, x: u16, y: u16) -> UiSideEffect {
         if x < 360 {
             return UiSideEffect::None;
         }
-        // Header pills (y < 40): [SEED] 514..576, [CLR] 576..638, [A|B] 638..720
-        if y < 40 {
-            if x >= 638 {
+        // Header pills (y < 36): [CLR] 584..644, [A|B] 644..720
+        if y < 36 {
+            if x >= 644 {
                 self.toggle_split_compare();
                 return UiSideEffect::None;
             }
-            if x >= 576 {
+            if x >= 584 {
                 self.active_slot_mut().params.glitch_rack.clear();
                 self.status_toast = FixedName::new("GLITCH CLEARED");
                 return UiSideEffect::LutParamsChanged;
             }
-            if x >= 514 {
-                self.active_slot_mut().params.glitch_rack.reroll_seed();
-                self.status_toast = FixedName::new("SEED REROLLED");
+            return UiSideEffect::None;
+        }
+        // Instrument bar (y in 36..64): PATCH cycler (left) + [DRIFT] toggle (right >= 604)
+        if y < 64 {
+            if x >= 604 {
+                let rack = &mut self.active_slot_mut().params.glitch_rack;
+                rack.live_drift = !rack.live_drift;
+                let on = rack.live_drift;
+                self.status_toast = FixedName::new(if on {
+                    "LIVE DRIFT ON"
+                } else {
+                    "LIVE DRIFT OFF"
+                });
                 return UiSideEffect::LutParamsChanged;
+            }
+            let cur = self.active_slot().params.glitch_rack.matched_patch();
+            let next: GlitchPatch = cur.cycle(1);
+            self.active_slot_mut().params.glitch_rack.apply_patch(next);
+            self.status_toast = FixedName::new(next.label());
+            return UiSideEffect::LutParamsChanged;
+        }
+        // Two-tab bar (y in 64..94): [DIGITAL] left (< 540) | [ANALOG] right (>= 540)
+        if y < 94 {
+            let next_tab = if x < 540 {
+                GlitchRackTab::Digital
+            } else {
+                GlitchRackTab::Analog
+            };
+            if self.glitch_rack_tab != next_tab {
+                self.glitch_rack_tab = next_tab;
+                self.glitch_rack_layer = next_tab.layers()[0];
             }
             return UiSideEffect::None;
         }
-        // Footer bar (y >= 416): [BACK] left, [REROLL] right
-        if y >= 416 {
-            if x >= 560 {
+        // Footer bar (y >= 426): [BACK] left (< 548), [REROLL] right (>= 548)
+        if y >= 426 {
+            if x >= 548 {
                 self.active_slot_mut().params.glitch_rack.reroll_seed();
                 self.status_toast = FixedName::new("SEED REROLLED");
                 return UiSideEffect::LutParamsChanged;
@@ -1515,16 +1595,16 @@ impl UiController {
             self.active_screen = ActiveScreen::LutEditorScreen;
             return UiSideEffect::None;
         }
-        // 5 modular rack rows: y = 66 + i * 66 (height 58px)
-        if y >= 66 {
-            let row = ((y - 66) / 66) as usize;
-            if row < 5 {
-                let layer = GlitchLayer::from_index(row);
+        // 6 chunky 48px rack rows (y = 98 + row * 48)
+        if y >= 98 {
+            let row = ((y - 98) / 48) as usize;
+            if row < 6 {
+                let layer = self.glitch_rack_tab.layers()[row];
                 self.glitch_rack_layer = layer;
-                // Tap slider track (x in 456..=650) -> set intensity & enable
-                if (456..=650).contains(&x) {
-                    let pos = (x as i32).clamp(460, 646) - 460; // 0..=186
-                    let pct = (((pos * 100) / 186 + 2) / 5) * 5;
+                // Tap slider track (x in 524..=664) -> set intensity & enable
+                if (524..=664).contains(&x) {
+                    let pos = (x as i32).clamp(528, 660) - 528; // 0..=132
+                    let pct = (((pos * 100) / 132 + 2) / 5) * 5;
                     let pct = pct.clamp(0, 100) as u8;
                     let rack = &mut self.active_slot_mut().params.glitch_rack;
                     rack.set_layer(layer, pct > 0, pct);
@@ -1606,6 +1686,7 @@ impl UiController {
             capture_total_frames: self.capture_total_frames,
             editor_tab: self.editor_tab,
             editor_field: self.editor_field,
+            glitch_rack_tab: self.glitch_rack_tab,
             glitch_rack_layer: self.glitch_rack_layer,
             catalog_count: self.catalog_count,
             catalog_names: self.catalog_names,
