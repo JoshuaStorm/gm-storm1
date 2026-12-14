@@ -130,7 +130,7 @@ def cmd_stage_sd(
         print(f"[dry-run] Would copy {fw_path} (CRC32=0x{crc:08x}) -> {dst_fw}")
         print(f"[dry-run] Would create {lut_custom_dir}")
         if with_recipes:
-            print(f"[dry-run] Would export 12 curated .cube recipes + STORM1_CFG.BIN into {sd_root}")
+            print(f"[dry-run] Would export 15 curated .cube recipes + STORM1_CFG.BIN into {sd_root}")
     else:
         shutil.copy2(fw_path, dst_fw)
         lut_custom_dir.mkdir(parents=True, exist_ok=True)
@@ -255,8 +255,11 @@ def main() -> int:
     p_stage = sub.add_parser("stage-sd", help="Verify & stage GM1__V11.bin to camera-formatted SD")
     p_stage.add_argument("sd_root", type=Path)
     p_stage.add_argument("--fw", type=Path, default=DIST_FW)
-    p_stage.add_argument("--with-recipes", action="store_true", help="Also stage 12 curated .cube LUTs + STORM1_CFG.BIN")
+    p_stage.add_argument("--with-recipes", action="store_true", help="Also stage 15 curated .cube LUTs + STORM1_CFG.BIN")
     p_stage.add_argument("--dry-run", action="store_true")
+
+    p_ver = sub.add_parser("verify-sd", help="Verify staged GM1__V11.bin CRC32, .cube LUTs & STORM1_CFG.BIN on SD")
+    p_ver.add_argument("sd_root", type=Path)
 
     p_win = sub.add_parser("inspect-window", help="Scan a Service-USB window RAM dump for Day-1 pointers")
     p_win.add_argument("window_bin", type=Path)
@@ -271,6 +274,15 @@ def main() -> int:
         return run_probe_steps(["program", "secondary"], dry_run=args.dry_run)
     if args.cmd == "stage-sd":
         return cmd_stage_sd(args.sd_root, args.fw, dry_run=args.dry_run, with_recipes=args.with_recipes)
+    if args.cmd == "verify-sd":
+        fw = args.sd_root / "GM1__V11.bin"
+        if not fw.is_file():
+            print(f"[FAIL] Missing {fw}", file=sys.stderr)
+            return 1
+        crc = verify_v2_crc32(fw)
+        cubes, cfg_ok = verify_staged_recipes(args.sd_root)
+        print(f"[ OK ] {fw}: CRC32=0x{crc:08x}, {cubes} .cube LUTs, STORM1_CFG.BIN valid={cfg_ok}")
+        return 0
     if args.cmd == "inspect-window":
         return cmd_inspect_window(args.window_bin, args.base_addr)
     return 1

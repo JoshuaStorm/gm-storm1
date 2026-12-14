@@ -29,12 +29,15 @@ use gm1_lut::{
     adapt_cloned_neural_head, apply_date_stamp_yuyv, apply_glitch_rack_yuyv, apply_glitch_yuyv,
     apply_grain_yuyv, apply_halation_yuyv, apply_light_leak_yuyv, apply_mode_b17_yuyv,
     apply_neural_look_yuyv, apply_retro_dither_yuyv, downsample_33_to_17, extract_oklab_stats_yuyv,
-    synthesize_color_clone_lut33_into, DateStampMode, GlitchConfig, GlitchMode, GrainAlgorithm,
-    GrainConfig, GrainSize, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, NeuralLookMode,
-    OklabStats, RetroDitherMode, StampDate, L1_LUT_ENTRIES, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    generate_recipe_lut_33, load_custom_neural_model, parse_any_lut_into_33,
+    synthesize_color_clone_lut33_into, DateStampMode, FilmRecipe, GlitchConfig, GlitchMode,
+    GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12,
+    LutEngineMode, NeuralLookMode, OklabStats, RetroDitherMode, StampDate, L1_LUT_ENTRIES,
+    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
-    ActiveScreen, HardwareEvent, PhysicalButton, ShellMode, UiController, UiSideEffect,
+    ActiveScreen, FocusPeakingMode, HardwareEvent, PhysicalButton, ShellMode, StormConfig,
+    UiController, UiSideEffect, STORM_CFG_BYTES,
 };
 use gm1_ui_theme::{MinimalHighContrastTheme, ThemeRenderer, OSD_HEIGHT, OSD_WIDTH};
 
@@ -67,6 +70,14 @@ pub struct DispatchTable {
     pub clone_look_from_yuyv: unsafe extern "C" fn(*const u8, usize) -> u32,
     pub apply_neural_look_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
     pub apply_date_stamp_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
+    pub process_still_frame_yuyv: unsafe extern "C" fn(*mut u8, usize, usize) -> u32,
+    pub load_config_bytes: unsafe extern "C" fn(*const u8, usize) -> u32,
+    pub save_config_bytes: unsafe extern "C" fn(*mut u8, usize) -> u32,
+    pub load_lut_file_bytes: unsafe extern "C" fn(*const u8, usize, u32) -> u32,
+    pub load_neural_model_bytes: unsafe extern "C" fn(*const u8, usize) -> u32,
+    pub sync_camera_telemetry: extern "C" fn(u32, u32, u32) -> u32,
+    pub tick_live_view: extern "C" fn() -> u32,
+    pub render_focus_peaking_osd: unsafe extern "C" fn(*const u8, *mut u32, usize, usize) -> u32,
 }
 
 #[no_mangle]
@@ -92,6 +103,14 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     clone_look_from_yuyv: gm1_clone_look_from_yuyv,
     apply_neural_look_yuyv: gm1_apply_neural_look_yuyv,
     apply_date_stamp_yuyv: gm1_apply_date_stamp_yuyv,
+    process_still_frame_yuyv: gm1_process_still_frame_yuyv,
+    load_config_bytes: gm1_load_config_bytes,
+    save_config_bytes: gm1_save_config_bytes,
+    load_lut_file_bytes: gm1_load_lut_file_bytes,
+    load_neural_model_bytes: gm1_load_neural_model_bytes,
+    sync_camera_telemetry: gm1_sync_camera_telemetry,
+    tick_live_view: gm1_tick_live_view,
+    render_focus_peaking_osd: gm1_render_focus_peaking_osd,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -103,6 +122,8 @@ struct FirmwareRuntime {
     working_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES + 1],
     base_hybrid: HybridIspLut,
     preview_hybrid: HybridIspLut,
+    rtc_date: StampDate,
+    shot_counter: u32,
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -112,9 +133,11 @@ unsafe fn runtime_mut() -> &'static mut FirmwareRuntime {
     if !RUNTIME_READY {
         let ptr = addr_of_mut!(RUNTIME) as *mut FirmwareRuntime;
         (*ptr).ui = UiController::default();
-        (*ptr)
-            .ui
-            .set_catalog(&["STANDARD", "KODAK_2383", "TEAL_ORANGE"]);
+        let mut names = [""; 15];
+        for (dst, &recipe) in names.iter_mut().zip(FilmRecipe::ALL.iter()) {
+            *dst = recipe.name();
+        }
+        (*ptr).ui.set_catalog(&names);
         let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut (*ptr).base_lut_33);
         core::ptr::copy_nonoverlapping(
             (*ptr).base_lut_33.as_ptr(),
@@ -123,10 +146,37 @@ unsafe fn runtime_mut() -> &'static mut FirmwareRuntime {
         );
         (*ptr).base_hybrid.init_identity();
         (*ptr).preview_hybrid.init_identity();
+        (*ptr).rtc_date = StampDate::default();
+        (*ptr).shot_counter = 1;
         (*ptr).initialized = true;
         RUNTIME_READY = true;
     }
     &mut *(addr_of_mut!(RUNTIME) as *mut FirmwareRuntime)
+}
+
+/// Re-bakes `working_lut_33`, solves `base_hybrid`, and updates `auto_fit_error_q12` for the active slot.
+#[inline(never)]
+fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
+    let slot = *rt.ui.active_slot();
+    if reload_recipe && (slot.lut_index as usize) < FilmRecipe::ALL.len() {
+        generate_recipe_lut_33(
+            FilmRecipe::ALL[slot.lut_index as usize],
+            &mut rt.base_lut_33,
+        );
+    }
+    bake_working_lut(
+        &rt.base_lut_33,
+        None,
+        &slot.params,
+        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+    );
+    rt.base_hybrid
+        .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
+    let recommend = rt
+        .base_hybrid
+        .measure_fit_error_vs_33(&rt.working_lut_33[..WORKING_LUT_ENTRIES])
+        .recommend_l1_17;
+    rt.ui.set_auto_recommend_l1_17(recommend);
 }
 
 /// ARMv7-A hardware cache controller using `DCCMVAC` + `DSB` + `ISB`.
@@ -470,7 +520,14 @@ pub extern "C" fn gm1_on_input_event(event_kind: u32, arg0: i32, arg1: i32) -> u
         UiSideEffect::None => 0,
         UiSideEffect::SetStockOsdSuppressed(false) => 1,
         UiSideEffect::SetStockOsdSuppressed(true) => 2,
-        UiSideEffect::LutSelectionChanged { .. } | UiSideEffect::LutParamsChanged => 3,
+        UiSideEffect::LutSelectionChanged { .. } => {
+            rebake_active_slot(rt, true);
+            3
+        }
+        UiSideEffect::LutParamsChanged => {
+            rebake_active_slot(rt, false);
+            3
+        }
         UiSideEffect::SaveCustomLutAndConfig { .. } => 4,
         UiSideEffect::CloneLookRequested => 5,
     };
@@ -822,15 +879,367 @@ pub unsafe extern "C" fn gm1_apply_date_stamp_yuyv(
     }
     let len = width.saturating_mul(height).saturating_mul(2);
     let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    let dt = runtime_mut().rtc_date;
     apply_date_stamp_yuyv(
         buf,
         width,
         height,
         DateStampMode::from_u8(mode_code as u8),
-        StampDate::default(),
+        dt,
     );
     Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     0
+}
+
+/// Unified bare-metal still capture pipeline invoked on full-resolution YUYV before JPEG encoding.
+/// Orchestrates all active slot effects in physical signal-chain order with a single `DCCMVAC` clean:
+/// `Halation -> LUT (AutoHybrid/17³/33³) -> RetroDither -> NeuralLook -> Grain -> LightLeak -> GlitchRack -> DateStamp`.
+///
+/// Returns a bitmask of stages executed (`0` when `StockFallbackMode` is active, `0xFFFF_FFFF` on invalid args).
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` writable bytes (`width` even).
+#[no_mangle]
+#[cfg_attr(
+    target_os = "none",
+    link_section = ".text.gm1_process_still_frame_yuyv"
+)]
+pub unsafe extern "C" fn gm1_process_still_frame_yuyv(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 4 || height < 4 || !width.is_multiple_of(2) {
+        return 0xFFFF_FFFF;
+    }
+    let rt = runtime_mut();
+    if rt.ui.shell_mode == ShellMode::StockFallbackMode {
+        return 0;
+    }
+    let len = width.saturating_mul(height).saturating_mul(2);
+    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
+    let slot = *rt.ui.active_slot();
+    let params = slot.params;
+    let shot_seed = rt.shot_counter;
+    rt.shot_counter = rt.shot_counter.wrapping_add(1);
+    let mut stages = 0u32;
+
+    // 1. Analog highlight halation
+    if params.halation != HalationMode::Off {
+        apply_halation_yuyv(buf, width, height, params.halation);
+        stages |= 1 << 0;
+    }
+
+    // 2. Software 3D LUT (AutoHybrid skips when ModeA ISP fit error is low)
+    let use_17 = matches!(slot.engine_mode, LutEngineMode::ModeB17_L1Cache)
+        || (slot.engine_mode == LutEngineMode::AutoHybrid && rt.ui.auto_recommend_l1_17);
+    let use_33 = matches!(
+        slot.engine_mode,
+        LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline
+    );
+    if use_17 {
+        let lut_17 = &mut *addr_of_mut!(WORKING_LUT_17);
+        downsample_33_to_17(&rt.working_lut_33[..WORKING_LUT_ENTRIES], lut_17);
+        apply_mode_b17_yuyv(lut_17, buf);
+        stages |= 1 << 1;
+    } else if use_33 {
+        apply_mode_b_yuyv(&rt.working_lut_33, buf);
+        stages |= 1 << 2;
+    }
+
+    // 3. Retro hardware dithering (auto-detected from recipe name)
+    let retro = if slot.lut_name.as_str() == "MAC_1984_1BIT" {
+        RetroDitherMode::Mac1984Atkinson
+    } else if slot.lut_name.as_str() == "GAMEBOY_1998" {
+        RetroDitherMode::GameBoy1998
+    } else {
+        RetroDitherMode::Off
+    };
+    if retro != RetroDitherMode::Off {
+        apply_retro_dither_yuyv(buf, width, height, retro);
+        stages |= 1 << 3;
+    }
+
+    // 4. Isolated spatial Neural Look (when enabled)
+    if params.neural_look != NeuralLookMode::Off {
+        apply_neural_look_yuyv(buf, width, height, params.neural_look);
+        stages |= 1 << 4;
+    }
+
+    // 5. Film grain
+    if params.grain_strength != GrainStrength::Off {
+        apply_grain_yuyv(
+            buf,
+            width,
+            height,
+            GrainConfig {
+                algo: params.grain_algo,
+                strength: params.grain_strength,
+                size: params.grain_size,
+                seed: shot_seed & 0xFF,
+            },
+        );
+        stages |= 1 << 5;
+    }
+
+    // 6. Analog light leak
+    if params.light_leak != LightLeakMode::Off {
+        apply_light_leak_yuyv(buf, width, height, params.light_leak, shot_seed);
+        stages |= 1 << 6;
+    }
+
+    // 7. 14-stage modular Glitch Rack
+    if params.glitch_rack.is_active() {
+        apply_glitch_rack_yuyv(buf, width, height, params.glitch_rack);
+        stages |= 1 << 7;
+    }
+
+    // 8. 1990s Quartz-Date LED stamp with synced RTC timestamp
+    if params.date_stamp != DateStampMode::Off {
+        apply_date_stamp_yuyv(buf, width, height, params.date_stamp, rt.rtc_date);
+        stages |= 1 << 8;
+    }
+
+    if stages != 0 {
+        Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
+    }
+    stages
+}
+
+/// Decodes a `512 B` `STORM1_CFG.BIN` buffer read from SD, applies it, and re-bakes the active slot.
+/// Returns `0` on success, `1` on invalid magic/version/CRC32.
+///
+/// # Safety
+/// `ptr` must point to `len` readable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_load_config_bytes")]
+pub unsafe extern "C" fn gm1_load_config_bytes(ptr: *const u8, len: usize) -> u32 {
+    if ptr.is_null() || len < STORM_CFG_BYTES {
+        return 1;
+    }
+    let slice = core::slice::from_raw_parts(ptr, len);
+    if let Some(cfg) = StormConfig::decode(slice) {
+        let rt = runtime_mut();
+        rt.ui.config = cfg;
+        rebake_active_slot(rt, true);
+        0
+    } else {
+        1
+    }
+}
+
+/// Encodes the active `StormConfig` (`512 B` with IEEE CRC32) into `out_ptr` and cleans D-cache.
+/// Returns `512` (`STORM_CFG_BYTES`) on success, `0` on invalid pointer/length.
+///
+/// # Safety
+/// `out_ptr` must point to at least `max_len` writable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_save_config_bytes")]
+pub unsafe extern "C" fn gm1_save_config_bytes(out_ptr: *mut u8, max_len: usize) -> u32 {
+    if out_ptr.is_null() || max_len < STORM_CFG_BYTES {
+        return 0;
+    }
+    let rt = runtime_mut();
+    let encoded = rt.ui.config.encode();
+    let dst = core::slice::from_raw_parts_mut(out_ptr, STORM_CFG_BYTES);
+    dst.copy_from_slice(&encoded);
+    Armv7CacheControl.clean_dcache_range(out_ptr as *const u8, STORM_CFG_BYTES);
+    STORM_CFG_BYTES as u32
+}
+
+/// Parses a UTF-8 `.cube` (`ext_code=0`), `.vlt` (`1`), or `.3dl` (`2`) file buffer read from SD
+/// directly into `base_lut_33`, bakes `working_lut_33`, and solves `base_hybrid`.
+/// Returns `0` on success, `1` on invalid UTF-8 or parse error.
+///
+/// # Safety
+/// `ptr` must point to `len` readable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_load_lut_file_bytes")]
+pub unsafe extern "C" fn gm1_load_lut_file_bytes(ptr: *const u8, len: usize, ext_code: u32) -> u32 {
+    if ptr.is_null() || len < 8 {
+        return 1;
+    }
+    let raw = core::slice::from_raw_parts(ptr, len);
+    let Ok(text) = core::str::from_utf8(raw) else {
+        return 1;
+    };
+    let ext = match ext_code {
+        1 => "vlt",
+        2 => "3dl",
+        _ => "cube",
+    };
+    let rt = runtime_mut();
+    if parse_any_lut_into_33(ext, text, &mut rt.base_lut_33).is_err() {
+        return 1;
+    }
+    rebake_active_slot(rt, false);
+    0
+}
+
+/// Loads a `"GMN1"` (`1,880 B`) custom neural look `.nn` file buffer read from SD.
+/// Returns `0` on success, `1` on invalid header/length.
+///
+/// # Safety
+/// `ptr` must point to `len` readable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_load_neural_model_bytes")]
+pub unsafe extern "C" fn gm1_load_neural_model_bytes(ptr: *const u8, len: usize) -> u32 {
+    if ptr.is_null() || len < 8 {
+        return 1;
+    }
+    let raw = core::slice::from_raw_parts(ptr, len);
+    if load_custom_neural_model(raw) {
+        0
+    } else {
+        1
+    }
+}
+
+/// Synchronizes live GM1 camera telemetry (AE exposure, lens focal length, focus distance, and RTC)
+/// into `FirmwareRuntime` for the HUD, Hyperfocal DOF bar, and Quartz-Date stamp.
+///
+/// - `exposure_packed`: `[0..15]` = `shutter_denom`, `[16..23]` = `aperture_tenths`, `[24..31]` = `ev_thirds` (i8).
+/// - `lens_focus_packed`: `[0..15]` = `iso`, `[16..23]` = `lens_focal_mm`, `[24..31]` = `focus_dist_dm` (`1..255` = `0.1m..25.5m`).
+/// - `rtc_packed`: `[0..6]` = `year - 2000`, `[7..10]` = `month`, `[11..15]` = `day`, `[16..20]` = `hour`, `[21..26]` = `minute`.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_sync_camera_telemetry")]
+pub extern "C" fn gm1_sync_camera_telemetry(
+    exposure_packed: u32,
+    lens_focus_packed: u32,
+    rtc_packed: u32,
+) -> u32 {
+    // SAFETY: Single-threaded RTOS telemetry sync hook.
+    let rt = unsafe { runtime_mut() };
+    if exposure_packed != 0 {
+        let shutter = (exposure_packed & 0xFFFF) as u16;
+        let aperture = ((exposure_packed >> 16) & 0xFF) as u16;
+        let ev = ((exposure_packed >> 24) & 0xFF) as i8;
+        if shutter > 0 {
+            rt.ui.exposure.shutter_denom = shutter;
+        }
+        if aperture > 0 {
+            rt.ui.exposure.aperture_tenths = aperture;
+        }
+        rt.ui.exposure.ev_thirds = ev.clamp(-9, 9);
+    }
+    if lens_focus_packed != 0 {
+        let iso = (lens_focus_packed & 0xFFFF) as u16;
+        let focal = ((lens_focus_packed >> 16) & 0xFF) as u16;
+        let dist_dm = ((lens_focus_packed >> 24) & 0xFF) as u16;
+        if iso >= 100 {
+            rt.ui.exposure.iso = iso;
+        }
+        if (7..=255).contains(&focal) {
+            rt.ui.zone_focus.focal_len_mm = focal as u8;
+        }
+        if dist_dm > 0 {
+            rt.ui.zone_focus.focus_dist_dm = dist_dm;
+        }
+    }
+    if rtc_packed != 0 {
+        let year = 2000 + (rtc_packed & 0x7F) as u16;
+        let month = ((rtc_packed >> 7) & 0x0F).clamp(1, 12) as u8;
+        let day = ((rtc_packed >> 11) & 0x1F).clamp(1, 31) as u8;
+        let hour = ((rtc_packed >> 16) & 0x1F).min(23) as u8;
+        let minute = ((rtc_packed >> 21) & 0x3F).min(59) as u8;
+        rt.rtc_date = StampDate {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        };
+    }
+    0
+}
+
+/// Per-frame live-view tick: advances the 16-bit `StartupSplash` animation and Glitch Rack `DRIFT`.
+/// Returns bit `0` = splash still active, bit `1` = live drift mutated glitch seed.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_tick_live_view")]
+pub extern "C" fn gm1_tick_live_view() -> u32 {
+    // SAFETY: Single-threaded RTOS live-view frame tick.
+    let rt = unsafe { runtime_mut() };
+    let mut flags = 0u32;
+    if rt.ui.tick_splash() {
+        flags |= 1;
+    }
+    if rt.ui.tick_live_drift() {
+        flags |= 2;
+    }
+    flags
+}
+
+/// Renders edge-detect Sobel manual Focus Peaking from a live-view `YUYV` frame into the `720×480`
+/// ARGB8888 OSD buffer and cleans modified cache lines. Returns the count of highlighted edge pixels.
+///
+/// # Safety
+/// - `yuyv_ptr` must point to `width * height * 2` readable bytes.
+/// - `fb_argb8888` must point to `720 * 480` writable `u32` pixels.
+#[no_mangle]
+#[cfg_attr(
+    target_os = "none",
+    link_section = ".text.gm1_render_focus_peaking_osd"
+)]
+pub unsafe extern "C" fn gm1_render_focus_peaking_osd(
+    yuyv_ptr: *const u8,
+    fb_argb8888: *mut u32,
+    width: usize,
+    height: usize,
+) -> u32 {
+    if yuyv_ptr.is_null() || fb_argb8888.is_null() || width < 4 || height < 4 {
+        return 0;
+    }
+    let rt = runtime_mut();
+    if rt.ui.shell_mode == ShellMode::StockFallbackMode
+        || rt.ui.focus_peaking == FocusPeakingMode::Off
+    {
+        return 0;
+    }
+    let peak_argb: u32 = match rt.ui.focus_peaking {
+        FocusPeakingMode::Off => return 0,
+        FocusPeakingMode::Cyan => 0xFF00_F0FF,
+        FocusPeakingMode::Amber => 0xFFFF_AA00,
+        FocusPeakingMode::Red => 0xFFFF_2828,
+    };
+    let yuyv =
+        core::slice::from_raw_parts(yuyv_ptr, width.saturating_mul(height).saturating_mul(2));
+    let fb = core::slice::from_raw_parts_mut(fb_argb8888, (OSD_WIDTH * OSD_HEIGHT) as usize);
+    let max_w = width.min(OSD_WIDTH as usize);
+    let max_h = height.min(OSD_HEIGHT as usize);
+    let mut hits = 0u32;
+
+    for y in 1..(max_h - 1) {
+        let r_prev = (y - 1) * width * 2;
+        let r_curr = y * width * 2;
+        let r_next = (y + 1) * width * 2;
+        let fb_row = y * (OSD_WIDTH as usize);
+        for x in 1..(max_w - 1) {
+            let x2 = x * 2;
+            let tl = yuyv[r_prev + x2 - 2] as i32;
+            let tc = yuyv[r_prev + x2] as i32;
+            let tr = yuyv[r_prev + x2 + 2] as i32;
+            let ml = yuyv[r_curr + x2 - 2] as i32;
+            let mr = yuyv[r_curr + x2 + 2] as i32;
+            let bl = yuyv[r_next + x2 - 2] as i32;
+            let bc = yuyv[r_next + x2] as i32;
+            let br = yuyv[r_next + x2 + 2] as i32;
+
+            let gx = (tr + (mr << 1) + br) - (tl + (ml << 1) + bl);
+            let gy = (bl + (bc << 1) + br) - (tl + (tc << 1) + tr);
+            if gx.abs() + gy.abs() > 165 {
+                fb[fb_row + x] = peak_argb;
+                hits += 1;
+            }
+        }
+    }
+    if hits > 0 {
+        Armv7CacheControl.clean_dcache_range(
+            fb_argb8888 as *const u8,
+            (OSD_WIDTH * OSD_HEIGHT) as usize * 4,
+        );
+    }
+    hits
 }
 
 /// Fast incremental 10³-only live slider preview (sub-millisecond dial response).
@@ -1071,5 +1480,119 @@ mod tests {
         // Restore CustomShellActive
         let st_back = gm1_on_input_event(1, 7, 0);
         assert_eq!(st_back & 0x3, 0);
+
+        // 7. New Day-1 hardware bridge hooks: telemetry + RTC, live tick, SD config/LUT/.nn, unified still pipeline, focus peaking
+        let exp_packed = 500u32 | (17u32 << 16) | ((-2i8 as u8 as u32) << 24);
+        let lens_packed = 800u32 | (20u32 << 16) | (25u32 << 24); // ISO 800, 20mm, 2.5m
+        let rtc_packed = 26u32 | (12u32 << 7) | (13u32 << 11) | (19u32 << 16) | (55u32 << 21);
+        assert_eq!(
+            gm1_sync_camera_telemetry(exp_packed, lens_packed, rtc_packed),
+            0
+        );
+        unsafe {
+            let rt = runtime_mut();
+            assert_eq!(rt.ui.exposure.shutter_denom, 500);
+            assert_eq!(rt.ui.exposure.aperture_tenths, 17);
+            assert_eq!(rt.ui.exposure.iso, 800);
+            assert_eq!(rt.ui.zone_focus.focal_len_mm, 20);
+            assert_eq!(rt.ui.zone_focus.focus_dist_dm, 25);
+            assert_eq!(rt.rtc_date.year, 2026);
+            assert_eq!(rt.rtc_date.day, 13);
+            assert_eq!(rt.rtc_date.minute, 55);
+        }
+
+        // Tick live view (splash + glitch drift)
+        unsafe {
+            let rt = runtime_mut();
+            rt.ui.start_splash();
+            rt.ui.active_slot_mut().params.glitch_rack.set_layer(
+                gm1_lut::GlitchLayer::WaveFold,
+                true,
+                50,
+            );
+            rt.ui.active_slot_mut().params.glitch_rack.live_drift = true;
+        }
+        let tick_flags = gm1_tick_live_view();
+        assert_eq!(tick_flags & 3, 3);
+        let _ = gm1_on_input_event(0, 10, 0); // dismiss splash
+
+        // SD config save -> load round-trip + invalid guard
+        let mut cfg_bytes = [0u8; STORM_CFG_BYTES];
+        assert_eq!(
+            unsafe { gm1_save_config_bytes(core::ptr::null_mut(), STORM_CFG_BYTES) },
+            0
+        );
+        assert_eq!(
+            unsafe { gm1_save_config_bytes(cfg_bytes.as_mut_ptr(), STORM_CFG_BYTES) },
+            STORM_CFG_BYTES as u32
+        );
+        assert_eq!(
+            unsafe { gm1_load_config_bytes(cfg_bytes.as_ptr(), STORM_CFG_BYTES) },
+            0
+        );
+        cfg_bytes[0] ^= 0xFF;
+        assert_eq!(
+            unsafe { gm1_load_config_bytes(cfg_bytes.as_ptr(), STORM_CFG_BYTES) },
+            1
+        );
+
+        // SD .cube LUT load + invalid guard
+        let mini_cube = b"LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        assert_eq!(
+            unsafe { gm1_load_lut_file_bytes(mini_cube.as_ptr(), mini_cube.len(), 0) },
+            0
+        );
+        assert_eq!(
+            unsafe { gm1_load_lut_file_bytes(b"BAD_FILE".as_ptr(), 8, 0) },
+            1
+        );
+        assert_eq!(
+            unsafe { gm1_load_neural_model_bytes(b"BAD_MODEL".as_ptr(), 9) },
+            1
+        );
+
+        // Unified bare-metal still capture pipeline (all FX enabled on 64x48 YUYV)
+        unsafe {
+            let rt = runtime_mut();
+            let slot = rt.ui.active_slot_mut();
+            slot.engine_mode = LutEngineMode::ModeB17_L1Cache;
+            slot.params.halation = HalationMode::Subtle;
+            slot.params.grain_strength = GrainStrength::Weak;
+            slot.params.light_leak = LightLeakMode::LeftWarm;
+            slot.params.date_stamp = DateStampMode::Quartz90s;
+            slot.params.neural_look = NeuralLookMode::GoldenHour;
+            rt.ui.focus_peaking = FocusPeakingMode::Cyan;
+        }
+        let mut still_yuyv = vec![32u8; 64 * 48 * 2];
+        for y in 0..48usize {
+            for x in (0..64usize).step_by(2) {
+                let i = (y * 64 + x) * 2;
+                let luma = if x >= 32 { 230 } else { 24 };
+                still_yuyv[i] = luma;
+                still_yuyv[i + 1] = 128;
+                still_yuyv[i + 2] = luma;
+                still_yuyv[i + 3] = 128;
+            }
+        }
+        let peak_hits =
+            unsafe { gm1_render_focus_peaking_osd(still_yuyv.as_ptr(), fb.as_mut_ptr(), 64, 48) };
+        assert!(
+            peak_hits > 20,
+            "expected focus peaking edges, got {peak_hits}"
+        );
+
+        let stages = unsafe { gm1_process_still_frame_yuyv(still_yuyv.as_mut_ptr(), 64, 48) };
+        assert_ne!(stages, 0xFFFF_FFFF);
+        assert!(
+            (stages & (1 << 0)) != 0
+                && (stages & (1 << 1)) != 0
+                && (stages & (1 << 5)) != 0
+                && (stages & (1 << 8)) != 0,
+            "expected halation + 17^3 LUT + grain + date stamp stages, got 0x{stages:x}"
+        );
+        assert_eq!(
+            unsafe { gm1_process_still_frame_yuyv(core::ptr::null_mut(), 64, 48) },
+            0xFFFF_FFFF
+        );
     }
 }

@@ -7,8 +7,11 @@ pub use gm1_firmware::{
     gm1_apply_grain_yuyv, gm1_apply_halation_yuyv, gm1_apply_light_leak_yuyv,
     gm1_apply_mode_b17_yuyv, gm1_apply_neural_look_yuyv, gm1_apply_retro_dither_yuyv,
     gm1_benchmark_slider_rebake, gm1_clean_dcache_range, gm1_clone_look_from_yuyv,
-    gm1_on_input_event, gm1_process_yuv_capture, gm1_render_osd_frame, gm1_slider_preview_10,
-    gm1_storm1_entry, gm1_upload_identity_isp_lut, GM1_DISPATCH,
+    gm1_load_config_bytes, gm1_load_lut_file_bytes, gm1_load_neural_model_bytes,
+    gm1_on_input_event, gm1_process_still_frame_yuyv, gm1_process_yuv_capture,
+    gm1_render_focus_peaking_osd, gm1_render_osd_frame, gm1_save_config_bytes,
+    gm1_slider_preview_10, gm1_storm1_entry, gm1_sync_camera_telemetry, gm1_tick_live_view,
+    gm1_upload_identity_isp_lut, GM1_DISPATCH,
 };
 
 #[cfg(not(target_os = "none"))]

@@ -46,7 +46,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.payload = PAYLOAD_BIN.read_bytes()
         self.assertLessEqual(len(self.payload), 440 * 1024, "Payload exceeds 440 KiB code cave")
 
-        # Parse 80-byte DispatchTable at CODE_BASE (20 x u32)
+        # Parse 112-byte DispatchTable at CODE_BASE (28 x u32)
         (
             self.magic,
             self.fn_entry,
@@ -68,7 +68,15 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.fn_clone_look,
             self.fn_apply_neural_look,
             self.fn_apply_date_stamp,
-        ) = struct.unpack_from("<20I", self.payload, 0)
+            self.fn_process_still_frame,
+            self.fn_load_config_bytes,
+            self.fn_save_config_bytes,
+            self.fn_load_lut_file_bytes,
+            self.fn_load_neural_model_bytes,
+            self.fn_sync_camera_telemetry,
+            self.fn_tick_live_view,
+            self.fn_render_focus_peaking_osd,
+        ) = struct.unpack_from("<28I", self.payload, 0)
         self.assertEqual(self.magic, 0x53545231)
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -263,6 +271,22 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.mem_write(MOCK_YUYV_ADDR, dark_buf)
         self.assertEqual(self._call(self.fn_apply_date_stamp, MOCK_YUYV_ADDR, dw, dh, 1), 0)
         self.assertNotEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, dbytes)), dark_buf)
+
+        # 9. Day-1 Hardware Bridge: telemetry/RTC sync, 512B SD config round-trip, live tick & unified still pipeline
+        exp_packed = 250 | (17 << 16)
+        lens_packed = 400 | (20 << 16) | (20 << 24)
+        rtc_packed = 26 | (12 << 7) | (13 << 11) | (20 << 16) | (15 << 21)
+        self.assertEqual(
+            self._call(self.fn_sync_camera_telemetry, exp_packed, lens_packed, rtc_packed), 0
+        )
+        cfg_addr = MOCK_YUYV_ADDR + 0x10000
+        self.assertEqual(self._call(self.fn_save_config_bytes, cfg_addr, 512), 512)
+        self.assertEqual(self._call(self.fn_load_config_bytes, cfg_addr, 512), 0)
+        _ = self._call(self.fn_tick_live_view)
+        self.mu.mem_write(MOCK_YUYV_ADDR, dark_buf)
+        stages = self._call(self.fn_process_still_frame, MOCK_YUYV_ADDR, dw, dh)
+        self.assertNotEqual(stages, 0xFFFFFFFF)
+        _ = self._call(self.fn_render_focus_peaking_osd, MOCK_YUYV_ADDR, OSD_FB_BASE, dw, dh)
 
 
 if __name__ == "__main__":
