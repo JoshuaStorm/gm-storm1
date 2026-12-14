@@ -46,7 +46,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.payload = PAYLOAD_BIN.read_bytes()
         self.assertLessEqual(len(self.payload), 440 * 1024, "Payload exceeds 440 KiB code cave")
 
-        # Parse 112-byte DispatchTable at CODE_BASE (28 x u32)
+        # Parse 120-byte DispatchTable at CODE_BASE (30 x u32)
         (
             self.magic,
             self.fn_entry,
@@ -76,7 +76,9 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.fn_sync_camera_telemetry,
             self.fn_tick_live_view,
             self.fn_render_focus_peaking_osd,
-        ) = struct.unpack_from("<28I", self.payload, 0)
+            self.fn_update_histogram_yuyv,
+            self.fn_sync_hud_sensors,
+        ) = struct.unpack_from("<30I", self.payload, 0)
         self.assertEqual(self.magic, 0x53545231)
 
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -287,6 +289,11 @@ class TestUnicornArmPayload(unittest.TestCase):
         stages = self._call(self.fn_process_still_frame, MOCK_YUYV_ADDR, dw, dh)
         self.assertNotEqual(stages, 0xFFFFFFFF)
         _ = self._call(self.fn_render_focus_peaking_osd, MOCK_YUYV_ADDR, OSD_FB_BASE, dw, dh)
+
+        # 10. Bare-metal live YUYV histogram feed + battery/shots/level telemetry sync
+        self.assertEqual(self._call(self.fn_sync_hud_sensors, 74, 315, 0), 0)
+        hist_flags = self._call(self.fn_update_histogram_yuyv, MOCK_YUYV_ADDR, dw, dh)
+        self.assertNotEqual(hist_flags, 0xFFFFFFFF)
 
 
 if __name__ == "__main__":

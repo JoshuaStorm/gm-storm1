@@ -78,6 +78,8 @@ pub struct DispatchTable {
     pub sync_camera_telemetry: extern "C" fn(u32, u32, u32) -> u32,
     pub tick_live_view: extern "C" fn() -> u32,
     pub render_focus_peaking_osd: unsafe extern "C" fn(*const u8, *mut u32, usize, usize) -> u32,
+    pub update_histogram_yuyv: unsafe extern "C" fn(*const u8, usize, usize) -> u32,
+    pub sync_hud_sensors: extern "C" fn(u32, u32, i32) -> u32,
 }
 
 #[no_mangle]
@@ -111,6 +113,8 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     sync_camera_telemetry: gm1_sync_camera_telemetry,
     tick_live_view: gm1_tick_live_view,
     render_focus_peaking_osd: gm1_render_focus_peaking_osd,
+    update_histogram_yuyv: gm1_update_histogram_yuyv,
+    sync_hud_sensors: gm1_sync_hud_sensors,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -1242,6 +1246,81 @@ pub unsafe extern "C" fn gm1_render_focus_peaking_osd(
     hits
 }
 
+/// Computes a 16-bin live luma histogram + shadow/highlight clipping flags directly from a
+/// live-view `YUYV` frame (4×4 strided sampling, `< 0.5 ms` on Cortex-A9, `0 B` heap) and updates
+/// `UiController` for the HUD histogram widget.
+///
+/// Returns bit `0` = `shadow_clipping`, bit `1` = `highlight_clipping` (`0xFFFF_FFFF` on null/bad args).
+///
+/// # Safety
+/// `yuyv_ptr` must point to `width * height * 2` readable bytes.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_update_histogram_yuyv")]
+pub unsafe extern "C" fn gm1_update_histogram_yuyv(
+    yuyv_ptr: *const u8,
+    width: usize,
+    height: usize,
+) -> u32 {
+    if yuyv_ptr.is_null() || width < 4 || height < 4 {
+        return 0xFFFF_FFFF;
+    }
+    let yuyv =
+        core::slice::from_raw_parts(yuyv_ptr, width.saturating_mul(height).saturating_mul(2));
+    let mut counts = [0u32; 16];
+    let mut shadows = 0u32;
+    let mut highlights = 0u32;
+    let mut total = 0u32;
+
+    let mut y = 0usize;
+    while y < height {
+        let row = y * width * 2;
+        let mut x = 0usize;
+        while x < width {
+            let luma = yuyv[row + x * 2];
+            counts[(luma >> 4) as usize] += 1;
+            if luma <= 4 {
+                shadows += 1;
+            } else if luma >= 248 {
+                highlights += 1;
+            }
+            total += 1;
+            x += 4;
+        }
+        y += 4;
+    }
+    let max_bin = counts.iter().copied().max().unwrap_or(1).max(1);
+    let mut bins = [0u8; 16];
+    for (dst, &c) in bins.iter_mut().zip(counts.iter()) {
+        *dst = ((c * 64) / max_bin).min(64) as u8;
+    }
+    let clip_thresh = (total / 100).max(1);
+    let shadow_clip = shadows >= clip_thresh;
+    let highlight_clip = highlights >= clip_thresh;
+    runtime_mut()
+        .ui
+        .update_histogram(bins, shadow_clip, highlight_clip);
+    u32::from(shadow_clip) | (u32::from(highlight_clip) << 1)
+}
+
+/// Synchronizes live battery percentage (`0..=100`), remaining SD shots, and accelerometer roll angle
+/// (`roll_tenths_deg` in `-450..=+450` = `-45.0°..+45.0°`) into the Live View HUD.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_sync_hud_sensors")]
+pub extern "C" fn gm1_sync_hud_sensors(
+    battery_pct: u32,
+    remaining_shots: u32,
+    roll_tenths_deg: i32,
+) -> u32 {
+    // SAFETY: Single-threaded RTOS sensor telemetry hook.
+    let rt = unsafe { runtime_mut() };
+    rt.ui.update_hud_sensors(
+        battery_pct.min(100) as u8,
+        remaining_shots.min(u16::MAX as u32) as u16,
+        roll_tenths_deg.clamp(-450, 450) as i16,
+    );
+    0
+}
+
 /// Fast incremental 10³-only live slider preview (sub-millisecond dial response).
 ///
 /// # Safety
@@ -1592,6 +1671,21 @@ mod tests {
         );
         assert_eq!(
             unsafe { gm1_process_still_frame_yuyv(core::ptr::null_mut(), 64, 48) },
+            0xFFFF_FFFF
+        );
+
+        // 8. Live YUYV histogram feed + battery/remaining-shots/horizon level telemetry sync
+        assert_eq!(gm1_sync_hud_sensors(18, 95, -25), 0);
+        unsafe {
+            let rt = runtime_mut();
+            assert_eq!(rt.ui.battery_pct, 18);
+            assert_eq!(rt.ui.remaining_shots, 95);
+            assert_eq!(rt.ui.roll_tenths_deg, -25);
+        }
+        let hist_flags = unsafe { gm1_update_histogram_yuyv(still_yuyv.as_ptr(), 64, 48) };
+        assert_ne!(hist_flags, 0xFFFF_FFFF);
+        assert_eq!(
+            unsafe { gm1_update_histogram_yuyv(core::ptr::null(), 64, 48) },
             0xFFFF_FFFF
         );
     }

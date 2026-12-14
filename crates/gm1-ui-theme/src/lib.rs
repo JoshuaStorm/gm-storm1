@@ -490,6 +490,11 @@ impl ThemeColors {
         self.draw_split_pill(target, vm.split_compare)?;
         self.draw_focus_reticle(target, vm.focus_point)?;
 
+        // Electronic Level (Horizon Gauge) centered on Live View
+        if vm.level_enabled {
+            self.draw_electronic_level(target, vm.roll_tenths_deg)?;
+        }
+
         // Sleek Hyperfocal / Zone-Focus distance bar just above the bottom exposure strip
         if vm.zone_focus.enabled {
             self.draw_hyperfocal_bar(target, vm)?;
@@ -545,6 +550,9 @@ impl ThemeColors {
                 None,
             )?;
         }
+
+        // Compact Battery % + Remaining Shots strip directly below the live histogram
+        self.draw_battery_strip(target, hx, hy + 58, vm.battery_pct, vm.remaining_shots)?;
 
         // Bottom exposure triangle bar (1-button direct controls)
         Self::draw_box(target, 0, 422, OSD_WIDTH, 58, self.bg_bar, None)?;
@@ -1016,6 +1024,9 @@ impl ThemeColors {
                 LutEditorField::LensFocalMm => {
                     let _ = write!(val, "{}mm", vm.zone_focus.focal_len_mm);
                 }
+                LutEditorField::LevelGauge => {
+                    let _ = write!(val, "{}", if vm.level_enabled { "ON" } else { "OFF" });
+                }
             }
             if let Some(range) = slider {
                 self.draw_slider_bar(target, 514, y + 10, 114, 7, range, selected)?;
@@ -1023,6 +1034,76 @@ impl ThemeColors {
             } else {
                 Self::draw_text(target, 514, y + 19, color, val.as_str())?;
             }
+        }
+        Ok(())
+    }
+
+    fn draw_battery_strip<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        target: &mut D,
+        x: i32,
+        y: i32,
+        battery_pct: u8,
+        remaining_shots: u16,
+    ) -> Result<(), D::Error> {
+        let pct = battery_pct.min(100);
+        let fill_c = if pct <= 10 {
+            self.clip_red
+        } else if pct <= 20 {
+            self.accent_amber
+        } else {
+            self.af_lock_green
+        };
+        Self::draw_box(target, x, y, 146, 22, self.bg_bar, Some(self.border))?;
+        // Battery icon body + positive terminal nub
+        Self::draw_box(target, x + 6, y + 5, 22, 12, self.panel_bg, Some(fill_c))?;
+        Self::draw_box(target, x + 28, y + 8, 2, 6, fill_c, None)?;
+        let fill_w = ((pct as u32 * 18) / 100).max(u32::from(pct > 0));
+        if fill_w > 0 {
+            Self::draw_box(target, x + 8, y + 7, fill_w, 8, fill_c, None)?;
+        }
+        let mut txt = StackStr::<16>::new();
+        let _ = write!(txt, "{:>3}% [{}]", pct, remaining_shots.min(9999));
+        Self::draw_text_bg(
+            target,
+            x + 34,
+            y + 17,
+            self.text_white,
+            self.bg_bar,
+            txt.as_str(),
+        )?;
+        Ok(())
+    }
+
+    /// Minimal Ricoh GR / Fuji-style center roll horizon bar (`roll_tenths_deg` in `-450..=+450`).
+    /// Snaps green when level within `±1.0°` (`|roll| <= 10`).
+    fn draw_electronic_level<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        target: &mut D,
+        roll_tenths_deg: i16,
+    ) -> Result<(), D::Error> {
+        let cx = 360i32;
+        let cy = 240i32;
+        let clamped = (roll_tenths_deg as i32).clamp(-450, 450);
+        let is_level = clamped.abs() <= 10;
+        let bar_c = if is_level {
+            self.af_lock_green
+        } else {
+            self.accent_amber
+        };
+        // Outer fixed horizon reference ticks (left & right of center)
+        Self::draw_box(target, cx - 72, cy - 1, 14, 2, self.text_muted, None)?;
+        Self::draw_box(target, cx + 58, cy - 1, 14, 2, self.text_muted, None)?;
+
+        // Tilted center bar rendered in 8px segments (low pixel count for fast ARM OSD budget)
+        // slope ≈ tan(deg) ≈ roll_tenths * 0.001745 ≈ (roll_tenths * 18) >> 10
+        let slope_q10 = clamped * 18;
+        let mut dx = -48i32;
+        while dx < 48 {
+            let mid = dx + 4;
+            let dy = (mid * slope_q10) >> 10;
+            Self::draw_box(target, cx + dx, cy + dy - 1, 8, 2, bar_c, None)?;
+            dx += 8;
         }
         Ok(())
     }

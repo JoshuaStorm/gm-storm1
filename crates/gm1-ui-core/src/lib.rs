@@ -274,6 +274,7 @@ pub enum LutEditorField {
     FocusPeaking,
     ZoneFocus,
     LensFocalMm,
+    LevelGauge,
     UiPalette,
 }
 
@@ -294,7 +295,7 @@ impl LutEditorField {
         Self::SaveCustomSlot,
     ];
 
-    pub const FX_TAB: [LutEditorField; 12] = [
+    pub const FX_TAB: [LutEditorField; 13] = [
         Self::GrainAlgo,
         Self::GrainStrength,
         Self::GrainSize,
@@ -306,10 +307,11 @@ impl LutEditorField {
         Self::FocusPeaking,
         Self::ZoneFocus,
         Self::LensFocalMm,
+        Self::LevelGauge,
         Self::UiPalette,
     ];
 
-    pub const ALL: [LutEditorField; 25] = [
+    pub const ALL: [LutEditorField; 26] = [
         Self::BaseLut,
         Self::Opacity,
         Self::Contrast,
@@ -334,6 +336,7 @@ impl LutEditorField {
         Self::FocusPeaking,
         Self::ZoneFocus,
         Self::LensFocalMm,
+        Self::LevelGauge,
         Self::UiPalette,
     ];
 
@@ -386,6 +389,7 @@ impl LutEditorField {
             Self::FocusPeaking => "FOCUS PEAK",
             Self::ZoneFocus => "HYPERFOCAL",
             Self::LensFocalMm => "LENS FOCAL",
+            Self::LevelGauge => "HORIZON LVL",
             Self::UiPalette => "UI THEME",
         }
     }
@@ -715,6 +719,10 @@ pub struct UiViewModel {
     pub histogram_bins: [u8; 16],
     pub highlight_clipping: bool,
     pub shadow_clipping: bool,
+    pub battery_pct: u8,
+    pub remaining_shots: u16,
+    pub level_enabled: bool,
+    pub roll_tenths_deg: i16,
     pub status_toast: FixedName,
 }
 
@@ -746,6 +754,10 @@ pub struct UiController {
     pub histogram_bins: [u8; 16],
     pub highlight_clipping: bool,
     pub shadow_clipping: bool,
+    pub battery_pct: u8,
+    pub remaining_shots: u16,
+    pub level_enabled: bool,
+    pub roll_tenths_deg: i16,
     pub status_toast: FixedName,
 }
 
@@ -785,6 +797,10 @@ impl UiController {
             histogram_bins: [4, 8, 14, 22, 32, 46, 58, 64, 56, 42, 30, 22, 16, 12, 8, 4],
             highlight_clipping: false,
             shadow_clipping: false,
+            battery_pct: 86,
+            remaining_shots: 420,
+            level_enabled: true,
+            roll_tenths_deg: 0,
             status_toast: FixedName::new("GM-STORM1 READY"),
         }
     }
@@ -820,6 +836,18 @@ impl UiController {
         self.histogram_bins = bins;
         self.shadow_clipping = shadow_clip;
         self.highlight_clipping = highlight_clip;
+    }
+
+    /// Updates live battery percentage, remaining shots on SD, and electronic level roll angle.
+    pub fn update_hud_sensors(
+        &mut self,
+        battery_pct: u8,
+        remaining_shots: u16,
+        roll_tenths_deg: i16,
+    ) {
+        self.battery_pct = battery_pct.min(100);
+        self.remaining_shots = remaining_shots;
+        self.roll_tenths_deg = roll_tenths_deg.clamp(-450, 450);
     }
 
     pub fn active_slot(&self) -> &CustomSlot {
@@ -1323,6 +1351,10 @@ impl UiController {
             self.zone_focus.cycle_focal(1);
             return UiSideEffect::None;
         }
+        if field == LutEditorField::LevelGauge {
+            self.level_enabled = !self.level_enabled;
+            return UiSideEffect::None;
+        }
         if field == LutEditorField::GlitchRack {
             self.active_screen = ActiveScreen::GlitchRackScreen;
             return UiSideEffect::None;
@@ -1504,6 +1536,10 @@ impl UiController {
             }
             LutEditorField::LensFocalMm => {
                 self.zone_focus.cycle_focal(delta);
+                return UiSideEffect::None;
+            }
+            LutEditorField::LevelGauge => {
+                self.level_enabled = !self.level_enabled;
                 return UiSideEffect::None;
             }
             LutEditorField::GlitchRack => {
@@ -1744,6 +1780,10 @@ impl UiController {
             histogram_bins: self.histogram_bins,
             highlight_clipping: self.highlight_clipping,
             shadow_clipping: self.shadow_clipping,
+            battery_pct: self.battery_pct,
+            remaining_shots: self.remaining_shots,
+            level_enabled: self.level_enabled,
+            roll_tenths_deg: self.roll_tenths_deg,
             status_toast: self.status_toast,
         }
     }

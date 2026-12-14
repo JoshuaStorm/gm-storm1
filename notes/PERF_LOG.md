@@ -1792,3 +1792,28 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `fx_light_leak_dual`: 36.0 insns/px | 720x480: 39.3-83.7 ms
 - `fx_glitch_bent_cmos`: 59.9 insns/px | 720x480: 65.2-139.0 ms
 
+## 2026-12-13 20:07 — `d9bec07` (pre-commit; staged: README.md, lib.rs, main.rs, lib.rs, +6 more)
+- `payload_size_bytes`: 177836 B (39.47% of 440 KiB cave)
+- `workflow_boot_init`: 595,373 insns | est 1.86-3.97 ms
+- `workflow_1btn_iso_dial_tick`: 365 insns | est 0.0011-0.0024 ms
+- `workflow_hud_render_720x480`: 627,168 insns (194,397 px, 20,070 DCCMVAC) | est 2.36-4.98 ms
+- `workflow_isp_lut_upload_10x10x10`: 8,318 insns (236 DCCMVAC) | est 0.031-0.065 ms
+- `workflow_slider_preview_10_fast`: 58,317 insns | est 0.187-0.398 ms
+- `workflow_slider_rebake_33_and_solve`: 554,091 insns | est 1.74-3.70 ms
+- `workflow_mode_b_yuyv_720x480_est`: 87.2 insns/px (30,144,487 insns) | est 94.6-201.8 ms
+- `workflow_mode_b_still_16mp_est`: 87.2 insns/px (1,381,030,618 insns) | est 4336-9246 ms
+- `grain_fast_hash_small`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-279 ms
+- `grain_fast_hash_large`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-279 ms
+- `grain_organic_halide_small`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-279 ms
+- `grain_organic_halide_large`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-279 ms
+- `grain_blue_noise_small`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-279 ms
+- `grain_blue_noise_large`: 2.3 insns/px | 720x480: 2.9-6.1 ms | 16MP: 132-279 ms
+- `grain_halide_coprime_small`: 3.4 insns/px | 720x480: 4.1-8.7 ms | 16MP: 188-398 ms
+- `grain_halide_coprime_large`: 3.4 insns/px | 720x480: 4.1-8.7 ms | 16MP: 188-398 ms
+- `grain_color_dye_cloud_small`: 4.9 insns/px | 720x480: 5.7-12.1 ms | 16MP: 261-555 ms
+- `grain_color_dye_cloud_large`: 4.9 insns/px | 720x480: 5.7-12.1 ms | 16MP: 261-555 ms
+- `workflow_mode_b17_l1_est`: 184.6 insns/px | 720x480: 199.8-426.1 ms | 16MP: 9152-19521 ms
+- `fx_halation_cine800t`: 216.7 insns/px | 720x480: 234.5-500.1 ms
+- `fx_light_leak_dual`: 36.0 insns/px | 720x480: 39.3-83.7 ms
+- `fx_glitch_bent_cmos`: 59.9 insns/px | 720x480: 65.2-139.0 ms
+
