@@ -38,10 +38,10 @@ In-camera Color Chrome Effect (`0 ms` shot latency), organic film-door light lea
 ### Film Grain
 ![All 5 Film Grain Modes](docs/media/grain_modes_showcase.png)
 
-### Film Halation
+### Film Halation, Black Pro-Mist & Anamorphic Flares
 ![Analog Film Halation Showcase](docs/media/halation_showcase.png)
 
-Remjet-free highlight bloom from subtle edge warmth to dramatic CineStill 800T red-orange glow.
+Remjet-free highlight halation, neutral Black Pro-Mist highlight diffusion, and horizontal cinema anamorphic streak flares (blue and vintage gold).
 
 ### Modular Glitch Rack
 ![Circuit-Bend and Datamosh Glitch Showcase](docs/media/glitch_showcase.png)
@@ -50,7 +50,7 @@ Remjet-free highlight bloom from subtle edge warmth to dramatic CineStill 800T r
 | :---: | :---: |
 | ![Modular Glitch Rack Digital Tab](docs/media/glitch_rack_ui.png) | ![Modular Glitch Rack Analog Tab](docs/media/glitch_rack_analog_ui.png) |
 
-14 stackable circuit-bend, datamosh, and analog video-synth effects (including diode wavefolding and Rutt/Etra CRT scanline extrusion) with 1-tap curated patches, live-view `DRIFT` auto-mutation, per-stage intensity sliders, and seed randomization.
+18 stackable circuit-bend, datamosh, CRT, and analog video-synth effects (including diode wavefolding, Rutt/Etra scanline extrusion, camcorder feedback, iso-contours, 8×8 DCT crush, and Trinitron phosphor masks) with 1-tap curated patches, live-view `DRIFT` auto-mutation, per-stage intensity sliders, and seed randomization.
 
 ### Live View vs. Final Captured Still
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
@@ -59,8 +59,8 @@ Remjet-free highlight bloom from subtle edge warmth to dramatic CineStill 800T r
 
 ## Key Features
 - **In-Camera Film Grading & Color Clone:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in recipes, point-and-shoot **`[CLN]` Color Clone** (`0 ms` on-camera LUT synthesis), dual-LUT A/B blending, Color Chrome Effect, and 5 custom slots (`C1`–`C5`) with live post-shot latency readout.
-- **Analog Film Effects:** 5 film grain textures, 4 highlight halation presets, 4 film-door light leak modes, a 1990s quartz-date LED stamp, and an optional spatial Neural Look engine (with drop-in SD `.nn` models).
-- **14-Stage Modular Glitch Rack:** Stackable digital circuit-bend and analog video-synth stages across `[DIGITAL]` and `[ANALOG]` tabs with curated patches and live-view `DRIFT`.
+- **Analog Film & Optical Effects:** 5 film grain textures, 7 highlight-optics presets (remjet-free halation, Black Pro-Mist diffusion, blue/gold anamorphic flares), 4 film-door light leaks, a 1990s quartz-date LED stamp, and an optional spatial Neural Look engine (with drop-in SD `.nn` models).
+- **18-Stage Modular Glitch Rack:** Stackable digital circuit-bend, CRT, and analog video-synth stages across `[DIGITAL]` and `[ANALOG]` tabs with 9 curated patches and live-view `DRIFT`.
 - **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, live histogram, battery/shots readout, electronic horizon level, edge-detect Focus Peaking, live Hyperfocal DOF bar (`20mm` default), touch AF reticle, highlight zebras, `[A|B]` split compare, and `Fn1`-hold fallback to stock Panasonic menus.
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD recipe export.
 

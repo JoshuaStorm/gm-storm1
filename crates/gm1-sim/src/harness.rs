@@ -1834,26 +1834,35 @@ impl SimHarness {
         use embedded_graphics::geometry::Point;
         use embedded_graphics::Drawable;
         let cols = [
-            (HalationMode::Off, "HALATION: OFF", "Clean baseline"),
-            (HalationMode::Subtle, "HALATION: SUBTLE", "Portra / Vision3"),
+            (HalationMode::Off, "OPTICS: OFF", "Clean baseline"),
             (
                 HalationMode::Cine800T,
                 "HALATION: CINE800T",
                 "Remjet-free 800T",
             ),
             (
-                HalationMode::Strong,
-                "HALATION: STRONG",
-                "Heavy tungsten glow",
+                HalationMode::ProMist,
+                "BLACK PRO-MIST",
+                "Neutral highlight bloom",
+            ),
+            (
+                HalationMode::AnamBlue,
+                "ANAMORPHIC BLUE",
+                "Cinema cyan streak flare",
+            ),
+            (
+                HalationMode::AnamGold,
+                "ANAMORPHIC GOLD",
+                "Vintage Kowa gold flare",
             ),
         ];
 
         let (tile_w, tile_h) = if fullres_raw.is_some() {
-            (540u32, 360u32)
+            (480u32, 320u32)
         } else {
             (360u32, 240u32)
         };
-        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 4, tile_h * 2);
+        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 5, tile_h * 2);
 
         let mut locked_crop: Option<(usize, usize)> = None;
         for (col_idx, (mode, title, subtitle)) in cols.iter().enumerate() {
@@ -2052,36 +2061,32 @@ impl SimHarness {
         };
 
         let tiles = [
-            // Row 0: 6 new hardware sensor/bus & analog video-synth bends
+            // Row 0: Digital & CRT hardware bends (including DCT Crush & Trinitron PVM)
             (
                 make_single(GlitchLayer::PinMatrix, 70),
                 "PIN MATRIX | CMOS data-bus short",
             ),
             (
-                make_single(GlitchLayer::BayerSlip, 65),
-                "BAYER SLIP | CFA clock slip",
+                make_single(GlitchLayer::DctCrush, 90),
+                "DCT CRUSH | 8x8 JPEG rot",
+            ),
+            (
+                make_single(GlitchLayer::Trinitron, 85),
+                "TRINITRON | PVM phosphor mask",
             ),
             (
                 make_single(GlitchLayer::RgbSplit, 65),
                 "RGB SPLIT | R/B channel skew",
             ),
             (
-                make_single(GlitchLayer::StairEcho, 65),
-                "STAIR ECHO | DMA stride echo",
-            ),
-            (
-                make_single(GlitchLayer::NtscVhs, 75),
-                "NTSC / VHS | Composite + CRT",
-            ),
-            (
                 make_single(GlitchLayer::VHoldRoll, 60),
                 "V-HOLD ROLL | V-sync blanking",
             ),
-            // Row 1: Wave Fold + classic datamosh + 3 curated 1-tap Glitch Patches
             (
                 make_single(GlitchLayer::WaveFold, 65),
                 "WAVE FOLD | Dirty mixer fold",
             ),
+            // Row 1: Brutal analog video-synth suite + curated patches
             (
                 make_single(GlitchLayer::SludgeFold, 85),
                 "ACID FOLD | Brutal diode sludge",
@@ -2091,16 +2096,20 @@ impl SimHarness {
                 "RUTT ETRA | 3D CRT scanlines",
             ),
             (
+                make_single(GlitchLayer::Feedback, 85),
+                "CRT ECHO | Camcorder feedback",
+            ),
+            (
+                make_single(GlitchLayer::IsoContour, 80),
+                "CONTOUR | Sandin iso-elevation",
+            ),
+            (
+                make_patch(gm1_lut::GlitchPatch::SynthTunnel),
+                "PATCH: CRT TUNNEL (FDBK+ISO+PVM)",
+            ),
+            (
                 make_patch(gm1_lut::GlitchPatch::AcidSludge),
                 "PATCH: ACID SLUDGE (ACID+FOLD+VHS)",
-            ),
-            (
-                make_patch(gm1_lut::GlitchPatch::RuttSynth),
-                "PATCH: RUTT ETRA (RUTT+FOLD+RGB)",
-            ),
-            (
-                make_patch(gm1_lut::GlitchPatch::LiquidSynth),
-                "PATCH: LIQUID SYNTH (FOLD+RGB+ECHO)",
             ),
         ];
 
@@ -3563,9 +3572,11 @@ mod tests {
             sim.view_model().glitch_rack_tab,
             gm1_ui_core::GlitchRackTab::Analog
         );
-        sim.tap(600, 98 + 5 * 36 + 16); // WaveFold slider touch
-        sim.tap(610, 98 + 6 * 36 + 16); // AcidFold (SludgeFold) slider touch
-        sim.tap(620, 98 + 7 * 36 + 16); // RuttEtra slider touch
+        sim.tap(600, 98 + 5 * 28 + 12); // WaveFold slider touch
+        sim.tap(610, 98 + 6 * 28 + 12); // AcidFold (SludgeFold) slider touch
+        sim.tap(620, 98 + 7 * 28 + 12); // RuttEtra slider touch
+        sim.tap(615, 98 + 8 * 28 + 12); // Feedback (CRT Echo) slider touch
+        sim.tap(605, 98 + 9 * 28 + 12); // IsoContour slider touch
         assert!(sim
             .view_model()
             .lut_params
@@ -3581,6 +3592,16 @@ mod tests {
             .lut_params
             .glitch_rack
             .is_layer_on(GlitchLayer::RuttEtra));
+        assert!(sim
+            .view_model()
+            .lut_params
+            .glitch_rack
+            .is_layer_on(GlitchLayer::Feedback));
+        assert!(sim
+            .view_model()
+            .lut_params
+            .glitch_rack
+            .is_layer_on(GlitchLayer::IsoContour));
 
         // 5. Return to Editor -> Save to 512-byte STORM1_CFG.BIN -> reboot -> verify full persistence
         sim.tap(420, 446); // [< BACK]

@@ -39,6 +39,14 @@ pub enum GlitchMode {
     SludgeFold = 13,
     /// 1973 Rutt/Etra V4 analog CRT scanline luminance Z-extrusion synthesizer.
     RuttEtra = 14,
+    /// True integer 8×8 2D DCT quantization, mosquito ringing & chroma rot (JPEG deep-fry).
+    DctCrush = 15,
+    /// Sony PVM / Trinitron RGB aperture-grille phosphor triads & electron-beam scanline bloom.
+    Trinitron = 16,
+    /// Camcorder-at-TV recursive zoomed, rotated, hue-shifted CRT video feedback tunnel.
+    Feedback = 17,
+    /// 1970s Sandin / Fairlight CVI neon iso-luminance topographic contour video synth.
+    IsoContour = 18,
 }
 
 impl GlitchMode {
@@ -58,12 +66,16 @@ impl GlitchMode {
             12 => Self::WaveFold,
             13 => Self::SludgeFold,
             14 => Self::RuttEtra,
+            15 => Self::DctCrush,
+            16 => Self::Trinitron,
+            17 => Self::Feedback,
+            18 => Self::IsoContour,
             _ => Self::Off,
         }
     }
 
     pub const fn cycle(self, delta: i8) -> Self {
-        let idx = (self as i8 + delta).rem_euclid(15) as u8;
+        let idx = (self as i8 + delta).rem_euclid(19) as u8;
         Self::from_u8(idx)
     }
 
@@ -84,16 +96,20 @@ impl GlitchMode {
             Self::WaveFold => "WAVE FOLD",
             Self::SludgeFold => "ACID FOLD",
             Self::RuttEtra => "RUTT ETRA",
+            Self::DctCrush => "DCT CRUSH",
+            Self::Trinitron => "TRINITRON",
+            Self::Feedback => "CRT ECHO",
+            Self::IsoContour => "CONTOUR",
         }
     }
 }
 
-/// Individual layer in the 14-stage modular Glitch Rack (ordered in execution sequence).
-/// Organized into two tabs in the UI: `[DIGITAL]` (6 stages) and `[ANALOG]` (8 stages).
+/// Individual layer in the 18-stage modular Glitch Rack (ordered in execution sequence).
+/// Organized into two tabs in the UI: `[DIGITAL]` (8 stages) and `[ANALOG]` (10 stages).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GlitchLayer {
-    // --- Tab 0: DIGITAL & BUS ---
+    // --- Tab 0: DIGITAL, BUS & CRT MASK ---
     PixelSort = 0,
     BlockMosh = 1,
     SyncTear = 2,
@@ -109,18 +125,48 @@ pub enum GlitchLayer {
     WaveFold = 11,
     SludgeFold = 12,
     RuttEtra = 13,
+    DctCrush = 14,
+    Trinitron = 15,
+    Feedback = 16,
+    IsoContour = 17,
 }
 
 impl GlitchLayer {
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 18;
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 18] = [
         Self::PixelSort,
         Self::BlockMosh,
         Self::SyncTear,
         Self::StairEcho,
         Self::BitBend,
         Self::PinMatrix,
+        Self::DctCrush,
+        Self::ChromaBend,
+        Self::RgbSplit,
+        Self::BayerSlip,
+        Self::NtscVhs,
+        Self::VHoldRoll,
+        Self::WaveFold,
+        Self::SludgeFold,
+        Self::Feedback,
+        Self::IsoContour,
+        Self::RuttEtra,
+        Self::Trinitron,
+    ];
+
+    pub const DIGITAL_TAB: [Self; 8] = [
+        Self::PixelSort,
+        Self::BlockMosh,
+        Self::SyncTear,
+        Self::StairEcho,
+        Self::BitBend,
+        Self::PinMatrix,
+        Self::DctCrush,
+        Self::Trinitron,
+    ];
+
+    pub const ANALOG_TAB: [Self; 10] = [
         Self::ChromaBend,
         Self::RgbSplit,
         Self::BayerSlip,
@@ -129,30 +175,12 @@ impl GlitchLayer {
         Self::WaveFold,
         Self::SludgeFold,
         Self::RuttEtra,
+        Self::Feedback,
+        Self::IsoContour,
     ];
 
-    pub const DIGITAL_TAB: [Self; 6] = [
-        Self::PixelSort,
-        Self::BlockMosh,
-        Self::SyncTear,
-        Self::StairEcho,
-        Self::BitBend,
-        Self::PinMatrix,
-    ];
-
-    pub const ANALOG_TAB: [Self; 8] = [
-        Self::ChromaBend,
-        Self::RgbSplit,
-        Self::BayerSlip,
-        Self::NtscVhs,
-        Self::VHoldRoll,
-        Self::WaveFold,
-        Self::SludgeFold,
-        Self::RuttEtra,
-    ];
-
-    pub const fn bit(self) -> u16 {
-        1u16 << (self as u8)
+    pub const fn bit(self) -> u32 {
+        1u32 << (self as u8)
     }
 
     pub const fn index(self) -> usize {
@@ -179,6 +207,10 @@ impl GlitchLayer {
             Self::WaveFold => "WAVE FOLD",
             Self::SludgeFold => "ACID FOLD",
             Self::RuttEtra => "RUTT ETRA",
+            Self::DctCrush => "DCT CRUSH",
+            Self::Trinitron => "TRINITRON",
+            Self::Feedback => "CRT ECHO",
+            Self::IsoContour => "CONTOUR",
         }
     }
 
@@ -198,6 +230,10 @@ impl GlitchLayer {
             Self::WaveFold => "FOLD",
             Self::SludgeFold => "ACID",
             Self::RuttEtra => "RUTT",
+            Self::DctCrush => "DCT",
+            Self::Trinitron => "PVM",
+            Self::Feedback => "FDBK",
+            Self::IsoContour => "ISO",
         }
     }
 
@@ -217,6 +253,10 @@ impl GlitchLayer {
             Self::WaveFold => GlitchMode::WaveFold,
             Self::SludgeFold => GlitchMode::SludgeFold,
             Self::RuttEtra => GlitchMode::RuttEtra,
+            Self::DctCrush => GlitchMode::DctCrush,
+            Self::Trinitron => GlitchMode::Trinitron,
+            Self::Feedback => GlitchMode::Feedback,
+            Self::IsoContour => GlitchMode::IsoContour,
         }
     }
 }
@@ -241,6 +281,10 @@ pub enum GlitchPatch {
     AcidSludge = 6,
     /// 1973 Rutt/Etra V4 3D CRT scanline extrusion + RGB convergence drift + wavefold.
     RuttSynth = 7,
+    /// Camcorder CRT feedback tunnel + Sandin iso-contours + Sony PVM phosphor mask.
+    SynthTunnel = 8,
+    /// True 8×8 JPEG DCT rot + chroma desync + H-sync tear + VHS bleed.
+    DeepFry = 9,
 }
 
 impl GlitchPatch {
@@ -253,21 +297,23 @@ impl GlitchPatch {
             5 => Self::BrokenCrt,
             6 => Self::AcidSludge,
             7 => Self::RuttSynth,
+            8 => Self::SynthTunnel,
+            9 => Self::DeepFry,
             _ => Self::Custom,
         }
     }
 
     pub const fn cycle(self, delta: i8) -> Self {
-        // Cycle through the 7 curated patches (1..=7); from Custom, +1 -> BentCmos, -1 -> RuttSynth
+        // Cycle through the 9 curated patches (1..=9); from Custom, +1 -> BentCmos, -1 -> DeepFry
         let next = if (self as u8) == 0 {
             if delta >= 0 {
                 1
             } else {
-                7
+                9
             }
         } else {
             let cur = (self as i8) - 1;
-            (cur + delta).rem_euclid(7) as u8 + 1
+            (cur + delta).rem_euclid(9) as u8 + 1
         };
         Self::from_u8(next)
     }
@@ -282,17 +328,19 @@ impl GlitchPatch {
             Self::BrokenCrt => "BROKEN CRT",
             Self::AcidSludge => "ACID SLUDGE",
             Self::RuttSynth => "RUTT ETRA",
+            Self::SynthTunnel => "CRT TUNNEL",
+            Self::DeepFry => "JPEG ROT",
         }
     }
 }
 
-/// 14-stage modular circuit-bend / video-synth rack (`#![no_std]`, zero heap allocation).
+/// 18-stage modular circuit-bend / video-synth rack (`#![no_std]`, zero heap allocation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlitchRack {
-    /// 14-bit bitmask of enabled layers (`GlitchLayer::bit`). `0` = bypass.
-    pub enabled_mask: u16,
+    /// 18-bit bitmask of enabled layers (`GlitchLayer::bit`). `0` = bypass.
+    pub enabled_mask: u32,
     /// Per-layer intensity (`0..=100` in 5% steps), indexed by `GlitchLayer::index()`.
-    pub amounts: [u8; 14],
+    pub amounts: [u8; 18],
     /// Deterministic glitch pattern seed (rerollable in the Glitch Rack UI).
     pub seed: u16,
     /// Live-View auto-drift mode: mutates `seed` continuously like a live video synth.
@@ -303,7 +351,7 @@ impl Default for GlitchRack {
     fn default() -> Self {
         Self {
             enabled_mask: 0,
-            amounts: [55; 14],
+            amounts: [55; 18],
             seed: 0x1337,
             live_drift: false,
         }
@@ -311,7 +359,7 @@ impl Default for GlitchRack {
 }
 
 impl GlitchRack {
-    pub const MASK_ALL: u16 = (1u16 << GlitchLayer::COUNT) - 1;
+    pub const MASK_ALL: u32 = (1u32 << GlitchLayer::COUNT) - 1;
 
     #[inline]
     pub const fn is_active(&self) -> bool {
@@ -392,6 +440,18 @@ impl GlitchRack {
                 self.set_layer(GlitchLayer::RgbSplit, true, 45);
                 self.set_layer(GlitchLayer::NtscVhs, true, 40);
             }
+            GlitchPatch::SynthTunnel => {
+                self.set_layer(GlitchLayer::Feedback, true, 85);
+                self.set_layer(GlitchLayer::IsoContour, true, 65);
+                self.set_layer(GlitchLayer::Trinitron, true, 70);
+                self.set_layer(GlitchLayer::RgbSplit, true, 40);
+            }
+            GlitchPatch::DeepFry => {
+                self.set_layer(GlitchLayer::DctCrush, true, 90);
+                self.set_layer(GlitchLayer::ChromaBend, true, 50);
+                self.set_layer(GlitchLayer::SyncTear, true, 35);
+                self.set_layer(GlitchLayer::NtscVhs, true, 55);
+            }
         }
     }
 
@@ -442,6 +502,20 @@ impl GlitchRack {
                 | GlitchLayer::NtscVhs.bit())
         {
             GlitchPatch::RuttSynth
+        } else if m
+            == (GlitchLayer::Feedback.bit()
+                | GlitchLayer::IsoContour.bit()
+                | GlitchLayer::Trinitron.bit()
+                | GlitchLayer::RgbSplit.bit())
+        {
+            GlitchPatch::SynthTunnel
+        } else if m
+            == (GlitchLayer::DctCrush.bit()
+                | GlitchLayer::ChromaBend.bit()
+                | GlitchLayer::SyncTear.bit()
+                | GlitchLayer::NtscVhs.bit())
+        {
+            GlitchPatch::DeepFry
         } else {
             GlitchPatch::Custom
         }
@@ -606,6 +680,10 @@ pub fn apply_glitch_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: Glitc
         GlitchMode::WaveFold => glitch_wave_fold_rgb8(rgb, width, height, amt, cfg.seed),
         GlitchMode::SludgeFold => glitch_sludge_fold_rgb8(rgb, width, height, amt, cfg.seed),
         GlitchMode::RuttEtra => glitch_rutt_etra_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::DctCrush => glitch_dct_crush_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::Trinitron => glitch_trinitron_rgb8(rgb, width, height, amt),
+        GlitchMode::Feedback => glitch_feedback_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::IsoContour => glitch_iso_contour_rgb8(rgb, width, height, amt, cfg.seed),
     }
 }
 
@@ -637,6 +715,10 @@ pub fn apply_glitch_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Glit
         GlitchMode::WaveFold => glitch_wave_fold_yuyv(yuyv, width, height, amt, cfg.seed),
         GlitchMode::SludgeFold => glitch_sludge_fold_yuyv(yuyv, width, height, amt, cfg.seed),
         GlitchMode::RuttEtra => glitch_rutt_etra_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::DctCrush => glitch_dct_crush_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::Trinitron => glitch_trinitron_yuyv(yuyv, width, height, amt),
+        GlitchMode::Feedback => glitch_feedback_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::IsoContour => glitch_iso_contour_yuyv(yuyv, width, height, amt, cfg.seed),
     }
 }
 
@@ -1931,6 +2013,578 @@ fn glitch_rutt_etra_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: 
     }
 }
 
+// ============================================================================
+// 15. DCT CRUSH — True integer 8×8 2D DCT JPEG quantization & chroma rot
+// ============================================================================
+
+/// Orthonormal 8-point DCT-II basis matrix `C[u][x] = alpha(u) * cos((2x+1)*u*pi/16)` in Q8.
+const DCT8_Q8: [[i32; 8]; 8] = [
+    [91, 91, 91, 91, 91, 91, 91, 91],
+    [126, 106, 71, 25, -25, -71, -106, -126],
+    [118, 49, -49, -118, -118, -49, 49, 118],
+    [106, -25, -126, -71, 71, 126, 25, -106],
+    [91, -91, -91, 91, 91, -91, -91, 91],
+    [71, -126, 25, 106, -106, -25, 126, -71],
+    [49, -118, 118, -49, -49, 118, -118, 49],
+    [25, -71, 106, -126, 126, -106, 71, -25],
+];
+
+/// Classic JPEG luminance quantization table (aggressive high-frequency roll-off).
+const JPEG_Q_LUMA: [[i32; 8]; 8] = [
+    [16, 11, 10, 16, 24, 40, 51, 61],
+    [12, 12, 14, 19, 26, 58, 60, 55],
+    [14, 13, 16, 24, 40, 57, 69, 56],
+    [14, 17, 22, 29, 51, 87, 80, 62],
+    [18, 22, 37, 56, 68, 109, 103, 77],
+    [24, 35, 55, 64, 81, 104, 113, 92],
+    [49, 64, 78, 87, 103, 121, 120, 101],
+    [72, 92, 95, 98, 112, 100, 103, 99],
+];
+
+/// Runs an in-place integer 8×8 forward DCT -> JPEG quantization -> inverse DCT on `block` (`-128..127`).
+#[inline(never)]
+fn dct8x8_quantize_roundtrip(block: &mut [[i32; 8]; 8], q_scale_q4: i32, rot_seed: u32) {
+    let mut tmp = [[0i32; 8]; 8];
+    let mut freq = [[0i32; 8]; 8];
+
+    // Forward 1D DCT on rows
+    for (r, tmp_row) in tmp.iter_mut().enumerate() {
+        for (u, slot) in tmp_row.iter_mut().enumerate() {
+            let mut sum = 0i32;
+            for (x, &val) in block[r].iter().enumerate() {
+                sum += val * DCT8_Q8[u][x];
+            }
+            *slot = sum >> 8;
+        }
+    }
+    // Forward 1D DCT on columns + aggressive quantization
+    for (v, freq_row) in freq.iter_mut().enumerate() {
+        for (u, slot) in freq_row.iter_mut().enumerate() {
+            let mut sum = 0i32;
+            for (y, row) in tmp.iter().enumerate() {
+                sum += row[u] * DCT8_Q8[v][y];
+            }
+            let coeff = sum >> 8;
+            let q = ((JPEG_Q_LUMA[v][u] * q_scale_q4) >> 4).max(4);
+            let mut qv = (coeff / q) * q;
+            // Subtle corrupted AC coefficient ringing at high JPEG rot intensity
+            if q_scale_q4 > 40 && (u + v) == 3 && (rot_seed & 15) == 0 {
+                qv = qv.wrapping_add(if (rot_seed & 16) != 0 { q } else { -q });
+            }
+            *slot = qv;
+        }
+    }
+    // Inverse 1D DCT on rows
+    for (v, tmp_row) in tmp.iter_mut().enumerate() {
+        for (x, slot) in tmp_row.iter_mut().enumerate() {
+            let mut sum = 0i32;
+            for (u, &fv) in freq[v].iter().enumerate() {
+                sum += fv * DCT8_Q8[u][x];
+            }
+            *slot = sum >> 8;
+        }
+    }
+    // Inverse 1D DCT on columns
+    for (y, dst_row) in block.iter_mut().enumerate() {
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let mut sum = 0i32;
+            for (v, row) in tmp.iter().enumerate() {
+                sum += row[x] * DCT8_Q8[v][y];
+            }
+            *slot = (sum >> 8).clamp(-128, 127);
+        }
+    }
+}
+
+fn glitch_dct_crush_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    // Scale JPEG quantization aggressively (1.0x .. 6.0x in Q4) + 8x8 chroma subsampling smear
+    let q_scale_q4 = 16 + ((amt as i32 * 82) / 100);
+    let mix = ((amt as u32 * 256) / 100).min(256);
+    let mut by = 0usize;
+    while by + 8 <= h {
+        let mut bx = 0usize;
+        while bx + 8 <= w {
+            let mut y_blk = [[0i32; 8]; 8];
+            let mut u_sum = 0i32;
+            let mut v_sum = 0i32;
+            for (dy, y_row) in y_blk.iter_mut().enumerate() {
+                let row_off = (by + dy) * w * 3;
+                for (dx, slot) in y_row.iter_mut().enumerate() {
+                    let i = row_off + (bx + dx) * 3;
+                    let (yv, uv, vv) = rgb_to_yuv_u8(rgb[i], rgb[i + 1], rgb[i + 2]);
+                    *slot = yv as i32 - 128;
+                    u_sum += uv as i32;
+                    v_sum += vv as i32;
+                }
+            }
+            let b_seed = hash32(seed ^ ((bx as u32) << 12) ^ (by as u32));
+            dct8x8_quantize_roundtrip(&mut y_blk, q_scale_q4, b_seed);
+            // Quantized 8x8 flat block chroma (classic extreme JPEG chroma rot)
+            let cq = (6 + (amt as i32 / 8)).max(4);
+            let avg_u = ((((u_sum >> 6) - 128) / cq) * cq + 128).clamp(0, 255) as u8;
+            let avg_v = ((((v_sum >> 6) - 128) / cq) * cq + 128).clamp(0, 255) as u8;
+
+            for (dy, y_row) in y_blk.iter().enumerate() {
+                let row_off = (by + dy) * w * 3;
+                for (dx, &yv) in y_row.iter().enumerate() {
+                    let i = row_off + (bx + dx) * 3;
+                    let (nr, ng, nb) = yuv_to_rgb_u8((yv + 128).clamp(0, 255) as u8, avg_u, avg_v);
+                    rgb[i] = lerp_u8(rgb[i], nr, mix);
+                    rgb[i + 1] = lerp_u8(rgb[i + 1], ng, mix);
+                    rgb[i + 2] = lerp_u8(rgb[i + 2], nb, mix);
+                }
+            }
+            bx += 8;
+        }
+        by += 8;
+    }
+}
+
+fn glitch_dct_crush_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let q_scale_q4 = 16 + ((amt as i32 * 82) / 100);
+    let mix = ((amt as u32 * 256) / 100).min(256);
+    let mut by = 0usize;
+    while by + 8 <= h {
+        let mut bx = 0usize;
+        while bx + 8 <= w {
+            let mut y_blk = [[0i32; 8]; 8];
+            let mut u_sum = 0i32;
+            let mut v_sum = 0i32;
+            for (dy, y_row) in y_blk.iter_mut().enumerate() {
+                let row_off = (by + dy) * w * 2;
+                for dx in (0..8).step_by(2) {
+                    let i = row_off + (bx + dx) * 2;
+                    y_row[dx] = yuyv[i] as i32 - 128;
+                    u_sum += yuyv[i + 1] as i32;
+                    y_row[dx + 1] = yuyv[i + 2] as i32 - 128;
+                    v_sum += yuyv[i + 3] as i32;
+                }
+            }
+            let b_seed = hash32(seed ^ ((bx as u32) << 12) ^ (by as u32));
+            dct8x8_quantize_roundtrip(&mut y_blk, q_scale_q4, b_seed);
+            let cq = (6 + (amt as i32 / 8)).max(4);
+            let avg_u = ((((u_sum >> 5) - 128) / cq) * cq + 128).clamp(0, 255) as u8;
+            let avg_v = ((((v_sum >> 5) - 128) / cq) * cq + 128).clamp(0, 255) as u8;
+
+            for (dy, y_row) in y_blk.iter().enumerate() {
+                let row_off = (by + dy) * w * 2;
+                for dx in (0..8).step_by(2) {
+                    let i = row_off + (bx + dx) * 2;
+                    let ny0 = (y_row[dx] + 128).clamp(0, 255) as u8;
+                    let ny1 = (y_row[dx + 1] + 128).clamp(0, 255) as u8;
+                    yuyv[i] = lerp_u8(yuyv[i], ny0, mix);
+                    yuyv[i + 1] = lerp_u8(yuyv[i + 1], avg_u, mix);
+                    yuyv[i + 2] = lerp_u8(yuyv[i + 2], ny1, mix);
+                    yuyv[i + 3] = lerp_u8(yuyv[i + 3], avg_v, mix);
+                }
+            }
+            bx += 8;
+        }
+        by += 8;
+    }
+}
+
+// ============================================================================
+// 16. TRINITRON — Sony PVM RGB Aperture-Grille Phosphor Mask & Scanlines
+// ============================================================================
+
+fn glitch_trinitron_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize) {
+    let mix = ((amt as u32 * 245) / 100).min(256);
+    let triad_w = (w / 320).max(1);
+    let scan_h = (h / 220).max(2);
+    let damper_y1 = h / 3;
+    let damper_y2 = (h * 2) / 3;
+
+    for y in 0..h {
+        let base = y * w * 3;
+        let scan_pos = y % scan_h;
+        let is_gap = scan_pos == scan_h - 1;
+        // Iconic Trinitron horizontal tension damper wires at 1/3 and 2/3 height
+        let is_damper = y == damper_y1 || y == damper_y2;
+        for x in 0..w {
+            let i = base + x * 3;
+            let r = rgb[i] as u32;
+            let g = rgb[i + 1] as u32;
+            let b = rgb[i + 2] as u32;
+            let luma = (77 * r + 150 * g + 29 * b) >> 8;
+
+            // Vertical RGB aperture grille phosphor triads (boost primary, dim neighbors)
+            let slot = (x / triad_w) % 3;
+            let (mut pr, mut pg, mut pb) = match slot {
+                0 => ((r * 340) >> 8, (g * 124) >> 8, (b * 124) >> 8),
+                1 => ((r * 124) >> 8, (g * 340) >> 8, (b * 124) >> 8),
+                _ => ((r * 124) >> 8, (g * 124) >> 8, (b * 340) >> 8),
+            };
+            // Electron-beam scanline modulation: bright phosphors bloom across inter-scanline gaps
+            if is_gap {
+                let beam_bloom = 115 + ((luma * 110) >> 8);
+                pr = (pr * beam_bloom) >> 8;
+                pg = (pg * beam_bloom) >> 8;
+                pb = (pb * beam_bloom) >> 8;
+            }
+            if is_damper {
+                pr = (pr * 185) >> 8;
+                pg = (pg * 185) >> 8;
+                pb = (pb * 185) >> 8;
+            }
+            rgb[i] = lerp_u8(r as u8, pr.min(255) as u8, mix);
+            rgb[i + 1] = lerp_u8(g as u8, pg.min(255) as u8, mix);
+            rgb[i + 2] = lerp_u8(b as u8, pb.min(255) as u8, mix);
+        }
+    }
+}
+
+fn glitch_trinitron_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize) {
+    let mix = ((amt as u32 * 245) / 100).min(256);
+    let scan_h = (h / 220).max(2);
+    for y in 0..h {
+        let base = y * w * 2;
+        let is_gap = (y % scan_h) == scan_h - 1;
+        for x in (0..w).step_by(2) {
+            let i = base + x * 2;
+            let y0 = yuyv[i];
+            let u = yuyv[i + 1];
+            let y1 = yuyv[i + 2];
+            let v = yuyv[i + 3];
+            let (r0, g0, b0) = yuv_to_rgb_u8(y0, u, v);
+            let (r1, g1, b1) = yuv_to_rgb_u8(y1, u, v);
+            let slot = (x >> 1) % 3;
+            let apply_mask = |r: u8, g: u8, b: u8| -> (u8, u8, u8) {
+                let (mut pr, mut pg, mut pb) = match slot {
+                    0 => (
+                        (r as u32 * 330) >> 8,
+                        (g as u32 * 135) >> 8,
+                        (b as u32 * 135) >> 8,
+                    ),
+                    1 => (
+                        (r as u32 * 135) >> 8,
+                        (g as u32 * 330) >> 8,
+                        (b as u32 * 135) >> 8,
+                    ),
+                    _ => (
+                        (r as u32 * 135) >> 8,
+                        (g as u32 * 135) >> 8,
+                        (b as u32 * 330) >> 8,
+                    ),
+                };
+                if is_gap {
+                    pr = (pr * 145) >> 8;
+                    pg = (pg * 145) >> 8;
+                    pb = (pb * 145) >> 8;
+                }
+                (
+                    lerp_u8(r, pr.min(255) as u8, mix),
+                    lerp_u8(g, pg.min(255) as u8, mix),
+                    lerp_u8(b, pb.min(255) as u8, mix),
+                )
+            };
+            let (nr0, ng0, nb0) = apply_mask(r0, g0, b0);
+            let (nr1, ng1, nb1) = apply_mask(r1, g1, b1);
+            let (ny0, nu0, nv0) = rgb_to_yuv_u8(nr0, ng0, nb0);
+            let (ny1, nu1, nv1) = rgb_to_yuv_u8(nr1, ng1, nb1);
+            yuyv[i] = ny0;
+            yuyv[i + 1] = ((nu0 as u16 + nu1 as u16) >> 1) as u8;
+            yuyv[i + 2] = ny1;
+            yuyv[i + 3] = ((nv0 as u16 + nv1 as u16) >> 1) as u8;
+        }
+    }
+}
+
+// ============================================================================
+// 17. CRT ECHO (FEEDBACK) — Camcorder-at-TV Recursive Zoomed Feedback Tunnel
+// ============================================================================
+
+const FDBK_W: usize = 180;
+const FDBK_H: usize = 120;
+const FDBK_LEN: usize = FDBK_W * FDBK_H * 3;
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+static mut FDBK_BUF_ARM: [u8; FDBK_LEN] = [0; FDBK_LEN];
+
+fn feedback_rgb8_with_buf(
+    rgb: &mut [u8],
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+    small: &mut [u8; FDBK_LEN],
+) {
+    // 1. Downsample frame into 180x120 reference buffer
+    for fy in 0..FDBK_H {
+        let sy = (fy * h) / FDBK_H;
+        let src_row = sy * w * 3;
+        let dst_row = fy * FDBK_W * 3;
+        for fx in 0..FDBK_W {
+            let sx = (fx * w) / FDBK_W;
+            let si = src_row + sx * 3;
+            let di = dst_row + fx * 3;
+            small[di] = rgb[si];
+            small[di + 1] = rgb[si + 1];
+            small[di + 2] = rgb[si + 2];
+        }
+    }
+
+    // 2. Composite 5 recursive zoomed, slightly rotated, hue-shifted CRT feedback echoes
+    let bounces = 3 + (amt / 34).min(2); // 3..=5 echoes
+    let rot_sign: i32 = if (seed & 1) == 0 { 1 } else { -1 };
+    let base_gain = 100 + ((amt as u32 * 140) / 100); // 100..240 Q8
+    let cx = (w as i32) >> 1;
+    let cy = (h as i32) >> 1;
+    let inv_w_q12 = ((FDBK_W as i32) << 12) / (w.max(1) as i32);
+    let inv_h_q12 = ((FDBK_H as i32) << 12) / (h.max(1) as i32);
+
+    // Precompute affine (cos*scale, sin*scale) in Q8 for each feedback bounce
+    let mut cos_q8 = [256i32; 5];
+    let mut sin_q8 = [0i32; 5];
+    let mut decay_q8 = [0u32; 5];
+    for k in 0..bounces {
+        // Zoom outward slightly each bounce (1.09^(k+1)) + ~3.5 deg rotation per bounce
+        let zoom_q8 = 256 + ((k as i32 + 1) * 26);
+        let sin_step = rot_sign * ((k as i32 + 1) * 16);
+        cos_q8[k] = zoom_q8;
+        sin_q8[k] = sin_step;
+        decay_q8[k] = (base_gain * (210u32.saturating_sub((k as u32) * 34))) >> 8;
+    }
+
+    let hue_shift = (seed as usize) % 3;
+    for y in 0..h {
+        let dy = y as i32 - cy;
+        let row_off = y * w * 3;
+        for x in 0..w {
+            let dx = x as i32 - cx;
+            let i = row_off + x * 3;
+            let mut acc_r = rgb[i] as u32;
+            let mut acc_g = rgb[i + 1] as u32;
+            let mut acc_b = rgb[i + 2] as u32;
+
+            for k in 0..bounces {
+                let sx = cx + ((dx * cos_q8[k] - dy * sin_q8[k]) >> 8);
+                let sy = cy + ((dx * sin_q8[k] + dy * cos_q8[k]) >> 8);
+                if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
+                    continue;
+                }
+                let fx = ((sx * inv_w_q12) >> 12).clamp(0, (FDBK_W - 1) as i32) as usize;
+                let fy = ((sy * inv_h_q12) >> 12).clamp(0, (FDBK_H - 1) as i32) as usize;
+                let si = (fy * FDBK_W + fx) * 3;
+                let sr = small[si] as u32;
+                let sg = small[si + 1] as u32;
+                let sb = small[si + 2] as u32;
+                // Cyclic RGB phosphor hue-rotation per bounce (classic analog video feedback)
+                let (hr, hg, hb) = match (k + hue_shift) % 3 {
+                    0 => (sr, sb, sg),
+                    1 => (sg, sr, sb),
+                    _ => (sb, sg, sr),
+                };
+                let g = decay_q8[k];
+                let er = (hr * g) >> 8;
+                let eg = (hg * g) >> 8;
+                let eb = (hb * g) >> 8;
+                // Screen-like luminous feedback peak (highlights echo infinitely into the tunnel)
+                acc_r = acc_r.max(er).min(255);
+                acc_g = acc_g.max(eg).min(255);
+                acc_b = acc_b.max(eb).min(255);
+            }
+            rgb[i] = acc_r as u8;
+            rgb[i + 1] = acc_g as u8;
+            rgb[i + 2] = acc_b as u8;
+        }
+    }
+}
+
+fn glitch_feedback_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        // SAFETY: Bare-metal single-threaded ARMv7-A capture path; static .bss avoids stack use.
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(FDBK_BUF_ARM) };
+        feedback_rgb8_with_buf(rgb, w, h, amt, seed, buf);
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    {
+        let mut buf = [0u8; FDBK_LEN];
+        feedback_rgb8_with_buf(rgb, w, h, amt, seed, &mut buf);
+    }
+}
+
+fn feedback_yuyv_with_buf(
+    yuyv: &mut [u8],
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+    small: &mut [u8; FDBK_LEN],
+) {
+    for fy in 0..FDBK_H {
+        let sy = (fy * h) / FDBK_H;
+        let src_row = sy * w * 2;
+        let dst_row = fy * FDBK_W * 3;
+        for fx in 0..FDBK_W {
+            let sx = ((fx * w) / FDBK_W) & !1;
+            let si = src_row + sx * 2;
+            let di = dst_row + fx * 3;
+            small[di] = yuyv[si];
+            small[di + 1] = yuyv[si + 1];
+            small[di + 2] = yuyv[si + 3];
+        }
+    }
+
+    let bounces = 3 + (amt / 34).min(2);
+    let rot_sign: i32 = if (seed & 1) == 0 { 1 } else { -1 };
+    let base_gain = 100 + ((amt as u32 * 140) / 100);
+    let cx = (w as i32) >> 1;
+    let cy = (h as i32) >> 1;
+    let inv_w_q12 = ((FDBK_W as i32) << 12) / (w.max(1) as i32);
+    let inv_h_q12 = ((FDBK_H as i32) << 12) / (h.max(1) as i32);
+
+    for y in 0..h {
+        let dy = y as i32 - cy;
+        let row_off = y * w * 2;
+        for x in (0..w).step_by(2) {
+            let dx = x as i32 - cx;
+            let i = row_off + x * 2;
+            let mut acc_y = yuyv[i] as u32;
+            let mut acc_u = yuyv[i + 1];
+            let mut acc_v = yuyv[i + 3];
+
+            for k in 0..bounces {
+                let zoom_q8 = 256 + ((k as i32 + 1) * 26);
+                let sin_step = rot_sign * ((k as i32 + 1) * 16);
+                let sx = cx + ((dx * zoom_q8 - dy * sin_step) >> 8);
+                let sy = cy + ((dx * sin_step + dy * zoom_q8) >> 8);
+                if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
+                    continue;
+                }
+                let fx = ((sx * inv_w_q12) >> 12).clamp(0, (FDBK_W - 1) as i32) as usize;
+                let fy = ((sy * inv_h_q12) >> 12).clamp(0, (FDBK_H - 1) as i32) as usize;
+                let si = (fy * FDBK_W + fx) * 3;
+                let g = (base_gain * (210u32.saturating_sub((k as u32) * 34))) >> 8;
+                let ey = ((small[si] as u32) * g) >> 8;
+                if ey > acc_y {
+                    acc_y = ey.min(255);
+                    // Rotate UV chroma phase per bounce
+                    if (k & 1) == 0 {
+                        acc_u = 255u8.saturating_sub(small[si + 2]);
+                        acc_v = small[si + 1];
+                    } else {
+                        acc_u = small[si + 2];
+                        acc_v = 255u8.saturating_sub(small[si + 1]);
+                    }
+                }
+            }
+            yuyv[i] = acc_y as u8;
+            yuyv[i + 1] = acc_u;
+            yuyv[i + 2] = acc_y.max(yuyv[i + 2] as u32) as u8;
+            yuyv[i + 3] = acc_v;
+        }
+    }
+}
+
+fn glitch_feedback_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        // SAFETY: Bare-metal single-threaded ARMv7-A capture path; static .bss avoids stack use.
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(FDBK_BUF_ARM) };
+        feedback_yuyv_with_buf(yuyv, w, h, amt, seed, buf);
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    {
+        let mut buf = [0u8; FDBK_LEN];
+        feedback_yuyv_with_buf(yuyv, w, h, amt, seed, &mut buf);
+    }
+}
+
+// ============================================================================
+// 18. ISO CONTOUR — Sandin / Fairlight CVI Neon Topographic Elevation Synth
+// ============================================================================
+
+/// Neon analog video-synth contour palette (electric cyan, acid magenta, solar gold, toxic lime).
+const CONTOUR_PALETTE: [[u8; 3]; 8] = [
+    [32, 230, 255],  // electric cyan
+    [255, 48, 210],  // acid magenta
+    [255, 198, 28],  // solar gold
+    [72, 255, 128],  // phosphor lime
+    [255, 76, 48],   // vermilion
+    [138, 92, 255],  // ultraviolet
+    [40, 255, 224],  // aqua
+    [255, 240, 140], // warm cream peak
+];
+
+fn glitch_iso_contour_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let levels = (5 + (amt / 14)) as u32; // 5..=12 elevation bands
+    let mix = ((amt as u32 * 250) / 100).min(256);
+    let step = (w / 480).max(1);
+    let pal_off = (seed as usize) & 7;
+
+    // Scan bottom-right to top-left so reading (x - step, y) and (x, y - step) always sees unmodified pixels
+    for y in (step..h).rev() {
+        let row = y * w * 3;
+        let up_row = (y - step) * w * 3;
+        for x in (step..w).rev() {
+            let i = row + x * 3;
+            let il = row + (x - step) * 3;
+            let iu = up_row + x * 3;
+            let yc = luma_rgb_u8(rgb[i], rgb[i + 1], rgb[i + 2]) as u32;
+            let yl = luma_rgb_u8(rgb[il], rgb[il + 1], rgb[il + 2]) as u32;
+            let yu = luma_rgb_u8(rgb[iu], rgb[iu + 1], rgb[iu + 2]) as u32;
+
+            let bc = (yc * levels) >> 8;
+            let bl = (yl * levels) >> 8;
+            let bu = (yu * levels) >> 8;
+
+            if bc != bl || bc != bu {
+                let c = CONTOUR_PALETTE[(bc as usize + pal_off) & 7];
+                rgb[i] = lerp_u8(rgb[i], c[0], mix);
+                rgb[i + 1] = lerp_u8(rgb[i + 1], c[1], mix);
+                rgb[i + 2] = lerp_u8(rgb[i + 2], c[2], mix);
+            } else {
+                // Darkened, posterized Sandin video-synth terrain base
+                let dr = (rgb[i] as u32 * 105) >> 8;
+                let dg = (rgb[i + 1] as u32 * 95) >> 8;
+                let db = (rgb[i + 2] as u32 * 135) >> 8;
+                rgb[i] = lerp_u8(rgb[i], dr as u8, mix);
+                rgb[i + 1] = lerp_u8(rgb[i + 1], dg as u8, mix);
+                rgb[i + 2] = lerp_u8(rgb[i + 2], db as u8, mix);
+            }
+        }
+    }
+}
+
+fn glitch_iso_contour_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let levels = (5 + (amt / 14)) as u32;
+    let mix = ((amt as u32 * 250) / 100).min(256);
+    let step = ((w / 480).max(1) * 2).min(w.saturating_sub(2));
+    let pal_off = (seed as usize) & 7;
+
+    for y in (1..h).rev() {
+        let row = y * w * 2;
+        let up_row = (y - 1) * w * 2;
+        let mut x = w - 2;
+        while x >= step {
+            let i = row + x * 2;
+            let il = row + (x - step) * 2;
+            let iu = up_row + x * 2;
+            let bc = (yuyv[i] as u32 * levels) >> 8;
+            let bl = (yuyv[il] as u32 * levels) >> 8;
+            let bu = (yuyv[iu] as u32 * levels) >> 8;
+
+            if bc != bl || bc != bu {
+                let c = CONTOUR_PALETTE[(bc as usize + pal_off) & 7];
+                let (cy, cu, cv) = rgb_to_yuv_u8(c[0], c[1], c[2]);
+                yuyv[i] = lerp_u8(yuyv[i], cy, mix);
+                yuyv[i + 1] = lerp_u8(yuyv[i + 1], cu, mix);
+                yuyv[i + 2] = lerp_u8(yuyv[i + 2], cy, mix);
+                yuyv[i + 3] = lerp_u8(yuyv[i + 3], cv, mix);
+            } else {
+                yuyv[i] = lerp_u8(yuyv[i], ((yuyv[i] as u32 * 100) >> 8) as u8, mix);
+                yuyv[i + 2] = lerp_u8(yuyv[i + 2], ((yuyv[i + 2] as u32 * 100) >> 8) as u8, mix);
+            }
+            if x < 2 {
+                break;
+            }
+            x -= 2;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -1995,6 +2649,10 @@ mod tests {
             GlitchMode::WaveFold,
             GlitchMode::SludgeFold,
             GlitchMode::RuttEtra,
+            GlitchMode::DctCrush,
+            GlitchMode::Trinitron,
+            GlitchMode::Feedback,
+            GlitchMode::IsoContour,
         ];
         for mode in modes {
             let cfg = GlitchConfig {
@@ -2014,7 +2672,7 @@ mod tests {
             assert!(!mode.label().is_empty());
         }
         assert_eq!(GlitchMode::Off.cycle(1), GlitchMode::ChromaBend);
-        assert_eq!(GlitchMode::Off.cycle(-1), GlitchMode::RuttEtra);
+        assert_eq!(GlitchMode::Off.cycle(-1), GlitchMode::IsoContour);
 
         // Curated 1-tap GlitchPatch presets match & apply cleanly
         for patch in [
@@ -2025,6 +2683,8 @@ mod tests {
             GlitchPatch::BrokenCrt,
             GlitchPatch::AcidSludge,
             GlitchPatch::RuttSynth,
+            GlitchPatch::SynthTunnel,
+            GlitchPatch::DeepFry,
         ] {
             let mut pr = GlitchRack::default();
             pr.apply_patch(patch);

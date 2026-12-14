@@ -10,7 +10,7 @@
 //!   tone-mapping in `gm1-sim`, where true specular highlights (`> 1.0` linear) naturally drive
 //!   authentic red-orange emulsion scatter while diffuse white surfaces remain clean.
 
-/// Selectable analog film halation strength/character preset.
+/// Selectable analog highlight-optics preset (remjet-free halation, Black Pro-Mist, Anamorphic flares).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum HalationMode {
@@ -22,16 +22,33 @@ pub enum HalationMode {
     Cine800T = 2,
     /// Strong experimental remjet-removed glow for dramatic night & backlit scenes.
     Strong = 3,
+    /// Tiffen Black Pro-Mist 1/2 style neutral-warm highlight diffusion bloom.
+    ProMist = 4,
+    /// Cinema anamorphic horizontal electric blue-cyan streak flares off speculars.
+    AnamBlue = 5,
+    /// Vintage Kowa / Panavision warm golden-amber horizontal anamorphic streak flares.
+    AnamGold = 6,
 }
 
 impl HalationMode {
-    pub const ALL: [Self; 4] = [Self::Off, Self::Subtle, Self::Cine800T, Self::Strong];
+    pub const ALL: [Self; 7] = [
+        Self::Off,
+        Self::Subtle,
+        Self::Cine800T,
+        Self::Strong,
+        Self::ProMist,
+        Self::AnamBlue,
+        Self::AnamGold,
+    ];
 
     pub const fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::Subtle,
             2 => Self::Cine800T,
             3 => Self::Strong,
+            4 => Self::ProMist,
+            5 => Self::AnamBlue,
+            6 => Self::AnamGold,
             _ => Self::Off,
         }
     }
@@ -42,26 +59,62 @@ impl HalationMode {
             Self::Subtle => "SUBTLE",
             Self::Cine800T => "CINE800T",
             Self::Strong => "STRONG",
+            Self::ProMist => "PRO-MIST",
+            Self::AnamBlue => "ANAM BLUE",
+            Self::AnamGold => "ANAM GOLD",
         }
     }
 
-    /// `(threshold_u8, inner_gain_q8, outer_gain_q8)` for 8-bit YUYV / RGB888 halation.
+    #[inline(always)]
+    const fn is_anamorphic(self) -> bool {
+        matches!(self, Self::AnamBlue | Self::AnamGold)
+    }
+
+    /// `(threshold_u8, inner_gain_q8, outer_gain_q8)` for 8-bit YUYV / RGB888 highlight optics.
     const fn params_u8(self) -> (u8, u16, u16) {
         match self {
             Self::Off => (255, 0, 0),
             Self::Subtle => (218, 96, 56),
             Self::Cine800T => (200, 176, 118),
             Self::Strong => (182, 240, 176),
+            Self::ProMist => (176, 150, 148),
+            Self::AnamBlue => (212, 250, 210),
+            Self::AnamGold => (212, 250, 210),
         }
     }
 
-    /// `(threshold_lin, inner_gain, outer_gain)` for linear-light RAW halation.
+    /// `(threshold_lin, inner_gain, outer_gain)` for linear-light RAW highlight optics.
     const fn params_linear(self) -> (f32, f32, f32) {
         match self {
             Self::Off => (10.0, 0.0, 0.0),
             Self::Subtle => (0.58, 0.45, 0.28),
             Self::Cine800T => (0.44, 0.95, 0.62),
             Self::Strong => (0.34, 1.55, 1.05),
+            Self::ProMist => (0.32, 0.72, 0.68),
+            Self::AnamBlue => (0.55, 1.65, 1.45),
+            Self::AnamGold => (0.55, 1.65, 1.45),
+        }
+    }
+
+    /// `(inner_rgb_q8, outer_rgb_q8)` spectral tint multipliers (`0..=256`).
+    #[inline(always)]
+    const fn rgb_tint_q8(self) -> ([u32; 3], [u32; 3]) {
+        match self {
+            Self::ProMist => ([252, 246, 236], [240, 230, 214]),
+            Self::AnamBlue => ([88, 196, 256], [24, 118, 256]),
+            Self::AnamGold => ([256, 206, 98], [248, 134, 28]),
+            _ => ([256, 108, 18], [256, 36, 0]),
+        }
+    }
+
+    /// `(inner_rgb_f32, outer_rgb_f32)` spectral tint multipliers for linear RAW.
+    #[inline(always)]
+    const fn rgb_tint_lin(self) -> ([f32; 3], [f32; 3]) {
+        match self {
+            Self::ProMist => ([0.98, 0.94, 0.88], [0.92, 0.86, 0.78]),
+            Self::AnamBlue => ([0.26, 0.74, 1.05], [0.06, 0.42, 1.00]),
+            Self::AnamGold => ([1.05, 0.72, 0.22], [1.00, 0.46, 0.06]),
+            _ => ([1.00, 0.24, 0.02], [1.00, 0.06, 0.00]),
         }
     }
 }
@@ -166,14 +219,47 @@ fn screen_blend_u8(dst: u8, halo: u32) -> u8 {
     (dst as u32 + add).min(255) as u8
 }
 
+/// 1D horizontal forward + backward exponential IIR filter for long cinema anamorphic streak flares.
+fn iir_exp_horiz_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
+    for y in 0..FIELD_H {
+        let row = y * FIELD_W;
+        let mut acc = buf[row] as i32;
+        for x in 0..FIELD_W {
+            let v = buf[row + x] as i32;
+            acc += (v - acc) >> shift;
+            buf[row + x] = acc.clamp(0, 65280) as u16;
+        }
+        acc = buf[row + FIELD_W - 1] as i32;
+        for x in (0..FIELD_W).rev() {
+            let v = buf[row + x] as i32;
+            acc += (v - acc) >> shift;
+            buf[row + x] = acc.clamp(0, 65280) as u16;
+        }
+    }
+}
+
 /// Runs the dual-scale exponential IIR scatter on `field` (assumes `field.inner` holds raw Q8 mask).
-fn solve_dual_scale_field(field: &mut HalationField) {
+fn solve_dual_scale_field(field: &mut HalationField, mode: HalationMode) {
     field.outer.copy_from_slice(&field.inner);
-    // Tight fiery-orange inner scatter (1 pass, shift=1 -> sharp exponential peak)
-    iir_exp_2d_q8(&mut field.inner, 1);
-    // Wide deep-red outer skirt (2 passes, shift=2 -> smooth long-tail remjet scatter)
-    iir_exp_2d_q8(&mut field.outer, 2);
-    iir_exp_2d_q8(&mut field.outer, 2);
+    if mode.is_anamorphic() {
+        // Sharp horizontal anamorphic streak core + wide cinema streak tail (minimal vertical spread)
+        iir_exp_horiz_q8(&mut field.inner, 3);
+        iir_exp_horiz_q8(&mut field.inner, 3);
+        iir_exp_horiz_q8(&mut field.outer, 4);
+        iir_exp_horiz_q8(&mut field.outer, 4);
+        iir_exp_horiz_q8(&mut field.outer, 4);
+    } else if mode == HalationMode::ProMist {
+        // Creamy, broad Black Pro-Mist optical highlight diffusion
+        iir_exp_2d_q8(&mut field.inner, 1);
+        iir_exp_2d_q8(&mut field.outer, 3);
+        iir_exp_2d_q8(&mut field.outer, 3);
+    } else {
+        // Tight fiery-orange inner scatter (1 pass, shift=1 -> sharp exponential peak)
+        iir_exp_2d_q8(&mut field.inner, 1);
+        // Wide deep-red outer skirt (2 passes, shift=2 -> smooth long-tail remjet scatter)
+        iir_exp_2d_q8(&mut field.outer, 2);
+        iir_exp_2d_q8(&mut field.outer, 2);
+    }
 }
 
 fn apply_halation_yuyv_with_field(
@@ -211,9 +297,10 @@ fn apply_halation_yuyv_with_field(
     }
 
     // 2. Solve dual-scale exponential IIR scatter
-    solve_dual_scale_field(field);
+    solve_dual_scale_field(field, mode);
 
-    // 3. Bilinearly upsample and screen-blend warm red-orange halation into YUYV macropixels
+    // 3. Bilinearly upsample and screen-blend optical bloom/flare into YUYV macropixels
+    let (tin, tout) = mode.rgb_tint_q8();
     let step_x_q8 = ((FIELD_W - 1) << 8) / width.max(1);
     let step_y_q8 = ((FIELD_H - 1) << 8) / height.max(1);
     for sy in 0..height {
@@ -227,17 +314,20 @@ fn apply_halation_yuyv_with_field(
                 (sample_field_q8(&field.outer, fx_q8, fy_q8) as u32 * outer_gain as u32) >> 16;
             let total = (h_in + h_out).min(255);
             if total > 0 {
-                // Screen-blend luma (+Y) gently and push chroma strongly toward red-orange (+V, -U)
+                let hr = ((h_in * tin[0] + h_out * tout[0]) >> 8).min(255) as i32;
+                let hg = ((h_in * tin[1] + h_out * tout[1]) >> 8).min(255) as i32;
+                let hb = ((h_in * tin[2] + h_out * tout[2]) >> 8).min(255) as i32;
+                let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8).clamp(0, 255) as u32;
                 let y0 = pair[0];
                 let y1 = pair[2];
-                pair[0] = screen_blend_u8(y0, (total * 96) >> 8);
-                pair[2] = screen_blend_u8(y1, (total * 96) >> 8);
+                pair[0] = screen_blend_u8(y0, dy);
+                pair[2] = screen_blend_u8(y1, dy);
                 let y_avg = ((y0 as u32 + y1 as u32) >> 1).min(255);
-                let atten = 255 - ((y_avg * 180) >> 8); // keep pure-white cores neutral white
-                let dv = (((h_in * 140 + h_out * 180) >> 8) * atten) >> 8;
-                let du = (((h_in * 72 + h_out * 52) >> 8) * atten) >> 8;
-                pair[3] = (pair[3] as u32 + dv).min(255) as u8;
-                pair[1] = (pair[1] as i32 - du as i32).clamp(0, 255) as u8;
+                let atten = (255 - ((y_avg * 165) >> 8)) as i32;
+                let du = ((((-43 * hr - 85 * hg + 128 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
+                let dv = ((((128 * hr - 107 * hg - 21 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
+                pair[1] = (pair[1] as i32 + du).clamp(0, 255) as u8;
+                pair[3] = (pair[3] as i32 + dv).clamp(0, 255) as u8;
             }
             fx_q8 += step_x_q8 * 2;
         }
@@ -295,8 +385,9 @@ pub fn apply_halation_rgb8(rgb: &mut [u8], width: usize, height: usize, mode: Ha
         }
     }
 
-    solve_dual_scale_field(&mut field);
+    solve_dual_scale_field(&mut field, mode);
 
+    let (tin, tout) = mode.rgb_tint_q8();
     let step_x_q8 = ((FIELD_W - 1) << 8) / width.max(1);
     let step_y_q8 = ((FIELD_H - 1) << 8) / height.max(1);
     for sy in 0..height {
@@ -308,11 +399,10 @@ pub fn apply_halation_rgb8(rgb: &mut [u8], width: usize, height: usize, mode: Ha
                 (sample_field_q8(&field.inner, fx_q8, fy_q8) as u32 * inner_gain as u32) >> 16;
             let h_out =
                 (sample_field_q8(&field.outer, fx_q8, fy_q8) as u32 * outer_gain as u32) >> 16;
-            let halo_r = (h_in + h_out).min(255);
-            if halo_r > 0 {
-                // Physical CineStill spectrum: strong red, warm inner orange-green, minimal blue
-                let halo_g = ((h_in * 108 + h_out * 36) >> 8).min(255);
-                let halo_b = ((h_in * 18) >> 8).min(255);
+            if h_in > 0 || h_out > 0 {
+                let halo_r = ((h_in * tin[0] + h_out * tout[0]) >> 8).min(255);
+                let halo_g = ((h_in * tin[1] + h_out * tout[1]) >> 8).min(255);
+                let halo_b = ((h_in * tin[2] + h_out * tout[2]) >> 8).min(255);
                 px[0] = screen_blend_u8(px[0], halo_r);
                 px[1] = screen_blend_u8(px[1], halo_g);
                 px[2] = screen_blend_u8(px[2], halo_b);
@@ -356,8 +446,9 @@ pub fn apply_halation_linear_rgb(
         }
     }
 
-    solve_dual_scale_field(&mut field);
+    solve_dual_scale_field(&mut field, mode);
 
+    let (tin, tout) = mode.rgb_tint_lin();
     let step_x_q8 = ((FIELD_W - 1) << 8) / width.max(1);
     let step_y_q8 = ((FIELD_H - 1) << 8) / height.max(1);
     let inv_scale = 1.0 / 21_000.0;
@@ -368,12 +459,10 @@ pub fn apply_halation_linear_rgb(
         for px in row.chunks_exact_mut(3) {
             let h_in = sample_field_q8(&field.inner, fx_q8, fy_q8) as f32 * inv_scale * inner_gain;
             let h_out = sample_field_q8(&field.outer, fx_q8, fy_q8) as f32 * inv_scale * outer_gain;
-            let hr = h_in + h_out;
-            if hr > 1e-4 {
-                // Pure additive optical scatter in linear light (R >> G > B)
-                px[0] += hr;
-                px[1] += h_in * 0.24 + h_out * 0.06;
-                px[2] += h_in * 0.02;
+            if h_in + h_out > 1e-4 {
+                px[0] += h_in * tin[0] + h_out * tout[0];
+                px[1] += h_in * tin[1] + h_out * tout[1];
+                px[2] += h_in * tin[2] + h_out * tout[2];
             }
             fx_q8 += step_x_q8;
         }

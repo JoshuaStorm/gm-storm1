@@ -1337,13 +1337,14 @@ impl ThemeColors {
             "ANALOG",
         )?;
 
-        // Rack cards for the active tab (Digital: 6 × 48px, Analog: 8 × 36px; both end at y = 386)
+        // Rack cards for the active tab (Digital: 8 × 36px, Analog: 10 × 28px; both end <= 386)
         let row_step = vm.glitch_rack_tab.row_step() as i32;
-        let card_h: u32 = if row_step >= 44 { 44 } else { 33 };
-        let dot_dy: i32 = if row_step >= 44 { 15 } else { 10 };
-        let dot_h: u32 = if row_step >= 44 { 14 } else { 12 };
-        let text_dy: i32 = if row_step >= 44 { 28 } else { 23 };
-        let slider_dy: i32 = if row_step >= 44 { 18 } else { 13 };
+        let (card_h, dot_dy, dot_h, text_dy, slider_dy): (u32, i32, u32, i32, i32) =
+            if row_step >= 34 {
+                (33, 10, 12, 23, 13)
+            } else {
+                (26, 7, 12, 19, 9)
+            };
         for (i, &layer) in vm.glitch_rack_tab.layers().iter().enumerate() {
             let y = 98 + (i as i32) * row_step;
             let selected = layer == vm.glitch_rack_layer;

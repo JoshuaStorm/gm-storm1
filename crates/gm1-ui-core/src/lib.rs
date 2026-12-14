@@ -135,8 +135,8 @@ impl GlitchRackTab {
 
     pub const fn row_step(self) -> u16 {
         match self {
-            Self::Digital => 48,
-            Self::Analog => 36,
+            Self::Digital => 36,
+            Self::Analog => 28,
         }
     }
 }
@@ -509,8 +509,8 @@ impl StormConfig {
             buf[p + 14] = (slot.params.halation as u8 & 0x03)
                 | ((slot.params.color_chrome as u8 & 0x03) << 2)
                 | ((slot.params.light_leak as u8 & 0x07) << 4);
-            let mask_le =
-                (slot.params.glitch_rack.enabled_mask & GlitchRack::MASK_ALL).to_le_bytes();
+            let mask_u32 = slot.params.glitch_rack.enabled_mask & GlitchRack::MASK_ALL;
+            let mask_le = (mask_u32 as u16).to_le_bytes();
             buf[p + 15] = mask_le[0];
             buf[p + 16] = mask_le[1];
             buf[p + 17..p + 29].copy_from_slice(&slot.params.glitch_rack.amounts[..12]);
@@ -526,6 +526,9 @@ impl StormConfig {
             buf[p + 33] = slot.params.date_stamp as u8;
             buf[p + 34] = slot.params.glitch_rack.amounts[12];
             buf[p + 35] = slot.params.glitch_rack.amounts[13];
+            buf[p + 36] = slot.params.halation as u8;
+            buf[p + 37] = (mask_u32 >> 16) as u8;
+            buf[p + 38..p + 42].copy_from_slice(&slot.params.glitch_rack.amounts[14..18]);
             pos += 80;
         }
 
@@ -568,7 +571,7 @@ impl StormConfig {
             bytes.copy_from_slice(&buf[pos + 2..pos + 2 + LUT_NAME_LEN]);
             slot.lut_name = FixedName { bytes, len };
             let p = pos + 2 + LUT_NAME_LEN;
-            let mut amounts = [55u8; 14];
+            let mut amounts = [55u8; 18];
             let raw_amounts = &buf[p + 17..p + 29];
             if raw_amounts.iter().any(|&v| v != 0) {
                 for (dst, &src) in amounts.iter_mut().zip(raw_amounts.iter()) {
@@ -579,12 +582,24 @@ impl StormConfig {
                 amounts[12] = buf[p + 34].min(100);
                 amounts[13] = buf[p + 35].min(100);
             }
+            if buf[p + 38..p + 42].iter().any(|&v| v != 0) {
+                for (dst, &src) in amounts[14..18].iter_mut().zip(buf[p + 38..p + 42].iter()) {
+                    *dst = src.min(100);
+                }
+            }
             let stored_seed = u16::from_le_bytes([buf[p + 29], buf[p + 30]]);
             let glitch_seed = if stored_seed == 0 {
                 0x1337
             } else {
                 stored_seed
             };
+            let halation_code = if buf[p + 36] != 0 {
+                buf[p + 36]
+            } else {
+                buf[p + 14] & 0x03
+            };
+            let mask_lo = u16::from_le_bytes([buf[p + 15], buf[p + 16]]) as u32;
+            let mask_hi = (buf[p + 37] as u32) << 16;
             let mut params = LutParams {
                 opacity_pct: buf[p],
                 contrast: buf[p + 1] as i8,
@@ -598,12 +613,11 @@ impl StormConfig {
                 grain_algo: GrainAlgorithm::from_u8(buf[p + 12]),
                 grain_strength: GrainStrength::from_u8(buf[p + 13] & 0x0F),
                 grain_size: GrainSize::from_u8((buf[p + 13] >> 4) & 0x0F),
-                halation: HalationMode::from_u8(buf[p + 14] & 0x03),
+                halation: HalationMode::from_u8(halation_code),
                 color_chrome: ColorChromeEffect::from_u8((buf[p + 14] >> 2) & 0x03),
                 light_leak: LightLeakMode::from_u8((buf[p + 14] >> 4) & 0x07),
                 glitch_rack: GlitchRack {
-                    enabled_mask: u16::from_le_bytes([buf[p + 15], buf[p + 16]])
-                        & GlitchRack::MASK_ALL,
+                    enabled_mask: (mask_lo | mask_hi) & GlitchRack::MASK_ALL,
                     amounts,
                     seed: glitch_seed,
                     live_drift: buf[p + 31] != 0,
@@ -1326,7 +1340,7 @@ impl UiController {
         }
         if field == LutEditorField::Halation {
             let p = &mut self.active_slot_mut().params;
-            p.halation = HalationMode::from_u8((p.halation as u8 + 1) % 4);
+            p.halation = HalationMode::from_u8((p.halation as u8 + 1) % 7);
             return UiSideEffect::LutParamsChanged;
         }
         if field == LutEditorField::LightLeak {
@@ -1514,7 +1528,7 @@ impl UiController {
             }
             LutEditorField::Halation => {
                 let p = &mut self.active_slot_mut().params;
-                let next = ((p.halation as i32 + d).rem_euclid(4)) as u8;
+                let next = ((p.halation as i32 + d).rem_euclid(7)) as u8;
                 p.halation = HalationMode::from_u8(next);
             }
             LutEditorField::LightLeak => {

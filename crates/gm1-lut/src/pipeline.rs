@@ -1622,7 +1622,11 @@ pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &Lut
     };
     let halation_ms: u16 = match params.halation {
         HalationMode::Off => 0,
-        HalationMode::Subtle | HalationMode::Cine800T | HalationMode::Strong => 240,
+        HalationMode::AnamBlue | HalationMode::AnamGold => 190,
+        HalationMode::Subtle
+        | HalationMode::Cine800T
+        | HalationMode::Strong
+        | HalationMode::ProMist => 240,
     };
     let leak_ms: u16 = match params.light_leak {
         LightLeakMode::Off => 0,
