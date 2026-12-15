@@ -1551,16 +1551,17 @@ pub unsafe extern "C" fn gm1_slider_preview_10(
 
 /// Trampoline hook for stock `FUN_0001371c` (`0x0001371c` Thumb-2 touch hitbox).
 /// Routes `(x, y)` to GM-STORM1 when `CustomShellActive`, or transparently evaluates the exact
-/// stock `FUN_0001371c` hitbox (`x ∈ [132, 510], y ∈ [389, 431]`) when in `StockFallbackMode`.
+/// stock `FUN_0001371c` hitbox (`x ∈ [132, 509], y ∈ [390, 430]`) when in `StockFallbackMode`.
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".text.gm1_hook_touch_hitbox")]
 pub extern "C" fn gm1_hook_touch_hitbox(x: i32, y: i32) -> u32 {
+    let stock = u32::from((132..=509).contains(&x) && (390..=430).contains(&y));
     let Some(_lease) = RuntimeLease::acquire() else {
-        return 0;
+        return stock;
     };
     let rt = unsafe { runtime_mut() };
     if rt.ui.shell_mode == ShellMode::StockFallbackMode {
-        return u32::from((132..=510).contains(&x) && (389..=431).contains(&y));
+        return stock;
     }
     let _ = route_input(3, x, y);
     1
@@ -1800,7 +1801,7 @@ mod tests {
             unsafe { gm1_apply_mode_b17_yuyv(yuyv.as_mut_ptr(), yuyv.len()) },
             0
         );
-        // Stock FUN_0001371c hitbox: inside [132..=510] x [389..=431] -> 1, outside -> 0
+        // Stock FUN_0001371c hitbox: inside [132..=509] x [390..=430] -> 1, outside -> 0
         assert_eq!(gm1_hook_touch_hitbox(300, 400), 1);
         assert_eq!(gm1_hook_touch_hitbox(10, 10), 0);
 

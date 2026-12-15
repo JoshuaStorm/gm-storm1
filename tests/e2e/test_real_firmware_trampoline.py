@@ -20,6 +20,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_R9,
     UC_ARM_REG_R10,
     UC_ARM_REG_R11,
+    UC_ARM_REG_PC,
     UC_ARM_REG_SP,
     UC_ARM_REG_LR,
 )
@@ -68,8 +69,50 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.mu.mem_map(ARM_SDRAM_WINDOW_BASE, ARENA_SIZE)
         self.mu.mem_write(0x00000000, bytes(self.armcode))
 
+    def test_stock_caller_loads_coordinates_and_resumes_after_touch(self) -> None:
+        # LDRD r0,r1,[sp]; BL 0x1371c; CMP r0,#0; BEQ 0x119ee.
+        self.assertEqual(self.armcode[0x11A42:0x11A4E].hex(), "dde9000101f069fe0028cfd0")
+        sp = CALLER_BASE + ARENA_SIZE - 0x200
+        points = [(x, y) for x in (131, 132, 509, 510) for y in (389, 390, 430, 431)]
+
+        def replay(mu, x, y):
+            resumed = []
+
+            def stop(uc, address, size, unused):
+                resumed.append(address)
+                uc.emu_stop()
+
+            hooks = [mu.hook_add(UC_HOOK_CODE, stop, begin=pc, end=pc)
+                     for pc in (0x119EE, 0x11A4E)]
+            mu.mem_write(sp, struct.pack("<II", x, y))
+            mu.reg_write(UC_ARM_REG_SP, sp)
+            mu.reg_write(UC_ARM_REG_R4, 0x13572468)
+            mu.emu_start(0x11A43, SENTINEL_THUMB_LR & ~1, timeout=10000000)
+            for hook in hooks:
+                mu.hook_del(hook)
+            self.assertEqual(len(resumed), 1, hex(mu.reg_read(UC_ARM_REG_PC)))
+            self.assertEqual(mu.reg_read(UC_ARM_REG_SP), sp)
+            self.assertEqual(mu.reg_read(UC_ARM_REG_R4), 0x13572468)
+            return resumed[0]
+
+        stock = [replay(self.mu, *point) for point in points]
+        self.assertEqual(stock.count(0x11A4E), 4)
+        patched, _ = trampoline.apply_hook_trampolines(bytes(self.armcode), self.payload)
+        self.mu.mem_write(0, patched)
+        self.mu.ctl_remove_cache(0x1371C, 0x1373C)
+        words = struct.unpack_from("<31I", self.payload)
+        self.mu.reg_write(UC_ARM_REG_SP, sp)
+        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR & ~1)
+        self.mu.emu_start(words[30], SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(replay(self.mu, 100, 300), 0x11A4E)
+        self.mu.reg_write(UC_ARM_REG_R0, 1)
+        self.mu.reg_write(UC_ARM_REG_R1, 7)
+        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR & ~1)
+        self.mu.emu_start(words[4], SENTINEL_THUMB_LR & ~1)
+        self.assertEqual([replay(self.mu, *point) for point in points], stock)
+
     def test_stock_touch_hitbox_and_yc_addr_conv_in_real_armcode(self) -> None:
-        # 1. Verify stock FUN_0001371c (Thumb-2 touch hitbox check: x in 132..510, y in 389..431)
+        # 1. Verify stock FUN_0001371c (Thumb-2 touch hitbox check: x in 132..=509, y in 390..=430)
         self.mu.reg_write(UC_ARM_REG_SP, CALLER_BASE + ARENA_SIZE - 0x200)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
         self.mu.reg_write(UC_ARM_REG_R0, 200)
