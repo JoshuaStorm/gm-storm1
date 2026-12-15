@@ -14,6 +14,7 @@ pub mod neural;
 pub mod pipeline;
 pub mod recipes;
 pub mod retro;
+mod scratch;
 pub mod verified_kernels;
 pub mod verified_ptr_kernels;
 

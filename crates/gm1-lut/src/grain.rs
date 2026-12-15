@@ -152,6 +152,7 @@ fn gauss_2d_i16(x: u32, y: u32, seed: u32) -> i16 {
 /// Reusable scratch buffers for tile generation (`g0`, `b1`, `b2`, separable blur `tmp`,
 /// and output `i8` tile). Placed in `.bss` on bare-metal ARMv7-A to keep every C-ABI
 /// call-chain stack strictly under the DMC-GM1 RTOS stack budget (< 8 KiB).
+#[repr(C)]
 struct GrainTileScratch {
     g0: [i16; 4096],
     b1: [i16; 4096],
@@ -159,6 +160,7 @@ struct GrainTileScratch {
     tmp: [i16; 4096],
     out: [i8; 4096],
 }
+const _: () = assert!(core::mem::size_of::<GrainTileScratch>() == 36864);
 
 impl GrainTileScratch {
     const fn zeroed() -> Self {
@@ -842,9 +844,6 @@ static mut GRAIN_CACHE: GrainTileCache = GrainTileCache {
 };
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-static mut GRAIN_SCRATCH: GrainTileScratch = GrainTileScratch::zeroed();
-
-#[cfg(all(target_arch = "arm", target_os = "none"))]
 fn fill_doubled_64(src: &[i8], dst: &mut [[i8; 128]; 64]) {
     for y in 0..64 {
         let row = &src[y * 64..y * 64 + 64];
@@ -863,9 +862,12 @@ fn fill_doubled_53(src: &[i8], dst: &mut [[i8; COPRIME_N * 2]; COPRIME_N]) {
 }
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-unsafe fn cached_grain_tiles(cfg: GrainConfig) -> &'static GrainTileCache {
+unsafe fn cached_grain_tiles(
+    cfg: GrainConfig,
+    lease: &mut crate::scratch::Lease,
+) -> &GrainTileCache {
     let cache = &mut *core::ptr::addr_of_mut!(GRAIN_CACHE);
-    let sc = &mut *core::ptr::addr_of_mut!(GRAIN_SCRATCH);
+    let sc = lease.view::<GrainTileScratch>();
     let a = cfg.algo as u8;
     let s = cfg.size as u8;
     if !cache.valid || cache.algo != a || cache.size != s || cache.seed != cfg.seed {
@@ -907,8 +909,12 @@ fn apply_coprime_or_dye_yuyv(
     let amp_chroma = (amp >> 2).max(2);
 
     #[cfg(all(target_arch = "arm", target_os = "none"))]
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
     let (tile64_x2, tile53_x2, chroma_u64_x2, chroma_v53_x2) = {
-        let c = unsafe { cached_grain_tiles(cfg) };
+        let c = unsafe { cached_grain_tiles(cfg, &mut lease) };
         (
             &c.tile64_x2,
             &c.tile53_x2,
@@ -1217,7 +1223,10 @@ pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Grain
 
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
-        let tile_x2 = &unsafe { cached_grain_tiles(cfg) }.tile64_x2;
+        let Some(mut lease) = crate::scratch::Lease::acquire() else {
+            return;
+        };
+        let tile_x2 = &unsafe { cached_grain_tiles(cfg, &mut lease) }.tile64_x2;
         for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
             let x_phase = ((y >> 6) * 23) & 63;
             apply_periodic_64_row_yuyv_neon(row, &tile_x2[y & 63], x_phase, amp);

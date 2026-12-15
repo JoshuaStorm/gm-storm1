@@ -129,10 +129,12 @@ const FIELD_LEN: usize = FIELD_W * FIELD_H;
 
 /// Reusable scratch planes for dual-scale exponential IIR halation (`86 KiB` total).
 /// Lives in `.bss` on bare-metal ARMv7-A (0 B stack, 0 B flash).
+#[repr(C)]
 struct HalationField {
     inner: [u16; FIELD_LEN],
     outer: [u16; FIELD_LEN],
 }
+const _: () = assert!(core::mem::size_of::<HalationField>() == 86400);
 
 impl HalationField {
     const fn zeroed() -> Self {
@@ -142,9 +144,6 @@ impl HalationField {
         }
     }
 }
-
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-static mut HALATION_FIELD_ARM: HalationField = HalationField::zeroed();
 
 /// 2D forward + backward exponential IIR filter in-place over a `FIELD_W × FIELD_H` Q8 field.
 /// `shift` controls decay radius (`shift = 1` -> tight core, `shift = 3` -> wide skirt).
@@ -342,8 +341,11 @@ pub fn apply_halation_yuyv(yuyv: &mut [u8], width: usize, height: usize, mode: H
     }
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
-        // SAFETY: Single-threaded bare-metal ARMv7-A capture/preview hook.
-        let field = unsafe { &mut *core::ptr::addr_of_mut!(HALATION_FIELD_ARM) };
+        let Some(mut lease) = crate::scratch::Lease::acquire() else {
+            return;
+        };
+        // SAFETY: tightly packed integer arrays, initialized by this stage.
+        let field = unsafe { lease.view::<HalationField>() };
         apply_halation_yuyv_with_field(yuyv, width, height, mode, field);
     }
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]

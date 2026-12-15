@@ -85,4 +85,10 @@ theorem publish_requires_all (s : Transaction) (op : SaveStep) (ok : Bool)
 theorem config_slot_bounds (slot : Nat) (h : slot < 5) :
     16 + slot * 80 + 26 + 42 ≤ 508 ∧ 16 + slot * 80 + 26 + 42 ≤ 16 + (slot+1)*80 := by omega
 
+/-- Sequential users of the shared 90 × 60 neural workspace. -/
+theorem workspace_bounds (offset size : Nat)
+    (kind : size = 90*60*56 ∨ size = 3*4608*2 ∨ size = 180*120*4 ∨
+        size = 4096*3 ∨ size = 180*120*3 ∨ size = 4096*9)
+    (valid : offset < size) : offset / 4 < 90*60*14 := by omega
+
 end Gm1Formal.Runtime

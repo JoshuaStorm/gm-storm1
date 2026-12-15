@@ -1,3 +1,5 @@
+import re
+import subprocess
 import unittest
 from pathlib import Path
 import sys
@@ -11,6 +13,13 @@ import audit_arm_stack  # noqa: E402
 class TestArmStackBudget(unittest.TestCase):
     def test_all_c_abi_entries_within_rtos_stack_budget(self) -> None:
         elf = audit_arm_stack.build_unstripped_elf(ROOT / "build" / "stack_audit_target")
+        sections = subprocess.check_output([audit_arm_stack.find_llvm_objdump(), "-h", elf], text=True)
+        bss = re.search(r"\.bss\s+([0-9a-f]+)\s+([0-9a-f]+)", sections)
+        self.assertIsNotNone(bss)
+        size, start = (int(value, 16) for value in bss.groups())
+        self.assertEqual(start, 0x13000000)
+        # Reserve 128 KiB for temporal state and 64 KiB for integration.
+        self.assertGreaterEqual(1024 * 1024 - size, 192 * 1024)
         report = audit_arm_stack.audit_elf(
             elf,
             max_callchain=8192,

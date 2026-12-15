@@ -5,13 +5,8 @@
 //! Uses a fixed 3-row `.bss` error-diffusion ring buffer (supports widths up to `4608 px`
 //! / 16 MP stills with `0 B` heap and `<= 64 B` stack on ARMv7-A).
 
-use core::ptr::addr_of_mut;
-
 /// Maximum supported image width for in-place 3-row Atkinson error diffusion (16 MP MFT = 4592 px).
 const MAX_DITHER_W: usize = 4608;
-
-/// Static `.bss` 3-row signed Q4 error-diffusion ring buffer (`3 * 4608 * 2 = 27.6 KiB`, 0 B stack).
-static mut ATKINSON_RING: [[i16; MAX_DITHER_W]; 3] = [[0; MAX_DITHER_W]; 3];
 
 /// Retro hardware halftone / pixel-dither mode attached to retro Film Recipes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -93,8 +88,11 @@ pub fn apply_retro_dither_yuyv(
 
 fn apply_atkinson_rgb8(rgb: &mut [u8], width: usize, height: usize) {
     let w = width.min(MAX_DITHER_W);
-    // SAFETY: single-threaded camera/sim pipeline; bounded by `w <= MAX_DITHER_W`.
-    let ring = unsafe { &mut *addr_of_mut!(ATKINSON_RING) };
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: tightly packed integer arrays, initialized by this stage.
+    let ring = unsafe { lease.view::<[[i16; MAX_DITHER_W]; 3]>() };
     for row in ring.iter_mut() {
         row[..w].fill(0);
     }
@@ -141,8 +139,11 @@ fn apply_atkinson_rgb8(rgb: &mut [u8], width: usize, height: usize) {
 
 fn apply_atkinson_yuyv(yuyv: &mut [u8], width: usize, height: usize) {
     let w = width.min(MAX_DITHER_W) & !1;
-    // SAFETY: single-threaded camera/sim pipeline; bounded by `w <= MAX_DITHER_W`.
-    let ring = unsafe { &mut *addr_of_mut!(ATKINSON_RING) };
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: tightly packed integer arrays, initialized by this stage.
+    let ring = unsafe { lease.view::<[[i16; MAX_DITHER_W]; 3]>() };
     for row in ring.iter_mut() {
         row[..w].fill(0);
     }

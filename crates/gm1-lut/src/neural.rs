@@ -220,6 +220,7 @@ impl Int8AffineNet {
 }
 
 /// Static `.bss` scratch workspace for zero-allocation `90×60` neural bilateral grid evaluation.
+#[repr(C)]
 struct NeuralScratch {
     grid_rgb: [[u8; 3]; GRID_CELLS],
     luma: [u8; GRID_CELLS],
@@ -229,16 +230,7 @@ struct NeuralScratch {
     edge: [u8; GRID_CELLS],
     coeffs: [[i32; 12]; GRID_CELLS],
 }
-
-static mut NEURAL_SCRATCH: NeuralScratch = NeuralScratch {
-    grid_rgb: [[0; 3]; GRID_CELLS],
-    luma: [0; GRID_CELLS],
-    local_sm: [0; GRID_CELLS],
-    local_lg: [0; GRID_CELLS],
-    tmp: [0; GRID_CELLS],
-    edge: [0; GRID_CELLS],
-    coeffs: [[0; 12]; GRID_CELLS],
-};
+const _: () = assert!(core::mem::size_of::<NeuralScratch>() == 302400);
 
 /// Live-adapted / SD-loaded `Cloned` neural model stored in `.bss`.
 static mut CLONED_NET: Int8AffineNet = Int8AffineNet::zeroed();
@@ -247,7 +239,10 @@ static mut CLONED_NET_READY: bool = false;
 /// Installs a custom `.nn` quantized model (loaded from SD card) into the `Cloned` slot.
 pub fn load_custom_neural_model(bytes: &[u8]) -> bool {
     if let Some(net) = Int8AffineNet::from_bytes(bytes) {
-        // SAFETY: single-threaded camera/sim runtime.
+        let Some(_lease) = crate::scratch::Lease::acquire() else {
+            return false;
+        };
+        // SAFETY: readers and writers hold the same exclusive lease.
         unsafe {
             *addr_of_mut!(CLONED_NET) = net;
             *addr_of_mut!(CLONED_NET_READY) = true;
@@ -362,7 +357,10 @@ pub fn adapt_cloned_neural_head(ref_stats: OklabStats) {
     net.w3[8][0] = hi_b;
     net.w3[9][2] = sh_r / 2;
     net.w3[11][2] = sh_b / 2;
-    // SAFETY: single-threaded camera/sim runtime.
+    let Some(_lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: readers and writers hold the same exclusive lease.
     unsafe {
         *addr_of_mut!(CLONED_NET) = net;
         *addr_of_mut!(CLONED_NET_READY) = true;
@@ -484,8 +482,11 @@ pub fn apply_neural_look_rgb8(rgb: &mut [u8], width: usize, height: usize, mode:
     if mode == NeuralLookMode::Off || width < 4 || height < 4 || rgb.len() < width * height * 3 {
         return;
     }
-    // SAFETY: single-threaded camera/sim runtime; bounded by `GRID_CELLS`.
-    let scratch = unsafe { &mut *addr_of_mut!(NEURAL_SCRATCH) };
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: tightly packed integer arrays, initialized by this stage.
+    let scratch = unsafe { lease.view::<NeuralScratch>() };
 
     // 1. Sample 90×60 spatial grid
     for gy in 0..GH {
@@ -560,7 +561,11 @@ pub fn apply_neural_look_yuyv(yuyv: &mut [u8], width: usize, height: usize, mode
     {
         return;
     }
-    let scratch = unsafe { &mut *addr_of_mut!(NEURAL_SCRATCH) };
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: tightly packed integer arrays, initialized by this stage.
+    let scratch = unsafe { lease.view::<NeuralScratch>() };
 
     for gy in 0..GH {
         let sy = (gy * (height - 1)) / (GH - 1);

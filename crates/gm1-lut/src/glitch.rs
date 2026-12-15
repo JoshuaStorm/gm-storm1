@@ -1816,9 +1816,6 @@ fn glitch_sludge_fold_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed
 
 const RUTT_MAX_H: usize = 4096;
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-static mut RUTT_COL_ARM: [[u8; 3]; RUTT_MAX_H] = [[0; 3]; RUTT_MAX_H];
-
 #[inline(always)]
 fn rutt_phosphor_color(r: u8, g: u8, b: u8, luma: u8) -> [u8; 3] {
     // High-voltage P22 CRT phosphor boost + luminous cyan-violet wireframe floor in darks
@@ -1927,8 +1924,11 @@ fn rutt_etra_column_pass(
 fn glitch_rutt_etra_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
-        // SAFETY: Bare-metal single-threaded ARMv7-A capture path; static .bss avoids stack use.
-        let col = unsafe { &mut *core::ptr::addr_of_mut!(RUTT_COL_ARM) };
+        let Some(mut lease) = crate::scratch::Lease::acquire() else {
+            return;
+        };
+        // SAFETY: tightly packed integer arrays, initialized by this stage.
+        let col = unsafe { lease.view::<[[u8; 3]; RUTT_MAX_H]>() };
         rutt_etra_column_pass(rgb, w, h, amt, seed, col);
     }
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
@@ -2006,8 +2006,11 @@ fn rutt_etra_yuyv_pass(
 fn glitch_rutt_etra_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
-        // SAFETY: Bare-metal single-threaded ARMv7-A capture path; static .bss avoids stack use.
-        let col = unsafe { &mut *core::ptr::addr_of_mut!(RUTT_COL_ARM) };
+        let Some(mut lease) = crate::scratch::Lease::acquire() else {
+            return;
+        };
+        // SAFETY: tightly packed integer arrays, initialized by this stage.
+        let col = unsafe { lease.view::<[[u8; 3]; RUTT_MAX_H]>() };
         rutt_etra_yuyv_pass(yuyv, w, h, amt, seed, col);
     }
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
@@ -2302,9 +2305,6 @@ const FDBK_W: usize = 180;
 const FDBK_H: usize = 120;
 const FDBK_LEN: usize = FDBK_W * FDBK_H * 3;
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-static mut FDBK_BUF_ARM: [u8; FDBK_LEN] = [0; FDBK_LEN];
-
 fn feedback_rgb8_with_buf(
     rgb: &mut [u8],
     w: usize,
@@ -2398,8 +2398,11 @@ fn feedback_rgb8_with_buf(
 fn glitch_feedback_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
-        // SAFETY: Bare-metal single-threaded ARMv7-A capture path; static .bss avoids stack use.
-        let buf = unsafe { &mut *core::ptr::addr_of_mut!(FDBK_BUF_ARM) };
+        let Some(mut lease) = crate::scratch::Lease::acquire() else {
+            return;
+        };
+        // SAFETY: tightly packed integer arrays, initialized by this stage.
+        let buf = unsafe { lease.view::<[u8; FDBK_LEN]>() };
         feedback_rgb8_with_buf(rgb, w, h, amt, seed, buf);
     }
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
@@ -2485,8 +2488,11 @@ fn feedback_yuyv_with_buf(
 fn glitch_feedback_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
-        // SAFETY: Bare-metal single-threaded ARMv7-A capture path; static .bss avoids stack use.
-        let buf = unsafe { &mut *core::ptr::addr_of_mut!(FDBK_BUF_ARM) };
+        let Some(mut lease) = crate::scratch::Lease::acquire() else {
+            return;
+        };
+        // SAFETY: tightly packed integer arrays, initialized by this stage.
+        let buf = unsafe { lease.view::<[u8; FDBK_LEN]>() };
         feedback_yuyv_with_buf(yuyv, w, h, amt, seed, buf);
     }
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
