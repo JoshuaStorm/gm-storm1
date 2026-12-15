@@ -122,7 +122,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         for reg, val in canaries.items():
             self.assertEqual(self.mu.reg_read(reg), val, f"Callee-saved reg {reg} clobbered!")
 
-    def test_live_yuv_capture_trampoline_over_arm_sdram_window(self) -> None:
+    def test_synthetic_yuv_call_over_arm_sdram_window(self) -> None:
         # 1. Convert an MN103 YUV address (0x13080000) via real stock FUN_0000823a -> 0x33080000
         param_addr = CALLER_BASE + 0x90000
         self.mu.mem_write(param_addr, struct.pack("<I", 0x13080000))
@@ -143,8 +143,8 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             yuyv_src[i + 3] = 128
         self.mu.mem_write(arm_yuv_addr, bytes(yuyv_src))
 
-        # 3. Patch stock FUN_00026b1a (`arm - make yc` Thumb-2) with trampoline -> gm1_process_yuv_capture
-        hook_site = 0x00026B1A
+        # 3. Synthetic Thumb caller in scratch memory, independent of stock ABI.
+        hook_site = CALLER_BASE + 0x1002
         patch = trampoline.encode_thumb2_abs_jump_to_arm(hook_site, self.fn_process_yuv)
         self.mu.mem_write(hook_site, patch)
 
@@ -187,7 +187,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
     def test_opt_in_patched_armcode_hooks_and_stock_fallback(self) -> None:
         # Apply the production `apply_hook_trampolines` table directly to real 03_armcode.decoded.bin
         patched_arm, records = trampoline.apply_hook_trampolines(bytes(self.armcode), self.payload)
-        self.assertEqual([r["name"] for r in records], ["touch_hitbox", "pre_jpeg_yuv"])
+        self.assertEqual([r["name"] for r in records], ["touch_hitbox"])
         self.mu.mem_write(0x00000000, patched_arm)
 
         fn_on_input = struct.unpack_from("<12I", self.payload, 0)[4]
@@ -222,14 +222,10 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.mu.emu_start(0x0001371C | 1, SENTINEL_THUMB_LR & ~1)
         self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0), 1)
 
-        # 4. In StockFallbackMode: 0x00026b1a pre-JPEG YUV passes through untouched
-        arm_yuv = ARM_SDRAM_WINDOW_BASE + 0x80000
-        self.mu.mem_write(arm_yuv, bytes([128] * 64))
-        self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
-        self.mu.reg_write(UC_ARM_REG_R0, arm_yuv)
-        self.mu.reg_write(UC_ARM_REG_R1, 64)
-        self.mu.emu_start(0x00026B1A | 1, SENTINEL_THUMB_LR & ~1)
-        self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0), 0)
+        # The stock table initializer and its call sites must remain intact.
+        self.assertEqual(patched_arm[0x26B1A:0x26CCC], self.armcode[0x26B1A:0x26CCC])
+        with self.assertRaises(ValueError):
+            trampoline.apply_hook_trampolines(bytes(self.armcode), self.payload, ["pre_jpeg_yuv"])
 
 
 if __name__ == "__main__":

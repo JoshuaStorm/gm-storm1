@@ -10,6 +10,8 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     }
 }
 
+mod camera;
+pub use camera::*;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -137,6 +139,9 @@ pub struct DispatchTable {
     pub update_histogram_yuyv: unsafe extern "C" fn(*const u8, usize, usize) -> u32,
     pub sync_hud_sensors: extern "C" fn(u32, u32, i32) -> u32,
     pub cold_start: unsafe extern "C" fn() -> u32,
+    pub live_frame: unsafe extern "C" fn(*const LiveFrame) -> u32,
+    pub config_io: unsafe extern "C" fn(ConfigIo, u32) -> u32,
+    pub capture_frame: unsafe extern "C" fn(*const CameraFrame) -> u32,
 }
 
 #[no_mangle]
@@ -173,6 +178,9 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     update_histogram_yuyv: gm1_update_histogram_yuyv,
     sync_hud_sensors: gm1_sync_hud_sensors,
     cold_start: gm1_cold_start,
+    live_frame: gm1_live_frame,
+    config_io: gm1_config_io,
+    capture_frame: gm1_capture_frame,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -621,6 +629,9 @@ pub unsafe extern "C" fn gm1_render_osd_frame(fb_argb8888: *mut u32) -> u32 {
     let Some(_lease) = RuntimeLease::acquire() else {
         return 0;
     };
+    render_osd_frame(fb_argb8888)
+}
+unsafe fn render_osd_frame(fb_argb8888: *mut u32) -> u32 {
     if !valid_osd(fb_argb8888) {
         return 0;
     }
@@ -1028,6 +1039,9 @@ pub unsafe extern "C" fn gm1_process_still_frame_yuyv(
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
+    process_still_frame_yuyv(yuyv_ptr, width, height)
+}
+unsafe fn process_still_frame_yuyv(yuyv_ptr: *mut u8, width: usize, height: usize) -> u32 {
     if !valid_frame(yuyv_ptr, width, height) || width < 4 || height < 4 || !width.is_multiple_of(2)
     {
         return 0xFFFF_FFFF;
@@ -1137,13 +1151,16 @@ pub unsafe extern "C" fn gm1_load_config_bytes(ptr: *const u8, len: usize) -> u3
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
+    load_config_bytes(ptr, len)
+}
+unsafe fn load_config_bytes(ptr: *const u8, len: usize) -> u32 {
     if !valid_span(ptr, len) || len < STORM_CFG_BYTES {
         return 1;
     }
     let slice = core::slice::from_raw_parts(ptr, len);
     if let Some(cfg) = StormConfig::decode(slice) {
         let rt = runtime_mut();
-        rt.ui.config = cfg;
+        rt.ui.load_config(cfg);
         rebake_active_slot(rt, true);
         0
     } else {
@@ -1162,6 +1179,9 @@ pub unsafe extern "C" fn gm1_save_config_bytes(out_ptr: *mut u8, max_len: usize)
     let Some(_lease) = RuntimeLease::acquire() else {
         return 0;
     };
+    save_config_bytes(out_ptr, max_len)
+}
+unsafe fn save_config_bytes(out_ptr: *mut u8, max_len: usize) -> u32 {
     if !valid_span(out_ptr, STORM_CFG_BYTES) || max_len < STORM_CFG_BYTES {
         return 0;
     }
@@ -1243,6 +1263,9 @@ pub extern "C" fn gm1_sync_camera_telemetry(
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
+    sync_camera_telemetry(exposure_packed, lens_focus_packed, rtc_packed)
+}
+fn sync_camera_telemetry(exposure_packed: u32, lens_focus_packed: u32, rtc_packed: u32) -> u32 {
     // SAFETY: The dispatch lease excludes reentry.
     let rt = unsafe { runtime_mut() };
     if exposure_packed != 0 {
@@ -1296,6 +1319,9 @@ pub extern "C" fn gm1_tick_live_view() -> u32 {
     let Some(_lease) = RuntimeLease::acquire() else {
         return 0;
     };
+    tick_live_view()
+}
+fn tick_live_view() -> u32 {
     // SAFETY: The dispatch lease excludes reentry.
     let rt = unsafe { runtime_mut() };
     let mut flags = 0u32;
@@ -1328,6 +1354,14 @@ pub unsafe extern "C" fn gm1_render_focus_peaking_osd(
     let Some(_lease) = RuntimeLease::acquire() else {
         return 0;
     };
+    render_focus_peaking_osd(yuyv_ptr, fb_argb8888, width, height)
+}
+unsafe fn render_focus_peaking_osd(
+    yuyv_ptr: *const u8,
+    fb_argb8888: *mut u32,
+    width: usize,
+    height: usize,
+) -> u32 {
     if !valid_frame(yuyv_ptr, width, height)
         || !valid_osd(fb_argb8888)
         || !disjoint(
@@ -1411,6 +1445,9 @@ pub unsafe extern "C" fn gm1_update_histogram_yuyv(
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
+    update_histogram_yuyv(yuyv_ptr, width, height)
+}
+unsafe fn update_histogram_yuyv(yuyv_ptr: *const u8, width: usize, height: usize) -> u32 {
     if !valid_frame(yuyv_ptr, width, height) || width < 4 || height < 4 {
         return 0xFFFF_FFFF;
     }
@@ -1464,6 +1501,9 @@ pub extern "C" fn gm1_sync_hud_sensors(
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
+    sync_hud_sensors(battery_pct, remaining_shots, roll_tenths_deg)
+}
+fn sync_hud_sensors(battery_pct: u32, remaining_shots: u32, roll_tenths_deg: i32) -> u32 {
     // SAFETY: The dispatch lease excludes reentry.
     let rt = unsafe { runtime_mut() };
     rt.ui.update_hud_sensors(
@@ -1526,7 +1566,7 @@ pub extern "C" fn gm1_hook_touch_hitbox(x: i32, y: i32) -> u32 {
     1
 }
 
-/// Trampoline hook for stock `FUN_00026b1a` (`0x00026b1a` Thumb-2 `arm - make yc` pre-JPEG YUV).
+/// Legacy length-only software LUT callback. Use gm1_capture_frame for camera stills.
 /// Applies `ModeB` LUT grading + `DCCMVAC` when `CustomShellActive`, or passes through untouched
 /// when in `StockFallbackMode`.
 ///

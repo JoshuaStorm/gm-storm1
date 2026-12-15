@@ -38,12 +38,8 @@ HOOK_TABLE: dict[str, dict] = {
         "dispatch_word_idx": 10,  # hook_touch_hitbox
         "description": "Stock FUN_0001371c Thumb-2 touch hitbox -> gm1_hook_touch_hitbox",
     },
-    "pre_jpeg_yuv": {
-        "patch_addr": 0x00026B1A,
-        "expected_orig_hex": "2de9f04100255e4a0126",
-        "dispatch_word_idx": 11,  # hook_pre_jpeg_yuv
-        "description": "Stock FUN_00026b1a Thumb-2 pre-JPEG YUV -> gm1_hook_pre_jpeg_yuv",
-    },
+    # Stock 0x26b1a initializes tables. Its caller supplies no verified frame
+    # arguments. Never replace it with a pointer/length or frame callback.
 }
 
 

@@ -49,7 +49,7 @@ class TestFirmwarePatcher(unittest.TestCase):
             out_dir = Path(td)
             manifest = build_fw.build_firmware(out_dir, skip_cargo_build=True, patch_hooks=True)
             hook_names = [h["name"] for h in manifest["hooks"]]
-            self.assertEqual(hook_names, ["touch_hitbox", "pre_jpeg_yuv"])
+            self.assertEqual(hook_names, ["touch_hitbox"])
             fw_path = out_dir / "GM1__V11.bin"
             raw = fw_path.read_bytes()
             stored_crc = struct.unpack_from("<I", raw, 0x40)[0]

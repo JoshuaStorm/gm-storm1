@@ -29,7 +29,7 @@ OSD_FB_BASE = 0x14000000
 OSD_FB_SIZE = 0x00200000    # 2 MiB (720 * 480 * 4 = 1,382,400 bytes)
 SENTINEL_LR = 0x0033FFF8
 
-# Simulated ISP RAM & YUV buffers inside high pool10 arena (well above ~225 KiB .bss)
+# Simulated caller-owned ISP RAM and YUYV buffers outside the payload arena
 MOCK_SHAPER_ADDR = CALLER_BASE + 0x80000     # 3 * 256 * 2 = 1,536 bytes
 MOCK_RESIDUAL_ADDR = CALLER_BASE + 0x90000   # 10 * 10 * 10 * 3 * 2 = 6,000 bytes
 MOCK_YUYV_ADDR = CALLER_BASE + 0xA0000
@@ -118,6 +118,70 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(self._call(self.fn_save_config_bytes, MOCK_YUYV_ADDR, 512), 512)
         self.assertEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, 4)), b"STM1")
         self.assertEqual(bytes(self.mu.mem_read(ARENA_BASE + ARENA_SIZE - 4, 4)), b"\xa5" * 4)
+
+    def test_camera_transactions(self) -> None:
+        import tempfile
+        import zlib
+
+        cold, live, config, capture = struct.unpack_from("<4I", self.payload, 120)
+        self.assertEqual(self._call(cold), 0x53545231)
+        base = 0x34000000
+        self.mu.mem_map(base, 0x200000)
+        desc, data, overlay = base, base + 0x1000, base + 0x10000
+        frame = [data, 64 * 48 * 2, 64, 48, 128, int.from_bytes(b"YUYV", "little"), 1]
+        source = bytes([60, 128, 150, 128]) * (64 * 48 // 2)
+        self.mu.mem_write(data, source)
+        service = CALLER_BASE + 0x100
+        self.mu.mem_write(service, bytes.fromhex("1eff2fe1"))  # bx lr
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "STORM1_CFG.BIN"
+
+            def sd(uc, address, size, unused):
+                name = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 40)).split(b"\0")[0]
+                self.assertEqual(name, b"/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN")
+                buf, length = uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)
+                if uc.reg_read(UC_ARM_REG_R0):
+                    path.write_bytes(bytes(uc.mem_read(buf, length)))
+                else:
+                    uc.mem_write(buf, path.read_bytes()[:length])
+                uc.reg_write(UC_ARM_REG_R0, path.stat().st_size)
+
+            self.mu.hook_add(UC_HOOK_CODE, sd, begin=service, end=service)
+            self.assertEqual(self._call(config, service, 1), 0)
+            cfg = bytearray(path.read_bytes())
+            path.write_bytes(cfg[:100])
+            self.assertEqual(self._call(config, service, 0), 1)
+            cfg[5] = 0
+            cfg[42 + 10] = 1  # software 33
+            cfg[42 + 13] = 1  # grain
+            path.write_bytes(cfg)
+            self.assertEqual(self._call(config, service, 0), 1)
+            struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]))
+            path.write_bytes(cfg)
+            self.assertEqual(self._call(config, service, 0), 0)
+
+        def refresh(event, key, plane=overlay):
+            values = frame + [plane, 720*480*4, 250, 800, 0, 80, 120, -5, event, key, 0]
+            self.mu.mem_write(desc, struct.pack("<18i", *values))
+            return self._call(live, desc)
+
+        self.assertEqual(refresh(0, 8, data), 0xffffffff)
+        self.assertEqual(refresh(0, 8) >> 2 & 7, 1)
+        self.assertTrue(any(self.mu.mem_read(overlay, 720*480*4)))
+        self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
+        for i, bad in [(0, 0x33080000), (1, len(source)-1), (4, 130), (5, 0), (6, 0)]:
+            invalid = frame.copy()
+            invalid[i] = bad
+            self.mu.mem_write(desc, struct.pack("<7I", *invalid))
+            self.assertEqual(self._call(capture, desc), 0xffffffff)
+        self.assertEqual(refresh(1, 7) & 1, 1)
+        self.assertEqual(self._call(capture, desc), 0)
+        self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
+        self.assertEqual(refresh(1, 7) & 1, 0)
+        stages = self._call(capture, desc)
+        self.assertEqual(stages & 0x24, 0x24)
+        self.assertLess(stages, 512)
+        self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
 
     def test_entry_returns_magic(self) -> None:
         self.assertEqual(self._call(self.fn_entry), 0x53545231)
