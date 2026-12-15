@@ -740,7 +740,7 @@ pub struct UiViewModel {
     /// Concrete capture engine after `AutoHybrid` resolution (`ModeA_HybridIsp`, `ModeB17_L1Cache`, etc.).
     pub resolved_engine_mode: LutEngineMode,
     /// Estimated 16 MP post-shot processing latency in milliseconds on DMC-GM1 hardware.
-    pub estimated_shot_ms: u16,
+    pub estimated_shot_ms: u32,
     /// Remaining frames of post-shot `"SAVING STILL..."` progress overlay (`0` = idle).
     pub capture_busy_frames: u8,
     /// Total frames of the active post-shot save progress overlay.
@@ -1021,14 +1021,18 @@ impl UiController {
     }
 
     /// Returns the expected 16 MP post-shot processing latency (ms) for the active slot.
-    pub fn estimated_shot_ms(&self) -> u16 {
-        estimate_shot_latency_ms(self.resolved_engine_mode(), &self.active_slot().params)
+    pub fn estimated_shot_ms(&self) -> u32 {
+        let slot = self.active_slot();
+        u32::from(estimate_shot_latency_ms(
+            self.resolved_engine_mode(),
+            &slot.params,
+        )) + slot.lab.projected_still_ms()
     }
 
     /// Starts the realistic post-shot `"SAVING STILL..."` progress overlay at 30 fps.
     pub fn start_capture_progress(&mut self) {
         let ms = self.estimated_shot_ms();
-        let frames = ((ms as u32 * 30).div_ceil(1000)).clamp(4, 240) as u8;
+        let frames = ((ms * 30).div_ceil(1000)).clamp(4, 240) as u8;
         self.capture_total_frames = frames;
         self.capture_busy_frames = frames;
         self.status_toast = FixedName::new("SAVING STILL...");

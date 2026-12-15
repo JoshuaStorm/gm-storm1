@@ -1598,12 +1598,13 @@ pub fn apply_mode_b17_yuyv(lut_17: &[[u16; 3]], yuyv: &mut [u8]) {
 }
 
 /// Estimates expected 16 MP post-shot processing latency (milliseconds) on DMC-GM1 hardware,
-/// grounded in measured ARMv7-A Unicorn instruction counts.
+/// LUT terms use 15,833,216 pixels and 220 million instructions/s. Other
+/// terms remain estimates. The lab surcharge is added separately by the UI.
 pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &LutParams) -> u16 {
     let lut_ms: u16 = match resolved_mode {
         LutEngineMode::ModeA_HybridIsp => 0,
-        LutEngineMode::ModeB17_L1Cache => 2100,
-        LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => 6200,
+        LutEngineMode::ModeB17_L1Cache => 13280,
+        LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => 6270,
         LutEngineMode::AutoHybrid => 0,
     };
     let grain_ms: u16 = match (params.grain_algo, params.grain_strength) {
@@ -2509,7 +2510,7 @@ mod tests {
         apply_mode_b17_yuyv(&lut_17, &mut yuyv);
         assert_ne!(yuyv, [120u8, 90, 140, 110, 200, 128, 210, 128]);
 
-        // 4. Post-shot latency estimator ordering: ModeA < ModeB17 < ModeC
+        // 4. Post-shot latency estimator ordering: ModeA < ModeC < ModeB17
         let p = LutParams {
             grain_algo: GrainAlgorithm::ColorDyeCloud,
             grain_strength: GrainStrength::Weak,
@@ -2520,6 +2521,6 @@ mod tests {
         let ms_17 = estimate_shot_latency_ms(LutEngineMode::ModeB17_L1Cache, &p);
         let ms_33 = estimate_shot_latency_ms(LutEngineMode::ModeC_DualPipeline, &p);
         assert_eq!(ms_a, 660); // 0 + 420 grain + 240 halation
-        assert!(ms_a < ms_17 && ms_17 < ms_33);
+        assert!(ms_a < ms_33 && ms_33 < ms_17);
     }
 }

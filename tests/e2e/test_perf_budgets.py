@@ -11,6 +11,16 @@ import perf_bench  # type: ignore  # noqa: E402
 
 
 class TestArmPerfBudgets(unittest.TestCase):
+    def test_native_counter_matches_python(self):
+        results = []
+        for counter in (None, perf_bench.native_counter()):
+            p = perf_bench.ArmProfiler(native_counter=counter)
+            boot = p.profile_call(p.fn_entry)
+            tick = p.profile_call(p.fn_on_input, 0, 0, 0)
+            results.append((boot, tick))
+        self.assertEqual(results[0], results[1])
+        self.assertGreater(results[0][0][1], 100000)
+
     def test_realistic_workflow_instruction_budgets(self) -> None:
         metrics = {m["name"]: m for m in perf_bench.run_all_benchmarks()}
 

@@ -165,6 +165,24 @@ impl Lab {
         }
     }
 
+    /// Rough 16 MP estimate from the warm ARM matrix at 220 MIPS.
+    /// One shared packed conversion, plus representative costs per stage.
+    pub fn projected_still_ms(self) -> u32 {
+        let optics = self.0[15..25].iter().any(|&v| v != 0);
+        let tape = self.get(10) != 0;
+        let history = self.get(50) != 0;
+        let film = self.get(0) == 7 || self.0[26..].iter().any(|&v| v != 0);
+        if !optics && !tape && !history && !film {
+            return 0;
+        }
+        let ipp = 70
+            + 780 * u32::from(optics)
+            + 465 * u32::from(tape)
+            + 140 * u32::from(history)
+            + 140 * u32::from(film);
+        ipp * 72
+    }
+
     /// Effects that continue evolving without a UI event.
     pub fn animated(self) -> bool {
         self.get(0) == 7
