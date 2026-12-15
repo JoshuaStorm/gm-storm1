@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "tools/source_inventory",
     "crates/gm1-hal",
     "crates/gm1-lut",
     "crates/gm1-ui-core",

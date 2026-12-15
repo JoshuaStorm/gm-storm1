@@ -1,0 +1,70 @@
+{
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_neon#1": {
+    "sha256": "e9d3dafd05303f7138da4e720d31ae3bd0fe4e4bddb56d2191772b8392d0ca4a",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_neon#1": {
+    "sha256": "f555a74c98d4f292d74cf4fa85a599f139bd449ae265534680200b23759b0454",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_coprime_neon#1": {
+    "sha256": "03aff386b319ac83fa7cb5545c011a0ea5ff1dd90e22dd6e2bb09d3efb0ec154",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_coprime_neon#1": {
+    "sha256": "02a31a245193f6657ade12e01ee09f23934a84d3c0a279a1d7474487594d18f0",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_dye_neon#1": {
+    "sha256": "81cb16bbc8a2780c419b13cb41ba26c4a14abfb261374466a02d2d05de1544da",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_dye_neon#1": {
+    "sha256": "091dc37142ac3c9a70135f987b0c40f567ca71f6f6ec3e4c2c79f2b3b9f29d7f",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/pipeline.rs::tetrahedral_px0_to_d16_neon#1": {
+    "sha256": "08c53b198e0117c5071ff55550afa86b5b364df4f7abdb368be9d8a5973e0ba9",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/pipeline.rs::tetrahedral_px1_and_yuyv_neon#1": {
+    "sha256": "84350b560cc1dfb7010590dcef55c712a0e880118d54b7343a49a776ee54623f",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/pipeline.rs::apply_mode_b_yuyv#1": {
+    "sha256": "36ae8a653f88ffd0586b4854462349c85270ff461588446a6e39598fcd4b3cea",
+    "category": "USAT instruction model in Tetrahedron.lean"
+  },
+  "crates/gm1-lut/src/pipeline.rs::sat12#1": {
+    "sha256": "44258f0290a98984bd30480fa6c32f7c1ad1b6f44a495b1fba585e121770a34a",
+    "category": "USAT instruction model in Tetrahedron.lean"
+  },
+  "crates/gm1-lut/src/pipeline.rs::bake_row_32_opacity_contrast_neon#1": {
+    "sha256": "37771c7f748054529e241b0be74f94b98afdb4e7e3c9c5b817d3d3ad55c42fe3",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/pipeline.rs::clamp_q12#1": {
+    "sha256": "57af114a1101cff01500b6f5ae8d31aea3f887e75ad26476e946213ab51b2fb2",
+    "category": "USAT instruction model in Tetrahedron.lean"
+  },
+  "crates/gm1-firmware/src/lib.rs::clean_dcache_range#1": {
+    "sha256": "3941f7eac36b754035d207dcc8de404cdb8c18077545a480617d7cfc2b9ad6bb",
+    "category": "CP15 cache and barriers exercised in Unicorn"
+  },
+  "crates/gm1-firmware/src/lib.rs::clean_dcache_range#2": {
+    "sha256": "6b9806c9ccc969dbaf3cb9c85abb99122f21b84a2073d8017e3af42bff2b4ccc",
+    "category": "CP15 cache and barriers exercised in Unicorn"
+  },
+  "crates/gm1-firmware/src/lib.rs::clean_dcache_range#3": {
+    "sha256": "7f9c8bac3c665be3d5438c3a8e40566207d0d01dcc2f69a93cf1a20d72048ff5",
+    "category": "CP15 cache and barriers exercised in Unicorn"
+  },
+  "crates/gm1-firmware/src/lib.rs::fill_u32_neon#1": {
+    "sha256": "b108254db657273b3c48a51e225488672394ea6d4acceb7937b6d1e46e2b27d9",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-firmware/src/lib.rs::fill_u32_neon#2": {
+    "sha256": "9b0bdd2c74eb6496cacecee44a73498620db27db59065db9293f320797f434e1",
+    "category": "NEON register audit"
+  }
+}

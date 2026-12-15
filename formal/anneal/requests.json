@@ -1,0 +1,18 @@
+{
+  "glitch_v1": {
+    "request_file": "e28b666501f3711188649f6911ab2aaeeb2934d16308ed038582bd13623dfa80",
+    "normalized_request": "11d73d9a90f1f02c6934baf5cffd4aa3cd2ab876f94c36e3a553a21e9c1df196"
+  },
+  "lut_v1": {
+    "request_file": "723c48bd03876a7156d13e2075dffc94248fd15fa94e73ba6d834245735fc18a",
+    "normalized_request": "e444acac029cb2629ba27d9a453ccedee70047a9cffc01bdd20035a2a02258fe"
+  },
+  "ptr_v2": {
+    "request_file": "d999d4b6177a403c4de1725ecf78f4f8ac4d07b1cadab2e91f6bd4d9bd9694d9",
+    "normalized_request": "243f1b83ccc6fe756d5c5144ffc1e50a1e3517b9e595528858a3e1365e71406a"
+  },
+  "ui_v1": {
+    "request_file": "d06078952aba81ac63173a6cad9c63fcbc486c5267012d078740e9d519d6319f",
+    "normalized_request": "da26b585f6b9121702f5c8600adac4090a87ab1eb7ffe2c639c1c66088138ca9"
+  }
+}

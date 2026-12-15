@@ -157,35 +157,23 @@ def verify_grain_asym_neon() -> dict:
     }
 
 
-def audit_neon_asm_abi() -> dict:
+def audit_neon_asm_abi(files=None) -> dict:
     """Audit all inline ARMv7-A NEON `asm!` blocks in `crates/gm1-lut/src/` to ensure:
     1. ZERO callee-saved NEON/VFP registers (`d8..d15`, `q4..q7`, `s16..s31`) are touched.
     2. Only caller-saved NEON registers (`d0..d7`, `q0..q3`, `q8..q15`) are used.
     """
     forbidden_re = re.compile(r"(?<!\.)\b(?:d(?:[89]|1[0-5])|q[4-7]|s(?:1[6-9]|2[0-9]|3[01]))\b")
-    asm_files = [
-        REPO_ROOT / "crates/gm1-lut/src/pipeline.rs",
-        REPO_ROOT / "crates/gm1-lut/src/grain.rs",
-        REPO_ROOT / "crates/gm1-firmware/src/lib.rs",
-    ]
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    import verification
+
     asm_blocks = 0
     violations: list[str] = []
-
-    for path in asm_files:
-        text = path.read_text(encoding="utf-8")
-        # Extract each core::arch::asm!( ... ); block
-        for m in re.finditer(r"core::arch::asm!\((.*?)\);", text, re.DOTALL):
-            block = m.group(1)
-            if ".fpu neon" not in block:
-                continue
+    for key, row in verification.assembly(verification.inventory() if files is None else files):
+        block = row["tokens"]
+        if ".fpu neon" in block:
             asm_blocks += 1
-            for line in block.splitlines():
-                stripped = line.strip()
-                if not stripped.startswith('"'):
-                    continue
-                hit = forbidden_re.search(stripped)
-                if hit:
-                    violations.append(f"{path.name}: forbidden callee-saved reg '{hit.group(0)}' in {stripped}")
+        for hit in forbidden_re.finditer(block.lower()):
+            violations.append(f"{key}: forbidden callee-saved reg '{hit.group(0)}'")
 
     if violations:
         raise AssertionError("NEON ABI audit failed:\n" + "\n".join(violations))

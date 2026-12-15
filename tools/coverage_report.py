@@ -23,10 +23,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NO_STD_CRATES = ["gm1-hal", "gm1-lut", "gm1-ui-core", "gm1-ui-theme", "gm1-firmware"]
+
 
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools" / "superopt"))
+
+
+import verification
 
 
 def find_llvm_bin() -> Path:
@@ -151,7 +154,6 @@ def run_layer1_llvm_cov() -> dict:
 def run_layer2_unicorn_arm_cov() -> dict:
     """Measure executed ARMv7-A PCs vs total .text instructions in unstripped gm1-payload."""
     import audit_arm_stack
-    from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM, Uc
 
     elf = audit_arm_stack.build_unstripped_elf(ROOT / "build" / "stack_audit_target")
     llvm_bin = find_llvm_bin()
@@ -187,122 +189,25 @@ def run_layer2_unicorn_arm_cov() -> dict:
     )
     payload = flat_bin.read_bytes()
 
-    # Load into Unicorn at 0x002d2000 and exercise all C-ABI entry points
-    CODE_BASE = 0x002D_2000
-    STACK_TOP = 0x0100_0000
-    RET_SENTINEL = 0x00FF_FFF0
-    FB_ADDR = 0x0200_0000
-    SHAPER_ADDR = 0x0300_0000
-    RESIDUAL_ADDR = 0x0301_0000
-    YUYV_ADDR = 0x0302_0000
+    # Run the production ARM tests on exactly the image disassembled above.
+    import unittest
+    from unittest.mock import patch
+    from unicorn import UC_HOOK_BLOCK
+    sys.path.insert(0, str(ROOT))
+    from tests.e2e import test_unicorn_arm_payload as suite
 
-    mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
-    # Enable VFP/NEON (CP10/CP11 full access + FPEXC.EN)
-    from unicorn.arm_const import (
-        UC_ARM_REG_C1_C0_2,
-        UC_ARM_REG_FPEXC,
-        UC_ARM_REG_LR,
-        UC_ARM_REG_R0,
-        UC_ARM_REG_R1,
-        UC_ARM_REG_R2,
-        UC_ARM_REG_R3,
-        UC_ARM_REG_SP,
-    )
+    blocks = set()
+    class CoveredPayload(suite.TestUnicornArmPayload):
+        def setUp(self):
+            super().setUp()
+            self.mu.hook_add(UC_HOOK_BLOCK, lambda uc, pc, size, _: blocks.add((pc,size)),
+                             begin=suite.CODE_BASE, end=suite.CODE_BASE+len(payload)-1)
 
-    mu.reg_write(UC_ARM_REG_C1_C0_2, mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
-    mu.reg_write(UC_ARM_REG_FPEXC, 0x4000_0000)
-
-    # Map code (4 MiB), LUT_ARENA/.bss at 0x1300_0000 (4 MiB), stack (2 MiB), framebuffer (2 MiB), ISP/YUYV (2 MiB)
-    mu.mem_map(0x0020_0000, 0x0040_0000)
-    mu.mem_map(0x1300_0000, 0x0040_0000)
-    mu.mem_map(0x00F0_0000, 0x0020_0000)
-    mu.mem_map(FB_ADDR, 0x0020_0000)
-    mu.mem_map(SHAPER_ADDR, 0x0020_0000)
-    mu.mem_write(CODE_BASE, payload)
-    # Seed YUYV with gradient pixels
-    yuyv_seed = bytes([(i * 17) & 0xFF for i in range(64 * 16 * 2)])
-    mu.mem_write(YUYV_ADDR, yuyv_seed)
-
-    executed_pcs: set[int] = set()
-
-    def hook_code(_uc, address, _size, _user_data):
-        executed_pcs.add(address)
-
-    mu.hook_add(UC_HOOK_CODE, hook_code, begin=CODE_BASE, end=CODE_BASE + len(payload))
-
-    def call_fn(name: str, r0=0, r1=0, r2=0, r3=0):
-        addr = sym_addrs.get(name)
-        if addr is None:
-            return
-        mu.reg_write(UC_ARM_REG_SP, STACK_TOP - 64)
-        mu.reg_write(UC_ARM_REG_LR, RET_SENTINEL)
-        mu.reg_write(UC_ARM_REG_R0, r0)
-        mu.reg_write(UC_ARM_REG_R1, r1)
-        mu.reg_write(UC_ARM_REG_R2, r2)
-        mu.reg_write(UC_ARM_REG_R3, r3)
-        mu.emu_start(addr, RET_SENTINEL, count=5_000_000)
-
-    # Exercise all 11 C-ABI entry points, all UI screens, and tail grain widths
-    call_fn("gm1_storm1_entry")
-    call_fn("gm1_clean_dcache_range", FB_ADDR, 64)
-    call_fn("gm1_upload_identity_isp_lut", SHAPER_ADDR, RESIDUAL_ADDR)
-    call_fn("gm1_render_osd_frame", FB_ADDR)  # LiveViewHud Full
-
-    # Live View exposure triangle (ISO, Aperture, EV), dial ticks, split compare, zebra, AF touch, HUD density
-    for btn in (0, 1, 3, 9, 5, 5, 5):  # Up, Down, Right, DialPush(slot), Display x3
-        call_fn("gm1_on_input_event", 0, btn, 0)
-        call_fn("gm1_on_input_event", 2, 1, 0)
-        call_fn("gm1_on_input_event", 2, -1, 0)
-    call_fn("gm1_hook_touch_hitbox", 660, 20)  # A|B split toggle
-    call_fn("gm1_hook_touch_hitbox", 600, 20)  # ZEB toggle
-    call_fn("gm1_hook_touch_hitbox", 360, 240)  # AF focus point
-    call_fn("gm1_render_osd_frame", FB_ADDR)
-
-    # Quick Menu Mode 1 & Mode 2
-    call_fn("gm1_on_input_event", 0, 8, 0)  # Fn2QMenu -> LutQuickMenu Mode 1
-    call_fn("gm1_render_osd_frame", FB_ADDR)
-    call_fn("gm1_on_input_event", 0, 5, 0)  # Display -> Mode 2 Compact Top Bar
-    call_fn("gm1_on_input_event", 0, 3, 0)  # Right (step LUT)
-    call_fn("gm1_render_osd_frame", FB_ADDR)
-
-    # LUT Editor: navigate & adjust all 16 fields (including Grain, Engine, Save, UI Theme)
-    call_fn("gm1_on_input_event", 0, 4, 0)  # MenuSet -> LutEditorScreen
-    call_fn("gm1_render_osd_frame", FB_ADDR)
-    for _ in range(16):
-        call_fn("gm1_on_input_event", 2, 1, 0)
-        call_fn("gm1_on_input_event", 2, -1, 0)
-        call_fn("gm1_on_input_event", 0, 1, 0)  # DpadDown to next field
-    call_fn("gm1_hook_touch_hitbox", 570, 38 + 27 + 10)  # Touch slider scrub
-    call_fn("gm1_hook_touch_hitbox", 600, 15)  # [RST] pill
-    call_fn("gm1_render_osd_frame", FB_ADDR)
-    call_fn("gm1_on_input_event", 0, 6, 0)  # Playback -> back to LiveView
-
-    # StockFallbackMode toggle & restore (Fn1 hold)
-    call_fn("gm1_on_input_event", 1, 7, 0)
-    call_fn("gm1_render_osd_frame", FB_ADDR)  # 0 OSD pixels
-    call_fn("gm1_on_input_event", 1, 7, 0)
-
-    # LUT preview, 33^3 rebake, and pre-JPEG YUYV capture
-    call_fn("gm1_slider_preview_10", SHAPER_ADDR, RESIDUAL_ADDR, 80, 15)
-    call_fn("gm1_benchmark_slider_rebake", SHAPER_ADDR, RESIDUAL_ADDR, 80, 15)
-    call_fn("gm1_hook_pre_jpeg_yuv", YUYV_ADDR, 64 * 16 * 2)
-
-    # Exercise all 5 grain algorithms × 2 sizes + Off/Weak + tail width (70 px -> 16px + 8px + scalar tail)
-    call_fn("gm1_apply_grain_yuyv", YUYV_ADDR, 64, 16, 0)  # Off
-    for algo in range(1, 6):
-        for size in (0, 1):
-            packed = algo | (2 << 8) | (size << 16) | (42 << 24)
-            call_fn("gm1_apply_grain_yuyv", YUYV_ADDR, 64, 16, packed)
-        packed_tail = algo | (1 << 8) | (0 << 16) | (7 << 24)
-        call_fn("gm1_apply_grain_yuyv", YUYV_ADDR, 70, 8, packed_tail)
-
-    # Exercise 17^3 L1-cache LUT, Halation, Light Leak, and 12-stage Glitch Rack C-ABI hooks
-    call_fn("gm1_apply_mode_b17_yuyv", YUYV_ADDR, 32 * 8 * 2)
-    for hal_mode in (0, 1, 2, 3):
-        call_fn("gm1_apply_halation_yuyv", YUYV_ADDR, 32, 16, hal_mode)
-    for leak_mode in (0, 1, 2, 3, 4):
-        call_fn("gm1_apply_light_leak_yuyv", YUYV_ADDR, 32, 16, leak_mode)
-    call_fn("gm1_apply_glitch_rack_yuyv", YUYV_ADDR, 32, 16, 0x0FFF)
+    with patch.object(suite, "PAYLOAD_BIN", flat_bin):
+        result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(CoveredPayload))
+        if not result.wasSuccessful():
+            raise RuntimeError("ARM coverage workload failed")
+    executed_pcs = {pc for start, size in blocks for pc in range(start, start + size, 4)}
 
     # Summarize per-function and overall ARMv7-A instruction coverage
     gm1_funcs = {
@@ -339,90 +244,63 @@ def run_layer3_formal_matrix() -> dict:
     """Scan all `#![no_std]` crates for `fn`, `unsafe`, and `asm!` and map to formal proofs."""
     import cegis_arm
 
-    anneal_v1 = json.loads((ROOT / "formal" / "anneal" / "lut_v1" / "request.json").read_text())
-    anneal_ui = json.loads((ROOT / "formal" / "anneal" / "ui_v1" / "request.json").read_text())
-    anneal_glitch = json.loads((ROOT / "formal" / "anneal" / "glitch_v1" / "request.json").read_text())
-    anneal_v2 = json.loads((ROOT / "formal" / "anneal" / "ptr_v2" / "request.json").read_text())
-    v1_roots = (
-        set(anneal_v1["scope"]["roots"])
-        | set(anneal_ui["scope"]["roots"])
-        | set(anneal_glitch["scope"]["roots"])
-    )
-    v2_roots = set(anneal_v2["scope"]["roots"])
+    files = verification.inventory()
+    v1_roots, v2_roots = set(), set()
+    targets = {}
+    missing = []
+    for path, req, source in verification.requests():
+        rel = str(source.relative_to(ROOT))
+        profile = path.parent.name.split("_")[-1]
+        for root in req["scope"]["roots"]:
+            (v1_roots if profile == "v1" else v2_roots).add(root)
+            hits = [r for r in files.get(rel, []) if r["kind"] == "fn" and r["name"] == root]
+            if len(hits) != 1:
+                missing.append(f"{rel}::{root}")
+                continue
+            targets[(rel,root)] = {"profile":profile, "line":hits[0]["line"],
+                                   "request":str(path.relative_to(ROOT)),
+                                   "source_sha256":verification.digest(source)}
 
-    # Scan Lean 4 theorems in formal/Gm1Formal/*.lean
-    lean_theorems: list[dict] = []
-    for lean_file in sorted((ROOT / "formal" / "Gm1Formal").glob("*.lean")):
-        txt = lean_file.read_text()
-        for m in re.finditer(r"^\s*theorem\s+([A-Za-z0-9_']+)", txt, re.M):
-            lean_theorems.append({"file": lean_file.name, "theorem": m.group(1)})
+    lean_theorems = list(verification.lean_declarations())
 
     # Run Z3/NEON ABI auditor to get exact audited asm! blocks
-    abi = cegis_arm.audit_neon_asm_abi()
+    abi = cegis_arm.audit_neon_asm_abi(files)
     abi_ok = bool(abi["verified"])
     abi_audited = int(abi["neon_asm_blocks_audited"])
     abi_violations = int(abi["callee_saved_violations"])
 
-    # Scan all #![no_std] source files for fn, unsafe fn, unsafe { }, and asm!(
-    re_fn = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(unsafe\s+)?(?:extern\s+\"C\"\s+)?fn\s+([A-Za-z0-9_]+)")
-    re_unsafe_block = re.compile(r"\bunsafe\s*\{")
-    re_asm = re.compile(r"\b(?:core::arch::)?asm!\s*\(")
+    crate_stats = {crate:dict.fromkeys(("fns","unsafe_fns","unsafe_blocks","asm_blocks",
+                                          "anneal_v1","anneal_v2"),0) for crate in verification.CRATES}
+    unsafe_sites = []
+    for rel, records in files.items():
+        stats = crate_stats[Path(rel).parts[1]]
+        for row in records:
+            kind = row["kind"]
+            stats[{"fn":"fns","unsafe":"unsafe_blocks","asm":"asm_blocks"}[kind]] += 1
+            if kind != "fn":
+                continue
+            target = targets.get((rel,row["name"]))
+            if target:
+                stats["anneal_" + target["profile"]] += 1
+            if row["unsafe"]:
+                stats["unsafe_fns"] += 1
+                unsafe_sites.append(dict(file=rel, line=row["line"], fn=row["name"], target=target))
 
-    crate_stats: dict[str, dict] = {}
-    unsafe_sites: list[dict] = []
-    asm_sites: list[dict] = []
-    anneal_matched: set[str] = set()
-
-    for crate in NO_STD_CRATES:
-        cdir = ROOT / "crates" / crate / "src"
-        cs = {"fns": 0, "unsafe_fns": 0, "unsafe_blocks": 0, "asm_blocks": 0, "anneal_v1": 0, "anneal_v2": 0}
-        for rs in sorted(cdir.rglob("*.rs")):
-            rel = str(rs.relative_to(ROOT))
-            lines = rs.read_text().splitlines()
-            in_tests = False
-            cur_fn = "<module>"
-            for lineno, line in enumerate(lines, 1):
-                if re.match(r"^\s*#\[cfg\(test\)\]", line):
-                    in_tests = True
-                if in_tests:
-                    continue
-                mf = re_fn.match(line)
-                if mf:
-                    is_unsafe = bool(mf.group(1))
-                    fname = mf.group(2)
-                    cur_fn = fname
-                    cs["fns"] += 1
-                    if fname in v1_roots:
-                        cs["anneal_v1"] += 1
-                        anneal_matched.add(fname)
-                    if fname in v2_roots:
-                        cs["anneal_v2"] += 1
-                        anneal_matched.add(fname)
-                    if is_unsafe:
-                        cs["unsafe_fns"] += 1
-                        proof = "Anneal v2 (SpecsV2)" if fname in v2_roots else "Miri / Unicorn"
-                        unsafe_sites.append(
-                            {"file": rel, "line": lineno, "fn": fname, "kind": "unsafe fn", "verification": proof}
-                        )
-                if re_unsafe_block.search(line) and not line.strip().startswith("//"):
-                    cs["unsafe_blocks"] += 1
-                if re_asm.search(line) and not line.strip().startswith("//"):
-                    cs["asm_blocks"] += 1
-                    # Check if this asm! is covered by NEON ABI audit or ARM cache control
-                    window = "\n".join(lines[max(0, lineno - 1) : min(len(lines), lineno + 25)])
-                    if ".fpu neon" in window:
-                        cat = "NEON (Z3 ABI + Lean4 bv_decide)"
-                    elif "mcr p15" in window or "dsb" in window or "isb" in window:
-                        cat = "ARMv7 CP15 cache/barrier (Unicorn)"
-                    else:
-                        cat = "UNCLASSIFIED"
-                    asm_sites.append({"file": rel, "line": lineno, "fn": cur_fn, "category": cat})
-        crate_stats[crate] = cs
+    manifest = json.loads((ROOT / "formal/assembly.json").read_text())
+    asm_sites = []
+    for key, row in verification.assembly(files):
+        spec = manifest.pop(key, {})
+        category = spec.get("category") if spec.get("sha256") == row["digest"] else None
+        asm_sites.append(dict(file=row["file"], line=row["line"], fn=row["name"],
+                              sha256=row["digest"], category=category or "UNCLASSIFIED"))
+    if manifest:
+        raise ValueError(f"Stale assembly mappings: {sorted(manifest)}")
 
     return {
         "anneal_v1_roots": sorted(v1_roots),
         "anneal_v2_roots": sorted(v2_roots),
-        "anneal_unmatched_roots": sorted((v1_roots | v2_roots) - anneal_matched),
+        "anneal_unmatched_roots": missing,
+        "targets": {f"{file}::{name}": target for (file,name),target in targets.items()},
         "lean_theorem_count": len(lean_theorems),
         "lean_theorems": lean_theorems,
         "neon_abi_ok": abi_ok,
@@ -445,11 +323,11 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
         "",
         "## Summary",
         "",
-        f"- **Anneal MIR Profile v1 (`formal/anneal/{{lut_v1,ui_v1,glitch_v1}}/`):** {len(layer3['anneal_v1_roots'])} production scalar kernels verified (unconditional panic/overflow/UB freedom)",
-        f"- **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** {len(layer3['anneal_v2_roots'])} `unsafe` raw-pointer kernel verified (`SpecsV2` + `BehaviorV2`)",
-        f"- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** {layer3['lean_theorem_count']} machine-checked bitvector theorems (0 `sorry`s)",
+        f"- **Anneal MIR Profile v1 (`formal/anneal/{{lut_v1,ui_v1,glitch_v1}}/`):** {len(layer3['anneal_v1_roots'])} scalar targets",
+        f"- **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** {len(layer3['anneal_v2_roots'])} `unsafe` raw-pointer target (`SpecsV2` + `BehaviorV2`)",
+        f"- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** {layer3['lean_theorem_count']} theorem declarations. The separate Lean build checks these proofs.",
         f"- **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** {layer3['neon_abi_blocks_audited']} `.fpu neon` `asm!` blocks audited ({layer3['neon_abi_violations']} ABI violations)",
-        f"- **Miri UB Detection (CI):** `cargo +nightly miri test -p gm1-lut -p gm1-ui-core`",
+        f"- **Miri in CI** covers UI core and selected LUT tests.",
     ]
     if layer2:
         out.append(
@@ -459,9 +337,9 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
 
     if layer1:
         out += [
-            "## Layer 1 — Host LLVM Source Coverage (Line & Execution-Path Region %)",
+            "## Layer 1 — Host LLVM source coverage",
             "",
-            "| Crate | Lines | Regions (Paths) | Functions |",
+            "| Crate | Lines | Regions | Functions |",
             "|---|---:|---:|---:|",
         ]
         for crate, c in layer1["crates"].items():
@@ -476,8 +354,8 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
         out += [
             "## Layer 2 — Unicorn ARMv7-A Bare-Metal Reachability (`gm1-payload`)",
             "",
-            f"- Total `.text` instructions executed: **{layer2['executed_text_insns']}/{layer2['total_text_insns']} ({layer2['text_pct']}%)**",
-            f"- `gm1_*` firmware instructions executed: **{layer2['gm1_executed_insns']}/{layer2['gm1_total_insns']} ({layer2['gm1_pct']}%)**",
+            f"- Disassembled instructions in reached ARM blocks: **{layer2['executed_text_insns']}/{layer2['total_text_insns']} ({layer2['text_pct']}%)**",
+            f"- `gm1_*` instructions in reached ARM blocks: **{layer2['gm1_executed_insns']}/{layer2['gm1_total_insns']} ({layer2['gm1_pct']}%)**",
             "",
             "| Exported C-ABI Entry | Executed / Total Insns | Reachability |",
             "|---|---:|---:|",
@@ -501,6 +379,8 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
     out.append("")
 
     out += [
+        "The Rust syntax inventory includes alternate platform branches and excludes test-only items. It counts functions with bodies before macro expansion. Anneal columns count selected source targets. CI validates the Linux receipts separately against the Rust and Lean inputs. A register audit does not prove full instruction semantics.",
+        "",
         "### Inline Assembly (`asm!`) Coverage",
         "",
         "| File:Line | Function | Verification Status |",
@@ -513,8 +393,8 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
     out += [
         "### Remaining Verification Blind Spots (Tracked)",
         "",
-        "1. **Looping `unsafe` slice/pointer kernels** (`tetrahedral_sample_q12_33`, `LutArena::alloc_rgb_q12`, `apply_mode_b_yuyv`): currently covered by Miri + Unicorn E2E + Lean 4 `bv_decide` index bounds; upgrading to Anneal Profile v2 loop-invariant proofs is tracked as future work.",
-        "2. **Hardware MMIO & RTOS hook addresses (`gm1-hal` / `gm1-firmware`):** verified against Ghidra `GM1__V11.bin` disassembly and Unicorn emulation; physical-camera live-memory validation awaits hardware arrival.",
+        "1. **Looping `unsafe` slice/pointer kernels** (`tetrahedral_sample_q12_33`, `LutArena::alloc_rgb_q12`, `apply_mode_b_yuyv`): scalar proofs and dynamic tests leave the full unsafe loop contracts open.",
+        "2. **Hardware MMIO & RTOS hook addresses (`gm1-hal` / `gm1-firmware`):** stock call sites, memory ownership and DMA behavior require device evidence.",
         "",
     ]
     return "\n".join(out)

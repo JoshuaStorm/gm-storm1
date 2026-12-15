@@ -1,24 +1,14 @@
-# Anneal (`cargo-anneal`) MIR-Level Verification Scaffold
+# Anneal MIR checks
 
-This directory holds the `cargo-anneal` verification request (`request.json`), starter proof
-files (`Spec.lean`, `Proof.lean`), and `Dockerfile` for verifying pure-Rust MIR kernels in
-`crates/gm1-lut/src/verified_kernels.rs` directly against `rustc` MIR.
+The four requests cover selected functions in standalone Rust units on native x86-64 Linux. The v1 specifications check safety with a body-count property. The pointer specification includes a caller memory precondition. These checks leave ARM code generation, the callers and end-to-end output correctness outside their scope.
 
-## Platform & Integrity Guard Note
-1. `cargo-anneal v0.2.0-alpha.18`'s prebuilt toolchain (`cargo anneal setup`) currently requires
-   native `x86_64-unknown-linux-gnu` with glibc.
-2. On Apple Silicon macOS via Docker Desktop (`linux/amd64`), Rosetta 2 maps `/run/rosetta/rosetta`
-   into `rustc`'s process address space, which `cargo-anneal`'s strict `/proc/self/maps` sysroot
-   integrity guard intentionally rejects (`loaded executable mapping /run/rosetta/rosetta does not
-   belong to verified sysroot`).
-3. Therefore:
-   - **On Apple Silicon macOS (local `./tools/ci.sh`):** Native Lean 4.36.0 (`cd formal && lake build`)
-     verifies all 12 machine-checked `bv_decide` theorems (`Gm1Formal.Armv7Neon`,
-     `Gm1Formal.Tetrahedron`, `Gm1Formal.GrainNeon`, `Gm1Formal.YuvRgb`), and
-     `tools/superopt/cegis_arm.py` runs Z3 CEGIS synthesis + NEON ABI register audits.
-   - **On native x86-64 Linux (e.g., GitHub Actions `ubuntu-latest` via `.github/workflows/formal-verify.yml`):**
-     ```sh
-     cargo install --locked cargo-anneal --version 0.2.0-alpha.18
-     cargo anneal setup --clear-old < /dev/null
-     cargo anneal verify --request formal/anneal/request.json --receipt-out anneal_receipt.json
-     ```
+The workflow runs cargo-anneal 0.2.0-alpha.18 and uploads the receipts plus an input manifest. On macOS the native verifier cannot run under Rosetta's executable mapping. Inspect downloaded receipts locally with the same CLI version.
+
+```sh
+gh run download RUN_ID -n anneal-receipts-v3 -D build/receipts/RUN_ID
+python3 tools/verification.py build/receipts/RUN_ID
+```
+
+The validator runs the Anneal schema and policy checks with three explicit alpha feature allowances, rejects taint and missing replays, and compares scope, selected functions, Rust sources and Lean proof inputs. The two hashes in each requests.json entry identify the request file bytes and the verifier's normalized request. When changing a request, generate a fresh Linux receipt, review its configuration and selection, and update those two hashes together. File paths are relative to each request.
+
+The independent Lean build checks public theorem dependencies with `python3 tools/verification.py --lean lake`. The trusted base includes the native bv_decide checker. The assembly inventory in ../assembly.json records each parsed macro's token digest. Review the affected instructions and verification category before updating a digest. Macro expansion is outside this source inventory.

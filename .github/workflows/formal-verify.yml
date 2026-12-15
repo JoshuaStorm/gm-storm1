@@ -60,6 +60,15 @@ jobs:
             tests/test_lut_pack.py \
             tests/test_superopt.py
 
+      - name: Regenerate coverage for this revision
+        run: python3 tools/coverage_report.py --write-docs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.sha }}
+          path: |
+            docs/VERIFICATION_COVERAGE.md
+            build/coverage_report.json
+
   lean4-and-z3:
     runs-on: ubuntu-latest
     steps:
@@ -71,7 +80,9 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Verify Lean 4 bv_decide proofs (formal/)
-        run: cd formal && lake build
+        run: |
+          (cd formal && lake build)
+          python3 tools/verification.py --lean lake
 
       - name: Run Z3 CEGIS superoptimizer & NEON ABI audit
         run: |
@@ -133,12 +144,16 @@ jobs:
             --receipt-out /tmp/anneal_receipt_v2.json \
             -v
 
+      - name: Validate receipts against selected Rust functions and proof inputs
+        run: python3 tools/verification.py /tmp > /tmp/verified-inputs.json
+
       - name: Upload Anneal Receipt Schema v3 artifacts
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: anneal-receipts-v3
           path: |
+            /tmp/verified-inputs.json
             /tmp/anneal_receipt_v1.json
             /tmp/anneal_receipt_ui.json
             /tmp/anneal_receipt_glitch.json

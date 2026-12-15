@@ -34,8 +34,10 @@ if [[ -z "$LAKE_BIN" && -x "$HOME/.elan/bin/lake" ]]; then
 fi
 if [[ -n "$LAKE_BIN" ]]; then
     (cd "$ROOT/formal" && "$LAKE_BIN" build)
+    "$PYTHON" tools/verification.py --lean "$LAKE_BIN"
 else
-    echo "    [skip] lake not found on PATH; install elan + Lean 4 to verify formal/"
+    echo "Missing lake. Install elan and Lean to run the proof gate." >&2
+    exit 1
 fi
 
 echo "==> All CI checks passed!"
