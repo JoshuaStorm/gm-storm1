@@ -5,6 +5,8 @@ mod modulation;
 pub use modulation::Inputs;
 mod optics;
 mod tape;
+mod temporal;
+pub use temporal::{Frame, History};
 #[repr(C)]
 struct Rows {
     work: [[u8; 3]; 8192],
@@ -13,7 +15,14 @@ struct Rows {
     rgb: [[u8; 3]; 8192],
     signal: [i16; 8192],
 }
-pub const PAGES: &[&str] = &["EMULSION", "TAPE", "MOD MATRIX", "SENSOR", "OPTICS"];
+pub const PAGES: &[&str] = &[
+    "EMULSION",
+    "TAPE",
+    "MOD MATRIX",
+    "SENSOR",
+    "OPTICS",
+    "TIME + FILM",
+];
 pub const LABELS: &[[&str; 10]] = &[
     [
         "Process",
@@ -67,6 +76,18 @@ pub const LABELS: &[[&str; 10]] = &[
         "Gate weave",
         "Register",
     ],
+    [
+        "History",
+        "Blend",
+        "Roll",
+        "Dust",
+        "Hair",
+        "Scratches",
+        "Plate",
+        "Uneven dev",
+        "Film edge",
+        "Leak",
+    ],
 ];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Lab(pub [u8; 30]);
@@ -118,6 +139,18 @@ impl Lab {
                 "-6", "-7",
             ],
 
+            50 => &[
+                "OFF",
+                "ECHO",
+                "TRAILS",
+                "SLIT SCAN",
+                "TIME RGB",
+                "PHOSPHOR",
+                "FREEZE",
+                "MOSH",
+                "DOUBLE",
+            ],
+            52 => &["OFF", "24 SHOTS", "36 SHOTS"],
             _ => &[],
         }
     }
@@ -133,8 +166,37 @@ impl Lab {
     }
 
     pub fn spatial(self, data: &mut [u8], w: usize, h: usize, yuyv: bool, seed: u32) -> bool {
+        self.process(
+            data,
+            (w, h),
+            yuyv,
+            Frame {
+                seed,
+                shot: 0,
+                slot: 0,
+            },
+            None,
+        )
+    }
+    pub fn process(
+        self,
+        data: &mut [u8],
+        size: (usize, usize),
+        yuyv: bool,
+        frame: Frame,
+        mut history: Option<&mut History>,
+    ) -> bool {
+        let (w, h) = size;
+        let seed = frame.seed;
+        let temporal = self.get(50) != 0 && history.is_some();
+        let transport = self.0[26..].iter().any(|&v| v != 0);
+        if !temporal {
+            if let Some(prev) = history.as_mut() {
+                prev.reset();
+            }
+        }
         let optics = self.0[15..25].iter().any(|&b| b != 0);
-        if (!optics && self.get(0) != 7 && self.get(10) == 0)
+        if (!temporal && !transport && !optics && self.get(0) != 7 && self.get(10) == 0)
             || w == 0
             || w > 8192
             || h == 0
@@ -152,6 +214,13 @@ impl Lab {
         };
         // SAFETY: integer-only row, completely replaced before each read.
         let line = unsafe { lease.view::<Rows>() };
+        let ready = temporal
+            && history
+                .as_mut()
+                .is_some_and(|prev| prev.prepare(w, h, self.get(50), frame.slot));
+        if temporal && !optics {
+            optics::overview(data, w, h, yuyv, &mut line.grid);
+        }
         let hot = if optics {
             let shift = noise(3, 9, seed) * self.get(48) as i32 / 256;
             let offset = (shift.unsigned_abs() as usize).min(h - 1) * stride;
@@ -187,6 +256,14 @@ impl Lab {
             if self.get(0) == 7 {
                 film::reticulate(row, y, seed);
             }
+            if transport {
+                self.transport(row, y, h, frame);
+            }
+            if ready {
+                if let Some(prev) = history.as_ref() {
+                    prev.blend(row, y, h, self);
+                }
+            }
             if self.get(10) != 0 {
                 self.tape(row, &mut line.signal[..w], y, h, seed);
             }
@@ -200,6 +277,11 @@ impl Lab {
                 for (p, b) in row.iter().zip(bytes.chunks_exact_mut(3)) {
                     b.copy_from_slice(p);
                 }
+            }
+        }
+        if temporal {
+            if let Some(prev) = history {
+                prev.store(data, w, h, yuyv, self, &line.grid);
             }
         }
         true

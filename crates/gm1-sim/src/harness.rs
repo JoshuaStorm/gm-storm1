@@ -258,6 +258,7 @@ pub struct SimHarness {
     pub simulate_gm1_latency: bool,
     pub frame_count: usize,
     shutter: bool,
+    history: Box<[gm1_lut::lab::History; 2]>,
     pub linear_raw: Option<LinearRawFrame>,
     source_rgb: Vec<u8>,
     base_lut_a: Vec<[u16; 3]>,
@@ -313,6 +314,7 @@ impl SimHarness {
             simulate_gm1_latency: false,
             frame_count: 0,
             shutter: false,
+            history: Box::default(),
             linear_raw,
             source_rgb: source_rgb.clone(),
             base_lut_a,
@@ -467,6 +469,9 @@ impl SimHarness {
 
     /// Simulates a full camera power-cycle, preserving only `VirtualSdCard`.
     pub fn reboot(&mut self) {
+        for h in self.history.iter_mut() {
+            h.reset();
+        }
         self.ui = UiController::default();
         self.stock_osd_suppressed = true;
         self.boot_from_sd();
@@ -563,13 +568,16 @@ impl SimHarness {
             );
         }
 
-        lab.spatial(
+        let applied = lab.process(
             &mut self.frame.rgb,
-            OSD_WIDTH as usize,
-            OSD_HEIGHT as usize,
+            (OSD_WIDTH as usize, OSD_HEIGHT as usize),
             false,
-            self.frame_count as u32,
+            self.ui.film_frame(self.frame_count as u32),
+            Some(&mut self.history[self.shutter as usize]),
         );
+        if applied && self.shutter && self.ui.advance_roll() {
+            let _ = self.sd.write_file(CFG_PATH, &self.ui.config.encode());
+        }
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(
                 &mut self.frame.rgb,
@@ -1572,7 +1580,14 @@ impl SimHarness {
         if retro_mode != gm1_lut::RetroDitherMode::Off {
             gm1_lut::apply_retro_dither_rgb8(&mut rgb, w, h, retro_mode);
         }
-        lab.spatial(&mut rgb, w, h, false, self.frame_count as u32);
+        let mut history = self.history[1].clone();
+        lab.process(
+            &mut rgb,
+            (w, h),
+            false,
+            self.ui.film_frame(self.frame_count as u32),
+            Some(&mut history),
+        );
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(
                 &mut rgb,
@@ -3527,6 +3542,32 @@ mod tests {
         // 5. Custom slot naming persists cleanly
         sim.set_custom_slot_name("TOKYO_GOLD");
         assert_eq!(sim.view_model().active_lut_name.as_str(), "TOKYO_GOLD");
+    }
+
+    #[test]
+    fn analog_lab_roll_reboot() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        sim.hold_button(PhysicalButton::Display);
+        assert_eq!(
+            sim.view_model().active_screen,
+            gm1_ui_core::ActiveScreen::AnalogLab
+        );
+        sim.rotate_dial(2);
+        for _ in 0..5 {
+            sim.press_button(PhysicalButton::Display);
+        }
+        sim.tap(650, 130);
+        assert_eq!(sim.view_model().lab.roll_length(), 24);
+        sim.render_frame();
+        assert_eq!(sim.view_model().roll_shot, 0);
+        sim.trigger_shutter_capture();
+        sim.reboot();
+        assert_eq!(sim.view_model().roll_shot, 1);
+        assert_eq!(sim.view_model().lab.get(0), 2);
+        assert_eq!(sim.view_model().lab.roll_length(), 24);
     }
 
     #[test]

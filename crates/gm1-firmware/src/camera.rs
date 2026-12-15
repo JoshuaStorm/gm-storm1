@@ -246,6 +246,13 @@ impl core::fmt::Write for CubeStream {
     }
 }
 
+// Roll counters are mutable independently of the editable grade.
+fn grade_crc(mut config: [u8; STORM_CFG_BYTES]) -> [u8; 4] {
+    config[8..16].fill(0);
+    config[506..508].fill(0);
+    gm1_ui_core::crc32_ieee(&config[..508]).to_le_bytes()
+}
+
 /// Save a consistent snapshot of the active grade and config from an SD worker.
 /// # Safety
 /// Supply an exclusively owned aligned scratch area and a synchronous service
@@ -290,7 +297,7 @@ pub unsafe extern "C" fn gm1_save_slot(
     let base_path = base_path(slot as u8);
     base.copy_from_nonoverlapping(b"Q33\x01".as_ptr(), 4);
     base.add(4)
-        .copy_from_nonoverlapping(config[STORM_CFG_BYTES - 4..].as_ptr(), 4);
+        .copy_from_nonoverlapping(grade_crc(config).as_ptr(), 4);
     let crc = gm1_ui_core::crc32_ieee(core::slice::from_raw_parts(base, BASE_BYTES - 4));
     base.add(BASE_BYTES - 4)
         .copy_from_nonoverlapping(crc.to_le_bytes().as_ptr(), 4);
@@ -363,7 +370,7 @@ pub unsafe extern "C" fn gm1_restore_slot(
     let raw = core::slice::from_raw_parts(scratch, BASE_BYTES);
     let (body, crc) = raw.split_at(BASE_BYTES - 4);
     if &body[..4] != b"Q33\x01"
-        || body[4..8] != config[STORM_CFG_BYTES - 4..]
+        || body[4..8] != grade_crc(config)
         || gm1_ui_core::crc32_ieee(body).to_le_bytes() != crc
         || body[8..]
             .chunks_exact(2)
@@ -508,7 +515,15 @@ pub(super) unsafe fn check_slot_worker() {
             assert_eq!(gm1_restore_slot(Some(read), scratch, BASE_BYTES), 1);
             assert!(runtime_mut().working_lut_33.iter().all(|v| *v == [0; 3]));
             LOG.lock().unwrap().as_mut().unwrap().base[9] ^= 1;
+            {
+                let mut guard = LOG.lock().unwrap();
+                let config = &mut guard.as_mut().unwrap().config;
+                let mut cfg = StormConfig::decode(config).unwrap();
+                cfg.slots[0].roll_shot = 35;
+                config.copy_from_slice(&cfg.encode());
+            }
             assert_eq!(gm1_restore_slot(Some(read), scratch, BASE_BYTES), 0);
+            assert_eq!(runtime_mut().ui.config.slots[0].roll_shot, 35);
             assert_eq!(
                 &runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES],
                 expected.as_slice()

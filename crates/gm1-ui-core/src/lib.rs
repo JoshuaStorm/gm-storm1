@@ -430,6 +430,7 @@ impl FixedName {
 /// Persisted Custom Mode (`C1`–`C5`) recipe assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CustomSlot {
+    pub roll_shot: u16,
     pub lab: gm1_lut::lab::Lab,
     pub lut_index: u8,
     pub lut_b_index: u8,
@@ -441,6 +442,7 @@ pub struct CustomSlot {
 impl Default for CustomSlot {
     fn default() -> Self {
         Self {
+            roll_shot: 0,
             lab: Default::default(),
             lut_index: 0,
             lut_b_index: 0,
@@ -489,6 +491,8 @@ impl StormConfig {
 
         let mut pos = 16usize;
         for (i, slot) in self.slots.iter().enumerate() {
+            let counter = if i == 4 { 506 } else { 8 + 2 * i };
+            buf[counter..counter + 2].copy_from_slice(&slot.roll_shot.to_le_bytes());
             let tail = 416 + 18 * i;
             buf[pos + 68..pos + 80].copy_from_slice(&slot.lab.0[..12]);
             buf[tail..tail + 18].copy_from_slice(&slot.lab.0[12..]);
@@ -571,6 +575,8 @@ impl StormConfig {
         let mut slots = [CustomSlot::default(); CUSTOM_SLOT_COUNT];
         let mut pos = 16usize;
         for (i, slot) in slots.iter_mut().enumerate() {
+            let counter = if i == 4 { 506 } else { 8 + 2 * i };
+            slot.roll_shot = u16::from_le_bytes([buf[counter], buf[counter + 1]]);
             let tail = 416 + 18 * i;
             slot.lab.0[..12].copy_from_slice(&buf[pos + 68..pos + 80]);
             slot.lab.0[12..].copy_from_slice(&buf[tail..tail + 18]);
@@ -706,6 +712,7 @@ impl Default for FocusPoint {
 /// Pure, immutable frame snapshot passed to `gm1-ui-theme::ThemeRenderer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiViewModel {
+    pub roll_shot: u16,
     pub lab: gm1_lut::lab::Lab,
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
@@ -795,6 +802,21 @@ impl Default for UiController {
 }
 
 impl UiController {
+    pub fn film_frame(&self, seed: u32) -> gm1_lut::lab::Frame {
+        gm1_lut::lab::Frame {
+            seed,
+            slot: self.config.active_slot,
+            shot: self.active_slot().roll_shot,
+        }
+    }
+    pub fn advance_roll(&mut self) -> bool {
+        let slot = self.active_slot_mut();
+        if slot.lab.roll_length() == 0 {
+            return false;
+        }
+        slot.roll_shot = slot.roll_shot.wrapping_add(1);
+        true
+    }
     pub fn lab_inputs(&self, frame: u32, shutter: bool) -> gm1_lut::lab::Inputs {
         gm1_lut::lab::Inputs {
             frame,
@@ -1877,6 +1899,7 @@ impl UiController {
             capture_total_frames: self.capture_total_frames,
             editor_tab: self.editor_tab,
             editor_field: self.editor_field,
+            roll_shot: slot.roll_shot,
             lab: slot.lab,
             lab_cursor: self.lab_cursor,
             glitch_rack_tab: self.glitch_rack_tab,

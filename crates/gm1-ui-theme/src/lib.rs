@@ -1204,7 +1204,10 @@ impl ThemeColors {
             }
             Self::draw_text(target, 377, y + 24, color, label)?;
             let mut value = StackStr::<18>::new();
-            if let Some(name) = Lab::choices(i).get(v as usize) {
+            if i == 52 && vm.lab.roll_length() != 0 {
+                let len = vm.lab.roll_length();
+                let _ = write!(value, "{:02} / {}", vm.roll_shot % len + 1, len);
+            } else if let Some(name) = Lab::choices(i).get(v as usize) {
                 let _ = write!(value, "{}", name);
             } else {
                 let _ = write!(value, "{:02}", v);

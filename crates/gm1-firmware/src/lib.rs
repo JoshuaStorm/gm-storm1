@@ -203,6 +203,7 @@ struct FirmwareRuntime {
     rtc_date: StampDate,
     shot_counter: u32,
     preview_counter: u32,
+    history: [gm1_lut::lab::History; 2],
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -1162,8 +1163,17 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         stages |= 1 << 7;
     }
 
-    if slot.lab.spatial(buf, width, height, true, shot_seed) {
+    if slot.lab.process(
+        buf,
+        (width, height),
+        true,
+        rt.ui.film_frame(shot_seed),
+        Some(&mut rt.history[shutter as usize]),
+    ) {
         stages |= 1 << 9;
+        if shutter && rt.ui.advance_roll() {
+            stages |= 1 << 10;
+        }
     }
 
     // 8. 1990s Quartz-Date LED stamp with synced RTC timestamp
