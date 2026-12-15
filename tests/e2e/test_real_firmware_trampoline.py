@@ -33,6 +33,7 @@ PAYLOAD_BIN = ROOT / "build" / "gm1-payload.bin"
 
 ARMCODE_MAP_SIZE = 0x00400000  # 4 MiB covering 0x00000000..0x003fffff (includes 0x003aa8cc RAM)
 ARENA_BASE = 0x13000000
+CALLER_BASE = 0x15000000  # separate RTOS stack and caller-owned buffers
 ARENA_SIZE = 0x00100000
 ARM_SDRAM_WINDOW_BASE = 0x33000000  # ARMv7-A window for pool10 (0x13000000 + 0x20000000)
 CODE_CAVE_BASE = 0x002D2000
@@ -63,12 +64,13 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.mu.mem_map(0x00000000, ARMCODE_MAP_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
+        self.mu.mem_map(CALLER_BASE, ARENA_SIZE)
         self.mu.mem_map(ARM_SDRAM_WINDOW_BASE, ARENA_SIZE)
         self.mu.mem_write(0x00000000, bytes(self.armcode))
 
     def test_stock_touch_hitbox_and_yc_addr_conv_in_real_armcode(self) -> None:
         # 1. Verify stock FUN_0001371c (Thumb-2 touch hitbox check: x in 132..510, y in 389..431)
-        self.mu.reg_write(UC_ARM_REG_SP, ARENA_BASE + ARENA_SIZE - 0x200)
+        self.mu.reg_write(UC_ARM_REG_SP, CALLER_BASE + ARENA_SIZE - 0x200)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
         self.mu.reg_write(UC_ARM_REG_R0, 200)
         self.mu.reg_write(UC_ARM_REG_R1, 410)
@@ -82,9 +84,9 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(self.mu.reg_read(UC_ARM_REG_R0), 0)
 
         # 2. Verify stock FUN_0000823a (Segment_YCIn_AdrConv): maps 0x13001234 -> 0x33001234
-        param_addr = ARENA_BASE + 0x90000
+        param_addr = CALLER_BASE + 0x90000
         self.mu.mem_write(param_addr, struct.pack("<I", 0x13001234))
-        self.mu.reg_write(UC_ARM_REG_SP, ARENA_BASE + ARENA_SIZE - 0x200)
+        self.mu.reg_write(UC_ARM_REG_SP, CALLER_BASE + ARENA_SIZE - 0x200)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
         self.mu.reg_write(UC_ARM_REG_R0, param_addr)
         # Stop before internal printf branch at 0x0000824a (right after *param_1 store at 0x00008248)
@@ -97,7 +99,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         patch = trampoline.encode_thumb2_abs_jump_to_arm(0x0001371C, self.fn_entry)
         self.mu.mem_write(0x0001371C, patch)
 
-        sp_init = ARENA_BASE + ARENA_SIZE - 0x200
+        sp_init = CALLER_BASE + ARENA_SIZE - 0x200
         canaries = {
             UC_ARM_REG_R4: 0x44444444,
             UC_ARM_REG_R5: 0x55555555,
@@ -122,9 +124,9 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
 
     def test_live_yuv_capture_trampoline_over_arm_sdram_window(self) -> None:
         # 1. Convert an MN103 YUV address (0x13080000) via real stock FUN_0000823a -> 0x33080000
-        param_addr = ARENA_BASE + 0x90000
+        param_addr = CALLER_BASE + 0x90000
         self.mu.mem_write(param_addr, struct.pack("<I", 0x13080000))
-        self.mu.reg_write(UC_ARM_REG_SP, ARENA_BASE + ARENA_SIZE - 0x200)
+        self.mu.reg_write(UC_ARM_REG_SP, CALLER_BASE + ARENA_SIZE - 0x200)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
         self.mu.reg_write(UC_ARM_REG_R0, param_addr)
         self.mu.emu_start(0x0000823A | 1, 0x0000824A)
@@ -156,7 +158,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
 
         self.mu.hook_add(UC_HOOK_CODE, hook_code)
 
-        sp_init = ARENA_BASE + ARENA_SIZE - 0x200
+        sp_init = CALLER_BASE + ARENA_SIZE - 0x200
         canaries = {
             UC_ARM_REG_R4: 0x11223344,
             UC_ARM_REG_R5: 0x55667788,
@@ -189,7 +191,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.mu.mem_write(0x00000000, patched_arm)
 
         fn_on_input = struct.unpack_from("<12I", self.payload, 0)[4]
-        sp_init = ARENA_BASE + ARENA_SIZE - 0x200
+        sp_init = CALLER_BASE + ARENA_SIZE - 0x200
 
         # 1. CustomShellActive: 0x0001371c trampoline routes touch to GM-STORM1 (returns 1)
         self.mu.reg_write(UC_ARM_REG_SP, sp_init)

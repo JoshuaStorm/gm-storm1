@@ -40,10 +40,13 @@ SECTIONS
         *(.data .data.*)
     } > LUT_ARENA AT > CODE_CAVE
 
+    ASSERT(SIZEOF(.data) == 0, "cold start requires an empty .data section")
     .bss (NOLOAD) : ALIGN(4)
     {
+        __bss_start = .;
         *(.bss .bss.*)
         *(COMMON)
+        __bss_end = .;
     } > LUT_ARENA
 
     /DISCARD/ :

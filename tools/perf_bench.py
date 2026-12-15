@@ -34,14 +34,15 @@ DEFAULT_LOG = ROOT / "notes" / "PERF_LOG.md"
 CODE_BASE = 0x002D2000
 CODE_SIZE = 0x00070000
 ARENA_BASE = 0x13000000
+CALLER_BASE = 0x15000000  # separate RTOS stack and caller-owned buffers
 ARENA_SIZE = 0x00100000
 OSD_FB_BASE = 0x14000000
 OSD_FB_SIZE = 0x00200000
 SENTINEL_LR = 0x0033FFF8
 
-MOCK_SHAPER_ADDR = ARENA_BASE + 0x80000
-MOCK_RESIDUAL_ADDR = ARENA_BASE + 0x90000
-MOCK_YUYV_ADDR = ARENA_BASE + 0xA0000
+MOCK_SHAPER_ADDR = CALLER_BASE + 0x80000
+MOCK_RESIDUAL_ADDR = CALLER_BASE + 0x90000
+MOCK_YUYV_ADDR = CALLER_BASE + 0xA0000
 
 INSN_DCCMVAC_MASK = 0xFFFF0FFF
 INSN_DCCMVAC_VAL = 0xEE070F3A
@@ -95,6 +96,7 @@ class ArmProfiler:
         self.mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.mu.mem_map(CODE_BASE, CODE_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
+        self.mu.mem_map(CALLER_BASE, ARENA_SIZE)
         self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)
         self.mu.mem_write(CODE_BASE, self.payload)
 
@@ -127,7 +129,7 @@ class ArmProfiler:
                     if (word & INSN_DCCMVAC_MASK) == (INSN_DCCMVAC_VAL & INSN_DCCMVAC_MASK):
                         self._dccmvac += 1
             code_hook = self.mu.hook_add(UC_HOOK_CODE, hook_code)
-        sp = ARENA_BASE + ARENA_SIZE - 0x100
+        sp = CALLER_BASE + ARENA_SIZE - 0x100
         self.mu.mem_write(sp, struct.pack("<I", arg4 & 0xFFFFFFFF))
         self.mu.reg_write(UC_ARM_REG_SP, sp)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_LR)

@@ -23,15 +23,16 @@ PAYLOAD_BIN = ROOT / "build" / "gm1-payload.bin"
 CODE_BASE = 0x002D2000
 CODE_SIZE = 0x00070000      # 448 KiB mapped
 ARENA_BASE = 0x13000000
-ARENA_SIZE = 0x00100000     # 1 MiB (.bss + stack)
+CALLER_BASE = 0x15000000  # separate RTOS stack and caller-owned buffers
+ARENA_SIZE = 0x00100000     # 1 MiB (.bss only)
 OSD_FB_BASE = 0x14000000
 OSD_FB_SIZE = 0x00200000    # 2 MiB (720 * 480 * 4 = 1,382,400 bytes)
 SENTINEL_LR = 0x0033FFF8
 
 # Simulated ISP RAM & YUV buffers inside high pool10 arena (well above ~225 KiB .bss)
-MOCK_SHAPER_ADDR = ARENA_BASE + 0x80000     # 3 * 256 * 2 = 1,536 bytes
-MOCK_RESIDUAL_ADDR = ARENA_BASE + 0x90000   # 10 * 10 * 10 * 3 * 2 = 6,000 bytes
-MOCK_YUYV_ADDR = ARENA_BASE + 0xA0000
+MOCK_SHAPER_ADDR = CALLER_BASE + 0x80000     # 3 * 256 * 2 = 1,536 bytes
+MOCK_RESIDUAL_ADDR = CALLER_BASE + 0x90000   # 10 * 10 * 10 * 3 * 2 = 6,000 bytes
+MOCK_YUYV_ADDR = CALLER_BASE + 0xA0000
 
 # ARMv7-A instruction encodings
 INSN_DCCMVAC_MASK = 0xFFFF0FFF  # mcr p15, #0, rX, c7, c10, #1
@@ -86,6 +87,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.mu.mem_map(CODE_BASE, CODE_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
+        self.mu.mem_map(CALLER_BASE, ARENA_SIZE)
         self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)
         self.mu.mem_write(CODE_BASE, self.payload)
 
@@ -98,7 +100,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         r3: int = 0,
         arg4: int = 0,
     ) -> int:
-        sp = ARENA_BASE + ARENA_SIZE - 0x100
+        sp = CALLER_BASE + ARENA_SIZE - 0x100
         self.mu.mem_write(sp, struct.pack("<I", arg4 & 0xFFFFFFFF))
         self.mu.reg_write(UC_ARM_REG_SP, sp)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_LR)
@@ -108,6 +110,14 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.reg_write(UC_ARM_REG_R3, r3)
         self.mu.emu_start(fn_addr, SENTINEL_LR)
         return int(self.mu.reg_read(UC_ARM_REG_R0))
+
+    def test_cold_start_with_dirty_sdram(self) -> None:
+        cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        self.mu.mem_write(ARENA_BASE, b"\xa5" * ARENA_SIZE)
+        self.assertEqual(self._call(cold_start), 0x53545231)
+        self.assertEqual(self._call(self.fn_save_config_bytes, MOCK_YUYV_ADDR, 512), 512)
+        self.assertEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, 4)), b"STM1")
+        self.assertEqual(bytes(self.mu.mem_read(ARENA_BASE + ARENA_SIZE - 4, 4)), b"\xa5" * 4)
 
     def test_entry_returns_magic(self) -> None:
         self.assertEqual(self._call(self.fn_entry), 0x53545231)
