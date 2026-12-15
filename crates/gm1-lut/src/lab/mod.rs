@@ -3,13 +3,17 @@ use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
 mod film;
 mod modulation;
 pub use modulation::Inputs;
+mod optics;
 mod tape;
 #[repr(C)]
 struct Rows {
+    work: [[u8; 3]; 8192],
+    smear: [u8; 8192],
+    grid: optics::Grid,
     rgb: [[u8; 3]; 8192],
     signal: [i16; 8192],
 }
-pub const PAGES: &[&str] = &["EMULSION", "TAPE", "MOD MATRIX"];
+pub const PAGES: &[&str] = &["EMULSION", "TAPE", "MOD MATRIX", "SENSOR", "OPTICS"];
 pub const LABELS: &[[&str; 10]] = &[
     [
         "Process",
@@ -38,6 +42,30 @@ pub const LABELS: &[[&str; 10]] = &[
     [
         "A source", "A target", "A depth", "B source", "B target", "B depth", "C source",
         "C target", "C depth", "Rate",
+    ],
+    [
+        "Hot / dead",
+        "Columns",
+        "Line jitter",
+        "ADC gaps",
+        "Fixed noise",
+        "Black drift",
+        "Bloom",
+        "CCD smear",
+        "Rolling",
+        "Clip RGB",
+    ],
+    [
+        "Radial CA",
+        "Swirl",
+        "Softness",
+        "Vignette",
+        "Decenter",
+        "Veil",
+        "Ghost",
+        "Stars",
+        "Gate weave",
+        "Register",
     ],
 ];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,6 +117,7 @@ impl Lab {
                 "0", "+1", "+2", "+3", "+4", "+5", "+6", "+7", "+8", "-1", "-2", "-3", "-4", "-5",
                 "-6", "-7",
             ],
+
             _ => &[],
         }
     }
@@ -104,7 +133,8 @@ impl Lab {
     }
 
     pub fn spatial(self, data: &mut [u8], w: usize, h: usize, yuyv: bool, seed: u32) -> bool {
-        if (self.get(0) != 7 && self.get(10) == 0)
+        let optics = self.0[15..25].iter().any(|&b| b != 0);
+        if (!optics && self.get(0) != 7 && self.get(10) == 0)
             || w == 0
             || w > 8192
             || h == 0
@@ -122,8 +152,23 @@ impl Lab {
         };
         // SAFETY: integer-only row, completely replaced before each read.
         let line = unsafe { lease.view::<Rows>() };
-        let row = &mut line.rgb[..w];
+        let hot = if optics {
+            let shift = noise(3, 9, seed) * self.get(48) as i32 / 256;
+            let offset = (shift.unsigned_abs() as usize).min(h - 1) * stride;
+            if shift > 0 {
+                data.copy_within(0..stride * h - offset, offset);
+            }
+            if shift < 0 {
+                data.copy_within(offset..stride * h, 0);
+            }
+            line.smear[..w].fill(0);
+            optics::overview(data, w, h, yuyv, &mut line.grid);
+            line.brightest()
+        } else {
+            (0, 0, 0)
+        };
         for (y, bytes) in data.chunks_exact_mut(stride).take(h).enumerate() {
+            let row = &mut line.rgb[..w];
             if yuyv {
                 for (pair, p) in bytes.chunks_exact(4).zip(row.chunks_exact_mut(2)) {
                     for k in 0..2 {
@@ -135,6 +180,10 @@ impl Lab {
                     p.copy_from_slice(b);
                 }
             }
+            if optics {
+                line.optics(self, (w, h), y, seed, hot);
+            }
+            let row = &mut line.rgb[..w];
             if self.get(0) == 7 {
                 film::reticulate(row, y, seed);
             }
