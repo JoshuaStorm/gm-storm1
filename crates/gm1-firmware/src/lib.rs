@@ -146,6 +146,7 @@ pub struct DispatchTable {
     pub capture_frame: unsafe extern "C" fn(*const CameraFrame) -> u32,
     pub save_slot: unsafe extern "C" fn(Option<SlotIo>, u32, *mut u8, usize) -> u32,
     pub restore_slot: unsafe extern "C" fn(Option<ConfigIo>, *mut u8, usize) -> u32,
+    pub preview_frame: unsafe extern "C" fn(*const CameraFrame) -> u32,
 }
 
 #[no_mangle]
@@ -187,6 +188,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     capture_frame: gm1_capture_frame,
     save_slot: gm1_save_slot,
     restore_slot: gm1_restore_slot,
+    preview_frame: gm1_preview_frame,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -200,6 +202,7 @@ struct FirmwareRuntime {
     preview_hybrid: HybridIspLut,
     rtc_date: StampDate,
     shot_counter: u32,
+    preview_counter: u32,
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -1059,9 +1062,9 @@ pub unsafe extern "C" fn gm1_process_still_frame_yuyv(
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
-    process_still_frame_yuyv(yuyv_ptr, width, height)
+    process_frame(yuyv_ptr, width, height, true)
 }
-unsafe fn process_still_frame_yuyv(yuyv_ptr: *mut u8, width: usize, height: usize) -> u32 {
+unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter: bool) -> u32 {
     if !valid_frame(yuyv_ptr, width, height) || width < 4 || height < 4 || !width.is_multiple_of(2)
     {
         return 0xFFFF_FFFF;
@@ -1072,10 +1075,21 @@ unsafe fn process_still_frame_yuyv(yuyv_ptr: *mut u8, width: usize, height: usiz
     }
     let len = width.saturating_mul(height).saturating_mul(2);
     let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
-    let slot = *rt.ui.active_slot();
-    let params = slot.params;
-    let shot_seed = rt.shot_counter;
-    rt.shot_counter = rt.shot_counter.wrapping_add(1);
+    let mut slot = *rt.ui.active_slot();
+    let mut params = slot.params;
+    let counter = if shutter {
+        &mut rt.shot_counter
+    } else {
+        &mut rt.preview_counter
+    };
+    let shot_seed = *counter;
+    *counter = counter.wrapping_add(1);
+    slot.lab.modulate(
+        &mut params.glitch_rack,
+        buf,
+        true,
+        rt.ui.lab_inputs(shot_seed, shutter),
+    );
     let mut stages = 0u32;
 
     // 1. Analog highlight halation

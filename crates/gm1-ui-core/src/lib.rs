@@ -795,6 +795,16 @@ impl Default for UiController {
 }
 
 impl UiController {
+    pub fn lab_inputs(&self, frame: u32, shutter: bool) -> gm1_lut::lab::Inputs {
+        gm1_lut::lab::Inputs {
+            frame,
+            shutter,
+            roll_tenths: self.roll_tenths_deg,
+            focus_dm: self.zone_focus.focus_dist_dm,
+            ev_thirds: self.exposure.ev_thirds,
+        }
+    }
+
     pub fn new(mapper: InputMapper) -> Self {
         let mut catalog_names = [FixedName::default(); MAX_CATALOG_LUTS];
         catalog_names[0] = FixedName::new("STANDARD");

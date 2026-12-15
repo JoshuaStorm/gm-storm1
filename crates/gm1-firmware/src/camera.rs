@@ -46,6 +46,16 @@ impl CameraFrame {
 /// exclusively, synchronized DMA caches, and stopped other users until return.
 #[no_mangle]
 pub unsafe extern "C" fn gm1_capture_frame(desc: *const CameraFrame) -> u32 {
+    grade_frame(desc, true)
+}
+/// Grade a disposable CPU-owned preview copy. Does not consume a shot.
+/// # Safety
+/// Same ownership and cache contract as gm1_capture_frame. Never pass the stock live plane.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_preview_frame(desc: *const CameraFrame) -> u32 {
+    grade_frame(desc, false)
+}
+unsafe fn grade_frame(desc: *const CameraFrame, shutter: bool) -> u32 {
     if desc.is_null() || !desc.is_aligned() {
         return INVALID;
     }
@@ -63,7 +73,7 @@ pub unsafe extern "C" fn gm1_capture_frame(desc: *const CameraFrame) -> u32 {
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
-    process_still_frame_yuyv(f.data, f.width, f.height)
+    process_frame(f.data, f.width, f.height, shutter)
 }
 
 #[repr(C)]

@@ -123,6 +123,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         import tempfile
         import zlib
 
+        preview = struct.unpack_from("<I", self.payload, 36 * 4)[0]
         cold, live, config, capture = struct.unpack_from("<4I", self.payload, 120)
         self.assertEqual(self._call(cold), 0x53545231)
         base = 0x34000000
@@ -217,10 +218,14 @@ class TestUnicornArmPayload(unittest.TestCase):
             invalid[i] = bad
             self.mu.mem_write(desc, struct.pack("<7I", *invalid))
             self.assertEqual(self._call(capture, desc), 0xffffffff)
+            self.assertEqual(self._call(preview, desc), 0xffffffff)
         self.assertEqual(refresh(1, 7) & 1, 1)
         self.assertEqual(self._call(capture, desc), 0)
         self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
         self.assertEqual(refresh(1, 7) & 1, 0)
+        self.assertEqual(self._call(preview, desc) & 0x24, 0x24)
+        self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
+        self.mu.mem_write(data, source)
         stages = self._call(capture, desc)
         self.assertEqual(stages & 0x24, 0x24)
         self.assertLess(stages, 512)

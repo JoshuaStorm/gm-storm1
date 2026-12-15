@@ -1,13 +1,15 @@
 //! Analog Lab. A slot stores ten controls per page as pairs of four-bit values.
 use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
 mod film;
+mod modulation;
+pub use modulation::Inputs;
 mod tape;
 #[repr(C)]
 struct Rows {
     rgb: [[u8; 3]; 8192],
     signal: [i16; 8192],
 }
-pub const PAGES: &[&str] = &["EMULSION", "TAPE"];
+pub const PAGES: &[&str] = &["EMULSION", "TAPE", "MOD MATRIX"];
 pub const LABELS: &[[&str; 10]] = &[
     [
         "Process",
@@ -33,6 +35,10 @@ pub const LABELS: &[[&str; 10]] = &[
         "RF noise",
         "Dropout",
     ],
+    [
+        "A source", "A target", "A depth", "B source", "B target", "B depth", "C source",
+        "C target", "C depth", "Rate",
+    ],
 ];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Lab(pub [u8; 30]);
@@ -56,6 +62,33 @@ impl Lab {
                 "SPLIT TONE",
             ],
             10 => &["OFF", "NTSC", "PAL", "VHS", "U-MATIC", "VIDEO8"],
+            20 | 23 | 26 => &[
+                "OFF",
+                "SINE",
+                "TRIANGLE",
+                "HOLD",
+                "NOISE",
+                "LUMA",
+                "HIGHLIGHTS",
+                "EDGES",
+                "ROLL",
+                "FOCUS",
+                "EV",
+                "FRAME",
+                "SHUTTER",
+            ],
+            21 | 24 | 27 => &[
+                "OFF",
+                "PHASE",
+                "WAVEFOLD",
+                "SYNC TEAR",
+                "RGB SPLIT",
+                "FEEDBACK",
+            ],
+            22 | 25 | 28 => &[
+                "0", "+1", "+2", "+3", "+4", "+5", "+6", "+7", "+8", "-1", "-2", "-3", "-4", "-5",
+                "-6", "-7",
+            ],
             _ => &[],
         }
     }

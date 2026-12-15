@@ -257,6 +257,7 @@ pub struct SimHarness {
     pub show_perf_overlay: bool,
     pub simulate_gm1_latency: bool,
     pub frame_count: usize,
+    shutter: bool,
     pub linear_raw: Option<LinearRawFrame>,
     source_rgb: Vec<u8>,
     base_lut_a: Vec<[u16; 3]>,
@@ -311,6 +312,7 @@ impl SimHarness {
             show_perf_overlay: false,
             simulate_gm1_latency: false,
             frame_count: 0,
+            shutter: false,
             linear_raw,
             source_rgb: source_rgb.clone(),
             base_lut_a,
@@ -374,7 +376,9 @@ impl SimHarness {
     /// scaled to the active slot's estimated DMC-GM1 latency (`estimated_shot_ms`).
     pub fn trigger_shutter_capture(&mut self) {
         self.ui.start_capture_progress();
+        self.shutter = true;
         self.render_frame();
+        self.shutter = false;
     }
 
     pub fn select_secondary_lut(&mut self, index: usize) {
@@ -522,12 +526,20 @@ impl SimHarness {
             );
         }
 
-        if params.glitch_rack.is_active() {
+        let mut lab = self.ui.active_slot().lab;
+        let mut rack = params.glitch_rack;
+        lab.modulate(
+            &mut rack,
+            &self.frame.rgb,
+            false,
+            self.ui.lab_inputs(self.frame_count as u32, self.shutter),
+        );
+        if rack.is_active() {
             apply_glitch_rack_rgb8(
                 &mut self.frame.rgb,
                 OSD_WIDTH as usize,
                 OSD_HEIGHT as usize,
-                params.glitch_rack,
+                rack,
             );
         }
 
@@ -551,12 +563,12 @@ impl SimHarness {
             );
         }
 
-        self.ui.active_slot().lab.spatial(
+        lab.spatial(
             &mut self.frame.rgb,
             OSD_WIDTH as usize,
             OSD_HEIGHT as usize,
             false,
-            1,
+            self.frame_count as u32,
         );
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(
@@ -1541,8 +1553,16 @@ impl SimHarness {
                 params.glitch_rack.seed as u32,
             );
         }
-        if params.glitch_rack.is_active() {
-            apply_glitch_rack_rgb8(&mut rgb, w, h, params.glitch_rack);
+        let mut lab = self.ui.active_slot().lab;
+        let mut rack = params.glitch_rack;
+        lab.modulate(
+            &mut rack,
+            &rgb,
+            false,
+            self.ui.lab_inputs(self.frame_count as u32, true),
+        );
+        if rack.is_active() {
+            apply_glitch_rack_rgb8(&mut rgb, w, h, rack);
         }
         if params.neural_look != gm1_lut::NeuralLookMode::Off {
             gm1_lut::apply_neural_look_rgb8(&mut rgb, w, h, params.neural_look);
@@ -1552,7 +1572,7 @@ impl SimHarness {
         if retro_mode != gm1_lut::RetroDitherMode::Off {
             gm1_lut::apply_retro_dither_rgb8(&mut rgb, w, h, retro_mode);
         }
-        self.ui.active_slot().lab.spatial(&mut rgb, w, h, false, 1);
+        lab.spatial(&mut rgb, w, h, false, self.frame_count as u32);
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(
                 &mut rgb,
