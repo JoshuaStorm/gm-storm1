@@ -641,7 +641,7 @@ impl StormConfig {
     }
 }
 
-fn crc32_ieee(data: &[u8]) -> u32 {
+pub fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
     for &b in data {
         crc ^= b as u32;

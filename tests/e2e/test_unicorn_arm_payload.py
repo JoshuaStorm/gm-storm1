@@ -160,14 +160,57 @@ class TestUnicornArmPayload(unittest.TestCase):
             path.write_bytes(cfg)
             self.assertEqual(self._call(config, service, 0), 0)
 
-        def refresh(event, key, plane=overlay):
-            values = frame + [plane, 720*480*4, 250, 800, 0, 80, 120, -5, event, key, 0]
+        save, restore = struct.unpack_from("<2I", self.payload, 34 * 4)
+        # Bind an editable source to the exact configuration loaded above.
+        body = b"Q33\x01" + bytes(cfg[-4:]) + bytes(33**3 * 6)
+        editable = body + struct.pack("<I", zlib.crc32(body))
+        reader = service + 0x200
+        self.mu.mem_write(reader, bytes.fromhex("1eff2fe1"))
+
+        def read_pair(uc, address, size, unused):
+            name = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 48)).split(b"\0")[0]
+            files = {b"/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN": bytes(cfg),
+                     b"/PRIVATE/LUMIX/LUTS/CUSTOM/CUSTOM_C1.q12": editable}
+            content = files[name]
+            self.assertEqual(uc.reg_read(UC_ARM_REG_R3), len(content))
+            uc.mem_write(uc.reg_read(UC_ARM_REG_R2), content)
+            uc.reg_write(UC_ARM_REG_R0, len(content))
+
+        self.mu.hook_add(UC_HOOK_CODE, read_pair, begin=reader, end=reader)
+        self.assertEqual(self._call(restore, reader, base + 0x180000, len(editable)), 0)
+        editable = editable[:-1] + bytes([editable[-1] ^ 1])
+        self.assertEqual(self._call(restore, reader, base + 0x180000, len(editable)), 1)
+        self.assertEqual(self._call(config, 0, 1), 0xffffffff)
+        self.assertEqual(self._call(save, service, 0, ARENA_BASE, 33**3*12 + 12), 0xffffffff)
+        operations = []
+        driver = service + 0x100
+        self.mu.mem_write(driver, bytes.fromhex("1eff2fe1"))
+
+        def short_write(uc, address, size, unused):
+            op = uc.reg_read(UC_ARM_REG_R0)
+            operations.append(op)
+            if op == 1:
+                block = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R2), 512))
+                self.assertTrue(block.startswith(b'TITLE "CUSTOM_C1"'))
+                self.assertIn(b"LUT_3D_SIZE 33", block)
+            uc.reg_write(UC_ARM_REG_R0, 511 if op == 1 else 0)
+
+        self.mu.hook_add(UC_HOOK_CODE, short_write, begin=driver, end=driver)
+        self.assertEqual(self._call(save, driver, 0, base + 0x180000, 33**3*12 + 12), 1)
+        self.assertEqual(operations, [0, 1, 4])
+
+        def refresh(event, key, plane=overlay, y=0):
+            values = frame + [plane, 720*480*4, 250, 800, 0, 80, 120, -5, event, key, y]
             self.mu.mem_write(desc, struct.pack("<18i", *values))
             return self._call(live, desc)
 
         self.assertEqual(refresh(0, 8, data), 0xffffffff)
         self.assertEqual(refresh(0, 8) >> 2 & 7, 1)
         self.assertTrue(any(self.mu.mem_read(overlay, 720*480*4)))
+        self.assertEqual(refresh(0, 4) >> 2 & 7, 2)
+        self.assertEqual(refresh(3, 540, y=20) >> 8 & 255, 5)
+        self.assertEqual(self._call(self.fn_save_config_bytes, desc, 512), 512)
+        self.assertEqual(bytes(self.mu.mem_read(desc + 18, 11)), b"CLONED_LOOK")
         self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
         for i, bad in [(0, 0x33080000), (1, len(source)-1), (4, 130), (5, 0), (6, 0)]:
             invalid = frame.copy()

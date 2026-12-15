@@ -126,6 +126,9 @@ pub unsafe extern "C" fn gm1_live_frame(desc: *const LiveFrame) -> u32 {
     if state & 1 != 0 {
         return state;
     }
+    if (state >> 8) & 255 == 5 {
+        clone_look(core::slice::from_raw_parts(f.data, f.bytes));
+    }
     tick_live_view();
     update_histogram_yuyv(f.data, f.width, f.height);
     d.overlay.write_bytes(0, OSD_BYTES / 4);
@@ -145,23 +148,361 @@ pub type ConfigIo = unsafe extern "C" fn(u32, *const u8, *mut u8, usize) -> usiz
 /// The service must honor ConfigIo, bound reads to capacity and commit writes
 /// atomically. Run on a worker with a valid SD mount, outside interrupt context.
 #[no_mangle]
-pub unsafe extern "C" fn gm1_config_io(service: ConfigIo, write: u32) -> u32 {
+pub unsafe extern "C" fn gm1_config_io(service: Option<ConfigIo>, write: u32) -> u32 {
+    let Some(service) = service else {
+        return INVALID;
+    };
     if write > 1 {
         return INVALID;
     }
-    let Some(_lease) = RuntimeLease::acquire() else {
+    let Some(_sd) = RuntimeLease::try_lock(&SD_IN_USE) else {
         return BUSY;
     };
     let mut bytes = [0u8; STORM_CFG_BYTES];
     if write == 1 {
+        let Some(_lease) = RuntimeLease::acquire() else {
+            return BUSY;
+        };
         save_config_bytes(bytes.as_mut_ptr(), bytes.len());
     }
-    let path = b"/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN\0";
-    if service(write, path.as_ptr(), bytes.as_mut_ptr(), bytes.len()) != bytes.len() {
+    if service(write, CONFIG_PATH.as_ptr(), bytes.as_mut_ptr(), bytes.len()) != bytes.len() {
         return 1;
     }
     if write == 0 {
+        let Some(_lease) = RuntimeLease::acquire() else {
+            return BUSY;
+        };
         return load_config_bytes(bytes.as_ptr(), bytes.len());
     }
     0
+}
+
+static SD_IN_USE: AtomicBool = AtomicBool::new(false);
+const CONFIG_PATH: &[u8] = b"/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN\0";
+const LUT_BYTES: usize = WORKING_LUT_ENTRIES * size_of::<[u16; 3]>();
+// Editable source and baked export must come from the same instant.
+// The sidecar stores magic, config checksum, little-endian Q12 triples and CRC.
+pub const BASE_BYTES: usize = LUT_BYTES + 12;
+pub const SLOT_SNAPSHOT_BYTES: usize = LUT_BYTES + BASE_BYTES;
+fn base_path(slot: u8) -> [u8; 41] {
+    let mut path = *b"/PRIVATE/LUMIX/LUTS/CUSTOM/CUSTOM_C1.q12\0";
+    let digit = path.len() - 6;
+    path[digit] = b'1' + slot;
+    path
+}
+
+/// Synchronous transactional SD driver. Begin, commit and abort return zero on
+/// success. Append and stage-config return the number of bytes accepted.
+pub type SlotIo = unsafe extern "C" fn(u32, *const u8, *const u8, usize) -> usize;
+const BEGIN: u32 = 0;
+const APPEND: u32 = 1;
+const STAGE_CONFIG: u32 = 2;
+const COMMIT: u32 = 3;
+const ABORT: u32 = 4;
+const STAGE_BASE: u32 = 5;
+
+struct CubeStream {
+    io: SlotIo,
+    path: *const u8,
+    block: [u8; 512],
+    used: usize,
+}
+
+impl CubeStream {
+    fn flush(&mut self) -> core::fmt::Result {
+        if self.used != 0
+            && unsafe { (self.io)(APPEND, self.path, self.block.as_ptr(), self.used) } != self.used
+        {
+            return Err(core::fmt::Error);
+        }
+        self.used = 0;
+        Ok(())
+    }
+}
+
+impl core::fmt::Write for CubeStream {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let mut rest = s.as_bytes();
+        while !rest.is_empty() {
+            let n = rest.len().min(self.block.len() - self.used);
+            self.block[self.used..self.used + n].copy_from_slice(&rest[..n]);
+            rest = &rest[n..];
+            self.used += n;
+            if self.used == self.block.len() {
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Save a consistent snapshot of the active grade and config from an SD worker.
+/// # Safety
+/// Supply an exclusively owned aligned scratch area and a synchronous service
+/// that stages all three files privately until COMMIT. No pointers may be retained.
+/// Call before applying further edits to the requested slot.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_save_slot(
+    service: Option<SlotIo>,
+    slot: u32,
+    scratch: *mut u8,
+    capacity: usize,
+) -> u32 {
+    let Some(io) = service else { return INVALID };
+    if slot >= gm1_ui_core::CUSTOM_SLOT_COUNT as u32
+        || capacity < SLOT_SNAPSHOT_BYTES
+        || !scratch.cast::<u16>().is_aligned()
+        || !external(scratch, SLOT_SNAPSHOT_BYTES)
+    {
+        return INVALID;
+    }
+    let Some(_sd) = RuntimeLease::try_lock(&SD_IN_USE) else {
+        return BUSY;
+    };
+    let pixels = scratch.cast::<[u16; 3]>();
+    let base = scratch.add(LUT_BYTES);
+    let config = {
+        let Some(_lease) = RuntimeLease::acquire() else {
+            return BUSY;
+        };
+        let rt = runtime_mut();
+        if u32::from(rt.ui.config.active_slot) != slot {
+            return INVALID;
+        }
+        core::ptr::copy_nonoverlapping(rt.working_lut_33.as_ptr(), pixels, WORKING_LUT_ENTRIES);
+        core::ptr::copy_nonoverlapping(
+            rt.base_lut_33.as_ptr().cast::<u8>(),
+            base.add(8),
+            LUT_BYTES,
+        );
+        rt.ui.config.encode()
+    };
+    let base_path = base_path(slot as u8);
+    base.copy_from_nonoverlapping(b"Q33\x01".as_ptr(), 4);
+    base.add(4)
+        .copy_from_nonoverlapping(config[STORM_CFG_BYTES - 4..].as_ptr(), 4);
+    let crc = gm1_ui_core::crc32_ieee(core::slice::from_raw_parts(base, BASE_BYTES - 4));
+    base.add(BASE_BYTES - 4)
+        .copy_from_nonoverlapping(crc.to_le_bytes().as_ptr(), 4);
+    let mut path = *b"/PRIVATE/LUMIX/LUTS/CUSTOM/CUSTOM_C1.cube\0";
+    let digit = path.len() - 7;
+    path[digit] = b'1' + slot as u8;
+    let title = core::str::from_utf8(&path[digit - 8..=digit]).unwrap_or("CUSTOM");
+    let lut = Lut3DQ12 {
+        size: WORKING_LUT_SIZE,
+        domain_min: [0.; 3],
+        domain_max: [1.; 3],
+        data: core::slice::from_raw_parts_mut(pixels, WORKING_LUT_ENTRIES),
+    };
+    let mut stream = CubeStream {
+        io,
+        path: path.as_ptr(),
+        block: [0; 512],
+        used: 0,
+    };
+    let control = |op| io(op, path.as_ptr(), core::ptr::null(), 0);
+    if control(BEGIN) != 0 {
+        return 1;
+    }
+    if gm1_lut::serialize_cube_33(&lut, title, &mut stream).is_err()
+        || stream.flush().is_err()
+        || io(STAGE_BASE, base_path.as_ptr(), base, BASE_BYTES) != BASE_BYTES
+        || io(
+            STAGE_CONFIG,
+            CONFIG_PATH.as_ptr(),
+            config.as_ptr(),
+            config.len(),
+        ) != config.len()
+        || control(COMMIT) != 0
+    {
+        control(ABORT);
+        return 1;
+    }
+    0
+}
+
+/// Restore an editable grade at mount, before the first UI edit. A stale,
+/// truncated or corrupt pair leaves the previous runtime untouched.
+/// # Safety
+/// The synchronous read service must respect capacity and initialize every
+/// returned byte. Provide an exclusive caller-owned buffer of BASE_BYTES.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_restore_slot(
+    service: Option<ConfigIo>,
+    scratch: *mut u8,
+    capacity: usize,
+) -> u32 {
+    let Some(io) = service else { return INVALID };
+    if capacity < BASE_BYTES || !external(scratch, BASE_BYTES) {
+        return INVALID;
+    }
+    let Some(_sd) = RuntimeLease::try_lock(&SD_IN_USE) else {
+        return BUSY;
+    };
+    let mut config = [0u8; STORM_CFG_BYTES];
+    if io(0, CONFIG_PATH.as_ptr(), config.as_mut_ptr(), config.len()) != config.len() {
+        return 1;
+    }
+    let Some(cfg) = StormConfig::decode(&config) else {
+        return 1;
+    };
+    let path = base_path(cfg.active_slot);
+    if io(0, path.as_ptr(), scratch, BASE_BYTES) != BASE_BYTES {
+        return 1;
+    }
+    let raw = core::slice::from_raw_parts(scratch, BASE_BYTES);
+    let (body, crc) = raw.split_at(BASE_BYTES - 4);
+    if &body[..4] != b"Q33\x01"
+        || body[4..8] != config[STORM_CFG_BYTES - 4..]
+        || gm1_ui_core::crc32_ieee(body).to_le_bytes() != crc
+        || body[8..]
+            .chunks_exact(2)
+            .any(|v| u16::from_le_bytes([v[0], v[1]]) > gm1_lut::Q12_ONE)
+    {
+        return 1;
+    }
+    let Some(_lease) = RuntimeLease::acquire() else {
+        return BUSY;
+    };
+    let rt = runtime_mut();
+    rt.ui.load_config(cfg);
+    core::ptr::copy_nonoverlapping(
+        body[8..].as_ptr(),
+        rt.base_lut_33.as_mut_ptr().cast::<u8>(),
+        LUT_BYTES,
+    );
+    rebake_active_slot(rt, false);
+    0
+}
+
+#[cfg(test)]
+pub(super) unsafe fn check_slot_worker() {
+    extern crate std;
+    use std::{sync::Mutex, vec, vec::Vec};
+
+    #[derive(Default)]
+    struct Log {
+        operations: Vec<u32>,
+        cube: Vec<u8>,
+        base: Vec<u8>,
+        config: Vec<u8>,
+        path: Vec<u8>,
+        fail: Option<u32>,
+        capture: u32,
+        nested: u32,
+    }
+    static LOG: Mutex<Option<Log>> = Mutex::new(None);
+    unsafe extern "C" fn service(op: u32, path: *const u8, ptr: *const u8, n: usize) -> usize {
+        let mut guard = LOG.lock().unwrap();
+        let log = guard.as_mut().unwrap();
+        log.operations.push(op);
+        if log.fail == Some(op) {
+            return if n == 0 { 1 } else { n - 1 };
+        }
+        match op {
+            BEGIN => {
+                log.path = core::ffi::CStr::from_ptr(path.cast()).to_bytes().to_vec();
+                let mut data = vec![128; 64 * 48 * 2];
+                let frame = CameraFrame {
+                    data: data.as_mut_ptr(),
+                    bytes: data.len(),
+                    width: 64,
+                    height: 48,
+                    stride: 128,
+                    format: YUYV,
+                    owner: CPU_OWNED,
+                };
+                log.capture = gm1_capture_frame(&frame);
+                let mut nested = vec![0u16; SLOT_SNAPSHOT_BYTES / 2];
+                log.nested = gm1_save_slot(
+                    Some(service),
+                    0,
+                    nested.as_mut_ptr().cast(),
+                    SLOT_SNAPSHOT_BYTES,
+                );
+            }
+            APPEND => log
+                .cube
+                .extend_from_slice(core::slice::from_raw_parts(ptr, n)),
+            STAGE_BASE => log
+                .base
+                .extend_from_slice(core::slice::from_raw_parts(ptr, n)),
+            STAGE_CONFIG => log
+                .config
+                .extend_from_slice(core::slice::from_raw_parts(ptr, n)),
+            _ => {}
+        }
+        n
+    }
+    unsafe extern "C" fn read(_: u32, path: *const u8, ptr: *mut u8, n: usize) -> usize {
+        let guard = LOG.lock().unwrap();
+        let log = guard.as_ref().unwrap();
+        let name = core::ffi::CStr::from_ptr(path.cast()).to_bytes_with_nul();
+        let bytes = if name == CONFIG_PATH {
+            &log.config
+        } else if name == base_path(log.config[5]) {
+            &log.base
+        } else {
+            return 0;
+        };
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, n.min(bytes.len()));
+        bytes.len()
+    }
+    let mut memory = vec![0u16; SLOT_SNAPSHOT_BYTES / 2];
+    let scratch = memory.as_mut_ptr().cast();
+    let slot = u32::from(runtime_mut().ui.config.active_slot);
+    let expected = runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES].to_vec();
+    assert_eq!(
+        gm1_save_slot(Some(service), slot, scratch, SLOT_SNAPSHOT_BYTES - 1),
+        INVALID
+    );
+    assert_eq!(
+        gm1_save_slot(Some(service), (slot + 1) % 5, scratch, SLOT_SNAPSHOT_BYTES),
+        INVALID
+    );
+    for fail in [
+        Some(APPEND),
+        Some(STAGE_BASE),
+        Some(STAGE_CONFIG),
+        Some(COMMIT),
+        None,
+    ] {
+        *LOG.lock().unwrap() = Some(Log {
+            fail,
+            ..Log::default()
+        });
+        let result = gm1_save_slot(Some(service), slot, scratch, SLOT_SNAPSHOT_BYTES);
+        let log = LOG.lock().unwrap().take().unwrap();
+        assert_eq!(log.capture & (1 << 1), 1 << 1);
+        assert!(log.capture < 512);
+        assert_eq!(log.nested, BUSY);
+        if fail.is_some() {
+            assert_eq!(result, 1);
+            assert_eq!(log.operations.last(), Some(&ABORT));
+        } else {
+            assert_eq!(result, 0);
+            assert_eq!(log.operations.last(), Some(&COMMIT));
+            assert_eq!(
+                log.path,
+                std::format!("/PRIVATE/LUMIX/LUTS/CUSTOM/CUSTOM_C{}.cube", slot + 1).as_bytes()
+            );
+            assert_eq!(log.config, runtime_mut().ui.config.encode());
+            let mut decoded = vec![[0; 3]; WORKING_LUT_ENTRIES];
+            gm1_lut::parse_cube_into_33(core::str::from_utf8(&log.cube).unwrap(), &mut decoded)
+                .unwrap();
+            assert_eq!(decoded, expected);
+            *LOG.lock().unwrap() = Some(log);
+            runtime_mut().working_lut_33.fill([0; 3]);
+            runtime_mut().base_lut_33.fill([0; 3]);
+            LOG.lock().unwrap().as_mut().unwrap().base[9] ^= 1;
+            assert_eq!(gm1_restore_slot(Some(read), scratch, BASE_BYTES), 1);
+            assert!(runtime_mut().working_lut_33.iter().all(|v| *v == [0; 3]));
+            LOG.lock().unwrap().as_mut().unwrap().base[9] ^= 1;
+            assert_eq!(gm1_restore_slot(Some(read), scratch, BASE_BYTES), 0);
+            assert_eq!(
+                &runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES],
+                expected.as_slice()
+            );
+        }
+    }
 }

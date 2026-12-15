@@ -6,7 +6,7 @@ These are static findings and emulator observations. Stock hardware callback con
 
 | Region | MN103 Address | ARMv7-A Address | Size | Source / Verification |
 | --- | --- | --- | --- | --- |
-| `CODE_CAVE` (`03_armcode.decoded.bin`) | — | `0x002d2000` | `440 KiB` (`0x6e000`) | Ghidra + `build_fw.py` (`~190 KiB` used, 34-word `GM1_DISPATCH` at `+0x00`) |
+| `CODE_CAVE` (`03_armcode.decoded.bin`) | — | `0x002d2000` | `440 KiB` (`0x6e000`) | Ghidra + `build_fw.py` (`~210 KiB` used, 36-word `GM1_DISPATCH` at `+0x00`) |
 | `pool10` / `LUT_ARENA` | `0x13000000` | `0x33000000` | `2 MiB` (`1 MiB` used) | Verified by stock `FUN_0000823a` (`(addr & 0x0fffffff) + 0x30000000`) |
 | `movie_pool1` | `0x13200000` | `0x33200000` | `84 MiB` | Upstream `gm1-v11-luts.json` |
 | ISP LUT Hardware Banks | `0x80880000` (Bank A) / `0x808a0000` (Bank B) | — | `9×9×9` 6-bit | Upstream `gm1_lut_*.S` |
@@ -44,9 +44,15 @@ Default packages install no hooks. The opt-in patcher redirects only the touch h
 | Dispatch word | Platform responsibility |
 | --- | --- |
 | 30 | Call cold start once with interrupts and other workers excluded, a separate stack and a reserved arena. Require STR1. Establish ARM visibility of the linked address first. |
-| 31 | Submit a LiveFrame with CPU-owned packed YUYV, a dedicated back plane, normalized telemetry and at most one decoded input. On success present the custom plane or restore stock if bit 0 is set. Keep stock visible on errors. Consume bits 8–15 for side effects. |
-| 32 | Supply a synchronous SD service on a worker. Load after mount and save on effect 4. Require exact 512-byte transfers and atomic file replacement. Load external LUT and neural model bytes via words 23 and 24. |
+| 31 | Submit a LiveFrame with CPU-owned packed YUYV, a dedicated back plane, normalized telemetry and at most one decoded input. On success present the custom plane or restore stock if bit 0 is set. Keep stock visible on errors. Consume bits 8–15 for side effects. Effect 5 already cloned the current frame. |
+| 32 | Supply a synchronous SD service on a worker. Use for configuration-only transfers. For a saved custom grade use words 34 and 35. Require exact 512-byte transfers and atomic file replacement. Load external LUT and neural model bytes via words 23 and 24. |
 | 33 | Submit a CameraFrame after producer completion and cache synchronization, before encoder ownership. Return the stage mask, then resume the normal encoder path exactly once. Mode A assumes ISP grading upstream. |
+| 34 | On effect 4 submit the zero-based slot in bits 5–7, an SD service and 431,256 bytes of aligned caller scratch before further edits. The snapshot includes the baked cube and the editable source. |
+| 35 | At mount, before UI edits, restore the active configuration and its paired source through the read service with 215,634 bytes of scratch. A missing or mismatched pair returns 1 without changing the runtime. Use word 32 for legacy configurations without a source. |
+
+The worker must reserve its scratch separately from the arena, live frame, capture and display buffers. The SD driver receives synchronous operations. Begin (0) creates a private transaction for the slot path. Append (1) writes cube chunks of up to 512 bytes. Stage source (5) stores the Q12 file and stage config (2) stores the config. Commit (3) publishes the set and abort (4) discards it. Return exact byte counts on transfers and zero on successful control operations. Keep both previous files and the previous config recoverable until commit succeeds. The driver is responsible for recovery after power loss. No real camera driver has been verified.
+
+The .q12 file contains four magic bytes (51 33 33 01), the four little-endian config CRC bytes, 35,937 little-endian RGB u16 triples and a trailing IEEE CRC32 over all preceding bytes. Restoring the source applies the saved slider settings once. The exported .cube already includes them.
 
 Use the C layouts in [camera.rs](../crates/gm1-firmware/src/camera.rs). Bytes and stride must exactly match packed YUYV. Reject padded or planar sources until adapted. BUSY (0xfffffffe) means no ownership was acquired. Drop a busy preview and retry pending input or SD work. INVALID (0xffffffff) means reject the descriptor. Both require checking before decoding bitfields. The emulator injects synthetic camera events and an SD service. Its separate mappings do not prove physical aliasing or exclusive DMA access.
 

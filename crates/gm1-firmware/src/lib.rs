@@ -19,18 +19,20 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// owner on the camera's RTOS. The caller must retry the whole operation.
 pub const BUSY: u32 = 0xffff_fffe;
 static IN_USE: AtomicBool = AtomicBool::new(false);
-struct RuntimeLease;
+struct RuntimeLease(&'static AtomicBool);
 impl RuntimeLease {
     fn acquire() -> Option<Self> {
-        IN_USE
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        Self::try_lock(&IN_USE)
+    }
+    fn try_lock(flag: &'static AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .ok()
-            .map(|_| Self)
+            .map(|_| Self(flag))
     }
 }
 impl Drop for RuntimeLease {
     fn drop(&mut self) {
-        IN_USE.store(false, Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -140,8 +142,10 @@ pub struct DispatchTable {
     pub sync_hud_sensors: extern "C" fn(u32, u32, i32) -> u32,
     pub cold_start: unsafe extern "C" fn() -> u32,
     pub live_frame: unsafe extern "C" fn(*const LiveFrame) -> u32,
-    pub config_io: unsafe extern "C" fn(ConfigIo, u32) -> u32,
+    pub config_io: unsafe extern "C" fn(Option<ConfigIo>, u32) -> u32,
     pub capture_frame: unsafe extern "C" fn(*const CameraFrame) -> u32,
+    pub save_slot: unsafe extern "C" fn(Option<SlotIo>, u32, *mut u8, usize) -> u32,
+    pub restore_slot: unsafe extern "C" fn(Option<ConfigIo>, *mut u8, usize) -> u32,
 }
 
 #[no_mangle]
@@ -181,6 +185,8 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     live_frame: gm1_live_frame,
     config_io: gm1_config_io,
     capture_frame: gm1_capture_frame,
+    save_slot: gm1_save_slot,
+    restore_slot: gm1_restore_slot,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -554,7 +560,8 @@ pub unsafe extern "C" fn gm1_upload_identity_isp_lut(
 ///
 /// Returns packed state word:
 /// - bits `[0..1]`: shell_mode (`0` = CustomShellActive, `1` = StockFallbackMode)
-/// - bits `[2..3]`: active_screen (`0` = LiveViewHud, `1` = LutQuickMenu, `2` = LutEditorScreen)
+/// - bits `[2..4]`: active_screen (`0` = LiveViewHud, `1` = LutQuickMenu, `2` = LutEditorScreen)
+/// - bits `[5..7]`: zero-based custom slot for save requests
 /// - bits `[8..15]`: side_effect code (`0` = None, `1` = OSD unsuppressed, `2` = OSD suppressed, `3` = LUT changed, `4` = Save)
 /// - bits `[16..31]`: current ISO value
 #[no_mangle]
@@ -598,6 +605,7 @@ fn route_input(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
         ActiveScreen::StartupSplash => 3,
         ActiveScreen::GlitchRackScreen => 4,
     };
+    let mut slot_bits = 0;
     let eff_bits: u32 = match eff {
         UiSideEffect::None => 0,
         UiSideEffect::SetStockOsdSuppressed(false) => 1,
@@ -610,12 +618,16 @@ fn route_input(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
             rebake_active_slot(rt, false);
             3
         }
-        UiSideEffect::SaveCustomLutAndConfig { .. } => 4,
+        UiSideEffect::SaveCustomLutAndConfig { slot } => {
+            rt.ui.status_toast = gm1_ui_core::FixedName::new("SAVE REQUESTED");
+            slot_bits = u32::from(slot) << 5;
+            4
+        }
         UiSideEffect::CloneLookRequested => 5,
     };
     let iso_bits = rt.ui.exposure.iso as u32;
 
-    shell_bits | (screen_bits << 2) | (eff_bits << 8) | (iso_bits << 16)
+    shell_bits | (screen_bits << 2) | slot_bits | (eff_bits << 8) | (iso_bits << 16)
 }
 
 /// Renders the current `UiViewModel` into a `720×480` ARGB8888 OSD framebuffer and cleans D-cache.
@@ -948,17 +960,18 @@ pub unsafe extern "C" fn gm1_clone_look_from_yuyv(yuyv_ptr: *const u8, len: usiz
         return 1;
     }
     let buf = core::slice::from_raw_parts(yuyv_ptr, len);
+    clone_look(buf);
+    0
+}
+
+unsafe fn clone_look(buf: &[u8]) {
     let stats = extract_oklab_stats_yuyv(buf);
     let rt = runtime_mut();
-    synthesize_color_clone_lut33_into(
-        OklabStats::neutral_baseline(),
-        stats,
-        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
-    );
-    rt.base_hybrid
-        .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
+    synthesize_color_clone_lut33_into(OklabStats::neutral_baseline(), stats, &mut rt.base_lut_33);
+    rebake_active_slot(rt, false);
     adapt_cloned_neural_head(stats);
-    0
+    rt.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new("CLONED_LOOK");
+    rt.ui.status_toast = gm1_ui_core::FixedName::new("LOOK CLONED");
 }
 
 /// Applies the isolated HDRnet `int8` spatial Neural Look in-place to a `YUYV` buffer.
@@ -1931,6 +1944,7 @@ mod tests {
             assert_eq!(rt.ui.remaining_shots, 95);
             assert_eq!(rt.ui.roll_tenths_deg, -25);
         }
+        unsafe { camera::check_slot_worker() };
         let hist_flags = unsafe { gm1_update_histogram_yuyv(still_yuyv.as_ptr(), 64, 48) };
         assert_ne!(hist_flags, 0xFFFF_FFFF);
         assert_eq!(
