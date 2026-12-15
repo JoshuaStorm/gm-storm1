@@ -271,7 +271,11 @@ impl CacheControl for Armv7CacheControl {
         {
             let mut cur = (addr as usize) & !(DCACHE_LINE_BYTES - 1);
             let end = (addr as usize).saturating_add(len);
-            let end4 = end.saturating_sub(DCACHE_LINE_BYTES * 3);
+            // The unrolled loop advances by 128 in an ARM register. Leave
+            // the last group to the saturating tail if that advance would wrap.
+            let end4 = end
+                .saturating_sub(DCACHE_LINE_BYTES * 3)
+                .min(usize::MAX - (DCACHE_LINE_BYTES * 4 - 1));
             while cur < end4 {
                 // 4x unrolled DCCMVAC (128 bytes per branch) to minimize loop overhead.
                 core::arch::asm!(

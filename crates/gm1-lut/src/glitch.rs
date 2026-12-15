@@ -542,7 +542,11 @@ impl GlitchRack {
 
 /// Applies all enabled layers in `rack` sequentially in signal-chain order to an `RGB888` buffer.
 pub fn apply_glitch_rack_rgb8(rgb: &mut [u8], width: usize, height: usize, rack: GlitchRack) {
-    if !rack.is_active() || width < 4 || height < 4 || rgb.len() < width * height * 3 {
+    if !rack.is_active()
+        || width < 4
+        || height < 4
+        || width.checked_mul(height).is_none_or(|n| n > rgb.len() / 3)
+    {
         return;
     }
     for layer in GlitchLayer::ALL {
@@ -572,7 +576,7 @@ pub fn apply_glitch_rack_yuyv(yuyv: &mut [u8], width: usize, height: usize, rack
         || width < 4
         || height < 4
         || !width.is_multiple_of(2)
-        || yuyv.len() < width * height * 2
+        || width.checked_mul(height).is_none_or(|n| n > yuyv.len() / 2)
     {
         return;
     }
@@ -659,7 +663,7 @@ pub fn apply_glitch_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: Glitc
         || cfg.intensity_pct == 0
         || width < 4
         || height < 4
-        || rgb.len() < width * height * 3
+        || width.checked_mul(height).is_none_or(|n| n > rgb.len() / 3)
     {
         return;
     }
@@ -694,7 +698,7 @@ pub fn apply_glitch_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Glit
         || width < 4
         || height < 4
         || !width.is_multiple_of(2)
-        || yuyv.len() < width * height * 2
+        || width.checked_mul(height).is_none_or(|n| n > yuyv.len() / 2)
     {
         return;
     }
@@ -1026,7 +1030,7 @@ fn glitch_pixel_sort_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize) {
     // Wider luminance span and longer max melt length at higher intensity
     let lo_thresh = (165usize.saturating_sub(amt)).max(45) as u8;
     let hi_thresh = (210usize + (amt * 45) / 100).min(255) as u8;
-    let max_span = ((h * (12 + amt / 2)) / 100).clamp(8, h);
+    let max_span = ((h * (12 + amt / 2)) / 100).clamp(8.min(h), h);
 
     for x in 0..w {
         let mut y = 0usize;
@@ -1059,7 +1063,7 @@ fn glitch_pixel_sort_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize) {
     let pairs = w / 2;
     let lo_thresh = (165usize.saturating_sub(amt)).max(45) as u8;
     let hi_thresh = (210usize + (amt * 45) / 100).min(255) as u8;
-    let max_span = ((h * (12 + amt / 2)) / 100).clamp(8, h);
+    let max_span = ((h * (12 + amt / 2)) / 100).clamp(8.min(h), h);
 
     for px in 0..pairs {
         let mut y = 0usize;
@@ -1431,7 +1435,7 @@ fn glitch_stair_echo_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: 
     let step_y = ((h * (4 + amt / 12)) / 480).max(2).min(h / 6);
     let mix = ((amt as u32 * 210) / 100).min(230);
     for s in 0..num_slices {
-        let hs = hash32(seed.wrapping_add(s as u32 * 0x517C_C1B7));
+        let hs = hash32(seed.wrapping_add((s as u32).wrapping_mul(0x517C_C1B7)));
         let y0 = ((hs as usize) % (h - step_y.max(2))).max(step_y);
         let slice_h = ((h / 10) + ((hs >> 8) as usize % (h / 8).max(4))).min(h - y0);
         // Iterate forward so each echoed stair feeds the next (true recursive DMA feedback!)
@@ -1459,7 +1463,7 @@ fn glitch_stair_echo_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
         return;
     }
     for s in 0..num_slices {
-        let hs = hash32(seed.wrapping_add(s as u32 * 0x517C_C1B7));
+        let hs = hash32(seed.wrapping_add((s as u32).wrapping_mul(0x517C_C1B7)));
         let y0 = ((hs as usize) % (h - step_y.max(2))).max(step_y);
         let slice_h = ((h / 10) + ((hs >> 8) as usize % (h / 8).max(4))).min(h - y0);
         for y in y0..(y0 + slice_h) {
@@ -2591,6 +2595,52 @@ mod tests {
     use std::vec;
 
     use super::*;
+
+    #[test]
+    fn rack_seeded_shapes_and_guard_bytes() {
+        let mut seed = 0x31415926u32;
+        for n in 0..100 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let w = 4 + ((seed as usize) % 40);
+            let h = 4 + n % 33;
+            let mut rack = GlitchRack {
+                seed: seed as u16,
+                enabled_mask: seed & GlitchRack::MASK_ALL,
+                ..GlitchRack::default()
+            };
+            for (i, v) in rack.amounts.iter_mut().enumerate() {
+                *v = (seed.rotate_left(i as u32) % 101) as u8;
+            }
+            for channels in [2, 3] {
+                let len = w * h * channels;
+                let mut buf = vec![0xacu8; len + 2];
+                for (i, v) in buf[1..=len].iter_mut().enumerate() {
+                    *v = (i as u8).wrapping_add(seed as u8);
+                }
+                let before = buf.clone();
+                let apply = |data: &mut [u8]| {
+                    if channels == 2 {
+                        apply_glitch_rack_yuyv(data, w, h, rack)
+                    } else {
+                        apply_glitch_rack_rgb8(data, w, h, rack)
+                    }
+                };
+                apply_glitch_rack_rgb8(&mut buf, usize::MAX, 6, rack);
+                apply_glitch_rack_yuyv(&mut buf, usize::MAX - 1, 6, rack);
+                assert_eq!(buf, before);
+                apply(&mut buf[1..=len]);
+                assert_eq!((buf[0], buf[len + 1]), (0xac, 0xac));
+                if channels == 2 && !w.is_multiple_of(2) {
+                    assert_eq!(buf, before);
+                }
+                let mut second = before.clone();
+                apply(&mut second[1..len]);
+                assert_eq!(second, before);
+                apply(&mut second[1..=len]);
+                assert_eq!(buf, second);
+            }
+        }
+    }
 
     fn sample_gradient_rgb(w: usize, h: usize) -> vec::Vec<u8> {
         let mut rgb = vec![0u8; w * h * 3];

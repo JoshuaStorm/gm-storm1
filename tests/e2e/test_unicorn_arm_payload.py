@@ -251,6 +251,11 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(dccmvac_count, 4)
         self.assertTrue(dsb_seen)
         self.assertTrue(isb_seen)
+        for address, length in [(1, 0), (31, 2), (32, 129), (0xffffff80, 127)]:
+            dccmvac_count = 0
+            self._call(self.fn_clean_dcache, address, length)
+            expected = ((address % 32 + length + 31) // 32) if length else 0
+            self.assertEqual(dccmvac_count, expected)
 
     def test_upload_isp_lut_populates_shaper_and_10x10x10_buffer_with_cache_clean(self) -> None:
         dccmvac_count = 0

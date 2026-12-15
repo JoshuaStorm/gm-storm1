@@ -1808,6 +1808,31 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(not(miri))]
+    fn mutated_sector_decode_is_bounded() {
+        let original = StormConfig::default().encode();
+        for i in 0..STORM_CFG_BYTES {
+            assert!(StormConfig::decode(&original[..i]).is_none());
+            let mut bytes = original;
+            bytes[i] ^= 0xff;
+            assert!(StormConfig::decode(&bytes).is_none());
+            let crc = crc32_ieee(&bytes[..508]);
+            bytes[508..].copy_from_slice(&crc.to_le_bytes());
+            if let Some(cfg) = StormConfig::decode(&bytes) {
+                assert!((cfg.active_slot as usize) < CUSTOM_SLOT_COUNT);
+                for slot in cfg.slots {
+                    assert!(slot.lut_name.as_str().len() <= LUT_NAME_LEN);
+                    assert!(slot.params.glitch_rack.amounts.iter().all(|&v| v <= 100));
+                    assert_eq!(
+                        slot.params.glitch_rack.enabled_mask & !GlitchRack::MASK_ALL,
+                        0
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_one_button_exposure_triangle_and_dial() {
         let mut ui = UiController::default();
         assert_eq!(ui.exposure.iso, 200);

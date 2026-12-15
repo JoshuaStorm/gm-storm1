@@ -57,6 +57,7 @@ jobs:
             tests/e2e/test_perf_budgets.py \
             tests/test_arm_stack.py \
             tests/test_coverage_map.py \
+            tests/test_numeric_proofs.py \
             tests/test_lut_pack.py \
             tests/test_superopt.py
 

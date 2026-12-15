@@ -515,6 +515,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mutated_lut_inputs_do_not_cross_destination() {
+        let mut guarded = vec![[0xbeef; 3]; WORKING_LUT_ENTRIES + 2];
+        let source = b"LUT_3D_SIZE 2\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n";
+        for i in 0..source.len() {
+            for byte in [0, b'-', b'9', b'e', b'.', b' ', b'\n'] {
+                let mut input = *source;
+                input[i] = byte;
+                let text = core::str::from_utf8(&input).unwrap();
+                for ext in ["cube", "vlt", "3dl"] {
+                    if let Ok(lut) =
+                        parse_any_lut_into_33(ext, text, &mut guarded[1..=WORKING_LUT_ENTRIES])
+                    {
+                        assert!(lut.data.iter().flatten().all(|&x| x <= Q12_ONE));
+                    }
+                    assert_eq!(guarded[0], [0xbeef; 3]);
+                    assert_eq!(guarded[WORKING_LUT_ENTRIES + 1], [0xbeef; 3]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_arbitrary_cube_sizes_and_1d_cube_and_vlt_and_3dl() {
         let mut dst = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
 

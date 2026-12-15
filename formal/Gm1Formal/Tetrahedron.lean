@@ -162,22 +162,22 @@ def neonTetrahedralRgb8 (c000 v1 v2 c111 w1 w2 w3 : BitVec 16) : BitVec 16 :=
   let res : BitVec 16 := c000 + d4n
   res >>> 4
 
-/-- Helper lemma (zero multipliers!): for any Q12 vertices `a, b ≤ 4095`, signed 16-bit
+/-- Helper lemma (zero multipliers!): for any Q12 vertices `a, b ≤ 4096`, signed 16-bit
     subtraction `(a - b).signExtend 32` is bit-exact to `a.zeroExtend 32 - b.zeroExtend 32`. -/
-private theorem q12_sub_sext_eq (a b : BitVec 16) (ha : a ≤ 4095#16) (hb : b ≤ 4095#16) :
+private theorem q12_sub_sext_eq (a b : BitVec 16) (ha : a ≤ 4096#16) (hb : b ≤ 4096#16) :
     (a - b).signExtend 32 = a.zeroExtend 32 - b.zeroExtend 32 := by
   bv_decide
 
-/-- Helper lemma: for any Q12 weight `w ≤ 4095`, `w.signExtend 32 = w.zeroExtend 32`. -/
-private theorem q12_sext_eq_zext (w : BitVec 16) (hw : w ≤ 4095#16) :
+/-- Helper lemma: for any Q12 weight `w ≤ 4096`, `w.signExtend 32 = w.zeroExtend 32`. -/
+private theorem q12_sext_eq_zext (w : BitVec 16) (hw : w ≤ 4096#16) :
     w.signExtend 32 = w.zeroExtend 32 := by
   bv_decide
 
 /-- Theorem 3: ARMv7-A NEON `tetrahedral_interp_rgb8_neon` is **100% bit-exact** to the scalar
-    Q12 reference with zero intermediate overflow for ALL valid Q12 vertices & weights. -/
+    Q12 reference under 32-bit lane arithmetic for ALL valid Q12 vertices & weights. -/
 theorem neon_tetrahedral_exact (c000 v1 v2 c111 w1 w2 w3 : BitVec 16)
-    (hc0 : c000 ≤ 4095#16) (hv1 : v1 ≤ 4095#16) (hv2 : v2 ≤ 4095#16) (hc1 : c111 ≤ 4095#16)
-    (hw1 : w1 ≤ 4095#16) (hw2 : w2 ≤ 4095#16) (hw3 : w3 ≤ 4095#16) :
+    (hc0 : c000 ≤ 4096#16) (hv1 : v1 ≤ 4096#16) (hv2 : v2 ≤ 4096#16) (hc1 : c111 ≤ 4096#16)
+    (hw1 : w1 ≤ 4096#16) (hw2 : w2 ≤ 4096#16) (hw3 : w3 ≤ 4096#16) :
     neonTetrahedralRgb8 c000 v1 v2 c111 w1 w2 w3 =
     scalarTetrahedralRgb8 c000 v1 v2 c111 w1 w2 w3 := by
   simp only [neonTetrahedralRgb8, scalarTetrahedralRgb8, vmlalS16, vmullS16, vrshrS32_12,
@@ -224,9 +224,9 @@ theorem neon_bake_contrast_no_overflow (v c : BitVec 16)
     (`6738` bytes), and interior offsets `o1 ∈ {1, 33, 1089}`, `o2 = o1 + s2 ≤ 1122`. -/
 theorem packed_stride_sort_valid (fr fg fb : BitVec 16)
     (hfr : fr ≤ 127#16) (hfg : fg ≤ 127#16) (hfb : fb ≤ 127#16) :
-    let a0 : BitVec 32 := (fr.zeroExtend 32 <<< 16) ||| 1#32
-    let b0 : BitVec 32 := (fg.zeroExtend 32 <<< 16) ||| 33#32
-    let c0 : BitVec 32 := (fb.zeroExtend 32 <<< 16) ||| 1089#32
+    let a0 : BitVec 32 := (fr.zeroExtend 32 <<< 16) ||| 6#32
+    let b0 : BitVec 32 := (fg.zeroExtend 32 <<< 16) ||| 198#32
+    let c0 : BitVec 32 := (fb.zeroExtend 32 <<< 16) ||| 6534#32
     -- 3-step branchless descending sort (scalar BitVecs so bv_decide bit-blasts directly)
     let a1 := if BitVec.ult a0 b0 then b0 else a0
     let b1 := if BitVec.ult a0 b0 then a0 else b0
@@ -241,8 +241,9 @@ theorem packed_stride_sort_valid (fr fg fb : BitVec 16)
     let s2 := b3 &&& 0xFFFF#32
     let s3 := c2 &&& 0xFFFF#32
     BitVec.ule d2 d1 ∧ BitVec.ule d3 d2 ∧
-    s1 + s2 + s3 = 1123#32 ∧
-    s1 + s2 ≤ 1122#32 := by
+    s1 + s2 + s3 = 6738#32 ∧
+    s1 ≤ 6534#32 ∧ s1 + s2 ≤ 6732#32 ∧
+    ((s1 ||| ((s1+s2) <<< 16)) >>> 16) = s1+s2 := by
   bv_decide
 
 end Gm1Formal.Tetrahedron
