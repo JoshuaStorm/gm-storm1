@@ -111,6 +111,25 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.emu_start(fn_addr, SENTINEL_LR)
         return int(self.mu.reg_read(UC_ARM_REG_R0))
 
+    def test_packed_photographic_parity(self):
+        import os
+        import tempfile
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"fixtures.bin"
+            subprocess.run(["cargo", "test", "-q", "-p", "gm1-lut", "--lib", "packed_arm_reference"],
+                           cwd=ROOT, check=True, env=dict(os.environ, GM1_ARM_FIXTURES=str(path)))
+            corpus = path.read_bytes()
+        size = 96*48*2
+        self.assertEqual(len(corpus), 20*size)
+        for offset in range(0, len(corpus), size*2):
+            src = corpus[offset:offset+size]
+            reference = corpus[offset+size:offset+2*size]
+            self.mu.mem_write(MOCK_YUYV_ADDR, src)
+            self.assertEqual(self._call(self.fn_process_yuv, MOCK_YUYV_ADDR, size), 0)
+            actual = self.mu.mem_read(MOCK_YUYV_ADDR, size)
+            self.assertEqual(max(abs(a-b) for a,b in zip(actual, reference)), 0, offset//(2*size))
+
     def test_full_rack_and_editor(self):
         data = MOCK_YUYV_ADDR
         src = bytes((i*73 + i//11) % 256 for i in range(64*32*2))

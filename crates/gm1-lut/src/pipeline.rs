@@ -1753,6 +1753,7 @@ pub fn generate_filmic_demo_lut_33(out: &mut [[u16; 3]]) {
 
 #[cfg(test)]
 mod tests {
+    mod fidelity;
     extern crate std;
     use std::string::String;
     use std::vec;

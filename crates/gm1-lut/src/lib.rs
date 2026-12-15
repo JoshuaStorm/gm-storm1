@@ -182,6 +182,9 @@ pub struct Lut3DQ12<'a> {
 impl<'a> Lut3DQ12<'a> {
     /// Initializes an identity 3D LUT of `size` (`2..=65`) in `data` with zero inner-loop divisions.
     pub fn init_identity(size: usize, data: &'a mut [[u16; 3]]) -> Result<Self, LutError> {
+        if !(2..=65).contains(&size) {
+            return Err(LutError::UnsupportedSize(size));
+        }
         let expected = size * size * size;
         if data.len() < expected {
             return Err(LutError::BufferTooSmall);
