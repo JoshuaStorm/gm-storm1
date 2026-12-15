@@ -1,19 +1,39 @@
 //! Analog Lab. A slot stores ten controls per page as pairs of four-bit values.
 use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
 mod film;
-pub const PAGES: &[&str] = &["EMULSION"];
-pub const LABELS: &[[&str; 10]] = &[[
-    "Process",
-    "Latitude",
-    "Toe",
-    "Shoulder",
-    "Base fog",
-    "Red speed",
-    "Green speed",
-    "Blue speed",
-    "Crossover",
-    "Density",
-]];
+mod tape;
+#[repr(C)]
+struct Rows {
+    rgb: [[u8; 3]; 8192],
+    signal: [i16; 8192],
+}
+pub const PAGES: &[&str] = &["EMULSION", "TAPE"];
+pub const LABELS: &[[&str; 10]] = &[
+    [
+        "Process",
+        "Latitude",
+        "Toe",
+        "Shoulder",
+        "Base fog",
+        "Red speed",
+        "Green speed",
+        "Blue speed",
+        "Crossover",
+        "Density",
+    ],
+    [
+        "Format",
+        "Bandwidth",
+        "Delay",
+        "Phase",
+        "Timebase",
+        "Cross color",
+        "Dot crawl",
+        "Head switch",
+        "RF noise",
+        "Dropout",
+    ],
+];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Lab(pub [u8; 30]);
 
@@ -35,6 +55,7 @@ impl Lab {
                 "SOLARIZE",
                 "SPLIT TONE",
             ],
+            10 => &["OFF", "NTSC", "PAL", "VHS", "U-MATIC", "VIDEO8"],
             _ => &[],
         }
     }
@@ -50,7 +71,7 @@ impl Lab {
     }
 
     pub fn spatial(self, data: &mut [u8], w: usize, h: usize, yuyv: bool, seed: u32) -> bool {
-        if self.get(0) != 7
+        if (self.get(0) != 7 && self.get(10) == 0)
             || w == 0
             || w > 8192
             || h == 0
@@ -67,8 +88,8 @@ impl Lab {
             return false;
         };
         // SAFETY: integer-only row, completely replaced before each read.
-        let line = unsafe { lease.view::<[[u8; 3]; 8192]>() };
-        let row = &mut line[..w];
+        let line = unsafe { lease.view::<Rows>() };
+        let row = &mut line.rgb[..w];
         for (y, bytes) in data.chunks_exact_mut(stride).take(h).enumerate() {
             if yuyv {
                 for (pair, p) in bytes.chunks_exact(4).zip(row.chunks_exact_mut(2)) {
@@ -83,6 +104,9 @@ impl Lab {
             }
             if self.get(0) == 7 {
                 film::reticulate(row, y, seed);
+            }
+            if self.get(10) != 0 {
+                self.tape(row, &mut line.signal[..w], y, h, seed);
             }
             if yuyv {
                 for (pair, p) in bytes.chunks_exact_mut(4).zip(row.chunks_exact(2)) {
