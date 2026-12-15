@@ -16,10 +16,10 @@ use embedded_graphics_core::{
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
     apply_glitch_rack_rgb8, apply_grain_rgb8, apply_halation_rgb8, apply_light_leak_rgb8,
-    bake_working_lut, generate_recipe_lut_33, parse_any_lut_into_33, parse_cube_into_33,
-    serialize_cube_33, ColorChromeEffect, FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm,
-    GrainConfig, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, LutPipeline,
-    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    bake_working_lut, generate_recipe_lut_33, parse_any_lut_into_33, serialize_cube_33,
+    ColorChromeEffect, FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm, GrainConfig,
+    GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES,
+    WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -348,13 +348,13 @@ impl SimHarness {
         let path_a = format!("{LUT_DIR}{}.cube", vm.active_lut_name.as_str());
         if let Some(bytes) = self.sd.get_bytes(&path_a) {
             if let Ok(text) = core::str::from_utf8(bytes) {
-                let _ = parse_cube_into_33(text, &mut self.base_lut_a);
+                let _ = parse_any_lut_into_33("cube", text, &mut self.base_lut_a);
             }
         }
         let path_b = format!("{LUT_DIR}{}.cube", vm.secondary_lut_name.as_str());
         if let Some(bytes) = self.sd.get_bytes(&path_b) {
             if let Ok(text) = core::str::from_utf8(bytes) {
-                let _ = parse_cube_into_33(text, &mut self.base_lut_b);
+                let _ = parse_any_lut_into_33("cube", text, &mut self.base_lut_b);
             }
         }
         self.rebake_lut();

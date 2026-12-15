@@ -33,6 +33,16 @@ class TestVerificationCoverageMap(unittest.TestCase):
         self.assertGreaterEqual(len(m["anneal_v2_roots"]), 1)
         self.assertGreaterEqual(m["lean_theorem_count"], 13)
 
+    def test_arm_floor_and_individual_exports(self):
+        entries = {f"gm1_fn{i}": {"executed": 1} for i in range(36)}
+        layer = dict(gm1_total_insns=1001, gm1_executed_insns=701, per_function=entries)
+        self.assertEqual(coverage_report.arm_regressions(layer), [])
+        layer["gm1_executed_insns"] = 700
+        self.assertTrue(coverage_report.arm_regressions(layer))
+        layer["gm1_executed_insns"] = 990
+        entries["gm1_fn3"]["executed"] = 0
+        self.assertIn("gm1_fn3", coverage_report.arm_regressions(layer)[0])
+
     def test_assembly_changes_require_review(self):
         files = verification.inventory()
         row = next(r for r in files["crates/gm1-lut/src/pipeline.rs"] if r["kind"] == "asm")

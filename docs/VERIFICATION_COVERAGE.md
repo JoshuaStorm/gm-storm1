@@ -11,46 +11,46 @@ all `#![no_std]` firmware crates.
 - **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 40 theorem declarations. The separate Lean build checks these proofs.
 - **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** 11 `.fpu neon` `asm!` blocks audited (0 ABI violations)
 - **Miri in CI** covers UI core and selected LUT tests.
-- **Unicorn ARMv7-A Bare-Metal Reachability:** 17403/36972 `gm1_*` instructions (47.1%), 107/153 `gm1_*` functions executed
+- **Unicorn ARMv7-A Bare-Metal Reachability:** 26770/36955 `gm1_*` instructions (72.4%), 138/153 `gm1_*` functions executed
 
 ## Layer 1 — Host LLVM source coverage
 
 | Crate | Lines | Regions | Functions |
 |---|---:|---:|---:|
-| `gm1-firmware` | 1322/1557 (**84.9%**) | 2101/2490 (**84.4%**) | 75/86 (87.2%) |
+| `gm1-firmware` | 1339/1572 (**85.2%**) | 2132/2519 (**84.6%**) | 75/86 (87.2%) |
 | `gm1-hal` | 8/8 (**100.0%**) | 3/3 (**100.0%**) | 1/1 (100.0%) |
-| `gm1-lut` | 7179/7600 (**94.5%**) | 12847/13452 (**95.5%**) | 391/404 (96.8%) |
-| `gm1-sim` | 1258/3649 (**34.5%**) | 2154/5833 (**36.9%**) | 67/224 (29.9%) |
+| `gm1-lut` | 7193/7614 (**94.5%**) | 12871/13478 (**95.5%**) | 391/404 (96.8%) |
+| `gm1-sim` | 1258/3649 (**34.5%**) | 2156/5835 (**36.9%**) | 67/224 (29.9%) |
 | `gm1-ui-core` | 1369/1522 (**89.9%**) | 1888/2069 (**91.3%**) | 103/105 (98.1%) |
 | `gm1-ui-theme` | 1468/1634 (**89.8%**) | 2381/2668 (**89.2%**) | 42/43 (97.7%) |
 
 ## Layer 2 — Unicorn ARMv7-A Bare-Metal Reachability (`gm1-payload`)
 
-- Disassembled instructions in reached ARM blocks: **21419/49914 (42.9%)**
-- `gm1_*` instructions in reached ARM blocks: **17403/36972 (47.1%)**
+- Disassembled instructions in reached ARM blocks: **31365/49896 (62.9%)**
+- `gm1_*` instructions in reached ARM blocks: **26770/36955 (72.4%)**
 
 | Exported C-ABI Entry | Executed / Total Insns | Reachability |
 |---|---:|---:|
 | `gm1_apply_date_stamp_yuyv` | 66/69 | **95.7%** |
 | `gm1_apply_glitch_rack_yuyv` | 73/76 | **96.1%** |
-| `gm1_apply_grain_yuyv` | 0/76 | **0.0%** |
+| `gm1_apply_grain_yuyv` | 73/76 | **96.1%** |
 | `gm1_apply_halation_yuyv` | 55/58 | **94.8%** |
 | `gm1_apply_light_leak_yuyv` | 58/61 | **95.1%** |
 | `gm1_apply_mode_b17_yuyv` | 38/41 | **92.7%** |
 | `gm1_apply_neural_look_yuyv` | 55/58 | **94.8%** |
 | `gm1_apply_retro_dither_yuyv` | 57/60 | **95.0%** |
-| `gm1_benchmark_slider_rebake` | 0/60 | **0.0%** |
+| `gm1_benchmark_slider_rebake` | 57/60 | **95.0%** |
 | `gm1_capture_frame` | 5/5 | **100.0%** |
 | `gm1_clean_dcache_range` | 4/4 | **100.0%** |
 | `gm1_clone_look_from_yuyv` | 31/34 | **91.2%** |
 | `gm1_cold_start` | 8/8 | **100.0%** |
 | `gm1_config_io` | 70/76 | **92.1%** |
-| `gm1_hook_pre_jpeg_yuv` | 0/30 | **0.0%** |
-| `gm1_hook_touch_hitbox` | 0/41 | **0.0%** |
+| `gm1_hook_pre_jpeg_yuv` | 27/30 | **90.0%** |
+| `gm1_hook_touch_hitbox` | 39/41 | **95.1%** |
 | `gm1_live_frame` | 149/156 | **95.5%** |
 | `gm1_load_config_bytes` | 16/19 | **84.2%** |
-| `gm1_load_lut_file_bytes` | 0/2377 | **0.0%** |
-| `gm1_load_neural_model_bytes` | 0/560 | **0.0%** |
+| `gm1_load_lut_file_bytes` | 1260/2360 | **53.4%** |
+| `gm1_load_neural_model_bytes` | 554/560 | **98.9%** |
 | `gm1_on_input_event` | 16/19 | **84.2%** |
 | `gm1_preview_frame` | 5/5 | **100.0%** |
 | `gm1_process_still_frame_yuyv` | 17/20 | **85.0%** |
@@ -60,7 +60,7 @@ all `#![no_std]` firmware crates.
 | `gm1_restore_slot` | 150/158 | **94.9%** |
 | `gm1_save_config_bytes` | 16/19 | **84.2%** |
 | `gm1_save_slot` | 291/330 | **88.2%** |
-| `gm1_slider_preview_10` | 0/144 | **0.0%** |
+| `gm1_slider_preview_10` | 141/144 | **97.9%** |
 | `gm1_storm1_entry` | 17/20 | **85.0%** |
 | `gm1_sync_camera_telemetry` | 16/19 | **84.2%** |
 | `gm1_sync_hud_sensors` | 16/19 | **84.2%** |
@@ -73,7 +73,7 @@ all `#![no_std]` firmware crates.
 | Crate | `fn` | `unsafe fn` | `unsafe {}` | `asm!` | Anneal v1 | Anneal v2 |
 |---|---:|---:|---:|---:|---:|---:|
 | `gm1-hal` | 1 | 0 | 0 | 0 | 0 | 0 |
-| `gm1-lut` | 305 | 13 | 51 | 12 | 17 | 1 |
+| `gm1-lut` | 305 | 13 | 52 | 12 | 17 | 1 |
 | `gm1-ui-core` | 85 | 0 | 0 | 0 | 6 | 0 |
 | `gm1-ui-theme` | 36 | 0 | 0 | 0 | 0 | 0 |
 | `gm1-firmware` | 78 | 44 | 12 | 5 | 0 | 0 |

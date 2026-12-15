@@ -1242,7 +1242,7 @@ unsafe fn save_config_bytes(out_ptr: *mut u8, max_len: usize) -> u32 {
 }
 
 /// Parses a UTF-8 `.cube` (`ext_code=0`), `.vlt` (`1`), or `.3dl` (`2`) file buffer read from SD
-/// directly into `base_lut_33`, bakes `working_lut_33`, and solves `base_hybrid`.
+/// into scratch, publishes a complete `base_lut_33`, bakes `working_lut_33`, and solves `base_hybrid`.
 /// Returns `0` on success, `1` on invalid UTF-8 or parse error.
 ///
 /// # Safety
@@ -1263,7 +1263,8 @@ pub unsafe extern "C" fn gm1_load_lut_file_bytes(ptr: *const u8, len: usize, ext
     let ext = match ext_code {
         1 => "vlt",
         2 => "3dl",
-        _ => "cube",
+        0 => "cube",
+        _ => return 1,
     };
     let rt = runtime_mut();
     if parse_any_lut_into_33(ext, text, &mut rt.base_lut_33).is_err() {
@@ -1918,6 +1919,25 @@ mod tests {
             unsafe { gm1_load_lut_file_bytes(mini_cube.as_ptr(), mini_cube.len(), 0) },
             0
         );
+        let base = unsafe { runtime_mut().base_lut_33.to_vec() };
+        let working = unsafe { runtime_mut().working_lut_33.to_vec() };
+        for (format, bytes) in [
+            (0, &b"LUT_3D_SIZE 33\n1 0 0\n0 1 0\n"[..]),
+            (1, b"LUT_3D_SIZE 2\n4095 0 0\n"),
+            (2, b"1023 0 0\n"),
+            (3, mini_cube),
+        ] {
+            assert_eq!(
+                unsafe { gm1_load_lut_file_bytes(bytes.as_ptr(), bytes.len(), format) },
+                1
+            );
+            unsafe {
+                let rt = runtime_mut();
+                assert_eq!(rt.base_lut_33.as_slice(), base);
+                rebake_active_slot(rt, false);
+                assert_eq!(rt.working_lut_33.as_slice(), working);
+            }
+        }
         assert_eq!(
             unsafe { gm1_load_lut_file_bytes(b"BAD_FILE".as_ptr(), 8, 0) },
             1

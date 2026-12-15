@@ -111,6 +111,55 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.emu_start(fn_addr, SENTINEL_LR)
         return int(self.mu.reg_read(UC_ARM_REG_R0))
 
+    def test_full_rack_and_editor(self):
+        data = MOCK_YUYV_ADDR
+        src = bytes((i*73 + i//11) % 256 for i in range(64*32*2))
+        for mask in [1 << i for i in range(18)] + [0x3ffff]:
+            outputs = []
+            for _ in range(2):
+                self.mu.mem_write(data, src + b"guard")
+                self.assertEqual(self._call(self.fn_apply_glitch_rack, data, 64, 32, mask, 123), 0)
+                self.assertEqual(self.mu.mem_read(data+len(src), 5), b"guard")
+                outputs.append(bytes(self.mu.mem_read(data, len(src))))
+            self.assertEqual(outputs[0], outputs[1])
+        for kind, x, y, screen in [(0,2,0,2), (3,500,350,2), (3,620,50,2),
+                                   (3,500,260,4), (0,5,0,4), (1,5,0,5), (0,5,0,5)]:
+            state = self._call(self.fn_on_input, kind, x, y)
+            self.assertEqual((state >> 2) & 7, screen)
+            self.assertGreater(self._call(self.fn_render_osd, OSD_FB_BASE), 0)
+
+    def test_imports_and_legacy_dispatch(self):
+        rebake, grain, preview, touch, jpeg = struct.unpack_from("<5I", self.payload, 7*4)
+        data = 0x34000000
+        self.mu.mem_map(data, 65536)
+        for fmt in range(3):
+            header = b"LUT_3D_SIZE 2\n" if fmt < 2 else b"Mesh 0 12\n"
+            white = b"1 1 1\n" if fmt == 0 else b"4095 4095 4095\n"
+            source = header + white * 8
+            self.mu.mem_write(data, source)
+            load = self.fn_load_lut_file_bytes
+            self.assertEqual(self._call(load, data, len(source), fmt), 0)
+            self.assertEqual(self._call(load, data, len(source)-len(white), fmt), 1)
+            self.mu.mem_write(data, b"\x10\x80\x10\x80guard")
+            self.assertEqual(self._call(jpeg, data, 4), 0)
+            self.assertGreater(self.mu.mem_read(data, 1)[0], 230)
+            self.assertEqual(self.mu.mem_read(data+4, 5), b"guard")
+        model = b"GMN1" + bytes(1880)
+        self.mu.mem_write(data, model)
+        self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)-1), 1)
+        self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)), 0)
+        for fn in (preview, rebake):
+            self.assertEqual(self._call(fn, MOCK_SHAPER_ADDR, MOCK_RESIDUAL_ADDR, 80, 15), 0)
+            self.assertEqual(self._call(fn, 0, 0, 80, 15), 1)
+        self.assertEqual(self._call(touch, 200, 400), 1)
+        self.assertEqual(self._call(jpeg, data, 3), 1)
+        for algo in range(1, 6):
+            src = bytes([128])*1024
+            self.mu.mem_write(data, src + b"guard")
+            self.assertEqual(self._call(grain, data, 32, 16, 0x11010200 | algo), 0)
+            self.assertNotEqual(self.mu.mem_read(data, len(src)), src)
+            self.assertEqual(self.mu.mem_read(data+len(src), 5), b"guard")
+
     def test_analog_lab_preview_capture_and_roll(self):
         import zlib
         preview = struct.unpack_from("<I", self.payload, 36*4)[0]
