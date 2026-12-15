@@ -338,15 +338,20 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
 
     # 8. New Creative FX & 17^3 L1-Cache LUT hooks (per-pixel throughput extrapolated to 720x480)
     prof.mu.mem_write(MOCK_YUYV_ADDR, tile)
+    rc, cold_17, _ = prof.profile_call(prof.fn_apply_mode_b17, MOCK_YUYV_ADDR, tile_bytes)
+    assert rc == 0
+    prof.mu.mem_write(MOCK_YUYV_ADDR, tile)
     rc, insns_17, _ = prof.profile_call(prof.fn_apply_mode_b17, MOCK_YUYV_ADDR, tile_bytes)
     assert rc == 0
-    # Differential against 2x tile removes fixed 33^3 -> 17^3 downsample overhead
+    # Compare two warm calls. Only the first call builds the table.
     tile2_px = 2048
     tile2 = bytes([(i * 37) & 0xFF for i in range(tile2_px * 2)])
     prof.mu.mem_write(MOCK_YUYV_ADDR, tile2)
     rc2, insns_17_2, _ = prof.profile_call(prof.fn_apply_mode_b17, MOCK_YUYV_ADDR, tile2_px * 2)
     assert rc2 == 0
-    ipp_17 = max(1.0, (insns_17_2 - insns_17) / (tile2_px - tile_px))
+    if not (cold_17 > insns_17 and insns_17_2 > insns_17):
+        raise ValueError("unexpected 17³ cache or tile scaling")
+    ipp_17 = (insns_17_2 - insns_17) / (tile2_px - tile_px)
     live_17 = int(ipp_17 * GM1_OSD_PIXELS)
     still_17 = int(ipp_17 * GM1_STILL_16MP_PIXELS)
     l17_mc, l17_mo = estimate_ms(live_17, (GM1_OSD_PIXELS * 2) // 32)
