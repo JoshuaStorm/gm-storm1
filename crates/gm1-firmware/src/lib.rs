@@ -249,6 +249,8 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
         &slot.params,
         &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
     );
+    slot.lab
+        .develop(&mut rt.working_lut_33[..WORKING_LUT_ENTRIES]);
     rt.base_hybrid
         .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
     let recommend = rt
@@ -608,6 +610,7 @@ fn route_input(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
         ActiveScreen::LutEditorScreen => 2,
         ActiveScreen::StartupSplash => 3,
         ActiveScreen::GlitchRackScreen => 4,
+        ActiveScreen::AnalogLab => 5,
     };
     let mut slot_bits = 0;
     let eff_bits: u32 = match eff {
@@ -1143,6 +1146,10 @@ unsafe fn process_still_frame_yuyv(yuyv_ptr: *mut u8, width: usize, height: usiz
     if params.glitch_rack.is_active() {
         apply_glitch_rack_yuyv(buf, width, height, params.glitch_rack);
         stages |= 1 << 7;
+    }
+
+    if slot.lab.spatial(buf, width, height, true, shot_seed) {
+        stages |= 1 << 9;
     }
 
     // 8. 1990s Quartz-Date LED stamp with synced RTC timestamp

@@ -364,6 +364,7 @@ impl SimHarness {
             None
         };
         bake_working_lut(&self.base_lut_a, lut_b, &slot.params, &mut self.working_lut);
+        slot.lab.develop(&mut self.working_lut);
         self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
         self.ui
             .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
@@ -550,6 +551,13 @@ impl SimHarness {
             );
         }
 
+        self.ui.active_slot().lab.spatial(
+            &mut self.frame.rgb,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+            false,
+            1,
+        );
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(
                 &mut self.frame.rgb,
@@ -1544,6 +1552,7 @@ impl SimHarness {
         if retro_mode != gm1_lut::RetroDitherMode::Off {
             gm1_lut::apply_retro_dither_rgb8(&mut rgb, w, h, retro_mode);
         }
+        self.ui.active_slot().lab.spatial(&mut rgb, w, h, false, 1);
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(
                 &mut rgb,

@@ -8,6 +8,7 @@ pub mod date_stamp;
 pub mod glitch;
 pub mod grain;
 pub mod halation;
+pub mod lab;
 pub mod light_leak;
 #[cfg(feature = "neural-look")]
 pub mod neural;

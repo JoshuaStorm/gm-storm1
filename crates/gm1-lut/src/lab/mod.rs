@@ -1,0 +1,108 @@
+//! Analog Lab. A slot stores ten controls per page as pairs of four-bit values.
+use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
+mod film;
+pub const PAGES: &[&str] = &["EMULSION"];
+pub const LABELS: &[[&str; 10]] = &[[
+    "Process",
+    "Latitude",
+    "Toe",
+    "Shoulder",
+    "Base fog",
+    "Red speed",
+    "Green speed",
+    "Blue speed",
+    "Crossover",
+    "Density",
+]];
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lab(pub [u8; 30]);
+
+impl Lab {
+    pub fn get(self, i: usize) -> u8 {
+        (self.0[i / 2] >> (4 * (i % 2))) & 15
+    }
+    pub fn choices(i: usize) -> &'static [&'static str] {
+        match i {
+            0 => &[
+                "OFF",
+                "NEGATIVE",
+                "BLEACH",
+                "CROSS",
+                "PUSH",
+                "PULL",
+                "EXPIRED",
+                "RETICULATE",
+                "SOLARIZE",
+                "SPLIT TONE",
+            ],
+            _ => &[],
+        }
+    }
+    pub fn set(&mut self, i: usize, v: u8) {
+        let shift = 4 * (i % 2);
+        let max = Self::choices(i).len().checked_sub(1).unwrap_or(15);
+        self.0[i / 2] = (self.0[i / 2] & !(15 << shift)) | (v.min(max as u8) << shift);
+    }
+    pub fn normalize(&mut self) {
+        for i in 0..60 {
+            self.set(i, self.get(i));
+        }
+    }
+
+    pub fn spatial(self, data: &mut [u8], w: usize, h: usize, yuyv: bool, seed: u32) -> bool {
+        if self.get(0) != 7
+            || w == 0
+            || w > 8192
+            || h == 0
+            || h > 8192
+            || (yuyv && !w.is_multiple_of(2))
+        {
+            return false;
+        }
+        let stride = w * if yuyv { 2 } else { 3 };
+        if data.len() < stride * h {
+            return false;
+        }
+        let Some(mut lease) = crate::scratch::Lease::acquire() else {
+            return false;
+        };
+        // SAFETY: integer-only row, completely replaced before each read.
+        let line = unsafe { lease.view::<[[u8; 3]; 8192]>() };
+        let row = &mut line[..w];
+        for (y, bytes) in data.chunks_exact_mut(stride).take(h).enumerate() {
+            if yuyv {
+                for (pair, p) in bytes.chunks_exact(4).zip(row.chunks_exact_mut(2)) {
+                    for k in 0..2 {
+                        p[k] = yuv_to_rgb_u8(pair[k * 2], pair[1], pair[3]).into();
+                    }
+                }
+            } else {
+                for (p, b) in row.iter_mut().zip(bytes.chunks_exact(3)) {
+                    p.copy_from_slice(b);
+                }
+            }
+            if self.get(0) == 7 {
+                film::reticulate(row, y, seed);
+            }
+            if yuyv {
+                for (pair, p) in bytes.chunks_exact_mut(4).zip(row.chunks_exact(2)) {
+                    let [(a, u, v), (b, s, t)] =
+                        [p[0], p[1]].map(|[r, g, b]| rgb_to_yuv_u8(r, g, b));
+                    pair.copy_from_slice(&[a, u.midpoint(s), b, v.midpoint(t)]);
+                }
+            } else {
+                for (p, b) in row.iter().zip(bytes.chunks_exact_mut(3)) {
+                    b.copy_from_slice(p);
+                }
+            }
+        }
+        true
+    }
+}
+
+fn noise(x: usize, y: usize, seed: u32) -> i32 {
+    let n = seed
+        .wrapping_add((x as u32).wrapping_mul(374761393))
+        .wrapping_add((y as u32).wrapping_mul(668265263));
+    (((n ^ (n >> 13)).wrapping_mul(1274126177)) >> 24) as i32 - 128
+}

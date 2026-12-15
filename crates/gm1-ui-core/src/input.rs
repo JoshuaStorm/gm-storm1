@@ -30,6 +30,7 @@ pub enum HardwareEvent {
 /// Semantic actions consumed by `UiController`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraAction {
+    OpenLab,
     None,
     AdjustExposureComp,
     AdjustAperture,
@@ -86,7 +87,7 @@ impl Default for KeymapTable {
             live_fn2_qmenu: CameraAction::OpenLutQuickMenu,
             live_dial_push: CameraAction::CycleCustomSlot,
             fn1_hold: CameraAction::ToggleStockFallback,
-            display_hold: CameraAction::None,
+            display_hold: CameraAction::OpenLab,
         }
     }
 }
