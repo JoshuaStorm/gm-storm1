@@ -14,6 +14,8 @@ class TestArmPerfBudgets(unittest.TestCase):
     def test_realistic_workflow_instruction_budgets(self) -> None:
         metrics = {m["name"]: m for m in perf_bench.run_all_benchmarks()}
 
+        self.assertLess(metrics["lab_tape_sensor_echo_64x32"]["insns"], 6_600_000)
+
         # Tightened post-optimization regression ceilings (ARMv7-A instruction counts)
         self.assertLess(metrics["workflow_1btn_iso_dial_tick"]["insns"], 10_000)
         self.assertLess(metrics["workflow_hud_render_720x480"]["insns"], 650_000)

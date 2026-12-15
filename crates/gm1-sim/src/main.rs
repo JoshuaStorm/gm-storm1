@@ -116,6 +116,18 @@ fn main() {
         ),
     };
     sim.simulate_gm1_latency = sim_latency;
+    if let Some(path) = args.windows(2).find(|pair| pair[0] == "--lab-showcase") {
+        sim.hold_button(PhysicalButton::Display);
+        sim.rotate_dial(3);
+        sim.press_button(PhysicalButton::Display);
+        sim.rotate_dial(3);
+        sim.tap(610, 175);
+        sim.rotate_dial(3);
+        sim.framebuffer()
+            .save_png(std::path::Path::new(&path[1]))
+            .expect("save Analog Lab showcase");
+        return;
+    }
 
     if bench_raw {
         let iters = 30usize;
@@ -344,7 +356,7 @@ fn main() {
     let mut photo_idx = 0usize;
 
     let mut window = Window::new(
-        "GM-STORM1 Studio (Arrows=D-pad, [/]=Dial, Q=QMenu, S=Slot, F=Fn1, D=Disp, B=Split, Z=2xLoupe, H=Perf, N/P=Photo, X=PNG, E=SD)",
+        "GM-STORM1 Studio (Arrows=D-pad, [/]=Dial, Q=QMenu, S=Slot, F=Fn1, D=Disp, A=Lab, V=Zone, B=Split, Z=2xLoupe, H=Perf, N/P=Photo, X=PNG, E=SD)",
         OSD_WIDTH as usize,
         OSD_HEIGHT as usize,
         WindowOptions::default(),
@@ -425,7 +437,10 @@ fn main() {
             sim.ui.cycle_focus_peaking();
             sim.render_frame();
         }
-        if window.is_key_pressed(Key::D, KeyRepeat::No) {
+        if window.is_key_pressed(Key::A, KeyRepeat::No) {
+            sim.hold_button(PhysicalButton::Display);
+        }
+        if window.is_key_pressed(Key::V, KeyRepeat::No) {
             sim.ui.toggle_zone_focus();
             sim.render_frame();
         }
@@ -446,7 +461,9 @@ fn main() {
             sim.render_frame();
         }
         drift_frame_div = drift_frame_div.wrapping_add(1);
-        if drift_frame_div.is_multiple_of(6) && sim.ui.tick_live_drift() {
+        if drift_frame_div.is_multiple_of(6)
+            && (sim.ui.tick_live_drift() || sim.ui.active_slot().lab.animated())
+        {
             sim.render_frame();
         }
         if window.is_key_pressed(Key::X, KeyRepeat::No) {

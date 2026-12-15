@@ -165,6 +165,13 @@ impl Lab {
         }
     }
 
+    /// Effects that continue evolving without a UI event.
+    pub fn animated(self) -> bool {
+        self.get(0) == 7
+            || [10, 20, 23, 26, 32, 35, 48, 49, 50, 59]
+                .iter()
+                .any(|&i| self.get(i) != 0)
+    }
     pub fn spatial(self, data: &mut [u8], w: usize, h: usize, yuyv: bool, seed: u32) -> bool {
         self.process(
             data,

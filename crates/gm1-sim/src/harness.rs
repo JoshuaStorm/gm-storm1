@@ -479,6 +479,11 @@ impl SimHarness {
     }
 
     pub fn render_frame(&mut self) {
+        if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
+            self.frame.rgb.copy_from_slice(&self.source_rgb);
+            self.frame_count += 1;
+            return;
+        }
         let ev_thirds = self.ui.exposure.ev_thirds;
         let params = self.ui.active_slot().params;
         if let Some(ref raw_frame) = self.linear_raw {
@@ -3561,6 +3566,12 @@ mod tests {
         }
         sim.tap(650, 130);
         assert_eq!(sim.view_model().lab.roll_length(), 24);
+        sim.tap(400, 465);
+        assert_eq!(sim.view_model().lab.roll_length(), 24);
+        sim.hold_button(PhysicalButton::Fn1);
+        sim.trigger_shutter_capture();
+        assert_eq!(sim.view_model().roll_shot, 0);
+        sim.hold_button(PhysicalButton::Fn1);
         sim.render_frame();
         assert_eq!(sim.view_model().roll_shot, 0);
         sim.trigger_shutter_capture();

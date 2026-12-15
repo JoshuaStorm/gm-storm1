@@ -1654,9 +1654,12 @@ impl UiController {
             CameraAction::Confirm => {
                 let i = self.lab_cursor;
                 self.active_slot_mut().lab.set(i, 0);
-                return UiSideEffect::LutParamsChanged;
+                return Self::lab_edit_effect(i);
             }
-            CameraAction::TouchAt { x: 360.., y: 440.. } => {
+            CameraAction::TouchAt {
+                x: 630..=719,
+                y: 440..=479,
+            } => {
                 self.active_slot_mut().lab = Default::default();
                 return UiSideEffect::LutParamsChanged;
             }
@@ -1673,7 +1676,16 @@ impl UiController {
         let i = self.lab_cursor;
         let lab = &mut self.active_slot_mut().lab;
         lab.set(i, lab.get(i).saturating_add_signed(delta));
-        UiSideEffect::LutParamsChanged
+        Self::lab_edit_effect(i)
+    }
+
+    // Spatial effects read the slot directly. Only film edits need a new ISP fit.
+    fn lab_edit_effect(i: usize) -> UiSideEffect {
+        if i < 10 {
+            UiSideEffect::LutParamsChanged
+        } else {
+            UiSideEffect::None
+        }
     }
 
     fn handle_glitch_rack_action(&mut self, action: CameraAction) -> UiSideEffect {

@@ -111,6 +111,37 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.emu_start(fn_addr, SENTINEL_LR)
         return int(self.mu.reg_read(UC_ARM_REG_R0))
 
+    def test_analog_lab_preview_capture_and_roll(self):
+        import zlib
+        preview = struct.unpack_from("<I", self.payload, 36*4)[0]
+        capture = struct.unpack_from("<I", self.payload, 33*4)[0]
+        desc, data, sector = 0x34000000, 0x34001000, CALLER_BASE + 0x200
+        self.mu.mem_map(desc, 0x10000)
+        self.assertEqual(self._call(self.fn_save_config_bytes, sector, 512), 512)
+        cfg = bytearray(self.mu.mem_read(sector, 512))
+        # C1 spans bytes 84..95 and 416..433. Select a negative, VHS, shutter
+        # driven wavefold, sensor and lens, frame freeze and a 24-shot roll.
+        for i, v in [(0, 1), (10, 3), (20, 12), (21, 2), (22, 5), (34, 4),
+                     (43, 9), (50, 6), (52, 1), (55, 1)]:
+            off = 84 + i//2 if i < 24 else 416 + i//2 - 12
+            cfg[off] |= v << (4*(i%2))
+        struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]))
+        self.mu.mem_write(sector, bytes(cfg))
+        self.assertEqual(self._call(self.fn_load_config_bytes, sector, 512), 0)
+        source = bytes([50, 130, 90, 115])*256
+        self.mu.mem_write(desc, struct.pack("<5I4sI", data, len(source), 32, 16, 64, b"YUYV", 1))
+        self.mu.mem_write(data, source+b"guard")
+        for fn, shots, mask in [(preview, 0, 512), (capture, 1, 1664), (preview, 1, 512), (capture, 2, 1664)]:
+            self.mu.mem_write(data, source)
+            stages = self._call(fn, desc)
+            self.assertEqual(stages & 0x680, mask)
+            self.assertNotEqual(self.mu.mem_read(data, len(source)), source)
+            self.assertEqual(self.mu.mem_read(data+len(source), 5), b"guard")
+            self.assertEqual(self._call(self.fn_save_config_bytes, sector, 512), 512)
+            saved = self.mu.mem_read(sector, 512)
+            self.assertEqual(struct.unpack_from("<H", saved, 8)[0], shots)
+            self.assertEqual(struct.unpack_from("<I", saved, 508)[0], zlib.crc32(saved[:508]))
+
     def test_cold_start_with_dirty_sdram(self) -> None:
         cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
         self.mu.mem_write(ARENA_BASE, b"\xa5" * ARENA_SIZE)
