@@ -2,8 +2,8 @@
 
 Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real-time in-camera film LUTs, analog film effects, a modular circuit-bend Glitch Rack, and a fast L10-inspired UI — built on [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research).
 
-> **Status:** Pre-hardware development & verification complete. Hardware bring-up checklists are tracked in [`notes/`](notes/).
-> **Warning:** Flashing camera firmware carries brick risk. Always capture a Service-USB backup and verify stock restore on a fully charged battery before flashing custom builds.
+> **Status:** Simulator and ARM prototype. Camera integration, physical recovery and on-device measurements remain unverified. See [bring-up and recovery](docs/BRINGUP.md).
+> **Warning:** Do not flash current builds. Service-USB program captures alone cannot restore a bricked camera.
 
 ## Simulator Demo & Visual Showcase
 
@@ -33,7 +33,7 @@ Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real
 ### Analog FX & Retro Looks
 ![Analog FX Showcase](docs/media/analog_fx_showcase.png)
 
-In-camera Color Chrome Effect (`0 ms` shot latency), organic film-door light leaks, and a 1990s quartz-date LED stamp with film-emulsion halation (shown full frame and 1:1 crop).
+In-camera Color Chrome Effect, organic film-door light leaks, and a 1990s quartz-date LED stamp with film-emulsion halation (shown full frame and 1:1 crop).
 
 ### Film Grain
 ![All 5 Film Grain Modes](docs/media/grain_modes_showcase.png)
@@ -55,10 +55,10 @@ Remjet-free highlight halation, neutral Black Pro-Mist highlight diffusion, and 
 ### Live View vs. Final Captured Still
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
 
-60 fps live view while framing, paired with full-precision grading and grain on captured stills.
+Live preview while framing, paired with full-precision grading and grain on captured stills.
 
-## Key Features
-- **In-Camera Film Grading & Color Clone:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in recipes, point-and-shoot **`[CLN]` Color Clone** (`0 ms` on-camera LUT synthesis), dual-LUT A/B blending, Color Chrome Effect, and 5 custom slots (`C1`–`C5`) with live post-shot latency readout.
+## Simulator Features
+- **In-Camera Film Grading & Color Clone:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in recipes, point-and-shoot **`[CLN]` Color Clone**, dual-LUT A/B blending, Color Chrome Effect, and 5 custom slots (`C1`–`C5`) with live post-shot latency readout.
 - **Analog Film & Optical Effects:** 5 film grain textures, 7 highlight-optics presets (remjet-free halation, Black Pro-Mist diffusion, blue/gold anamorphic flares), 4 film-door light leaks, a 1990s quartz-date LED stamp, and an optional spatial Neural Look engine (with drop-in SD `.nn` models).
 - **18-Stage Modular Glitch Rack:** Stackable digital circuit-bend, CRT, and analog video-synth stages across `[DIGITAL]` and `[ANALOG]` tabs with 9 curated patches and live-view `DRIFT`.
 - **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, live histogram, battery/shots readout, electronic horizon level, edge-detect Focus Peaking, live Hyperfocal DOF bar (`20mm` default), touch AF reticle, highlight zebras, `[A|B]` split compare, and `Fn1`-hold fallback to stock Panasonic menus.
@@ -68,7 +68,7 @@ Remjet-free highlight halation, neutral Black Pro-Mist highlight diffusion, and 
 This project was developed with AI code assistance by a professional low-latency developer. Feature choice was human driven. While I am a professional developer, this is a hobby project so I did not focus on code readability, and instead aimed to achieve maintainability with Formal Methods and general modularization rather than close review of every line of implementation code.
 
 - **Architecture:** Modular `#![no_std]` Rust workspace (`gm1-hal`, `gm1-lut`, `gm1-ui-core`, `gm1-ui-theme`, `gm1-firmware`) with zero dynamic heap allocation, linked into the DMC-GM1 ARMv7-A firmware code cave (`440 KiB`) with static `.bss` / `LUT_ARENA` scratch buffers and explicit `DCCMVAC` + `DSB` + `ISB` DMA cache maintenance.
-- **Low Latency & High Framerate:** 60 fps live view is achieved by decomposing 33³ LUTs into a hardware-ISP 1D shaper + 10³ residual (`ModeA_HybridIsp`, mean ΔE₀₀ < 1.5), while full-precision 33³ Q12 NEON tetrahedral interpolation (`ModeB_SoftwareNeon`), tile-cached ARMv7 NEON grain, dual-scale exponential IIR halation, and in-place glitch kernels run on capture. Commit-by-commit ARMv7-A instruction counts and latency estimates (profiled under Unicorn) are logged in [`notes/PERF_LOG.md`](notes/PERF_LOG.md).
+- **Low Latency & High Framerate:** The 60 fps live-view target relies on decomposing 33³ LUTs into a hardware-ISP 1D shaper + 10³ residual (`ModeA_HybridIsp`, mean ΔE₀₀ < 1.5), while full-precision 33³ Q12 NEON tetrahedral interpolation (`ModeB_SoftwareNeon`), tile-cached ARMv7 NEON grain, dual-scale exponential IIR halation, and in-place glitch kernels run on capture. Commit-by-commit ARMv7-A instruction counts and latency estimates (profiled under Unicorn) are logged in [`notes/PERF_LOG.md`](notes/PERF_LOG.md).
 - **Correctness & Verification:** Enforced via a 6-layer CI gate (`./tools/ci.sh` + GitHub Actions): host color-science & 14 Playwright-style simulator E2E journeys, ARMv7-A Unicorn emulation + static RTOS stack-depth auditing, Miri UB checks, Lean 4 `bv_decide` proofs, a Z3 CEGIS superoptimizer + NEON caller-saved ABI register auditor, and Google `cargo-anneal` MIR verification across 24 production kernels.
 
 ## Quickstart (macOS)
@@ -86,7 +86,7 @@ cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
 ## Documentation
 - [docs/lut-accuracy/README.md](docs/lut-accuracy/README.md) — `ModeA` (`0 ms`) vs `17³` L1-cache vs `33³` LUT error analysis & `AutoHybrid` rationale
 - [docs/VERIFICATION_COVERAGE.md](docs/VERIFICATION_COVERAGE.md) — 3-layer coverage & formal verification blind-spot report
-- [docs/DAY1_HOOK_MAP.md](docs/DAY1_HOOK_MAP.md) — Confirmed GM1 SDRAM windows, hook sites & Day-1 bring-up checklist
+- [docs/DAY1_HOOK_MAP.md](docs/DAY1_HOOK_MAP.md) — GM1 address candidates and camera adapter contract
 - [notes/PERF_LOG.md](notes/PERF_LOG.md) — Commit-indexed ARMv7-A instruction-count & latency log
 - [AGENTS.md](AGENTS.md) — Architecture boundaries, CI stack, and workflow rules
 - [notes/20261208.md](notes/20261208.md) — Archived initial design spec

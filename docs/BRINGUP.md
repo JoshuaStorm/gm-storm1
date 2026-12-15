@@ -1,0 +1,56 @@
+# DMC-GM1 recovery and staged validation
+
+**Stop before installation.** The upstream [GM1 findings](../vendor/lumix-firmware-research/docs/gm1-reproduction.md) establish reads of two plaintext components. They leave recovery from an unbootable GM1 and acceptance of modified updates unproven. The UI fallback needs working code and physical inputs. It cannot recover a boot failure.
+
+## Establish a baseline
+
+1. Record the exact DMC-GM1 body, region, installed version 1.1, service state and battery condition. Exclude GM1S. Keep the original card and personal files separate. Record stock boot, playback, autofocus, single shot, burst and video behavior. Capture the stock measurement run below.
+2. Run the following offline first. The dry runs list commands without contacting a device.
+
+   ```sh
+   python3 tools/patcher/build_fw.py
+   python3 tools/bringup/gm1_bringup.py preflight
+   python3 tools/bringup/gm1_bringup.py probe --dry-run
+   python3 tools/bringup/gm1_bringup.py backup --dry-run
+   ```
+
+3. With an identified, awake Service-USB body on stable power, run the vendor steps individually from `vendor/lumix-firmware-research`. Start with `sh tools/run_gm1_usb_probe.sh inspect`. Confirm USB 04da:2370 and the body identity before running the same script with `settings` and then `window`. Stop on any mismatch, unexpected response, sleep or disconnect. The window is the first 8 KiB of program memory. It cannot identify live display buffers.
+4. Only after stable controls, run the paced `program` and `secondary` steps separately. Keep the full capture directories, packet logs and any resume ancestors together. Never resume across a firmware change. From the project root run
+
+   ```sh
+   python3 tools/bringup/gm1_bringup.py verify-backup "$MAIN_CAPTURE" "$SECONDARY_CAPTURE"
+   ```
+
+   Use absolute capture directory paths. Archive the JSON, captures and official image in two independent locations. Verify both copies. These reads omit other flash contents, including device-specific state.
+5. **Recovery gate.** Before a write, establish an independently accessible service recovery method for this body revision, including a complete device-specific backup or qualified service support. Rehearse stock restoration on a matching test body. Verify a cold boot without the update card, version, settings, preserved calibration, both component readbacks and the stock behavior checklist. Record operator, method, hashes and results. No verified recovery writer is supplied here. If recovery cannot be demonstrated, remain at read-only testing.
+
+## Incremental integration
+
+Retain the last known-good image and evidence for each stage. Require a separate installation decision for each write. Use the [adapter contract](DAY1_HOOK_MAP.md) and stop on unexplained changes.
+
+1. Trace stock call sites, register arguments, displaced instructions and return paths. Demonstrate stack bounds, exclusive arena ownership and physical mapping. Test a pass-through build that preserves stock behavior before enabling callbacks.
+2. Enable cold start alone. Check canaries, watchdog, restarts, standby and wake. Then observe input and telemetry without consuming stock events. Verify all keys, dial directions, touch coordinates, RTC and lens values.
+3. Verify a separate transparent overlay, stride, pixel order and buffer swaps. Confirm stock visibility on fallback, busy returns and errors. Check histogram, peaking and stale pixels with alternating bright/dark scenes.
+4. Mount a scratch card read-only first. Confirm valid and corrupt config, LUT and model loads. Test saves on disposable media, short writes, card removal and reboot. Require the previous valid config to survive an interrupted save.
+5. Verify YUYV order, stride, ownership, ISP state and cache handoff before any still processing. Compare bypass frames byte-for-byte before JPEG, then enable one stage at a time. Check encoder completion, burst, playback and return to live view. Repeat baseline measurements after each change.
+
+On a hang, corruption, unexpected write or failed boot, stop further trials. Preserve logs and media. If an update is active, maintain power and follow the verified service procedure. Use only the previously demonstrated recovery route, then repeat the stock readback and behavioral checks before resuming.
+
+## Measurement protocol
+
+Use the same lens, exposure, fixed white balance, focus, lighting, card, image size and capture mode for each run. Record stock, bypass and each enabled recipe separately. Retain original JPEGs, reference images, timing traces and the image hash. Use one monotonic microsecond clock per run. Count unique displayed frames from presentation timestamps or a high-speed recording of a moving target. Record at least 30 seconds after warmup and 30 single shots from shutter actuation to the next accepted exposure. Document the timing resolution and reject ambiguous samples.
+
+For color, use the central half of each of the 24 ColorChecker patches in chart order. Decode the reference and photographed JPEG with their color profiles, average in linear light and convert to CIELAB under the same white point. Use the intended grade as reference for stylized shots. Inspect crops separately for clipping, banding and chroma misalignment.
+
+Save one JSON object per run with these fields.
+
+| Field | Contents |
+| --- | --- |
+| model | DMC-GM1 |
+| setup | Body ID, settings, grade, clock source, white point and evidence paths |
+| firmware_sha256 | Lowercase SHA-256 of the tested image |
+| presented_us | Strictly increasing integer presentation timestamps |
+| shots_us | Array of [shutter, ready] timestamp pairs |
+| patches_lab | 24 pairs of [reference Lab, measured Lab], each Lab a three-number array |
+
+Run `python3 tools/bringup/gm1_bringup.py measure run.json`. Compare presented fps, median and p95 frame intervals, shutter-to-ready times and per-patch ΔE76 across runs. The simulator's ΔE00 threshold uses a different metric. The tool summarizes supplied observations and cannot authenticate their physical origin.

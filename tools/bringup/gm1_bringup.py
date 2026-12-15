@@ -8,6 +8,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
+if __package__:
+    from . import evidence
+else:
+    import evidence
 from pathlib import Path
 import shutil
 import struct
@@ -45,6 +50,13 @@ def verify_v2_crc32(fw_path: Path) -> int:
     return stored
 
 
+def verify_build(firmware: Path) -> None:
+    manifest = json.loads(firmware.with_name("manifest.json").read_text())
+    if (manifest["model"] != "DMC-GM1" or manifest["output_sha256"] != sha256_file(firmware)
+            or manifest["arm_payload"]["sha256"] != sha256_file(ROOT / "build/gm1-payload.bin")):
+        raise ValueError("Build manifest, firmware or current ARM payload mismatch. Rebuild the package.")
+
+
 def cmd_preflight() -> int:
     checks = [
         ("Official GM1__V11.bin", OFFICIAL_FW, OFFICIAL_SHA256),
@@ -64,7 +76,13 @@ def cmd_preflight() -> int:
                 ok = False
                 continue
         if path == DIST_FW:
-            crc = verify_v2_crc32(path)
+            try:
+                verify_build(path)
+                crc = verify_v2_crc32(path)
+            except (OSError, KeyError, ValueError, TypeError) as exc:
+                print(f"[FAIL] {label}: {exc}")
+                ok = False
+                continue
             print(f"[ OK ] {label}: {path.stat().st_size:,} bytes, CRC32=0x{crc:08x}")
         else:
             print(f"[ OK ] {label}: {path}")
@@ -99,7 +117,9 @@ def verify_staged_recipes(sd_root: Path) -> tuple[int, bool]:
     cfg_ok = False
     if cfg_path.is_file():
         raw = cfg_path.read_bytes()
-        if len(raw) >= 12 and raw[:4] == b"STM1":
+        if len(raw) != 512 or raw[:5] != b"STM1\x01":
+            raise ValueError("Invalid STORM1_CFG.BIN size, magic or version")
+        else:
             stored_crc = struct.unpack_from("<I", raw, len(raw) - 4)[0]
             calc_crc = zlib.crc32(raw[:-4]) & 0xFFFFFFFF
             if stored_crc != calc_crc:
@@ -119,6 +139,8 @@ def cmd_stage_sd(
     if not fw_path.is_file():
         print(f"Missing firmware image: {fw_path}", file=sys.stderr)
         return 1
+    if fw_path.resolve() == DIST_FW.resolve():
+        verify_build(fw_path)
     crc = verify_v2_crc32(fw_path)
     if not sd_root.is_dir():
         print(f"SD mount path is not a directory: {sd_root}", file=sys.stderr)
@@ -154,16 +176,8 @@ def cmd_stage_sd(
             )
         print(f"[ OK ] Staged {dst_fw} (CRC32=0x{crc:08x}) and {lut_custom_dir}")
 
-    print(
-        "\n--- Physical DMC-GM1 Flashing Checklist ---\n"
-        "1. Confirm body is DMC-GM1 (NOT GM1S) with a FULLY CHARGED battery.\n"
-        "2. Confirm read-only Service-USB backup hashes match:\n"
-        f"     program : {EXPECTED_MAIN_SHA256}\n"
-        f"     program2: {EXPECTED_SEC_SHA256}\n"
-        "3. Apply temporary Service-USB policy toggle via vendor/lumix-firmware-research/apps/lumix_updater.\n"
-        "4. Unplug USB without powering off, insert FAT32 SD card, press Playback, confirm update.\n"
-        "5. Hold Fn1 / Wi-Fi at any time after boot to toggle StockFallbackMode.\n"
-    )
+    print("Staging only. Device recovery and stock callback bindings remain unverified. "
+          "Do not install this image. See docs/BRINGUP.md.")
     return 0
 
 
@@ -252,6 +266,12 @@ def main() -> int:
     p_bak = sub.add_parser("backup", help="Run paced read-only program/secondary USB backup")
     p_bak.add_argument("--dry-run", action="store_true")
 
+    verify = sub.add_parser("verify-backup", help="Check complete vendor capture directories offline")
+    verify.add_argument("program", type=Path)
+    verify.add_argument("secondary", type=Path)
+    measure = sub.add_parser("measure", help="Summarize a physical measurement log")
+    measure.add_argument("run", type=Path)
+
     p_stage = sub.add_parser("stage-sd", help="Verify & stage GM1__V11.bin to camera-formatted SD")
     p_stage.add_argument("sd_root", type=Path)
     p_stage.add_argument("--fw", type=Path, default=DIST_FW)
@@ -266,6 +286,25 @@ def main() -> int:
     p_win.add_argument("--base-addr", type=lambda s: int(s, 0), default=0x30000000)
 
     args = parser.parse_args()
+    try:
+        if args.cmd == "verify-backup":
+            if sha256_file(OFFICIAL_FW) != OFFICIAL_SHA256:
+                raise ValueError("Official recovery image hash mismatch")
+            verifier = VENDOR / "tools/gm1_capture_verify.py"
+            reports = [
+                evidence.verify_component(verifier, args.program, False, EXPECTED_MAIN_SHA256),
+                evidence.verify_component(verifier, args.secondary, True, EXPECTED_SEC_SHA256),
+            ]
+            print(json.dumps({"official_sha256": OFFICIAL_SHA256, "components": reports,
+                              "physical_restore_verified": False}, indent=2))
+            return 0
+        if args.cmd == "measure":
+            print(json.dumps(evidence.measurements(args.run), indent=2))
+            return 0
+    except subprocess.CalledProcessError as exc:
+        parser.error(exc.stderr.strip() or str(exc))
+    except (ValueError, KeyError, OSError, TypeError, AttributeError, OverflowError) as exc:
+        parser.error(str(exc))
     if args.cmd == "preflight":
         return cmd_preflight()
     if args.cmd == "probe":
