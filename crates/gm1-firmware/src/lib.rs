@@ -194,6 +194,8 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
 struct FirmwareRuntime {
     initialized: bool,
+    cached_17: bool,
+    lut_17: [[u16; 3]; L1_LUT_ENTRIES],
     ui: UiController,
     base_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES],
     /// +1 padding entry ensures ARMv7 NEON 8-byte `vld1.16` loads stay strictly in-bounds at index 35,936.
@@ -247,6 +249,7 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
             &mut rt.base_lut_33,
         );
     }
+    rt.cached_17 = false;
     bake_working_lut(
         &rt.base_lut_33,
         None,
@@ -698,8 +701,18 @@ unsafe fn process_yuv(yuyv_ptr: *mut u8, len: usize) -> u32 {
     0
 }
 
-/// Static `.bss` L1-cache-resident `17³` LUT (`29,478 B`, fits inside Cortex-A9's 32 KiB L1 D-cache).
-static mut WORKING_LUT_17: [[u16; 3]; L1_LUT_ENTRIES] = [[0; 3]; L1_LUT_ENTRIES];
+impl FirmwareRuntime {
+    fn apply_17(&mut self, buf: &mut [u8]) {
+        if !self.cached_17 {
+            downsample_33_to_17(
+                &self.working_lut_33[..WORKING_LUT_ENTRIES],
+                &mut self.lut_17,
+            );
+            self.cached_17 = true;
+        }
+        apply_mode_b17_yuyv(&self.lut_17, buf);
+    }
+}
 
 /// Applies the L1-cache-resident `17³` Q12 tetrahedral LUT (`ModeB17_L1Cache`) in-place to a
 /// pre-JPEG YUYV buffer and cleans D-cache.
@@ -716,10 +729,8 @@ pub unsafe extern "C" fn gm1_apply_mode_b17_yuyv(yuyv_ptr: *mut u8, len: usize) 
         return 1;
     }
     let rt = runtime_mut();
-    let lut_17 = &mut *addr_of_mut!(WORKING_LUT_17);
-    downsample_33_to_17(&rt.working_lut_33[..WORKING_LUT_ENTRIES], lut_17);
     let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
-    apply_mode_b17_yuyv(lut_17, buf);
+    rt.apply_17(buf);
     Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     0
 }
@@ -750,6 +761,7 @@ pub unsafe extern "C" fn gm1_benchmark_slider_rebake(
         contrast,
         ..LutParams::default()
     };
+    rt.cached_17 = false;
     bake_working_lut(
         &rt.base_lut_33,
         None,
@@ -1074,6 +1086,10 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     if rt.ui.shell_mode == ShellMode::StockFallbackMode {
         return 0;
     }
+    if !shutter && rt.ui.preview_quality == gm1_lut::lab::Quality::Live {
+        rt.history[0].reset();
+        return 0;
+    }
     let len = width.saturating_mul(height).saturating_mul(2);
     let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
     let mut slot = *rt.ui.active_slot();
@@ -1107,9 +1123,7 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline
     );
     if use_17 {
-        let lut_17 = &mut *addr_of_mut!(WORKING_LUT_17);
-        downsample_33_to_17(&rt.working_lut_33[..WORKING_LUT_ENTRIES], lut_17);
-        apply_mode_b17_yuyv(lut_17, buf);
+        rt.apply_17(buf);
         stages |= 1 << 1;
     } else if use_33 {
         apply_mode_b_yuyv(&rt.working_lut_33, buf);
@@ -1163,13 +1177,24 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         stages |= 1 << 7;
     }
 
-    if slot.lab.process(
-        buf,
-        (width, height),
-        true,
-        rt.ui.film_frame(shot_seed),
-        Some(&mut rt.history[shutter as usize]),
-    ) {
+    let applied = if !shutter && rt.ui.preview_quality == gm1_lut::lab::Quality::Enhanced {
+        slot.lab.enhanced(
+            buf,
+            (width, height),
+            true,
+            rt.ui.film_frame(shot_seed),
+            &mut rt.history[0],
+        )
+    } else {
+        slot.lab.process(
+            buf,
+            (width, height),
+            true,
+            rt.ui.film_frame(shot_seed),
+            Some(&mut rt.history[shutter as usize]),
+        )
+    };
+    if applied {
         stages |= 1 << 9;
         if shutter && rt.ui.advance_roll() {
             stages |= 1 << 10;
@@ -1795,6 +1820,19 @@ mod tests {
             unsafe { gm1_apply_mode_b17_yuyv(yuyv.as_mut_ptr(), yuyv.len()) },
             0
         );
+        unsafe {
+            assert!(runtime_mut().cached_17);
+            assert_eq!(
+                gm1_benchmark_slider_rebake(shaper.as_mut_ptr(), residual.as_mut_ptr(), 85, 10),
+                0
+            );
+            assert!(!runtime_mut().cached_17);
+            assert_eq!(gm1_apply_mode_b17_yuyv(yuyv.as_mut_ptr(), yuyv.len()), 0);
+            let rt = runtime_mut();
+            assert!(rt.cached_17);
+            rebake_active_slot(rt, false);
+            assert!(!rt.cached_17);
+        }
         let packed_grain = 1u32 | (2 << 8) | (42 << 24);
         assert_eq!(
             unsafe { gm1_apply_grain_yuyv(yuyv.as_mut_ptr(), 32, 8, packed_grain) },

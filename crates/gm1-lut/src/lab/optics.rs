@@ -16,6 +16,26 @@ fn light(p: [u8; 3]) -> i32 {
     p[0] as i32 + p[1] as i32 + p[2] as i32
 }
 impl Rows {
+    // The full optics pass reduces to these two terms when all local
+    // sampling and transport controls are zero. Reuse the idle smear row.
+    pub(super) fn point(&mut self, lab: Lab, w: usize, h: usize, y: usize) {
+        let dy = (y * 120 / h) as i32 - 60;
+        let strength = i32::from(lab.get(43));
+        let gain = i32::from(lab.get(34));
+        for (x, p) in self.rgb[..w].iter_mut().enumerate() {
+            let shade = if strength == 0 {
+                0
+            } else {
+                let dx = i32::from(self.smear[x]) - 90;
+                (dx * dx + dy * dy - 1800).max(0) * strength / 680
+            };
+            let fixed = noise(x, y, 13) * gain / 64;
+            for c in p {
+                *c = (i32::from(*c) * (256 - shade.min(255)) / 256 + fixed).clamp(0, 255) as u8;
+            }
+        }
+    }
+
     pub(super) fn brightest(&self) -> (i32, i32, i32) {
         let (i, p) = self
             .grid
@@ -117,5 +137,34 @@ fn fixed_defects_stay_put_and_drift_moves() {
     for w in [1, 2, 33, 8192] {
         let mut buf = [255; 8192 * 3];
         assert!(lab.spatial(&mut buf, w, 1, false, u32::MAX));
+    }
+}
+
+#[test]
+fn point_matches_full_optics() {
+    let mut lease = crate::scratch::Lease::acquire().unwrap();
+    // SAFETY: zero valid rows, all inputs initialized below.
+    let rows = unsafe { lease.view::<Rows>() };
+    rows.grid.fill([17, 201, 255]);
+    for w in [1, 17, 180, 8192] {
+        for (noise, shade) in [(15, 0), (0, 15), (9, 13)] {
+            let mut lab = Lab::default();
+            lab.set(34, noise);
+            lab.set(43, shade);
+            for y in [0, 30, 60] {
+                for x in 0..w {
+                    rows.rgb[x] = [x as u8, 0, 255];
+                    rows.smear[x] = (x * 180 / w) as u8;
+                }
+                rows.point(lab, w, 61, y);
+                let expected = rows.rgb[..w].to_vec();
+                for x in 0..w {
+                    rows.rgb[x] = [x as u8, 0, 255];
+                }
+                rows.smear[..w].fill(0);
+                rows.optics(lab, (w, 61), y, 23, (1, 7, 40));
+                assert_eq!(expected, rows.rgb[..w]);
+            }
+        }
     }
 }

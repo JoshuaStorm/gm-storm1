@@ -210,6 +210,20 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<H", saved, 8)[0], shots)
             self.assertEqual(struct.unpack_from("<I", saved, 508)[0], zlib.crc32(saved[:508]))
 
+        # Hold Display, then cycle the footer. Exercise reduced packed
+        # preview above the 180-column cap, preserving ownership guards.
+        self._call(self.fn_on_input, 1, 5, 0)
+        source = bytes([50,130,90,115])*192*4
+        self.mu.mem_write(desc, struct.pack("<5I4sI", data, len(source), 192, 8, 384, b"YUYV", 1))
+        for expected in (0, 512, 512):
+            self._call(self.fn_on_input, 3, 410, 459)
+            self.mu.mem_write(data, source+b"guard")
+            self.assertEqual(self._call(preview, desc) & 512, expected)
+            self.assertEqual(self.mu.mem_read(data, len(source)) == source, expected == 0)
+            self.assertEqual(self.mu.mem_read(data+len(source), 5), b"guard")
+            self.assertEqual(self._call(self.fn_save_config_bytes, sector, 512), 512)
+            self.assertEqual(struct.unpack_from("<H", self.mu.mem_read(sector, 512), 8)[0], 2)
+
     def test_cold_start_with_dirty_sdram(self) -> None:
         cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
         self.mu.mem_write(ARENA_BASE, b"\xa5" * ARENA_SIZE)

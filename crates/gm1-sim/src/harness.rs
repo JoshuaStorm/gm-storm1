@@ -478,31 +478,7 @@ impl SimHarness {
         self.render_frame();
     }
 
-    pub fn render_frame(&mut self) {
-        if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
-            self.frame.rgb.copy_from_slice(&self.source_rgb);
-            self.frame_count += 1;
-            return;
-        }
-        let ev_thirds = self.ui.exposure.ev_thirds;
-        let params = self.ui.active_slot().params;
-        if let Some(ref raw_frame) = self.linear_raw {
-            raw_frame.develop_to_srgb8_with_halation(
-                ev_thirds,
-                params.halation,
-                &mut self.frame.rgb,
-            );
-        } else if ev_thirds == 0 {
-            self.frame.rgb.copy_from_slice(&self.source_rgb);
-        } else {
-            let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);
-            for (dst, &src) in self.frame.rgb.iter_mut().zip(self.source_rgb.iter()) {
-                *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
-            }
-        }
-        self.pipeline
-            .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
-
+    fn render_effects(&mut self, params: gm1_lut::LutParams) {
         if self.linear_raw.is_none() && params.halation != HalationMode::Off {
             apply_halation_rgb8(
                 &mut self.frame.rgb,
@@ -573,13 +549,24 @@ impl SimHarness {
             );
         }
 
-        let applied = lab.process(
-            &mut self.frame.rgb,
-            (OSD_WIDTH as usize, OSD_HEIGHT as usize),
-            false,
-            self.ui.film_frame(self.frame_count as u32),
-            Some(&mut self.history[self.shutter as usize]),
-        );
+        let applied = if !self.shutter && self.ui.preview_quality == gm1_lut::lab::Quality::Enhanced
+        {
+            lab.enhanced(
+                &mut self.frame.rgb,
+                (OSD_WIDTH as usize, OSD_HEIGHT as usize),
+                false,
+                self.ui.film_frame(self.frame_count as u32),
+                &mut self.history[0],
+            )
+        } else {
+            lab.process(
+                &mut self.frame.rgb,
+                (OSD_WIDTH as usize, OSD_HEIGHT as usize),
+                false,
+                self.ui.film_frame(self.frame_count as u32),
+                Some(&mut self.history[self.shutter as usize]),
+            )
+        };
         if applied && self.shutter && self.ui.advance_roll() {
             let _ = self.sd.write_file(CFG_PATH, &self.ui.config.encode());
         }
@@ -591,6 +578,37 @@ impl SimHarness {
                 params.date_stamp,
                 gm1_lut::StampDate::default(),
             );
+        }
+    }
+    pub fn render_frame(&mut self) {
+        if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
+            self.frame.rgb.copy_from_slice(&self.source_rgb);
+            self.frame_count += 1;
+            return;
+        }
+        let ev_thirds = self.ui.exposure.ev_thirds;
+        let params = self.ui.active_slot().params;
+        if let Some(ref raw_frame) = self.linear_raw {
+            raw_frame.develop_to_srgb8_with_halation(
+                ev_thirds,
+                params.halation,
+                &mut self.frame.rgb,
+            );
+        } else if ev_thirds == 0 {
+            self.frame.rgb.copy_from_slice(&self.source_rgb);
+        } else {
+            let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);
+            for (dst, &src) in self.frame.rgb.iter_mut().zip(self.source_rgb.iter()) {
+                *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
+            }
+        }
+        self.pipeline
+            .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
+
+        if self.shutter || self.ui.preview_quality != gm1_lut::lab::Quality::Live {
+            self.render_effects(params);
+        } else {
+            self.history[0].reset();
         }
 
         // Live-view-only manual focus peaking overlay (never baked into saved stills)
@@ -2921,6 +2939,34 @@ mod tests {
     use super::*;
     use gm1_ui_core::{ActiveScreen, DirectControlFocus, ShellMode};
     use std::path::PathBuf;
+
+    #[test]
+    fn preview_quality_preserves_shutter() {
+        use gm1_lut::lab::Quality;
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        sim.ui.active_slot_mut().lab.set(43, 15);
+        sim.ui.active_screen = ActiveScreen::AnalogLab;
+        let mut saved = None;
+        let mut previews = Vec::new();
+        for quality in [Quality::Live, Quality::Enhanced, Quality::Proof] {
+            sim.tap(410, 459);
+            assert_eq!(sim.ui.preview_quality, quality);
+            // Exclude the label and OSD from both comparisons.
+            previews.push(sim.frame.rgb[..320 * 3].to_vec());
+            sim.shutter = true;
+            sim.frame.rgb.copy_from_slice(&sim.source_rgb);
+            sim.render_effects(sim.ui.active_slot().params);
+            sim.shutter = false;
+            let shot = sim.frame.pixel_hash();
+            assert_eq!(shot, *saved.get_or_insert(shot));
+        }
+        previews.sort();
+        previews.dedup();
+        assert_eq!(previews.len(), 3);
+    }
 
     fn e2e_out_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/e2e_screenshots")

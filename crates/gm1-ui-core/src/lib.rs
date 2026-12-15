@@ -747,6 +747,7 @@ pub struct UiViewModel {
     pub capture_total_frames: u8,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
+    pub preview_quality: gm1_lut::lab::Quality,
     pub lab_cursor: usize,
     pub glitch_rack_tab: GlitchRackTab,
     pub glitch_rack_layer: GlitchLayer,
@@ -783,6 +784,7 @@ pub struct UiController {
     pub capture_total_frames: u8,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
+    pub preview_quality: gm1_lut::lab::Quality,
     pub lab_cursor: usize,
     pub glitch_rack_tab: GlitchRackTab,
     pub glitch_rack_layer: GlitchLayer,
@@ -852,6 +854,7 @@ impl UiController {
             capture_total_frames: 0,
             editor_tab: EditorTab::Grade,
             editor_field: LutEditorField::BaseLut,
+            preview_quality: Default::default(),
             lab_cursor: 0,
             glitch_rack_tab: GlitchRackTab::Digital,
             glitch_rack_layer: GlitchLayer::PixelSort,
@@ -1630,6 +1633,14 @@ impl UiController {
         use gm1_lut::lab::PAGES;
         let n = PAGES.len() * 10;
         let delta = match action {
+            CameraAction::ToggleSplitCompare
+            | CameraAction::TouchAt {
+                x: 360..=529,
+                y: 440..=479,
+            } => {
+                self.preview_quality = self.preview_quality.next();
+                return UiSideEffect::None;
+            }
             CameraAction::Back
             | CameraAction::OpenLutQuickMenu
             | CameraAction::TouchAt {
@@ -1920,6 +1931,7 @@ impl UiController {
             editor_field: self.editor_field,
             roll_shot: slot.roll_shot,
             lab: slot.lab,
+            preview_quality: self.preview_quality,
             lab_cursor: self.lab_cursor,
             glitch_rack_tab: self.glitch_rack_tab,
             glitch_rack_layer: self.glitch_rack_layer,

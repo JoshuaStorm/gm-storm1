@@ -131,4 +131,20 @@ theorem signed_route (source depth : Int) (s : -128 ≤ source ∧ source ≤ 12
     depth = 4 ∨ depth = 5 ∨ depth = 6 ∨ depth = 7 ∨ depth = 8 := by omega
   rcases cases with h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h <;> rw [h] <;> omega
 
+/-- Both resize directions address an entire chroma pair (or RGB pixel)
+    by scaling its unit coordinate, never individual YUYV bytes. -/
+theorem preview_axis (i src dst : Nat) (hi : i < src) (hd : 0 < dst) :
+    i * dst / src < dst := by
+  apply (Nat.div_lt_iff_lt_mul (Nat.zero_lt_of_lt hi)).mpr
+  rw [Nat.mul_comm dst src]
+  exact Nat.mul_lt_mul_of_pos_right hi hd
+
+theorem preview_unit (x y cols rows bytes : Nat) (hx : x < cols) (hy : y < rows) :
+    (y * cols + x) * bytes + bytes ≤ cols * rows * bytes := by
+  rw [← Nat.succ_mul, Nat.mul_comm cols rows]
+  apply Nat.mul_le_mul_right
+  have bound := Nat.mul_le_mul_right cols hy
+  rw [Nat.succ_mul] at bound
+  omega
+
 end Gm1Formal.Runtime
