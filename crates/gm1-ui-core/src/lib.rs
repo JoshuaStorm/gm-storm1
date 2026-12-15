@@ -537,7 +537,9 @@ impl StormConfig {
             buf[p + 34] = slot.params.glitch_rack.amounts[12];
             buf[p + 35] = slot.params.glitch_rack.amounts[13];
             buf[p + 36] = slot.params.halation as u8;
-            buf[p + 37] = (mask_u32 >> 16) as u8;
+            // The high bit distinguishes intentional zero amounts from legacy
+            // absent groups. Earlier readers mask off unused layer bits.
+            buf[p + 37] = (mask_u32 >> 16) as u8 | 0x80;
             buf[p + 38..p + 42].copy_from_slice(&slot.params.glitch_rack.amounts[14..18]);
             pos += 80;
         }
@@ -587,24 +589,25 @@ impl StormConfig {
             bytes.copy_from_slice(&buf[pos + 2..pos + 2 + LUT_NAME_LEN]);
             slot.lut_name = FixedName { bytes, len };
             let p = pos + 2 + LUT_NAME_LEN;
+            let explicit = buf[p + 37] & 0x80 != 0;
             let mut amounts = [55u8; 18];
             let raw_amounts = &buf[p + 17..p + 29];
-            if raw_amounts.iter().any(|&v| v != 0) {
+            if explicit || raw_amounts.iter().any(|&v| v != 0) {
                 for (dst, &src) in amounts.iter_mut().zip(raw_amounts.iter()) {
                     *dst = src.min(100);
                 }
             }
-            if buf[p + 34] != 0 || buf[p + 35] != 0 {
+            if explicit || buf[p + 34] != 0 || buf[p + 35] != 0 {
                 amounts[12] = buf[p + 34].min(100);
                 amounts[13] = buf[p + 35].min(100);
             }
-            if buf[p + 38..p + 42].iter().any(|&v| v != 0) {
+            if explicit || buf[p + 38..p + 42].iter().any(|&v| v != 0) {
                 for (dst, &src) in amounts[14..18].iter_mut().zip(buf[p + 38..p + 42].iter()) {
                     *dst = src.min(100);
                 }
             }
             let stored_seed = u16::from_le_bytes([buf[p + 29], buf[p + 30]]);
-            let glitch_seed = if stored_seed == 0 {
+            let glitch_seed = if !explicit && stored_seed == 0 {
                 0x1337
             } else {
                 stored_seed
@@ -2170,4 +2173,18 @@ fn lab_slot_sector_roundtrip() {
         .slots
         .iter()
         .all(|s| s.lab == Default::default()));
+}
+
+#[test]
+fn explicit_zero_rack_values_survive_reboot() {
+    let mut cfg = StormConfig::default();
+    cfg.slots[0].params.glitch_rack.amounts.fill(0);
+    cfg.slots[0].params.glitch_rack.seed = 0;
+    let mut sector = cfg.encode();
+    assert_eq!(StormConfig::decode(&sector), Some(cfg));
+    sector[42 + 37] &= 0x7f;
+    let crc = crc32_ieee(&sector[..508]);
+    sector[508..].copy_from_slice(&crc.to_le_bytes());
+    let legacy = StormConfig::decode(&sector).unwrap();
+    assert_eq!(legacy.slots[0].params.glitch_rack.amounts, [55; 18]);
 }

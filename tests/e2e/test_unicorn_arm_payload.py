@@ -142,7 +142,7 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(self._call(load, data, len(source)-len(white), fmt), 1)
             self.mu.mem_write(data, b"\x10\x80\x10\x80guard")
             self.assertEqual(self._call(jpeg, data, 4), 0)
-            self.assertGreater(self.mu.mem_read(data, 1)[0], 230)
+            self.assertEqual(bytes(self.mu.mem_read(data, 4)), bytes([255, 128, 255, 128]))
             self.assertEqual(self.mu.mem_read(data+4, 5), b"guard")
         model = b"GMN1" + bytes(1880)
         self.mu.mem_write(data, model)
