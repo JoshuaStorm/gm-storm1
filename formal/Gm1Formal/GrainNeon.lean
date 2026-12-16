@@ -4,17 +4,27 @@ import Gm1Formal.Armv7Neon
 /-!
 # Formal Proofs for ARMv7-A NEON Film Grain Kernels (`Gm1Formal.GrainNeon`)
 
-Proves safety, highlight-cleanliness, and parity for `HalideCoprime` and `ColorDyeCloud`
-inline `asm!` kernels (`crates/gm1-lut/src/grain.rs`) across ALL possible `BitVec 8` inputs:
+Proves safety, highlight-cleanliness, and parity for the four-coprime luma and
+`ColorDyeCloud` inline `asm!` kernels (`crates/gm1-lut/src/grain.rs`) across ALL
+possible `BitVec 8` inputs:
 1. Zero `u16` overflow in the asymmetric Zone III–V negative-film density curve.
 2. Zero signed `i16` overflow in `asym << 6` (so `vqdmulh.s16` never hits `-32768²` saturation).
-3. Pure black (`Y = 0`) and specular white (`Y = 255`) strictly produce `delta == 0` for BOTH
-   luma (`Y`) and `ColorDyeCloud` chroma (`U`/`V`).
+3. Four-tile `vhadd.s8` nesting stays in-range and pure black (`Y = 0`) / specular white
+   (`Y = 255`) strictly produce `delta == 0` for bell, asymmetric luma, and dye chroma.
 -/
 
 namespace Gm1Formal.GrainNeon
 
 open Gm1Formal.Armv7Neon
+
+/-- Four-tile coprime noise average via nested `vhadd.s8`. -/
+def neonQuadAvg (n0 n1 n2 n3 : BitVec 8) : BitVec 8 :=
+  vhaddS8 (vhaddS8 n0 n1) (vhaddS8 n2 n3)
+
+/-- Exact symmetric bell film-density weight (`(Y * (255 - Y)) >> 6`). -/
+def neonBellWeightRaw (y : BitVec 8) : BitVec 16 :=
+  let inv : BitVec 8 := ~~~y
+  (vmullU8 y inv) >>> 6
 
 /-- Exact NEON instruction sequence for the asymmetric Zone III–V negative-film weight (`q2`). -/
 def neonAsymWeightRaw (y : BitVec 8) : BitVec 16 :=
@@ -24,16 +34,25 @@ def neonAsymWeightRaw (y : BitVec 8) : BitVec 16 :=
   let prod : BitVec 16 := bell * factor8.zeroExtend 16 -- vmovl.u8 + vmul.u16
   prod >>> 7                                        -- vshr.u16 #7
 
-/-- Exact NEON `apply_grain_yuyv_8px_coprime_neon` lane transformation. -/
-def neonCoprimeGrainY (y n64 n53 amp : BitVec 8) : BitVec 8 :=
-  let g : BitVec 8 := vhaddS8 n64 n53               -- vhadd.s8 d2, d2, d3
-  let q1 : BitVec 16 := vmullS8 g amp               -- vmull.s8 q1, d2, d6
-  let q2 : BitVec 16 := (neonAsymWeightRaw y) <<< 6 -- vshl.i16 q2, q2, #6
-  let delta : BitVec 16 := (vqdmulhS16 q1 q2).sshiftRight 6 -- vqdmulh.s16 + vshr.s16 #6
-  vqmovunS16 (y.zeroExtend 16 + delta)              -- vmovl.u8 + vadd.i16 + vqmovun.s16
+/-- Exact four-coprime asymmetric luma lane transformation (`apply_grain_yuyv_16px_quad_asym_neon`). -/
+def neonQuadAsymGrainY (y n0 n1 n2 n3 amp : BitVec 8) : BitVec 8 :=
+  let g : BitVec 8 := neonQuadAvg n0 n1 n2 n3
+  let q1 : BitVec 16 := vmullS8 g amp
+  let q2 : BitVec 16 := (neonAsymWeightRaw y) <<< 6
+  let delta : BitVec 16 := (vqdmulhS16 q1 q2).sshiftRight 6
+  vqmovunS16 (y.zeroExtend 16 + delta)
 
-/-- Exact NEON `apply_grain_yuyv_8px_dye_neon` chroma (`U`/`V`) lane transformation. -/
-def neonDyeChroma (uv y uvNoise ampC : BitVec 8) : BitVec 8 :=
+/-- Exact four-coprime symmetric bell luma lane transformation (`apply_grain_yuyv_16px_quad_bell_neon`). -/
+def neonQuadBellGrainY (y n0 n1 n2 n3 amp : BitVec 8) : BitVec 8 :=
+  let g : BitVec 8 := neonQuadAvg n0 n1 n2 n3
+  let q1 : BitVec 16 := vmullS8 g amp
+  let q2 : BitVec 16 := (neonBellWeightRaw y) <<< 7
+  let delta : BitVec 16 := (vqdmulhS16 q1 q2).sshiftRight 7
+  vqmovunS16 (y.zeroExtend 16 + delta)
+
+/-- Exact dual-coprime `ColorDyeCloud` chroma (`U`/`V`) lane transformation. -/
+def neonDyeChroma (uv y uvNoise0 uvNoise1 ampC : BitVec 8) : BitVec 8 :=
+  let uvNoise : BitVec 8 := vhaddS8 uvNoise0 uvNoise1
   let q1 : BitVec 16 := vmullS8 uvNoise ampC
   let q8 : BitVec 16 := (neonAsymWeightRaw y) <<< 6
   let delta : BitVec 16 := (vqdmulhS16 q1 q8).sshiftRight 6
@@ -55,20 +74,35 @@ theorem asym_weight_no_s16_overflow (y : BitVec 8) :
   unfold neonAsymWeightRaw vmullU8
   bv_decide
 
-/-- Theorem 3: Specular white (`Y = 255`) and pure black (`Y = 0`) strictly stay untouched
-    (`delta == 0`) for ALL `n64, n53, amp : BitVec 8`. -/
-theorem coprime_preserves_black_and_white (n64 n53 amp : BitVec 8) :
-    neonCoprimeGrainY 0#8 n64 n53 amp = 0#8 ∧
-    neonCoprimeGrainY 255#8 n64 n53 amp = 255#8 := by
-  unfold neonCoprimeGrainY neonAsymWeightRaw vhaddS8 vmullU8 vmullS8 vqdmulhS16 vqmovunS16
+/-- Bell weight also stays non-negative and safely below `32768` after `<<< 7`. -/
+theorem bell_weight_no_s16_overflow (y : BitVec 8) :
+    (neonBellWeightRaw y <<< 7) < 32768#16 := by
+  unfold neonBellWeightRaw vmullU8
   bv_decide
 
-/-- Theorem 4: `ColorDyeCloud` chroma (`U`/`V`) stays 100% neutral (untouched) in pure shadows
-    (`Y = 0`) and specular highlights (`Y = 255`) for ALL `uv, uvNoise, ampC : BitVec 8`. -/
-theorem dye_chroma_preserves_black_and_white (uv uvNoise ampC : BitVec 8) :
-    neonDyeChroma uv 0#8 uvNoise ampC = uv ∧
-    neonDyeChroma uv 255#8 uvNoise ampC = uv := by
-  unfold neonDyeChroma neonAsymWeightRaw vmullU8 vmullS8 vqdmulhS16 vqmovunS16
+/-- Theorem 3: Specular white (`Y = 255`) and pure black (`Y = 0`) stay untouched for
+    ALL four-coprime asymmetric luma noise/amplitude inputs. -/
+theorem quad_asym_preserves_black_and_white (n0 n1 n2 n3 amp : BitVec 8) :
+    neonQuadAsymGrainY 0#8 n0 n1 n2 n3 amp = 0#8 ∧
+    neonQuadAsymGrainY 255#8 n0 n1 n2 n3 amp = 255#8 := by
+  unfold neonQuadAsymGrainY neonAsymWeightRaw neonQuadAvg vmullU8 vmullS8 vqdmulhS16
+    vqmovunS16 vhaddS8
+  bv_decide
+
+/-- Theorem 4: Specular white/black stay untouched for ALL four-coprime bell inputs. -/
+theorem quad_bell_preserves_black_and_white (n0 n1 n2 n3 amp : BitVec 8) :
+    neonQuadBellGrainY 0#8 n0 n1 n2 n3 amp = 0#8 ∧
+    neonQuadBellGrainY 255#8 n0 n1 n2 n3 amp = 255#8 := by
+  unfold neonQuadBellGrainY neonBellWeightRaw neonQuadAvg vmullU8 vmullS8 vqdmulhS16
+    vqmovunS16 vhaddS8
+  bv_decide
+
+/-- Theorem 5: `ColorDyeCloud` chroma (`U`/`V`) stays 100% neutral in pure shadows and
+    specular highlights for ALL dual-coprime chroma noise/amplitude inputs. -/
+theorem dye_chroma_preserves_black_and_white (uv uvNoise0 uvNoise1 ampC : BitVec 8) :
+    neonDyeChroma uv 0#8 uvNoise0 uvNoise1 ampC = uv ∧
+    neonDyeChroma uv 255#8 uvNoise0 uvNoise1 ampC = uv := by
+  unfold neonDyeChroma neonAsymWeightRaw vmullU8 vmullS8 vqdmulhS16 vqmovunS16 vhaddS8
   bv_decide
 
 end Gm1Formal.GrainNeon
