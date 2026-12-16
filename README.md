@@ -62,6 +62,10 @@ Hold **DISP** or press **A** in the simulator. Shape the film response, try a wo
 
 Hold **DISP** twice to open [Studio](docs/STUDIO.md). Check a face with spot RGB, compare highlights on an RGB parade, then shape the grade with curves, selective color and split toning. Tap the picture to dodge or burn a small area.
 
+### Experimental shooting
+
+Compare six looks on the same scene and save two or three versions from one exposure. Mix a negative and paper, add clustered grain, or turn motion into colored trails with delayed channels. For a slower pace, limit the roll and wait until the last frame to review the sheet. [Try the shooting tools](docs/STUDIO.md#recipes-and-shooting).
+
 ### Live View vs. Final Captured Still
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
 

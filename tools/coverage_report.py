@@ -407,7 +407,7 @@ def arm_regressions(layer):
         errors.append("ARM instruction reachability below the 70% baseline")
     exports = {fn: stats for fn, stats in layer["per_function"].items()
                if fn.startswith("gm1_") and "::" not in fn}
-    if len(exports) < 36:
+    if len(exports) < 41:
         errors.append("Missing ARM exports in disassembly")
     errors.extend(f"Unexercised ARM entry: {fn}" for fn, stats in exports.items()
                   if not stats["executed"])

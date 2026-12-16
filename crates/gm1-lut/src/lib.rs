@@ -19,6 +19,7 @@ pub mod pipeline;
 pub mod recipes;
 pub mod retro;
 mod scratch;
+pub mod shooting;
 pub mod signal;
 pub mod verified_kernels;
 pub mod verified_ptr_kernels;

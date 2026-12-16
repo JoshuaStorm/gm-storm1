@@ -149,6 +149,9 @@ pub struct DispatchTable {
     pub preview_frame: unsafe extern "C" fn(*const CameraFrame) -> u32,
     pub tools_io: unsafe extern "C" fn(Option<ConfigIo>, u32) -> u32,
     pub audio_level: extern "C" fn(u32) -> u32,
+    pub bracket: unsafe extern "C" fn(*const CameraFrame, *const CameraFrame, u32) -> u32,
+    pub shot_metadata: unsafe extern "C" fn(*mut u8, usize) -> u32,
+    pub snap_position: unsafe extern "C" fn(*const u16, usize) -> u32,
 }
 
 #[no_mangle]
@@ -193,6 +196,9 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     preview_frame: gm1_preview_frame,
     tools_io: gm1_tools_io,
     audio_level: gm1_audio_level,
+    bracket: gm1_bracket,
+    shot_metadata: gm1_shot_metadata,
+    snap_position: gm1_snap_position,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -211,6 +217,9 @@ struct FirmwareRuntime {
     preview_counter: u32,
     history: [gm1_lut::lab::History; 2],
     feedback: [gm1_lut::signal::Feedback; 2],
+    sheet: gm1_lut::shooting::Sheet,
+    metadata: [u8; gm1_ui_core::shooting::META_BYTES],
+    has_metadata: bool,
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -271,6 +280,12 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
         &rt.ui.studio().0,
         &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
     );
+    let profile = rt.ui.studio().0[150];
+    if profile != 0 {
+        for p in &mut rt.working_lut_33[..WORKING_LUT_ENTRIES] {
+            *p = gm1_lut::shooting::grade(*p, profile);
+        }
+    }
     rt.base_hybrid
         .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
     let recommend = rt
@@ -1112,6 +1127,9 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     if rt.ui.shell_mode == ShellMode::StockFallbackMode {
         return 0;
     }
+    if shutter && rt.ui.studio().locked() {
+        return gm1_ui_core::shooting::BLOCKED;
+    }
     if !shutter && rt.ui.preview_quality == gm1_lut::lab::Quality::Live {
         rt.history[0].reset();
         rt.feedback[0].reset();
@@ -1128,6 +1146,12 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     };
     let shot_seed = *counter;
     *counter = counter.wrapping_add(1);
+    if shutter {
+        rt.has_metadata = rt.ui.studio().0[159] != 0;
+        if rt.has_metadata {
+            rt.ui.metadata(shot_seed, &mut rt.metadata);
+        }
+    }
     slot.lab.modulate(
         &mut params.glitch_rack,
         buf,
@@ -1246,6 +1270,20 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         stages |= 1 << 8;
     }
 
+    if shutter && rt.ui.studio().limit() > 0 {
+        rt.sheet.record(
+            rt.ui.config.active_slot,
+            rt.ui.studio().0[173],
+            width,
+            height,
+            |i| {
+                let j = i / 2 * 4;
+                gm1_lut::glitch::yuv_to_rgb_u8(buf[i * 2], buf[j + 1], buf[j + 3]).into()
+            },
+        );
+        rt.ui.studio_mut().expose();
+        stages |= 1 << 13;
+    }
     if stages != 0 {
         Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     }

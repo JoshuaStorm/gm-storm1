@@ -147,4 +147,23 @@ theorem preview_unit (x y cols rows bytes : Nat) (hx : x < cols) (hy : y < rows)
   rw [Nat.succ_mul] at bound
   omega
 
+/-- The four delay lines always read an existing prior entry when ready. -/
+theorem delay_index (count delay : Nat) (ready : 0 < count)
+    (tap : 1 ≤ delay ∧ delay ≤ 4) :
+    count - min delay count < count ∧
+    (count - min delay count) % 4 < 4 := by omega
+
+/-- Both the thumbnail row and final RGB sample fit the 36-shot sheet. -/
+theorem contact_sheet (frame i : Nat) (limit : frame < 36) (pixel : i < 128) :
+    3 * (frame * 128 + i) + 2 < 13824 := by omega
+
+/-- A permitted exposure leaves a count representable by the two stored nibbles. -/
+theorem limited_shutter (used limit : Nat) (ready : used < limit) (capacity : limit ≤ 36) :
+    used + 1 ≤ limit ∧ (used + 1) / 16 < 16 ∧
+    (used + 1) % 16 + 16 * ((used + 1) / 16) = used + 1 := by omega
+
+/-- 90 bytes per Studio bank, including the high nibble of setting 179. -/
+theorem studio_sector (slot setting : Nat) (s : slot < 5) (i : setting < 180) :
+    8 + slot * 90 + setting / 2 < 508 := by omega
+
 end Gm1Formal.Runtime

@@ -19,6 +19,8 @@ pub const PAGES: &[&str] = &[
     "FEEDBACK",
     "SIGNAL",
     "SEQUENCE",
+    "RECIPES",
+    "SHOOTING",
 ];
 pub const LABELS: &[[&str; 10]] = &[
     [
@@ -201,6 +203,30 @@ pub const LABELS: &[[&str; 10]] = &[
         "Slope",
         "Wave",
     ],
+    [
+        "Camera",
+        "Browser",
+        "Bracket",
+        "Look A",
+        "Look B",
+        "Look C",
+        "Seed",
+        "Variation",
+        "Randomize",
+        "Sidecar",
+    ],
+    [
+        "Roll limit",
+        "Manual",
+        "Delay review",
+        "Advance",
+        "New roll",
+        "Sheet",
+        "Snap focus",
+        "Q.Menu",
+        "Dial push",
+        "Playback",
+    ],
 ];
 pub const SCOPES: &[&str] = &["Off", "False color", "Zones", "Waveform", "RGB parade"];
 pub const GUIDES: &[&str] = &["Off", "65:24", "1:1", "6:7", "4:5", "16:9", "2.39:1"];
@@ -215,6 +241,8 @@ impl Default for Studio {
                 *v = 8;
             }
         }
+        s.0[153..156].copy_from_slice(&[1, 3, 4]);
+        s.0[157] = 3;
         s.0[82] = 8;
         s.0[83] = 8;
         s.0[84] = 5;
@@ -230,6 +258,20 @@ impl Studio {
             3 => &["Off", "On"],
             8 => &["Input", "Grade"],
             9 => GUIDES,
+            150 | 153..=155 => gm1_lut::shooting::PROFILES,
+            151 | 159 | 161 | 162 | 165 => &["Off", "On"],
+            152 => &["Off", "Two", "Three"],
+            158 | 163 | 164 => &["Press SET"],
+            160 => &["Off", "6", "12", "24", "36"],
+            166 => &["Off", "1 m", "1.5 m", "2 m", "3 m", "5 m", "Infinity"],
+            167..=169 => &[
+                "Default",
+                "Lab",
+                "Editor",
+                "Next slot",
+                "Compare",
+                "Quick menu",
+            ],
             100 => &["Neutral", "Warm", "Cool", "Silver"],
             101 => &["Neutral", "Fiber", "Pearl", "Gloss"],
             121 => &["Latest", "1", "2", "3", "4"],
@@ -245,6 +287,9 @@ impl Studio {
         }
     }
     fn max(i: usize) -> u8 {
+        if i == 157 {
+            return 7;
+        }
         let n = Self::choices(i).len();
         if n == 0 {
             15
@@ -337,6 +382,20 @@ impl UiController {
                 *cursor = (*cursor + 1) % n;
                 return UiSideEffect::None;
             }
+            TouchAt { x, y }
+                if x < 360
+                    && (60..420).contains(&y)
+                    && (150..160).contains(cursor)
+                    && self.tools.0
+                        [(self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1)]
+                    .0[151]
+                        != 0 =>
+            {
+                let s = self.studio_mut();
+                s.0[150] = (1 + x / 180 + 2 * ((y - 60) / 120)) as u8;
+                s.0[151] = 0;
+                return UiSideEffect::LutParamsChanged;
+            }
             TouchAt { x, y } if x < 360 && (80..100).contains(cursor) => {
                 let v = &mut self.studio_mut().0;
                 v[82] = (x / 48).min(15) as u8;
@@ -364,13 +423,36 @@ impl UiController {
             _ => return UiSideEffect::None,
         };
         let i = *cursor;
+        if action == Confirm || matches!(action, TouchAt { .. }) {
+            match i {
+                158 => {
+                    self.studio_mut().randomize();
+                    return UiSideEffect::LutParamsChanged;
+                }
+                163 => {
+                    self.studio_mut().0[172] = 0;
+                    return UiSideEffect::None;
+                }
+                164 => {
+                    self.studio_mut().new_roll();
+                    self.active_slot_mut().roll_shot = 0;
+                    return UiSideEffect::None;
+                }
+                _ => {}
+            }
+        }
         let v = &mut self.studio_mut().0[i];
         *v = if action == Confirm {
             Studio::default().0[i]
         } else {
             v.saturating_add_signed(delta).min(Studio::max(i))
         };
-        if !(10..80).contains(&i) && !(100..110).contains(&i) {
+        if i == 151 && *v != 0 {
+            self.studio_mut().0[165] = 0;
+        } else if i == 165 && *v != 0 {
+            self.studio_mut().0[151] = 0;
+        }
+        if !(10..80).contains(&i) && !(100..110).contains(&i) && i != 150 {
             UiSideEffect::None
         } else {
             UiSideEffect::LutParamsChanged

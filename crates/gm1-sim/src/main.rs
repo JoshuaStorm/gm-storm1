@@ -450,7 +450,14 @@ fn main() {
             println!("COLOR CLONE synthesized 33^3 LUT -> 0ms hardware ISP!");
         }
         if window.is_key_pressed(Key::C, KeyRepeat::No) {
-            sim.trigger_shutter_capture();
+            let frame = sim.frame_count;
+            if !sim.trigger_shutter_capture() {
+                println!("Capture unavailable. Check the roll or stock mode.");
+                continue;
+            }
+            if let Err(err) = sim.export_bracket(std::path::Path::new("build/shots"), frame) {
+                eprintln!("Could not export shot: {err}");
+            }
             println!(
                 "Shutter capture triggered (~{} ms estimated 16 MP save)",
                 sim.ui.estimated_shot_ms()

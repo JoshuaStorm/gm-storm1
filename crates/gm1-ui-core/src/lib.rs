@@ -3,6 +3,7 @@
 //! `#![no_std]` headless UI state machine, input remapper, and Lumix L10-inspired LUT editor model.
 
 pub mod input;
+pub mod shooting;
 pub mod studio;
 pub mod verified_ui_kernels;
 
@@ -946,7 +947,13 @@ impl UiController {
     pub fn handle_event(&mut self, event: HardwareEvent) -> UiSideEffect {
         let in_menu = self.active_screen != ActiveScreen::LiveViewHud;
         let action = self.mapper.map(event, in_menu);
-        self.handle_action(action)
+        let action = match event {
+            HardwareEvent::ButtonPress(b) if !in_menu => self.remap(b, action),
+            _ => action,
+        };
+        let effect = self.handle_action(action);
+        self.sync_shooting();
+        effect
     }
 
     /// Processes a semantic `CameraAction` and returns any host/firmware side effect.

@@ -307,6 +307,7 @@ class TestUnicornArmPayload(unittest.TestCase):
             sector[13:48] = bytes(35)
             sector[58:63] = bytes.fromhex("2143658732")
             sector[63:83] = bytes.fromhex("5465568581261234783202492321125645321512")
+            sector[83:92] = bytes.fromhex("111243309111010003")
             sector[48] = 0x23  # horizontal gradient
             sector[53] = 0x42  # radial exposure and clarity
             sector[54] = 0x45  # dehaze and diffusion
@@ -382,7 +383,21 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(self._call(capture, desc), 0)
         self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
         self.assertEqual(refresh(1, 7) & 1, 0)
-        audio = struct.unpack_from("<I", self.payload, 38 * 4)[0]
+        audio, bracket, metadata, snap = struct.unpack_from("<4I", self.payload, 38 * 4)
+        out_desc, out, table = base+0x200, base+0x5000, base+0x400
+        self.mu.mem_write(out_desc, struct.pack("<7I", out, *frame[1:]))
+        self.assertEqual(self._call(bracket, desc, desc, 0), 0xffffffff)
+        self.assertEqual(self._call(bracket, desc, out_desc, 3), 0xffffffff)
+        renders = []
+        for idx in range(3):
+            self.assertEqual(self._call(bracket, desc, out_desc, idx), len(source))
+            renders.append(bytes(self.mu.mem_read(out, len(source))))
+        self.assertEqual(len(set(renders)), 3)
+        self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
+        self.assertEqual(self._call(snap, 0, 6), 0xffffffff)
+        self.mu.mem_write(table, struct.pack("<6H", 90, 80, 70, 60, 50, 40))
+        self.assertEqual(self._call(snap, table, 6), 70)
+        self.assertEqual(self._call(metadata, out, 1044), 0)
         self.assertEqual(self._call(audio, 256), 0xffffffff)
         self.assertEqual(self._call(audio, 112), 0)
         self.assertEqual(self._call(preview, desc) & 0x1024, 0x1024)
@@ -393,7 +408,17 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(stages & 0x24, 0x24)
         self.assertEqual(stages & 2048, 2048)
         self.assertEqual(stages & 4096, 4096)
-        self.assertLess(stages & ~6144, 512)
+        self.assertEqual(stages & 8192, 8192)
+        self.assertLess(stages & ~14336, 512)
+        self.assertEqual(self._call(metadata, out, 1043), 0xffffffff)
+        self.assertEqual(self._call(metadata, out, 1044), 1044)
+        meta = self.mu.mem_read(out, 1044)
+        self.assertEqual(meta[:4], b"GM1S")
+        self.assertEqual(meta[528:532], b"STTL")
+        self.assertEqual(zlib.crc32(meta[:1040]), struct.unpack_from("<I",meta,1040)[0])
+        frozen = bytes(self.mu.mem_read(data,len(source)))
+        self.assertEqual(self._call(capture, desc), 0xfffffffc)
+        self.assertEqual(bytes(self.mu.mem_read(data,len(source))), frozen)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
 
     def test_entry_returns_magic(self) -> None:

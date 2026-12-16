@@ -260,6 +260,8 @@ pub struct SimHarness {
     pub frame_count: usize,
     shutter: bool,
     history: Box<[gm1_lut::lab::History; 2]>,
+    sheet: Box<gm1_lut::shooting::Sheet>,
+    pub last_brackets: Vec<Vec<u8>>,
     feedback: Box<[gm1_lut::signal::Feedback; 2]>,
     pub linear_raw: Option<LinearRawFrame>,
     source_rgb: Vec<u8>,
@@ -317,6 +319,8 @@ impl SimHarness {
             frame_count: 0,
             shutter: false,
             history: Box::default(),
+            sheet: Box::default(),
+            last_brackets: Vec::new(),
             feedback: Box::default(),
             linear_raw,
             source_rgb: source_rgb.clone(),
@@ -350,6 +354,7 @@ impl SimHarness {
                 self.ui.load_config(cfg);
             }
         }
+        self.ui.sync_shooting();
         self.reload_active_lut();
     }
 
@@ -381,6 +386,12 @@ impl SimHarness {
         slot.lab.develop(&mut self.working_lut);
         gm1_lut::chemistry::print(&self.ui.studio().0, &mut self.working_lut);
         gm1_lut::darkroom::bake(&self.ui.studio().0, &mut self.working_lut);
+        let profile = self.ui.studio().0[150];
+        if profile != 0 {
+            for p in &mut self.working_lut {
+                *p = gm1_lut::shooting::grade(*p, profile);
+            }
+        }
         self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
         self.ui
             .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
@@ -388,11 +399,77 @@ impl SimHarness {
 
     /// Triggers a simulated shutter capture with realistic post-shot processing progress bar
     /// scaled to the active slot's estimated DMC-GM1 latency (`estimated_shot_ms`).
-    pub fn trigger_shutter_capture(&mut self) {
+    pub fn trigger_shutter_capture(&mut self) -> bool {
+        if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
+            return false;
+        }
+        if self.ui.studio().locked() {
+            self.ui.status_toast = gm1_ui_core::FixedName::new("ADVANCE / NEW ROLL");
+            return false;
+        }
+        self.last_brackets.clear();
+        let v = self.ui.studio().0;
+        if v[159] != 0 {
+            let mut meta = [0; gm1_ui_core::shooting::META_BYTES];
+            self.ui.metadata(self.frame_count as u32, &mut meta);
+            let _ = self.sd.write_file(
+                &format!("/PRIVATE/LUMIX/LUTS/SHOT_{}.BIN", self.frame_count),
+                &meta,
+            );
+        }
+        if v[152] != 0 {
+            let mut source = self.source_rgb.clone();
+            if let Some(raw) = &self.linear_raw {
+                raw.develop_to_srgb8(self.ui.exposure.ev_thirds, &mut source);
+            } else {
+                let gain = 2.0f32.powf(self.ui.exposure.ev_thirds as f32 / 3.0);
+                for x in &mut source {
+                    *x = (*x as f32 * gain + 0.5).clamp(0.0, 255.0) as u8;
+                }
+            }
+            for &profile in &v[153..154 + usize::from(v[152].min(2))] {
+                let mut image = source.clone();
+                for p in image.chunks_exact_mut(3) {
+                    let rgb = gm1_lut::shooting::render([p[0], p[1], p[2]], profile);
+                    p.copy_from_slice(&rgb);
+                }
+                self.last_brackets.push(image);
+            }
+        }
         self.ui.start_capture_progress();
         self.shutter = true;
         self.render_frame();
         self.shutter = false;
+        if v[160] != 0 {
+            self.ui.studio_mut().expose();
+            let _ = self.sd.write_file(TOOLS_PATH, &self.ui.tools.encode());
+        }
+        true
+    }
+
+    /// Save only the current exposure's outputs. Session files use a fresh directory.
+    pub fn export_bracket(&self, dir: &Path, frame: usize) -> Result<(), String> {
+        let meta = self
+            .sd
+            .get_bytes(&format!("/PRIVATE/LUMIX/LUTS/SHOT_{frame}.BIN"));
+        if self.last_brackets.is_empty() && meta.is_none() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let target = dir.join(format!("shot-{epoch}-{frame}"));
+        std::fs::create_dir(&target).map_err(|e| e.to_string())?;
+        for (i, image) in self.last_brackets.iter().enumerate() {
+            SimFramebuffer::from_rgb(image.clone())
+                .save_png(&target.join(format!("look-{}.png", i + 1)))?;
+        }
+        if let Some(bytes) = meta {
+            std::fs::write(target.join("settings.bin"), bytes).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     pub fn select_secondary_lut(&mut self, index: usize) {
@@ -491,6 +568,8 @@ impl SimHarness {
         for h in self.history.iter_mut() {
             h.reset();
         }
+        self.sheet.count = 0;
+        self.last_brackets.clear();
         self.ui = UiController::default();
         self.stock_osd_suppressed = true;
         self.boot_from_sd();
@@ -636,7 +715,8 @@ impl SimHarness {
             }
         }
         let scope = self.ui.studio().exposure();
-        let sample_input = if gm1_ui_theme::scopes::active(scope) && scope[8] == 0 {
+        let browser = self.ui.studio().0[151] != 0;
+        let sample_input = if browser || (gm1_ui_theme::scopes::active(scope) && scope[8] == 0) {
             Some(self.frame.rgb.clone())
         } else {
             None
@@ -652,11 +732,27 @@ impl SimHarness {
         }
 
         if !self.shutter && gm1_ui_theme::scopes::active(scope) {
-            let image = sample_input.unwrap_or_else(|| self.frame.rgb.clone());
+            let graded;
+            let image = if scope[8] == 0 {
+                sample_input.as_ref().unwrap()
+            } else {
+                graded = self.frame.rgb.clone();
+                &graded
+            };
             let _ = gm1_ui_theme::scopes::draw(&mut self.frame, scope, |x, y| {
                 let i = (720 * y + x) * 3;
                 image[i..i + 3].try_into().unwrap()
             });
+        }
+        if self.shutter && self.ui.studio().limit() > 0 {
+            let photo = &self.frame.rgb;
+            self.sheet.record(
+                self.ui.config.active_slot,
+                self.ui.studio().0[173],
+                720,
+                480,
+                |i| photo[i * 3..i * 3 + 3].try_into().unwrap(),
+            );
         }
         // Live-view-only manual focus peaking overlay (never baked into saved stills)
         if self.ui.focus_peaking != gm1_ui_core::FocusPeakingMode::Off {
@@ -733,6 +829,20 @@ impl SimHarness {
                     self.frame.rgb[di + 2] = src[si + 2];
                 }
             }
+        }
+        if !self.shutter {
+            let _ = gm1_ui_theme::sheets::draw(
+                &mut self.frame,
+                self.ui.studio(),
+                self.ui.config.active_slot,
+                &self.sheet,
+                |x, y| {
+                    let j = (y * 720 + x) * 3;
+                    sample_input.as_ref().unwrap_or(&self.source_rgb)[j..j + 3]
+                        .try_into()
+                        .unwrap()
+                },
+            );
         }
         let _ = self.theme.render(&vm, &mut self.frame);
         if self.loupe_zoom || self.show_perf_overlay {
@@ -1061,6 +1171,9 @@ impl SimHarness {
         std::fs::write(luts_dir.join("STORM1_CFG.BIN"), cfg_bytes).map_err(|e| e.to_string())?;
         std::fs::write(custom_dir.join("STORM1_CFG.BIN"), cfg_bytes).map_err(|e| e.to_string())?;
         written += 2;
+        std::fs::write(luts_dir.join("STORM1_TOOLS.BIN"), self.ui.tools.encode())
+            .map_err(|e| e.to_string())?;
+        written += 1;
 
         // 2. Write all catalog and CUSTOM/ .cube files from VirtualSdCard preserving subdirectory layout
         for (vpath, data) in &self.sd.files {
@@ -3104,6 +3217,70 @@ mod tests {
         assert_eq!(sim.working_lut, grade);
         sim.reboot();
         assert_eq!(sim.ui.studio().0[90], 9);
+    }
+
+    #[test]
+    fn studio_brackets_and_manual_roll() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let original = sim.source_rgb.clone();
+        sim.ui.active_screen = ActiveScreen::Studio;
+        sim.ui.studio_cursor = 150;
+        sim.tap(670, 99);
+        std::fs::create_dir_all(e2e_out_dir()).unwrap();
+        sim.frame
+            .save_png(&e2e_out_dir().join("studio-browser.png"))
+            .unwrap();
+        sim.tap(120, 222);
+        assert_eq!(sim.ui.studio().0[150], 3);
+        sim.tap(670, 140);
+        sim.tap(670, 140);
+        sim.tap(670, 415);
+        sim.tap(570, 20);
+        for y in [55, 95, 135, 255] {
+            sim.tap(660, y);
+        }
+        assert!(!sim.ui.studio().review_allowed());
+        let id = sim.frame_count;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_brackets.len(), 3);
+        let folder = e2e_out_dir().join("bracket-exports");
+        sim.export_bracket(&folder, id).unwrap();
+        let shot = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .max()
+            .unwrap();
+        assert_eq!(
+            std::fs::read(shot.join("settings.bin")).unwrap().len(),
+            1044
+        );
+        for i in 1..=3 {
+            let image = image::open(shot.join(format!("look-{i}.png")))
+                .unwrap()
+                .to_rgb8();
+            assert_eq!(image.as_raw(), &sim.last_brackets[i - 1]);
+        }
+        assert_ne!(sim.last_brackets[0], sim.last_brackets[1]);
+        assert_eq!(sim.source_rgb, original);
+        assert_eq!(sim.sheet.count, 1);
+        assert!(!sim.trigger_shutter_capture());
+        let meta = sim
+            .sd
+            .get_bytes(&format!("/PRIVATE/LUMIX/LUTS/SHOT_{id}.BIN"))
+            .unwrap();
+        assert_eq!(&meta[..4], b"GM1S");
+        assert_eq!(
+            gm1_ui_core::crc32_ieee(&meta[..1040]).to_le_bytes(),
+            meta[1040..]
+        );
+        sim.tap(665, 180);
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.studio().used(), 2);
+        sim.reboot();
+        assert!(sim.ui.studio().locked());
     }
 
     fn e2e_out_dir() -> PathBuf {
