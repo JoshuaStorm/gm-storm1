@@ -43,3 +43,11 @@ Dispatch word 36, `gm1_preview_frame`, accepts a writable, tightly packed, CPU-o
 Each 512-byte sector uses 12 bytes at offset 68 in each 80-byte record and 18 bytes at offset 416 + 18 × slot. Low nibbles precede high nibbles. The five little-endian 16-bit shot counters occupy bytes 8–15 and 506–507. They wrap after 65,536 captures. The last four bytes retain the sector CRC. Older zero-filled settings leave all lab effects off. Older writers clear the extensions.
 
 Each history stores a 180×120 RGB image, so frozen images and moving detail can look soft. Two histories consume 129,600 bytes plus metadata. The ARM budget uses a warmed 64×32 VHS, fixed-pattern, vignette and echo pass. It includes fixed-cost history sampling. The measurement cannot predict a live frame rate. Measure display cadence, thermal behavior and capture latency on the camera before enabling continuous preview.
+
+## Preview quality
+
+Tap the quality name at the bottom left of the Lab drawer to cycle through three settings. This choice lasts for the session. Shutter processing always uses the full pipeline and its own history.
+
+- **Live** shows the base grade in the simulator. On camera, the adapter displays the incoming ISP plane and skips the software pass.
+- **Enhanced** runs the spatial Lab effects at up to 180×120 and enlarges the result. It preserves packed chroma pairs. Other processing stages still use the supplied preview resolution.
+- **Proof** starts enabled and runs the full effect chain at the supplied resolution. It does not advance the roll. Motion, noise and the independent capture history can still change the final exposure.

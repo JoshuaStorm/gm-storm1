@@ -260,13 +260,10 @@ fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
     debug_assert!(data.len() >= WORKING_LUT_ENTRIES);
     let (base, o1, o2, d1, d2, d3) = select_tetrahedron_33(rgb);
 
-    // SAFETY: `r0, g0, b0 <= 31` (since `rgb[c] <= 4095`), so `base + 1123 <= 35_936 < WORKING_LUT_ENTRIES`.
-    let (c000, v1, v2, c111) = unsafe {
-        let p = data.as_ptr().add(base);
-        (*p, *p.add(o1), *p.add(o2), *p.add(1123))
-    };
+    let vertices = &data[base..=base + 1123];
+    let (c000, v1, v2, c111) = (vertices[0], vertices[o1], vertices[o2], vertices[1123]);
 
-    // Convex combination of Q12 vertices in [0, 4095] is mathematically guaranteed in [0, 4095].
+    // Convex combination of Q12 vertices in [0,4096].
     [
         (c000[0] as i32
             + ((d1 * (v1[0] as i32 - c000[0] as i32)
@@ -529,10 +526,10 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
             (rgb1[2] >> 4) as i32,
         );
 
-        // Y is proven in [0, 255] (`YuvRgb.bt601_rgb_to_y_no_clamp_needed`);
-        // U/V are proven in [0, 256] (`YuvRgb.bt601_rgb_to_uv_tight_range`), so `.min(255)` suffices.
-        chunk[0] = ((306 * r0 + 601 * g0 + 117 * b0 + 512) >> 10) as u8;
-        chunk[2] = ((306 * r1 + 601 * g1 + 117 * b1 + 512) >> 10) as u8;
+        // Q12 white (4096) shifts to 256. Saturate after the dot product,
+        // matching the ARM vqmovun, so the white endpoint cannot wrap to black.
+        chunk[0] = ((306 * r0 + 601 * g0 + 117 * b0 + 512) >> 10).min(255) as u8;
+        chunk[2] = ((306 * r1 + 601 * g1 + 117 * b1 + 512) >> 10).min(255) as u8;
         let r_avg = r0 + r1;
         let g_avg = g0 + g1;
         let b_avg = b0 + b1;
@@ -1601,12 +1598,13 @@ pub fn apply_mode_b17_yuyv(lut_17: &[[u16; 3]], yuyv: &mut [u8]) {
 }
 
 /// Estimates expected 16 MP post-shot processing latency (milliseconds) on DMC-GM1 hardware,
-/// grounded in measured ARMv7-A Unicorn instruction counts.
+/// LUT terms use 15,833,216 pixels and 220 million instructions/s. Other
+/// terms remain estimates. The lab surcharge is added separately by the UI.
 pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &LutParams) -> u16 {
     let lut_ms: u16 = match resolved_mode {
         LutEngineMode::ModeA_HybridIsp => 0,
-        LutEngineMode::ModeB17_L1Cache => 2100,
-        LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => 6200,
+        LutEngineMode::ModeB17_L1Cache => 13280,
+        LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => 6270,
         LutEngineMode::AutoHybrid => 0,
     };
     let grain_ms: u16 = match (params.grain_algo, params.grain_strength) {
@@ -1756,14 +1754,13 @@ pub fn generate_filmic_demo_lut_33(out: &mut [[u16; 3]]) {
 
 #[cfg(test)]
 mod tests {
+    mod fidelity;
     extern crate std;
     use std::string::String;
     use std::vec;
 
     use super::*;
-    use crate::{
-        parse_cube_into_33, serialize_cube_33, Lut3DQ12, LutArena, LutError, MAX_LUT_ARENA_BYTES,
-    };
+    use crate::{parse_cube_into_33, Lut3DQ12, LutArena, LutError, MAX_LUT_ARENA_BYTES};
 
     /// 24 standard Macbeth ColorChecker sRGB patches (0..=255).
     const MACBETH_24_SRGB: [[u8; 3]; 24] = [
@@ -1954,6 +1951,20 @@ mod tests {
     }
 
     #[test]
+    fn white_endpoint_and_pair_tail() {
+        let lut = vec![[Q12_ONE; 3]; WORKING_LUT_ENTRIES];
+        for n in 0..=11 {
+            let mut buf = [77u8; 14];
+            apply_mode_b_yuyv(&lut, &mut buf[1..1 + n]);
+            assert_eq!(buf[0], 77);
+            for p in buf[1..1 + n].chunks_exact(4) {
+                assert_eq!(p, [255, 128, 255, 128]);
+            }
+            assert!(buf[1 + n / 4 * 4..].iter().all(|&b| b == 77));
+        }
+    }
+
+    #[test]
     fn test_arena_zero_alloc_budget() {
         let mut backing = vec![0u8; MAX_LUT_ARENA_BYTES];
         let mut arena = LutArena::new(&mut backing);
@@ -2016,7 +2027,7 @@ mod tests {
         #[cfg(not(miri))]
         {
             let mut cube33 = String::new();
-            serialize_cube_33(&lut, "RoundTrip33", &mut cube33).unwrap();
+            crate::serialize_cube_33(&lut, "RoundTrip33", &mut cube33).unwrap();
             let mut buf2 = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
             let lut2 = parse_cube_into_33(&cube33, &mut buf2).unwrap();
             assert_eq!(lut2.data, lut.data);
@@ -2499,7 +2510,7 @@ mod tests {
         apply_mode_b17_yuyv(&lut_17, &mut yuyv);
         assert_ne!(yuyv, [120u8, 90, 140, 110, 200, 128, 210, 128]);
 
-        // 4. Post-shot latency estimator ordering: ModeA < ModeB17 < ModeC
+        // 4. Post-shot latency estimator ordering: ModeA < ModeC < ModeB17
         let p = LutParams {
             grain_algo: GrainAlgorithm::ColorDyeCloud,
             grain_strength: GrainStrength::Weak,
@@ -2510,6 +2521,6 @@ mod tests {
         let ms_17 = estimate_shot_latency_ms(LutEngineMode::ModeB17_L1Cache, &p);
         let ms_33 = estimate_shot_latency_ms(LutEngineMode::ModeC_DualPipeline, &p);
         assert_eq!(ms_a, 660); // 0 + 420 grain + 240 halation
-        assert!(ms_a < ms_17 && ms_17 < ms_33);
+        assert!(ms_a < ms_33 && ms_33 < ms_17);
     }
 }

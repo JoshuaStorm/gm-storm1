@@ -2,20 +2,25 @@
 
 //! `#![no_std]` 3D `.cube` parser, 1D+10³ Hybrid ISP solver, and NEON Q12 tetrahedral interpolator.
 
+pub mod chemistry;
 pub mod color_clone;
 pub mod cube;
+pub mod darkroom;
 pub mod date_stamp;
 pub mod glitch;
 pub mod grain;
 pub mod halation;
 pub mod lab;
 pub mod light_leak;
+pub mod local;
 #[cfg(feature = "neural-look")]
 pub mod neural;
 pub mod pipeline;
 pub mod recipes;
 pub mod retro;
 mod scratch;
+pub mod shooting;
+pub mod signal;
 pub mod verified_kernels;
 pub mod verified_ptr_kernels;
 
@@ -182,6 +187,9 @@ pub struct Lut3DQ12<'a> {
 impl<'a> Lut3DQ12<'a> {
     /// Initializes an identity 3D LUT of `size` (`2..=65`) in `data` with zero inner-loop divisions.
     pub fn init_identity(size: usize, data: &'a mut [[u16; 3]]) -> Result<Self, LutError> {
+        if !(2..=65).contains(&size) {
+            return Err(LutError::UnsupportedSize(size));
+        }
         let expected = size * size * size;
         if data.len() < expected {
             return Err(LutError::BufferTooSmall);

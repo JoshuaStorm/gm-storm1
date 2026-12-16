@@ -91,4 +91,79 @@ theorem workspace_bounds (offset size : Nat)
         size = 4096*3 ∨ size = 180*120*3 ∨ size = 4096*9)
     (valid : offset < size) : offset / 4 < 90*60*14 := by omega
 
+/-- A failed staged parse publishes no entries, even after a valid prefix. -/
+def publish (prior : List Nat) (parsed : Option (List Nat)) : List Nat :=
+  match parsed with
+  | some table => if table.length = 35937 then table else prior
+  | none => prior
+
+theorem incomplete_import (prior staged : List Nat) (h : staged.length ≠ 35937) :
+    publish prior none = prior ∧ publish prior (some staged) = prior := by
+  simp [publish,h]
+
+theorem packed_pair_induction (bytes i : Nat) (hi : i < bytes / 4) :
+    4*i + 3 < bytes ∧ 4*i + 4 ≤ bytes / 4 * 4 ∧
+    (i+1 = bytes / 4 ∨ i+1 < bytes / 4) := by omega
+
+theorem padded_read (r g b off : Nat) (hr : r < 32) (hg : g < 32) (hb : b < 32)
+    (ho : off ≤ 6738) :
+    let base := r + 33*g + 1089*b
+    base * 6 + off + 8 ≤ 35938 * 6 := by
+  dsimp
+  omega
+
+theorem roll_commit (shot : BitVec 16) (capture active applied : Bool) :
+    let next := if capture && active && applied then shot + 1 else shot
+    (next ≠ shot ↔ capture = true ∧ active = true ∧ applied = true) := by bv_decide
+
+def ready (old current : Nat × Nat × Nat × Nat) : Bool :=
+  current.2.2.2 != 0 && old == current
+
+theorem history_reset (old current : Nat × Nat × Nat × Nat)
+    (changed : old ≠ current ∨ current.2.2.2 = 0) : ready old current = false := by
+  rcases changed with h | h <;> simp [ready, h]
+
+theorem signed_route (source depth : Int) (s : -128 ≤ source ∧ source ≤ 127)
+    (d : -7 ≤ depth ∧ depth ≤ 8) :
+    -1024 ≤ source*depth ∧ source*depth ≤ 1024 := by
+  have cases : depth = -7 ∨ depth = -6 ∨ depth = -5 ∨ depth = -4 ∨ depth = -3 ∨
+    depth = -2 ∨ depth = -1 ∨ depth = 0 ∨ depth = 1 ∨ depth = 2 ∨ depth = 3 ∨
+    depth = 4 ∨ depth = 5 ∨ depth = 6 ∨ depth = 7 ∨ depth = 8 := by omega
+  rcases cases with h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h <;> rw [h] <;> omega
+
+/-- Both resize directions address an entire chroma pair (or RGB pixel)
+    by scaling its unit coordinate, never individual YUYV bytes. -/
+theorem preview_axis (i src dst : Nat) (hi : i < src) (hd : 0 < dst) :
+    i * dst / src < dst := by
+  apply (Nat.div_lt_iff_lt_mul (Nat.zero_lt_of_lt hi)).mpr
+  rw [Nat.mul_comm dst src]
+  exact Nat.mul_lt_mul_of_pos_right hi hd
+
+theorem preview_unit (x y cols rows bytes : Nat) (hx : x < cols) (hy : y < rows) :
+    (y * cols + x) * bytes + bytes ≤ cols * rows * bytes := by
+  rw [← Nat.succ_mul, Nat.mul_comm cols rows]
+  apply Nat.mul_le_mul_right
+  have bound := Nat.mul_le_mul_right cols hy
+  rw [Nat.succ_mul] at bound
+  omega
+
+/-- The four delay lines always read an existing prior entry when ready. -/
+theorem delay_index (count delay : Nat) (ready : 0 < count)
+    (tap : 1 ≤ delay ∧ delay ≤ 4) :
+    count - min delay count < count ∧
+    (count - min delay count) % 4 < 4 := by omega
+
+/-- Both the thumbnail row and final RGB sample fit the 36-shot sheet. -/
+theorem contact_sheet (frame i : Nat) (limit : frame < 36) (pixel : i < 128) :
+    3 * (frame * 128 + i) + 2 < 13824 := by omega
+
+/-- A permitted exposure leaves a count representable by the two stored nibbles. -/
+theorem limited_shutter (used limit : Nat) (ready : used < limit) (capacity : limit ≤ 36) :
+    used + 1 ≤ limit ∧ (used + 1) / 16 < 16 ∧
+    (used + 1) % 16 + 16 * ((used + 1) / 16) = used + 1 := by omega
+
+/-- 90 bytes per Studio bank, including the high nibble of setting 179. -/
+theorem studio_sector (slot setting : Nat) (s : slot < 5) (i : setting < 180) :
+    8 + slot * 90 + setting / 2 < 508 := by omega
+
 end Gm1Formal.Runtime

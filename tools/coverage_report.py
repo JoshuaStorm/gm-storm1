@@ -393,11 +393,25 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
     out += [
         "### Remaining Verification Blind Spots (Tracked)",
         "",
-        "1. **Looping `unsafe` slice/pointer kernels** (`tetrahedral_sample_q12_33`, `LutArena::alloc_rgb_q12`, `apply_mode_b_yuyv`): scalar proofs and dynamic tests leave the full unsafe loop contracts open.",
+        "1. **Memory contracts** for `LutArena::alloc_rgb_q12` and the ARM `apply_mode_b_yuyv` loop remain partially verified. Scalar tetrahedral loads use checked indexing. Miri exercises host paths only.",
         "2. **Hardware MMIO & RTOS hook addresses (`gm1-hal` / `gm1-firmware`):** stock call sites, memory ownership and DMA behavior require device evidence.",
         "",
     ]
     return "\n".join(out)
+
+
+def arm_regressions(layer):
+    """Gate the complete ARM workload, including the exported entry points."""
+    errors = []
+    if layer["gm1_executed_insns"] * 100 < 70 * layer["gm1_total_insns"]:
+        errors.append("ARM instruction reachability below the 70% baseline")
+    exports = {fn: stats for fn, stats in layer["per_function"].items()
+               if fn.startswith("gm1_") and "::" not in fn}
+    if len(exports) < 41:
+        errors.append("Missing ARM exports in disassembly")
+    errors.extend(f"Unexercised ARM entry: {fn}" for fn, stats in exports.items()
+                  if not stats["executed"])
+    return errors
 
 
 def main() -> int:
@@ -423,6 +437,9 @@ def main() -> int:
         print(f"Wrote {doc_path.relative_to(ROOT)}")
 
     print(md)
+    if layer2 and (errors := arm_regressions(layer2)):
+        print("\n".join(errors), file=sys.stderr)
+        return 1
     if layer3["unclassified_asm"] or layer3["anneal_unmatched_roots"] or not layer3["neon_abi_ok"]:
         return 1
     return 0

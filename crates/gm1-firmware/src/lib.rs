@@ -147,6 +147,11 @@ pub struct DispatchTable {
     pub save_slot: unsafe extern "C" fn(Option<SlotIo>, u32, *mut u8, usize) -> u32,
     pub restore_slot: unsafe extern "C" fn(Option<ConfigIo>, *mut u8, usize) -> u32,
     pub preview_frame: unsafe extern "C" fn(*const CameraFrame) -> u32,
+    pub tools_io: unsafe extern "C" fn(Option<ConfigIo>, u32) -> u32,
+    pub audio_level: extern "C" fn(u32) -> u32,
+    pub bracket: unsafe extern "C" fn(*const CameraFrame, *const CameraFrame, u32) -> u32,
+    pub shot_metadata: unsafe extern "C" fn(*mut u8, usize) -> u32,
+    pub snap_position: unsafe extern "C" fn(*const u16, usize) -> u32,
 }
 
 #[no_mangle]
@@ -189,11 +194,18 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     save_slot: gm1_save_slot,
     restore_slot: gm1_restore_slot,
     preview_frame: gm1_preview_frame,
+    tools_io: gm1_tools_io,
+    audio_level: gm1_audio_level,
+    bracket: gm1_bracket,
+    shot_metadata: gm1_shot_metadata,
+    snap_position: gm1_snap_position,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
 struct FirmwareRuntime {
     initialized: bool,
+    cached_17: bool,
+    lut_17: [[u16; 3]; L1_LUT_ENTRIES],
     ui: UiController,
     base_lut_33: [[u16; 3]; WORKING_LUT_ENTRIES],
     /// +1 padding entry ensures ARMv7 NEON 8-byte `vld1.16` loads stay strictly in-bounds at index 35,936.
@@ -204,6 +216,10 @@ struct FirmwareRuntime {
     shot_counter: u32,
     preview_counter: u32,
     history: [gm1_lut::lab::History; 2],
+    feedback: [gm1_lut::signal::Feedback; 2],
+    sheet: gm1_lut::shooting::Sheet,
+    metadata: [u8; gm1_ui_core::shooting::META_BYTES],
+    has_metadata: bool,
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -247,6 +263,7 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
             &mut rt.base_lut_33,
         );
     }
+    rt.cached_17 = false;
     bake_working_lut(
         &rt.base_lut_33,
         None,
@@ -255,6 +272,20 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
     );
     slot.lab
         .develop(&mut rt.working_lut_33[..WORKING_LUT_ENTRIES]);
+    gm1_lut::chemistry::print(
+        &rt.ui.studio().0,
+        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+    );
+    gm1_lut::darkroom::bake(
+        &rt.ui.studio().0,
+        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+    );
+    let profile = rt.ui.studio().0[150];
+    if profile != 0 {
+        for p in &mut rt.working_lut_33[..WORKING_LUT_ENTRIES] {
+            *p = gm1_lut::shooting::grade(*p, profile);
+        }
+    }
     rt.base_hybrid
         .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
     let recommend = rt
@@ -582,6 +613,18 @@ pub extern "C" fn gm1_on_input_event(event_kind: u32, arg0: i32, arg1: i32) -> u
     };
     route_input(event_kind, arg0, arg1)
 }
+/// Optional external envelope. The platform supplies a normalized 0–255 value.
+#[no_mangle]
+pub extern "C" fn gm1_audio_level(level: u32) -> u32 {
+    let Some(_lease) = RuntimeLease::acquire() else {
+        return BUSY;
+    };
+    let Ok(level) = u8::try_from(level) else {
+        return u32::MAX;
+    };
+    unsafe { runtime_mut() }.ui.audio_level = level;
+    0
+}
 fn route_input(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
     let event = match event_kind {
         0 => match decode_button(arg0) {
@@ -615,6 +658,7 @@ fn route_input(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
         ActiveScreen::StartupSplash => 3,
         ActiveScreen::GlitchRackScreen => 4,
         ActiveScreen::AnalogLab => 5,
+        ActiveScreen::Studio => 6,
     };
     let mut slot_bits = 0;
     let eff_bits: u32 = match eff {
@@ -698,8 +742,18 @@ unsafe fn process_yuv(yuyv_ptr: *mut u8, len: usize) -> u32 {
     0
 }
 
-/// Static `.bss` L1-cache-resident `17³` LUT (`29,478 B`, fits inside Cortex-A9's 32 KiB L1 D-cache).
-static mut WORKING_LUT_17: [[u16; 3]; L1_LUT_ENTRIES] = [[0; 3]; L1_LUT_ENTRIES];
+impl FirmwareRuntime {
+    fn apply_17(&mut self, buf: &mut [u8]) {
+        if !self.cached_17 {
+            downsample_33_to_17(
+                &self.working_lut_33[..WORKING_LUT_ENTRIES],
+                &mut self.lut_17,
+            );
+            self.cached_17 = true;
+        }
+        apply_mode_b17_yuyv(&self.lut_17, buf);
+    }
+}
 
 /// Applies the L1-cache-resident `17³` Q12 tetrahedral LUT (`ModeB17_L1Cache`) in-place to a
 /// pre-JPEG YUYV buffer and cleans D-cache.
@@ -716,10 +770,8 @@ pub unsafe extern "C" fn gm1_apply_mode_b17_yuyv(yuyv_ptr: *mut u8, len: usize) 
         return 1;
     }
     let rt = runtime_mut();
-    let lut_17 = &mut *addr_of_mut!(WORKING_LUT_17);
-    downsample_33_to_17(&rt.working_lut_33[..WORKING_LUT_ENTRIES], lut_17);
     let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
-    apply_mode_b17_yuyv(lut_17, buf);
+    rt.apply_17(buf);
     Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     0
 }
@@ -750,6 +802,7 @@ pub unsafe extern "C" fn gm1_benchmark_slider_rebake(
         contrast,
         ..LutParams::default()
     };
+    rt.cached_17 = false;
     bake_working_lut(
         &rt.base_lut_33,
         None,
@@ -1074,6 +1127,14 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     if rt.ui.shell_mode == ShellMode::StockFallbackMode {
         return 0;
     }
+    if shutter && rt.ui.studio().locked() {
+        return gm1_ui_core::shooting::BLOCKED;
+    }
+    if !shutter && rt.ui.preview_quality == gm1_lut::lab::Quality::Live {
+        rt.history[0].reset();
+        rt.feedback[0].reset();
+        return 0;
+    }
     let len = width.saturating_mul(height).saturating_mul(2);
     let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
     let mut slot = *rt.ui.active_slot();
@@ -1085,6 +1146,12 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     };
     let shot_seed = *counter;
     *counter = counter.wrapping_add(1);
+    if shutter {
+        rt.has_metadata = rt.ui.studio().0[159] != 0;
+        if rt.has_metadata {
+            rt.ui.metadata(shot_seed, &mut rt.metadata);
+        }
+    }
     slot.lab.modulate(
         &mut params.glitch_rack,
         buf,
@@ -1107,15 +1174,16 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline
     );
     if use_17 {
-        let lut_17 = &mut *addr_of_mut!(WORKING_LUT_17);
-        downsample_33_to_17(&rt.working_lut_33[..WORKING_LUT_ENTRIES], lut_17);
-        apply_mode_b17_yuyv(lut_17, buf);
+        rt.apply_17(buf);
         stages |= 1 << 1;
     } else if use_33 {
         apply_mode_b_yuyv(&rt.working_lut_33, buf);
         stages |= 1 << 2;
     }
 
+    if gm1_lut::local::apply(&rt.ui.studio().0, buf, width, height, true) {
+        stages |= 1 << 11;
+    }
     // 3. Retro hardware dithering (auto-detected from recipe name)
     let retro = if slot.lut_name.as_str() == "MAC_1984_1BIT" {
         RetroDitherMode::Mac1984Atkinson
@@ -1163,13 +1231,33 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         stages |= 1 << 7;
     }
 
-    if slot.lab.process(
+    let applied = if !shutter && rt.ui.preview_quality == gm1_lut::lab::Quality::Enhanced {
+        slot.lab.enhanced(
+            buf,
+            (width, height),
+            true,
+            rt.ui.film_frame(shot_seed),
+            &mut rt.history[0],
+        )
+    } else {
+        slot.lab.process(
+            buf,
+            (width, height),
+            true,
+            rt.ui.film_frame(shot_seed),
+            Some(&mut rt.history[shutter as usize]),
+        )
+    };
+    if rt.feedback[shutter as usize].apply(
+        &rt.ui.studio().0,
         buf,
         (width, height),
         true,
-        rt.ui.film_frame(shot_seed),
-        Some(&mut rt.history[shutter as usize]),
+        rt.ui.signal_input(shot_seed),
     ) {
+        stages |= 1 << 12;
+    }
+    if applied {
         stages |= 1 << 9;
         if shutter && rt.ui.advance_roll() {
             stages |= 1 << 10;
@@ -1182,6 +1270,20 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         stages |= 1 << 8;
     }
 
+    if shutter && rt.ui.studio().limit() > 0 {
+        rt.sheet.record(
+            rt.ui.config.active_slot,
+            rt.ui.studio().0[173],
+            width,
+            height,
+            |i| {
+                let j = i / 2 * 4;
+                gm1_lut::glitch::yuv_to_rgb_u8(buf[i * 2], buf[j + 1], buf[j + 3]).into()
+            },
+        );
+        rt.ui.studio_mut().expose();
+        stages |= 1 << 13;
+    }
     if stages != 0 {
         Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     }
@@ -1242,7 +1344,7 @@ unsafe fn save_config_bytes(out_ptr: *mut u8, max_len: usize) -> u32 {
 }
 
 /// Parses a UTF-8 `.cube` (`ext_code=0`), `.vlt` (`1`), or `.3dl` (`2`) file buffer read from SD
-/// directly into `base_lut_33`, bakes `working_lut_33`, and solves `base_hybrid`.
+/// into scratch, publishes a complete `base_lut_33`, bakes `working_lut_33`, and solves `base_hybrid`.
 /// Returns `0` on success, `1` on invalid UTF-8 or parse error.
 ///
 /// # Safety
@@ -1263,7 +1365,8 @@ pub unsafe extern "C" fn gm1_load_lut_file_bytes(ptr: *const u8, len: usize, ext
     let ext = match ext_code {
         1 => "vlt",
         2 => "3dl",
-        _ => "cube",
+        0 => "cube",
+        _ => return 1,
     };
     let rt = runtime_mut();
     if parse_any_lut_into_33(ext, text, &mut rt.base_lut_33).is_err() {
@@ -1794,6 +1897,19 @@ mod tests {
             unsafe { gm1_apply_mode_b17_yuyv(yuyv.as_mut_ptr(), yuyv.len()) },
             0
         );
+        unsafe {
+            assert!(runtime_mut().cached_17);
+            assert_eq!(
+                gm1_benchmark_slider_rebake(shaper.as_mut_ptr(), residual.as_mut_ptr(), 85, 10),
+                0
+            );
+            assert!(!runtime_mut().cached_17);
+            assert_eq!(gm1_apply_mode_b17_yuyv(yuyv.as_mut_ptr(), yuyv.len()), 0);
+            let rt = runtime_mut();
+            assert!(rt.cached_17);
+            rebake_active_slot(rt, false);
+            assert!(!rt.cached_17);
+        }
         let packed_grain = 1u32 | (2 << 8) | (42 << 24);
         assert_eq!(
             unsafe { gm1_apply_grain_yuyv(yuyv.as_mut_ptr(), 32, 8, packed_grain) },
@@ -1918,6 +2034,25 @@ mod tests {
             unsafe { gm1_load_lut_file_bytes(mini_cube.as_ptr(), mini_cube.len(), 0) },
             0
         );
+        let base = unsafe { runtime_mut().base_lut_33.to_vec() };
+        let working = unsafe { runtime_mut().working_lut_33.to_vec() };
+        for (format, bytes) in [
+            (0, &b"LUT_3D_SIZE 33\n1 0 0\n0 1 0\n"[..]),
+            (1, b"LUT_3D_SIZE 2\n4095 0 0\n"),
+            (2, b"1023 0 0\n"),
+            (3, mini_cube),
+        ] {
+            assert_eq!(
+                unsafe { gm1_load_lut_file_bytes(bytes.as_ptr(), bytes.len(), format) },
+                1
+            );
+            unsafe {
+                let rt = runtime_mut();
+                assert_eq!(rt.base_lut_33.as_slice(), base);
+                rebake_active_slot(rt, false);
+                assert_eq!(rt.working_lut_33.as_slice(), working);
+            }
+        }
         assert_eq!(
             unsafe { gm1_load_lut_file_bytes(b"BAD_FILE".as_ptr(), 8, 0) },
             1

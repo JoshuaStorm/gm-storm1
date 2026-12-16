@@ -142,6 +142,7 @@ pub unsafe extern "C" fn gm1_live_frame(desc: *const LiveFrame) -> u32 {
     tick_live_view();
     update_histogram_yuyv(f.data, f.width, f.height);
     d.overlay.write_bytes(0, OSD_BYTES / 4);
+    draw_exposure(f, d.overlay);
     render_osd_frame(d.overlay);
     render_focus_peaking_osd(f.data, d.overlay, f.width, f.height);
     // Include rows erased since the previous frame.
@@ -530,4 +531,185 @@ pub(super) unsafe fn check_slot_worker() {
             );
         }
     }
+}
+
+unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
+    let rt = runtime_mut();
+    let settings = rt.ui.studio().exposure();
+    let frame = core::slice::from_raw_parts(f.data, f.bytes);
+    let mut target = OsdArgb8888Target {
+        fb: core::slice::from_raw_parts_mut(plane, OSD_BYTES / 4),
+        drawn_pixels: 0,
+        dirty_rows: [0; 15],
+    };
+    let _ = gm1_ui_theme::scopes::draw(&mut target, settings, |x, y| {
+        let i = (y * f.height / 480) * f.width + x * f.width / 720;
+        let j = i / 2 * 4;
+        let rgb: [u8; 3] =
+            gm1_lut::glitch::yuv_to_rgb_u8(frame[i * 2], frame[j + 1], frame[j + 3]).into();
+        if settings[8] == 0 {
+            return rgb;
+        }
+        gm1_lut::pipeline::tetrahedral_sample_q12(
+            &rt.working_lut_33,
+            33,
+            rgb.map(|v| (u32::from(v) * 4096 / 255) as u16),
+        )
+        .map(|v| ((u32::from(v) * 255 + 2048) / 4096) as u8)
+    });
+    let _ = gm1_ui_theme::sheets::draw(
+        &mut target,
+        rt.ui.studio(),
+        rt.ui.config.active_slot,
+        &rt.sheet,
+        |x, y| {
+            let i = (y * f.height / 480) * f.width + x * f.width / 720;
+            let j = i / 2 * 4;
+            gm1_lut::glitch::yuv_to_rgb_u8(frame[i * 2], frame[j + 1], frame[j + 3]).into()
+        },
+    );
+}
+
+/// Read (0) or commit (1) a complete Studio sector outside interrupt context.
+/// # Safety
+/// The platform must honor the synchronous ConfigIo contract.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_tools_io(service: Option<ConfigIo>, write: u32) -> u32 {
+    let Some(service) = service else {
+        return INVALID;
+    };
+    if write > 1 {
+        return INVALID;
+    }
+    let Some(_sd) = RuntimeLease::try_lock(&SD_IN_USE) else {
+        return BUSY;
+    };
+    let mut bytes = if write == 1 {
+        let Some(_lease) = RuntimeLease::acquire() else {
+            return BUSY;
+        };
+        runtime_mut().ui.tools.encode()
+    } else {
+        [0; 512]
+    };
+    if service(
+        write,
+        c"/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN".as_ptr().cast(),
+        bytes.as_mut_ptr(),
+        512,
+    ) != 512
+    {
+        return 1;
+    }
+    if write == 0 {
+        let Some(settings) = gm1_ui_core::studio::Toolkit::decode(&bytes) else {
+            return 1;
+        };
+        let Some(_lease) = RuntimeLease::acquire() else {
+            return BUSY;
+        };
+        let rt = runtime_mut();
+        rt.ui.tools = settings;
+        rt.ui.sync_shooting();
+        rebake_active_slot(rt, false);
+    }
+    0
+}
+
+/// Render one configured bracket image from the same unmodified exposure.
+/// # Safety
+/// Both descriptors must be readable. Hold synchronized, exclusive ownership
+/// of their separate planes until return. The source must be ungraded.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_bracket(
+    src: *const CameraFrame,
+    dst: *const CameraFrame,
+    index: u32,
+) -> u32 {
+    if src.is_null() || dst.is_null() || !src.is_aligned() || !dst.is_aligned() {
+        return INVALID;
+    }
+    let a = src.read();
+    let b = dst.read();
+    if !a.valid()
+        || !b.valid()
+        || (a.width, a.height) != (b.width, b.height)
+        || !disjoint(a.data as usize, a.bytes, b.data as usize, b.bytes)
+        || [src, dst].iter().any(|d| {
+            !disjoint(
+                *d as usize,
+                size_of::<CameraFrame>(),
+                b.data as usize,
+                b.bytes,
+            )
+        })
+    {
+        return INVALID;
+    }
+    let Some(_lease) = RuntimeLease::acquire() else {
+        return BUSY;
+    };
+    let ui = &runtime_mut().ui;
+    if ui.shell_mode == ShellMode::StockFallbackMode {
+        return 0;
+    }
+    let s = ui.studio();
+    if s.0[152] == 0 || index > u32::from(s.0[152].min(2)) {
+        return INVALID;
+    }
+    core::ptr::copy_nonoverlapping(a.data, b.data, b.bytes);
+    let profile = s.0[153 + index as usize];
+    if profile != 0 {
+        gm1_lut::shooting::packed(core::slice::from_raw_parts_mut(b.data, b.bytes), profile);
+    }
+    Armv7CacheControl.clean_dcache_range(b.data, b.bytes);
+    b.bytes as u32
+}
+
+/// Copy the last enabled shutter snapshot, including both settings sectors.
+/// # Safety
+/// Supply exclusive writable external memory of at least the stated capacity.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_shot_metadata(out: *mut u8, cap: usize) -> u32 {
+    const LEN: usize = gm1_ui_core::shooting::META_BYTES;
+    if cap < LEN || !external(out, LEN) {
+        return INVALID;
+    }
+    let Some(_lease) = RuntimeLease::acquire() else {
+        return BUSY;
+    };
+    let rt = runtime_mut();
+    if !rt.has_metadata || rt.ui.shell_mode == ShellMode::StockFallbackMode {
+        return 0;
+    }
+    core::ptr::copy_nonoverlapping(rt.metadata.as_ptr(), out, LEN);
+    Armv7CacheControl.clean_dcache_range(out, LEN);
+    LEN as u32
+}
+
+/// Resolve a requested focus distance against a platform-calibrated lens table.
+/// # Safety
+/// Supply six readable aligned positions at 1, 1.5, 2, 3, 5 metres and infinity.
+/// The adapter alone owns the motor. No physical move occurs here.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_snap_position(table: *const u16, len: usize) -> u32 {
+    if len != 6 || !table.is_aligned() || !external(table.cast(), 12) {
+        return INVALID;
+    }
+    let Some(_lease) = RuntimeLease::acquire() else {
+        return BUSY;
+    };
+    let ui = &runtime_mut().ui;
+    if ui.shell_mode == ShellMode::StockFallbackMode {
+        return INVALID;
+    }
+    let index = ui.studio().0[166];
+    if !(1..=6).contains(&index) {
+        return INVALID;
+    }
+    let position = table.add(index as usize - 1).read();
+    if position == u16::MAX {
+        return INVALID;
+    }
+    u32::from(position)
 }

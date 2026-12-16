@@ -111,6 +111,89 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.emu_start(fn_addr, SENTINEL_LR)
         return int(self.mu.reg_read(UC_ARM_REG_R0))
 
+    def test_packed_photographic_parity(self):
+        import os
+        import tempfile
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"fixtures.bin"
+            subprocess.run(["cargo", "test", "-q", "-p", "gm1-lut", "--lib", "packed_arm_reference"],
+                           cwd=ROOT, check=True, env=dict(os.environ, GM1_ARM_FIXTURES=str(path)))
+            corpus = path.read_bytes()
+        size = 96*48*2
+        self.assertEqual(len(corpus), 20*size)
+        for offset in range(0, len(corpus), size*2):
+            src = corpus[offset:offset+size]
+            reference = corpus[offset+size:offset+2*size]
+            self.mu.mem_write(MOCK_YUYV_ADDR, src)
+            self.assertEqual(self._call(self.fn_process_yuv, MOCK_YUYV_ADDR, size), 0)
+            actual = self.mu.mem_read(MOCK_YUYV_ADDR, size)
+            self.assertEqual(max(abs(a-b) for a,b in zip(actual, reference)), 0, offset//(2*size))
+
+    def test_full_rack_and_editor(self):
+        data = MOCK_YUYV_ADDR
+        src = bytes((i*73 + i//11) % 256 for i in range(64*32*2))
+        for mask in [1 << i for i in range(18)] + [0x3ffff]:
+            outputs = []
+            for _ in range(2):
+                self.mu.mem_write(data, src + b"guard")
+                self.assertEqual(self._call(self.fn_apply_glitch_rack, data, 64, 32, mask, 123), 0)
+                self.assertEqual(self.mu.mem_read(data+len(src), 5), b"guard")
+                outputs.append(bytes(self.mu.mem_read(data, len(src))))
+            self.assertEqual(outputs[0], outputs[1])
+        for kind, x, y, screen in [(0,2,0,2), (3,500,350,2), (3,620,50,2),
+                                   (3,500,260,4), (0,5,0,4), (1,5,0,5), (0,5,0,5)]:
+            state = self._call(self.fn_on_input, kind, x, y)
+            self.assertEqual((state >> 2) & 7, screen)
+            self.assertGreater(self._call(self.fn_render_osd, OSD_FB_BASE), 0)
+
+    def test_imports_and_legacy_dispatch(self):
+        rebake, grain, preview, touch, jpeg = struct.unpack_from("<5I", self.payload, 7*4)
+        data = 0x34000000
+        self.mu.mem_map(data, 65536)
+        for fmt in range(3):
+            header = b"LUT_3D_SIZE 2\n" if fmt < 2 else b"Mesh 0 12\n"
+            white = b"1 1 1\n" if fmt == 0 else b"4095 4095 4095\n"
+            source = header + white * 8
+            self.mu.mem_write(data, source)
+            load = self.fn_load_lut_file_bytes
+            self.assertEqual(self._call(load, data, len(source), fmt), 0)
+            self.assertEqual(self._call(load, data, len(source)-len(white), fmt), 1)
+            self.mu.mem_write(data, b"\x10\x80\x10\x80guard")
+            self.assertEqual(self._call(jpeg, data, 4), 0)
+            self.assertEqual(bytes(self.mu.mem_read(data, 4)), bytes([255, 128, 255, 128]))
+            self.assertEqual(self.mu.mem_read(data+4, 5), b"guard")
+        shaper = (b'# 1D channel ramps\nTITLE "RGB"\nDOMAIN_MIN 0 0 0\n'
+                  b'DOMAIN_MAX 1 1 1\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n')
+        self.mu.mem_write(data, shaper)
+        self.assertEqual(self._call(load, data, len(shaper), 0), 0)
+        for bad in (b"\xff" * 16, b"LUT_1D_SIZE 4097\n", b"LUT_3D_SIZE 0\n",
+                    b"LUT_1D_SIZE 3 extra\n", b"LUT_3D_SIZE 8 extra\n",
+                    b"DOMAIN_MIN 0 1 2\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n",
+                    b"DOMAIN_MAX nan 1 1\nLUT_3D_SIZE 2\n", b"LUT_3D_SIZE abc\n",
+                    b"LUT_1D_SIZE 2\n0 0 0\n1.0 1.0 extra\n", shaper + b"0 0 0\n",
+                    b"LUT_1D_SIZE 2\n0.0 0.0 0.0\n"):
+            self.mu.mem_write(data, bad)
+            self.assertEqual(self._call(load, data, len(bad), 0), 1)
+            self.mu.mem_write(data, bytes([35, 128, 180, 128]))
+            self.assertEqual(self._call(jpeg, data, 4), 0)
+            self.assertEqual(bytes(self.mu.mem_read(data, 4)), bytes([35, 128, 180, 128]))
+        model = b"GMN1" + bytes(1880)
+        self.mu.mem_write(data, model)
+        self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)-1), 1)
+        self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)), 0)
+        for fn in (preview, rebake):
+            self.assertEqual(self._call(fn, MOCK_SHAPER_ADDR, MOCK_RESIDUAL_ADDR, 80, 15), 0)
+            self.assertEqual(self._call(fn, 0, 0, 80, 15), 1)
+        self.assertEqual(self._call(touch, 200, 400), 1)
+        self.assertEqual(self._call(jpeg, data, 3), 1)
+        for algo in range(1, 6):
+            src = bytes([128])*1024
+            self.mu.mem_write(data, src + b"guard")
+            self.assertEqual(self._call(grain, data, 32, 16, 0x11010200 | algo), 0)
+            self.assertNotEqual(self.mu.mem_read(data, len(src)), src)
+            self.assertEqual(self.mu.mem_read(data+len(src), 5), b"guard")
+
     def test_analog_lab_preview_capture_and_roll(self):
         import zlib
         preview = struct.unpack_from("<I", self.payload, 36*4)[0]
@@ -142,6 +225,20 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<H", saved, 8)[0], shots)
             self.assertEqual(struct.unpack_from("<I", saved, 508)[0], zlib.crc32(saved[:508]))
 
+        # Hold Display, then cycle the footer. Exercise reduced packed
+        # preview above the 180-column cap, preserving ownership guards.
+        self._call(self.fn_on_input, 1, 5, 0)
+        source = bytes([50,130,90,115])*192*4
+        self.mu.mem_write(desc, struct.pack("<5I4sI", data, len(source), 192, 8, 384, b"YUYV", 1))
+        for expected in (0, 512, 512):
+            self._call(self.fn_on_input, 3, 410, 459)
+            self.mu.mem_write(data, source+b"guard")
+            self.assertEqual(self._call(preview, desc) & 512, expected)
+            self.assertEqual(self.mu.mem_read(data, len(source)) == source, expected == 0)
+            self.assertEqual(self.mu.mem_read(data+len(source), 5), b"guard")
+            self.assertEqual(self._call(self.fn_save_config_bytes, sector, 512), 512)
+            self.assertEqual(struct.unpack_from("<H", self.mu.mem_read(sector, 512), 8)[0], 2)
+
     def test_cold_start_with_dirty_sdram(self) -> None:
         cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
         self.mu.mem_write(ARENA_BASE, b"\xa5" * ARENA_SIZE)
@@ -170,7 +267,7 @@ class TestUnicornArmPayload(unittest.TestCase):
 
             def sd(uc, address, size, unused):
                 name = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 40)).split(b"\0")[0]
-                self.assertEqual(name, b"/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN")
+                self.assertEqual(name, b"/PRIVATE/LUMIX/LUTS/" + path.name.encode())
                 buf, length = uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)
                 if uc.reg_read(UC_ARM_REG_R0):
                     path.write_bytes(bytes(uc.mem_read(buf, length)))
@@ -191,6 +288,32 @@ class TestUnicornArmPayload(unittest.TestCase):
             struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]))
             path.write_bytes(cfg)
             self.assertEqual(self._call(config, service, 0), 0)
+
+            tools = struct.unpack_from("<I", self.payload, 37 * 4)[0]
+            path = Path(folder) / "STORM1_TOOLS.BIN"
+            self.assertEqual(self._call(tools, service, 1), 0)
+            sector = bytearray(path.read_bytes())
+            self.assertEqual(sector[:5], b"STTL\x01")
+            sector[8:13] = bytes.fromhex("5413882231")
+            # Master midpoint, shoulder and keyed hue change before ISP fitting.
+            sector[14], sector[24], sector[46] = 3, 5, 0xf8
+            path.write_bytes(sector)
+            self.assertEqual(self._call(tools, service, 0), 1)
+            struct.pack_into("<I", sector, 508, zlib.crc32(sector[:508]))
+            path.write_bytes(sector)
+            self.assertEqual(self._call(tools, service, 0), 0)
+            self.assertEqual(self._call(tools, service, 1), 0)
+            self.assertEqual(path.read_bytes(), sector)
+            sector[13:48] = bytes(35)
+            sector[58:63] = bytes.fromhex("2143658732")
+            sector[63:83] = bytes.fromhex("5465568581261234783202492321125645321512")
+            sector[83:92] = bytes.fromhex("111243309111010003")
+            sector[48] = 0x23  # horizontal gradient
+            sector[53] = 0x42  # radial exposure and clarity
+            sector[54] = 0x45  # dehaze and diffusion
+            struct.pack_into("<I", sector, 508, zlib.crc32(sector[:508]))
+            path.write_bytes(sector)
+            self.assertEqual(self._call(tools, service, 0), 0)
 
         save, restore = struct.unpack_from("<2I", self.payload, 34 * 4)
         # Bind an editable source to the exact configuration loaded above.
@@ -237,6 +360,12 @@ class TestUnicornArmPayload(unittest.TestCase):
             return self._call(live, desc)
 
         self.assertEqual(refresh(0, 8, data), 0xffffffff)
+        self.assertEqual(refresh(1, 5) >> 2 & 7, 5)
+        self.assertEqual(refresh(3, 575, y=459) >> 2 & 7, 6)
+        self.assertEqual(refresh(3, 390, y=55) >> 2 & 7, 6)
+        self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
+        self.assertEqual(refresh(3, 650, y=459) >> 2 & 7, 6)
+        self.assertEqual(refresh(3, 390, y=18) >> 2 & 7, 0)
         self.assertEqual(refresh(0, 8) >> 2 & 7, 1)
         self.assertTrue(any(self.mu.mem_read(overlay, 720*480*4)))
         self.assertEqual(refresh(0, 4) >> 2 & 7, 2)
@@ -254,12 +383,42 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(self._call(capture, desc), 0)
         self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
         self.assertEqual(refresh(1, 7) & 1, 0)
-        self.assertEqual(self._call(preview, desc) & 0x24, 0x24)
+        audio, bracket, metadata, snap = struct.unpack_from("<4I", self.payload, 38 * 4)
+        out_desc, out, table = base+0x200, base+0x5000, base+0x400
+        self.mu.mem_write(out_desc, struct.pack("<7I", out, *frame[1:]))
+        self.assertEqual(self._call(bracket, desc, desc, 0), 0xffffffff)
+        self.assertEqual(self._call(bracket, desc, out_desc, 3), 0xffffffff)
+        renders = []
+        for idx in range(3):
+            self.assertEqual(self._call(bracket, desc, out_desc, idx), len(source))
+            renders.append(bytes(self.mu.mem_read(out, len(source))))
+        self.assertEqual(len(set(renders)), 3)
+        self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
+        self.assertEqual(self._call(snap, 0, 6), 0xffffffff)
+        self.mu.mem_write(table, struct.pack("<6H", 90, 80, 70, 60, 50, 40))
+        self.assertEqual(self._call(snap, table, 6), 70)
+        self.assertEqual(self._call(metadata, out, 1044), 0)
+        self.assertEqual(self._call(audio, 256), 0xffffffff)
+        self.assertEqual(self._call(audio, 112), 0)
+        self.assertEqual(self._call(preview, desc) & 0x1024, 0x1024)
+        self.assertEqual(self._call(preview, desc) & 0x1000, 0x1000)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
         self.mu.mem_write(data, source)
         stages = self._call(capture, desc)
         self.assertEqual(stages & 0x24, 0x24)
-        self.assertLess(stages, 512)
+        self.assertEqual(stages & 2048, 2048)
+        self.assertEqual(stages & 4096, 4096)
+        self.assertEqual(stages & 8192, 8192)
+        self.assertLess(stages & ~14336, 512)
+        self.assertEqual(self._call(metadata, out, 1043), 0xffffffff)
+        self.assertEqual(self._call(metadata, out, 1044), 1044)
+        meta = self.mu.mem_read(out, 1044)
+        self.assertEqual(meta[:4], b"GM1S")
+        self.assertEqual(meta[528:532], b"STTL")
+        self.assertEqual(zlib.crc32(meta[:1040]), struct.unpack_from("<I",meta,1040)[0])
+        frozen = bytes(self.mu.mem_read(data,len(source)))
+        self.assertEqual(self._call(capture, desc), 0xfffffffc)
+        self.assertEqual(bytes(self.mu.mem_read(data,len(source))), frozen)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
 
     def test_entry_returns_magic(self) -> None:

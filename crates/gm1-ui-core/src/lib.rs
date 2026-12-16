@@ -3,6 +3,8 @@
 //! `#![no_std]` headless UI state machine, input remapper, and Lumix L10-inspired LUT editor model.
 
 pub mod input;
+pub mod shooting;
+pub mod studio;
 pub mod verified_ui_kernels;
 
 pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalButton};
@@ -46,6 +48,7 @@ pub enum ActiveScreen {
     LutEditorScreen,
     GlitchRackScreen,
     AnalogLab,
+    Studio,
 }
 
 /// Lumix L10-inspired dual Quick Menu layouts.
@@ -537,7 +540,9 @@ impl StormConfig {
             buf[p + 34] = slot.params.glitch_rack.amounts[12];
             buf[p + 35] = slot.params.glitch_rack.amounts[13];
             buf[p + 36] = slot.params.halation as u8;
-            buf[p + 37] = (mask_u32 >> 16) as u8;
+            // The high bit distinguishes intentional zero amounts from legacy
+            // absent groups. Earlier readers mask off unused layer bits.
+            buf[p + 37] = (mask_u32 >> 16) as u8 | 0x80;
             buf[p + 38..p + 42].copy_from_slice(&slot.params.glitch_rack.amounts[14..18]);
             pos += 80;
         }
@@ -587,24 +592,25 @@ impl StormConfig {
             bytes.copy_from_slice(&buf[pos + 2..pos + 2 + LUT_NAME_LEN]);
             slot.lut_name = FixedName { bytes, len };
             let p = pos + 2 + LUT_NAME_LEN;
+            let explicit = buf[p + 37] & 0x80 != 0;
             let mut amounts = [55u8; 18];
             let raw_amounts = &buf[p + 17..p + 29];
-            if raw_amounts.iter().any(|&v| v != 0) {
+            if explicit || raw_amounts.iter().any(|&v| v != 0) {
                 for (dst, &src) in amounts.iter_mut().zip(raw_amounts.iter()) {
                     *dst = src.min(100);
                 }
             }
-            if buf[p + 34] != 0 || buf[p + 35] != 0 {
+            if explicit || buf[p + 34] != 0 || buf[p + 35] != 0 {
                 amounts[12] = buf[p + 34].min(100);
                 amounts[13] = buf[p + 35].min(100);
             }
-            if buf[p + 38..p + 42].iter().any(|&v| v != 0) {
+            if explicit || buf[p + 38..p + 42].iter().any(|&v| v != 0) {
                 for (dst, &src) in amounts[14..18].iter_mut().zip(buf[p + 38..p + 42].iter()) {
                     *dst = src.min(100);
                 }
             }
             let stored_seed = u16::from_le_bytes([buf[p + 29], buf[p + 30]]);
-            let glitch_seed = if stored_seed == 0 {
+            let glitch_seed = if !explicit && stored_seed == 0 {
                 0x1337
             } else {
                 stored_seed
@@ -712,6 +718,8 @@ impl Default for FocusPoint {
 /// Pure, immutable frame snapshot passed to `gm1-ui-theme::ThemeRenderer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiViewModel {
+    pub studio: studio::Studio,
+    pub studio_cursor: usize,
     pub roll_shot: u16,
     pub lab: gm1_lut::lab::Lab,
     pub shell_mode: ShellMode,
@@ -737,13 +745,14 @@ pub struct UiViewModel {
     /// Concrete capture engine after `AutoHybrid` resolution (`ModeA_HybridIsp`, `ModeB17_L1Cache`, etc.).
     pub resolved_engine_mode: LutEngineMode,
     /// Estimated 16 MP post-shot processing latency in milliseconds on DMC-GM1 hardware.
-    pub estimated_shot_ms: u16,
+    pub estimated_shot_ms: u32,
     /// Remaining frames of post-shot `"SAVING STILL..."` progress overlay (`0` = idle).
     pub capture_busy_frames: u8,
     /// Total frames of the active post-shot save progress overlay.
     pub capture_total_frames: u8,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
+    pub preview_quality: gm1_lut::lab::Quality,
     pub lab_cursor: usize,
     pub glitch_rack_tab: GlitchRackTab,
     pub glitch_rack_layer: GlitchLayer,
@@ -761,6 +770,9 @@ pub struct UiViewModel {
 
 /// Headless `#![no_std]` UI state machine.
 pub struct UiController {
+    pub audio_level: u8,
+    pub tools: studio::Toolkit,
+    pub studio_cursor: usize,
     pub mapper: InputMapper,
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
@@ -780,6 +792,7 @@ pub struct UiController {
     pub capture_total_frames: u8,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
+    pub preview_quality: gm1_lut::lab::Quality,
     pub lab_cursor: usize,
     pub glitch_rack_tab: GlitchRackTab,
     pub glitch_rack_layer: GlitchLayer,
@@ -802,6 +815,12 @@ impl Default for UiController {
 }
 
 impl UiController {
+    pub fn signal_input(&self, seed: u32) -> gm1_lut::signal::Input {
+        gm1_lut::signal::Input {
+            frame: self.film_frame(seed),
+            audio: self.audio_level,
+        }
+    }
     pub fn film_frame(&self, seed: u32) -> gm1_lut::lab::Frame {
         gm1_lut::lab::Frame {
             seed,
@@ -849,6 +868,10 @@ impl UiController {
             capture_total_frames: 0,
             editor_tab: EditorTab::Grade,
             editor_field: LutEditorField::BaseLut,
+            preview_quality: Default::default(),
+            audio_level: 0,
+            tools: Default::default(),
+            studio_cursor: 0,
             lab_cursor: 0,
             glitch_rack_tab: GlitchRackTab::Digital,
             glitch_rack_layer: GlitchLayer::PixelSort,
@@ -924,7 +947,13 @@ impl UiController {
     pub fn handle_event(&mut self, event: HardwareEvent) -> UiSideEffect {
         let in_menu = self.active_screen != ActiveScreen::LiveViewHud;
         let action = self.mapper.map(event, in_menu);
-        self.handle_action(action)
+        let action = match event {
+            HardwareEvent::ButtonPress(b) if !in_menu => self.remap(b, action),
+            _ => action,
+        };
+        let effect = self.handle_action(action);
+        self.sync_shooting();
+        effect
     }
 
     /// Processes a semantic `CameraAction` and returns any host/firmware side effect.
@@ -948,7 +977,11 @@ impl UiController {
         }
 
         if action == CameraAction::OpenLab {
-            self.active_screen = ActiveScreen::AnalogLab;
+            self.active_screen = if self.active_screen == ActiveScreen::AnalogLab {
+                ActiveScreen::Studio
+            } else {
+                ActiveScreen::AnalogLab
+            };
             return UiSideEffect::None;
         }
         match self.active_screen {
@@ -967,6 +1000,7 @@ impl UiController {
             ActiveScreen::LutEditorScreen => self.handle_editor_action(action),
             ActiveScreen::GlitchRackScreen => self.handle_glitch_rack_action(action),
             ActiveScreen::AnalogLab => self.handle_lab(action),
+            ActiveScreen::Studio => self.handle_studio(action),
         }
     }
 
@@ -1018,14 +1052,18 @@ impl UiController {
     }
 
     /// Returns the expected 16 MP post-shot processing latency (ms) for the active slot.
-    pub fn estimated_shot_ms(&self) -> u16 {
-        estimate_shot_latency_ms(self.resolved_engine_mode(), &self.active_slot().params)
+    pub fn estimated_shot_ms(&self) -> u32 {
+        let slot = self.active_slot();
+        u32::from(estimate_shot_latency_ms(
+            self.resolved_engine_mode(),
+            &slot.params,
+        )) + slot.lab.projected_still_ms()
     }
 
     /// Starts the realistic post-shot `"SAVING STILL..."` progress overlay at 30 fps.
     pub fn start_capture_progress(&mut self) {
         let ms = self.estimated_shot_ms();
-        let frames = ((ms as u32 * 30).div_ceil(1000)).clamp(4, 240) as u8;
+        let frames = ((ms * 30).div_ceil(1000)).clamp(4, 240) as u8;
         self.capture_total_frames = frames;
         self.capture_busy_frames = frames;
         self.status_toast = FixedName::new("SAVING STILL...");
@@ -1623,6 +1661,21 @@ impl UiController {
         use gm1_lut::lab::PAGES;
         let n = PAGES.len() * 10;
         let delta = match action {
+            CameraAction::TouchAt {
+                x: 530..=629,
+                y: 440..=479,
+            } => {
+                self.active_screen = ActiveScreen::Studio;
+                return UiSideEffect::None;
+            }
+            CameraAction::ToggleSplitCompare
+            | CameraAction::TouchAt {
+                x: 360..=529,
+                y: 440..=479,
+            } => {
+                self.preview_quality = self.preview_quality.next();
+                return UiSideEffect::None;
+            }
             CameraAction::Back
             | CameraAction::OpenLutQuickMenu
             | CameraAction::TouchAt {
@@ -1913,6 +1966,9 @@ impl UiController {
             editor_field: self.editor_field,
             roll_shot: slot.roll_shot,
             lab: slot.lab,
+            preview_quality: self.preview_quality,
+            studio: *self.studio(),
+            studio_cursor: self.studio_cursor,
             lab_cursor: self.lab_cursor,
             glitch_rack_tab: self.glitch_rack_tab,
             glitch_rack_layer: self.glitch_rack_layer,
@@ -2170,4 +2226,18 @@ fn lab_slot_sector_roundtrip() {
         .slots
         .iter()
         .all(|s| s.lab == Default::default()));
+}
+
+#[test]
+fn explicit_zero_rack_values_survive_reboot() {
+    let mut cfg = StormConfig::default();
+    cfg.slots[0].params.glitch_rack.amounts.fill(0);
+    cfg.slots[0].params.glitch_rack.seed = 0;
+    let mut sector = cfg.encode();
+    assert_eq!(StormConfig::decode(&sector), Some(cfg));
+    sector[42 + 37] &= 0x7f;
+    let crc = crc32_ieee(&sector[..508]);
+    sector[508..].copy_from_slice(&crc.to_le_bytes());
+    let legacy = StormConfig::decode(&sector).unwrap();
+    assert_eq!(legacy.slots[0].params.glitch_rack.amounts, [55; 18]);
 }

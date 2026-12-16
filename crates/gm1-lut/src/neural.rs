@@ -684,3 +684,17 @@ mod tests {
         }
     }
 }
+
+#[test]
+#[cfg(miri)]
+fn neural_model_roundtrip_miri() {
+    let mut model = Int8AffineNet::zeroed();
+    model.w3[11][31] = -128;
+    model.b3[11] = i16::MAX;
+    let bytes = model.to_bytes();
+    assert!(load_custom_neural_model(&bytes));
+    let _lease = crate::scratch::Lease::acquire().unwrap();
+    // SAFETY: all access to the installed model holds the lease.
+    let installed = unsafe { *addr_of_mut!(CLONED_NET) };
+    assert_eq!(installed.to_bytes(), bytes);
+}
