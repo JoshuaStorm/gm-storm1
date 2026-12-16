@@ -603,7 +603,7 @@ impl SimHarness {
                     algo: params.grain_algo,
                     strength: params.grain_strength,
                     size: params.grain_size,
-                    seed: 0x1337,
+                    seed: gm1_lut::motion_seed(&self.ui.studio().0, self.frame_count as u32),
                 },
             );
         }
@@ -1741,7 +1741,7 @@ impl SimHarness {
                     algo: params.grain_algo,
                     strength: params.grain_strength,
                     size: params.grain_size,
-                    seed: 42,
+                    seed: gm1_lut::motion_seed(&self.ui.studio().0, self.frame_count as u32),
                 },
             );
         }
@@ -3786,6 +3786,26 @@ impl SimHarness {
         writer.flush().map_err(|e| e.to_string())?;
         Ok(total_frames)
     }
+
+    /// Writes a short PNG sequence for an external GIF encoder to show grain Boil.
+    pub fn render_grain_motion_frames(&mut self, dir: &Path, frames: usize) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.exposure.ev_thirds = 0;
+        self.ui.studio_mut().0[gm1_ui_core::studio::Studio::GRAIN_PLATE] = 0;
+        let slot = self.ui.active_slot_mut();
+        slot.params.grain_algo = GrainAlgorithm::ColorDyeCloud;
+        slot.params.grain_strength = GrainStrength::Extra;
+        slot.params.grain_size = gm1_lut::GrainSize::Medium;
+        self.reload_active_lut();
+        for f in 0..frames.max(1) {
+            self.frame_count = f * 3;
+            self.render_frame();
+            self.frame
+                .save_png(&dir.join(format!("frame_{f:02}.png")))?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -4203,6 +4223,38 @@ mod tests {
         assert_eq!(hashes.len(), 3);
         assert_eq!(GrainStrength::from_u8(3), GrainStrength::Extra);
         assert_eq!(gm1_lut::GrainSize::from_u8(2), gm1_lut::GrainSize::Medium);
+    }
+
+    #[test]
+    fn grain_plate_is_static_while_boil_changes_per_frame() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let slot = sim.ui.active_slot_mut();
+        slot.params.grain_algo = GrainAlgorithm::FastHashLuma;
+        slot.params.grain_strength = GrainStrength::Strong;
+        slot.params.grain_size = gm1_lut::GrainSize::Small;
+        sim.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::GRAIN_PLATE] = 1;
+        sim.frame_count = 0;
+        sim.render_frame();
+        let plate_a = sim.framebuffer().pixel_hash();
+        sim.frame_count = 11;
+        sim.render_frame();
+        let plate_b = sim.framebuffer().pixel_hash();
+        assert_eq!(plate_a, plate_b);
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::GRAIN_PLATE] = 0;
+        sim.frame_count = 0;
+        sim.render_frame();
+        let boil_a = sim.framebuffer().pixel_hash();
+        sim.frame_count = 11;
+        sim.render_frame();
+        let boil_b = sim.framebuffer().pixel_hash();
+        assert_ne!(boil_a, boil_b);
+        let encoded = sim.ui.tools.encode();
+        let decoded = gm1_ui_core::studio::Toolkit::decode(&encoded).unwrap();
+        assert_eq!(decoded.0[0].0[gm1_ui_core::studio::Studio::GRAIN_PLATE], 0);
     }
 
     #[test]
@@ -4769,12 +4821,14 @@ mod tests {
             sim.press_button(PhysicalButton::MenuSet);
             sim.press_button(PhysicalButton::Playback);
             sim.ui.status_toast = gm1_ui_core::FixedName::new("GM-STORM1 READY");
+            sim.frame_count = 0;
             sim.render_frame();
             expected_hashes[slot_idx] = sim.framebuffer().pixel_hash();
         }
         // Leave active slot on C3 (index 2) before exporting to real disk
         sim.ui.config.active_slot = 2;
         sim.reload_active_lut();
+        sim.frame_count = 0;
         sim.render_frame();
         assert_eq!(sim.framebuffer().pixel_hash(), expected_hashes[2]);
 
@@ -4795,6 +4849,7 @@ mod tests {
         assert_eq!(reloaded.view_model().active_lut_name.as_str(), "TRIX_400");
         assert_eq!(reloaded.view_model().status_toast.as_str(), "CFG RESTORED");
         reloaded.ui.status_toast = gm1_ui_core::FixedName::new("GM-STORM1 READY");
+        reloaded.frame_count = 0;
         reloaded.render_frame();
         assert_eq!(reloaded.framebuffer().pixel_hash(), expected_hashes[2]);
 
@@ -4802,6 +4857,7 @@ mod tests {
         for (slot_idx, spec) in slot_specs.iter().enumerate() {
             reloaded.ui.config.active_slot = slot_idx as u8;
             reloaded.reload_active_lut();
+            reloaded.frame_count = 0;
             reloaded.render_frame();
             let vm = reloaded.view_model();
             assert_eq!(vm.active_lut_name.as_str(), spec.0);

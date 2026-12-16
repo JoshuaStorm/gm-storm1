@@ -21,7 +21,7 @@ pub const PAGES: &[&str] = &[
     "SEQUENCE",
     "RECIPES",
     "SHOOTING",
-    "HALATION",
+    "HALATION + GRAIN",
 ];
 pub const LABELS: &[[&str; 10]] = &[
     [
@@ -310,6 +310,7 @@ impl Studio {
     pub const HALATION_THRESHOLD: usize = 176;
     pub const HALATION_TINT: usize = 177;
     pub const HALATION_STREAK: usize = 178;
+    pub const GRAIN_PLATE: usize = 179;
 
     /// Mutable roll state must never enter a saved-look grade digest.
     pub const fn is_roll_state(i: usize) -> bool {
@@ -317,12 +318,12 @@ impl Studio {
     }
 
     /// Maps a Studio drawer cursor (`0..180`) to a real setting byte.
-    /// The final page reuses rows 0..5 for the five halation tuning bytes 174..178
-    /// without exposing the mutable roll state at 170..173.
+    /// The final page reuses rows 0..5 for halation tuning bytes 174..178 and grain
+    /// motion byte 179 without exposing the mutable roll state at 170..173.
     pub const fn setting_index(cursor: usize) -> Option<usize> {
         if cursor < 170 {
             Some(cursor)
-        } else if cursor < 175 {
+        } else if cursor < 176 {
             Some(174 + (cursor - 170))
         } else {
             None
@@ -412,6 +413,7 @@ impl Studio {
             149 => &["Triangle", "Saw", "Square"],
             81 => &["Top", "Bottom", "Left", "Right"],
             89 => &["Off", "On"],
+            179 => &["Boil", "Plate"],
             _ => &[],
         }
     }
@@ -632,7 +634,7 @@ impl UiController {
             TouchAt { x: 630.., y: 440.. } => {
                 let start = usize::from(*cursor / 10 * 10);
                 if start == 170 {
-                    for i in Studio::HALATION_GAIN..=Studio::HALATION_STREAK {
+                    for i in Studio::HALATION_GAIN..=Studio::GRAIN_PLATE {
                         self.studio_mut().0[i] = Studio::default_value(i);
                     }
                 } else {
@@ -679,6 +681,7 @@ impl UiController {
             || (100..110).contains(&i)
             || i == 150
             || (Studio::HALATION_GAIN..=Studio::HALATION_STREAK).contains(&i)
+            || i == Studio::GRAIN_PLATE
         {
             UiSideEffect::LutParamsChanged
         } else {
@@ -691,15 +694,15 @@ impl UiController {
 const GOLDEN_TOOLS_HEX: &str = concat!(
     "5354544c01000000e309af054149af056bc1278de349af8d63c1af8d6349af85e3c1278de349af056bc1278de3c1278d",
     "2b49af050b49270d634923056bc1278de349af054bc1228de349af0104c1278de3091f01610327000301004223c1278d",
-    "e349301ef45a609ef45ab0167cd2389ef4d2b816f4d2b89ef4da38167cd2389ef45ab0167cd238167cd2309ef45a109e",
-    "7c52b89e305ab0167cd2389ef45a101630d2389ef45221137cd2381e241312257c101000105434167cd2389e820349af",
+    "e309301ef45a609ef45ab0167cd2389ef4d2b816f4d2b89ef4da38167cd2389ef45ab0167cd238167cd2309ef45a109e",
+    "7c52b89e305ab0167cd2389ef45a101630d2389ef45221137cd2381e241312257c101000105434167cd2381e820349af",
     "11e349af056bc1278de349270d6b49270de3492f8d6bc1278de349af056bc1278d6bc12705e349af05e3c1a70de301af",
-    "056bc1278de349af356b01278de349a34360c1278d0309053040410002010006456bc1278de3d4189ef430389ef45ab0",
+    "056bc1278de349af356b01278de349a34360c1278d0309053040410002010006456bc1278d03d4189ef430389ef45ab0",
     "167cd2389e7c52b09e7c52389e74d2b0167cd2389ef45ab0167cd2b0167c1a389ef41a3816fc523812f45ab0167cd238",
-    "9ef40ab0127cd2389ef010b2167cd2181e10516216101400101150b0167cd238210de349518de349af056bc1278de3c1",
+    "9ef40ab0127cd2389ef010b2167cd2181e10516216101400101150b0167cd218210de349518de349af056bc1278de3c1",
     "a705e3c1a78de3c927056bc1278de349af056bc127056bc12f8de3490f8d6b41a78d2349af056bc1278de3492f0520c1",
-    "278de34132046bc1270d230202146b000101002301056bc1278d00000000000000000000000000000000000000000000",
-    "00000000000000000000000000000000000000000000000000000000527884bc",
+    "278de34132046bc1270d230202146b000101002301056bc1270d00000000000000000000000000000000000000000000",
+    "000000000000000000000000000000000000000000000000000000009bcc16e9",
 );
 
 #[cfg(test)]
@@ -827,11 +830,17 @@ fn halation_page_edits_only_tuning_bytes_and_resets() {
         ui.handle_action(CameraAction::NavigateDown);
     }
     assert!(Studio::setting_index(usize::from(ui.studio_cursor)).is_some());
+    ui.studio_cursor = 175;
+    ui.handle_action(CameraAction::DialDelta(1));
+    assert_eq!(ui.studio().0[Studio::GRAIN_PLATE], 1);
+    ui.handle_action(CameraAction::DialDelta(-1));
+    assert_eq!(ui.studio().0[Studio::GRAIN_PLATE], 0);
     ui.studio_cursor = 170;
     ui.handle_action(CameraAction::TouchAt { x: 650, y: 459 });
     for i in Studio::HALATION_GAIN..=Studio::HALATION_STREAK {
         assert_eq!(ui.studio().0[i], 8);
     }
+    assert_eq!(ui.studio().0[Studio::GRAIN_PLATE], 0);
     ui.handle_action(CameraAction::DialDelta(1));
     assert_eq!(ui.studio().0[Studio::HALATION_GAIN], 9);
 }

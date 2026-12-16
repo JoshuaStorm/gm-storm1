@@ -14,7 +14,7 @@ The overlay reads a synchronized packed frame and draws only on the dedicated AR
 
 ## Halation tuning
 
-The final `HALATION` Studio page adjusts highlight halation away from the selected LUT Editor preset's neutral defaults. Gain (0–15) scales the scatter, Spread widens or tightens the loose optical field, Threshold moves the highlight knee, Tint shifts the halo between red/remjet and cooler white, and Streak changes the horizontal/vertical anamorphic trail length. Individual pages reset back to neutral defaults.
+The final `HALATION + GRAIN` Studio page adjusts highlight halation away from the selected LUT Editor preset's neutral defaults. Gain (0–15) scales the scatter, Spread widens or tightens the loose optical field, Threshold moves the highlight knee, Tint shifts the halo between red/remjet and cooler white, and Streak changes the horizontal/vertical anamorphic trail length. Grain Seed selects animated **Boil** (per-frame seed from the capture counter, default) or a fixed **Plate** field for repeatable stills and compositing. Individual pages reset back to neutral defaults.
 
 ## Digital darkroom
 

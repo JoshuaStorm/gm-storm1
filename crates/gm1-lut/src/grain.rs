@@ -144,6 +144,16 @@ impl GrainSize {
     }
 }
 
+/// Chooses the grain seed from the Studio motion mode (`179`): `0` = animated Boil,
+/// non-zero = locked Plate using the simulator's historical fixed seed.
+pub fn motion_seed(settings: &[u8; 180], frame_seed: u32) -> u32 {
+    if settings[179] != 0 {
+        0x1337
+    } else {
+        frame_seed & 0xFF
+    }
+}
+
 /// Grain configuration passed to YUYV/RGB888 processors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GrainConfig {
