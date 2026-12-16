@@ -152,14 +152,14 @@ fn point_matches_full_optics() {
             lab.set(34, noise);
             lab.set(43, shade);
             for y in [0, 30, 60] {
-                for x in 0..w {
-                    rows.rgb[x] = [x as u8, 0, 255];
+                for (x, pixel) in rows.rgb[..w].iter_mut().enumerate() {
+                    *pixel = [x as u8, 0, 255];
                     rows.smear[x] = (x * 180 / w) as u8;
                 }
                 rows.point(lab, w, 61, y);
                 let expected = rows.rgb[..w].to_vec();
-                for x in 0..w {
-                    rows.rgb[x] = [x as u8, 0, 255];
+                for (x, pixel) in rows.rgb[..w].iter_mut().enumerate() {
+                    *pixel = [x as u8, 0, 255];
                 }
                 rows.smear[..w].fill(0);
                 rows.optics(lab, (w, 61), y, 23, (1, 7, 40));
