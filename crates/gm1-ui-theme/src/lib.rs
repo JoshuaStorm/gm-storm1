@@ -1380,74 +1380,39 @@ impl ThemeColors {
         )?;
 
         // Two-Tab Bar (y = 66..92): [DIGITAL] | [ANALOG]
-        let dig_active = vm.glitch_rack_tab == GlitchRackTab::Digital;
-        Self::draw_box(
-            target,
-            370,
-            66,
-            166,
-            26,
-            if dig_active {
-                self.bg_bar
-            } else {
-                self.panel_bg
-            },
-            Some(if dig_active {
-                self.accent_cyan
-            } else {
-                self.border
-            }),
-        )?;
-        Self::draw_text_bg(
-            target,
-            418,
-            84,
-            if dig_active {
-                self.accent_cyan
-            } else {
-                self.text_muted
-            },
-            if dig_active {
-                self.bg_bar
-            } else {
-                self.panel_bg
-            },
-            "DIGITAL",
-        )?;
-
-        Self::draw_box(
-            target,
-            544,
-            66,
-            166,
-            26,
-            if !dig_active {
-                self.bg_bar
-            } else {
-                self.panel_bg
-            },
-            Some(if !dig_active {
-                self.accent_amber
-            } else {
-                self.border
-            }),
-        )?;
-        Self::draw_text_bg(
-            target,
-            596,
-            84,
-            if !dig_active {
-                self.accent_amber
-            } else {
-                self.text_muted
-            },
-            if !dig_active {
-                self.bg_bar
-            } else {
-                self.panel_bg
-            },
-            "ANALOG",
-        )?;
+        let tabs = [
+            (GlitchRackTab::Digital, 370u32, 100u32, "DIGITAL"),
+            (GlitchRackTab::Analog, 478, 160, "ANALOG"),
+            (GlitchRackTab::Warp, 646, 64, "WARP"),
+        ];
+        for (tab, tx, tw, label) in tabs {
+            let active = vm.glitch_rack_tab == tab;
+            Self::draw_box(
+                target,
+                tx as i32,
+                66,
+                tw,
+                26,
+                if active { self.bg_bar } else { self.panel_bg },
+                Some(if active {
+                    self.accent_cyan
+                } else {
+                    self.border
+                }),
+            )?;
+            Self::draw_text_bg(
+                target,
+                tx as i32 + if tw > 80 { 22 } else { 12 },
+                84,
+                if active {
+                    self.accent_cyan
+                } else {
+                    self.text_muted
+                },
+                if active { self.bg_bar } else { self.panel_bg },
+                label,
+            )?;
+        }
 
         // Rack cards for the active tab (Digital: 8 × 36px, Analog: 10 × 28px; both end <= 386)
         let row_step = vm.glitch_rack_tab.row_step() as i32;

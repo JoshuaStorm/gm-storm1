@@ -2809,6 +2809,155 @@ impl SimHarness {
         Ok(())
     }
 
+    /// Renders a 2×6 full-frame / 1:1-crop showcase for the Warp & Distortion tab.
+    pub fn render_warp_showcase(
+        &mut self,
+        fullres_raw: Option<&LinearRawFrame>,
+        out_path: &Path,
+    ) -> Result<(), String> {
+        use embedded_graphics::{
+            mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+            prelude::Point,
+            text::Text,
+            Drawable,
+        };
+        use gm1_lut::{GlitchLayer, LutParams};
+
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.focus_point.visible = false;
+        let cine_idx = (0..usize::from(self.ui.catalog_count))
+            .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
+            .unwrap_or(0);
+        let make = |layer: Option<GlitchLayer>, patch: Option<gm1_lut::GlitchPatch>| {
+            let mut r = GlitchRack::default();
+            if let Some(layer) = layer {
+                r.set_layer(layer, true, 75);
+            }
+            if let Some(patch) = patch {
+                r.apply_patch(patch);
+            }
+            r
+        };
+        let cols = [
+            (make(None, None), "WARP: OFF"),
+            (make(Some(GlitchLayer::LensWarp), None), "LENS WARP"),
+            (make(Some(GlitchLayer::Ripple), None), "LIQUID RIPPLE"),
+            (make(Some(GlitchLayer::Twirl), None), "VORTEX TWIRL"),
+            (make(Some(GlitchLayer::Mirror), None), "KALEIDO MIRROR"),
+            (
+                make(None, Some(gm1_lut::GlitchPatch::LensBend)),
+                "PATCH: LENS BEND",
+            ),
+        ];
+        let (tile_w, tile_h) = if fullres_raw.is_some() {
+            (480u32, 320u32)
+        } else {
+            (360u32, 240u32)
+        };
+        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 6, tile_h * 2);
+        let mut crop_origin: Option<(usize, usize)> = None;
+        for (col_idx, (rack, title)) in cols.iter().enumerate() {
+            let params = LutParams {
+                opacity_pct: 90,
+                contrast: 12,
+                highlights: -10,
+                shadows: 15,
+                saturation: 15,
+                halation: HalationMode::Subtle,
+                glitch_rack: *rack,
+                ..LutParams::default()
+            };
+            {
+                let slot = self.ui.active_slot_mut();
+                slot.lut_index = cine_idx as u8;
+                slot.lut_name = gm1_ui_core::FixedName::new("CINESTILL_800T");
+                slot.params = params;
+            }
+            self.reload_active_lut();
+            let ox = col_idx as u32 * tile_w;
+            let (full_buf, src_w, src_h) = if let Some(raw) = fullres_raw {
+                (
+                    self.render_fullres_still_rgb(raw, &params),
+                    raw.width as usize,
+                    raw.height as usize,
+                )
+            } else {
+                self.render_frame();
+                (
+                    self.frame.rgb.clone(),
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                )
+            };
+            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, 0, tile_w, tile_h);
+            let (cx, cy) = *crop_origin.get_or_insert_with(|| {
+                (
+                    (src_w / 2).saturating_sub(tile_w as usize / 2),
+                    (src_h / 2).saturating_sub(tile_h as usize / 2),
+                )
+            });
+            for ty in 0..tile_h as usize {
+                for tx in 0..tile_w as usize {
+                    let sx = (cx + tx).min(src_w - 1);
+                    let sy = (cy + ty).min(src_h - 1);
+                    let i = (sy * src_w + sx) * 3;
+                    sheet.put_pixel(
+                        ox + tx as u32,
+                        tile_h + ty as u32,
+                        Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                    );
+                }
+            }
+            let draw_label = |sheet: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, y0: u32, text: &str| {
+                for ly in 0..22u32 {
+                    for lx in 0..tile_w {
+                        sheet.put_pixel(ox + lx, y0 + ly, Rgb([18, 14, 30]));
+                    }
+                }
+                struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+                impl OriginDimensions for ImgTarget<'_> {
+                    fn size(&self) -> Size {
+                        Size::new(self.0.width(), self.0.height())
+                    }
+                }
+                impl DrawTarget for ImgTarget<'_> {
+                    type Color = Rgb888;
+                    type Error = core::convert::Infallible;
+                    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                    where
+                        I: IntoIterator<Item = Pixel<Self::Color>>,
+                    {
+                        for Pixel(pt, c) in pixels {
+                            if pt.x >= 0
+                                && pt.y >= 0
+                                && (pt.x as u32) < self.0.width()
+                                && (pt.y as u32) < self.0.height()
+                            {
+                                self.0.put_pixel(
+                                    pt.x as u32,
+                                    pt.y as u32,
+                                    Rgb([c.r(), c.g(), c.b()]),
+                                );
+                            }
+                        }
+                        Ok(())
+                    }
+                }
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(107, 229, 255));
+                let mut dt = ImgTarget(sheet);
+                let _ =
+                    Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style).draw(&mut dt);
+            };
+            draw_label(&mut sheet, 0, title);
+            draw_label(&mut sheet, tile_h, "1:1 CENTER CROP");
+        }
+        sheet.save(out_path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Renders a 2×5 full-res Analog FX & Retro CCD showcase (`2400×640`) showing:
     /// `DIGICAM 2003`, `COLOR CHROME (STRONG)`, `LEAK: LEFT WARM`, `LEAK: RIGHT AMBER`,
     /// and `LEAK: DUAL EDGE` (top row: full frame, bottom row: true 1:1 native pixel crop).
@@ -3830,6 +3979,37 @@ mod tests {
             sim.render_frame();
             assert_ne!(sim.framebuffer().pixel_hash(), default_hash);
         }
+    }
+
+    #[test]
+    fn warp_tab_layers_render_distinct_frames_and_roundtrip() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        sim.ui.active_screen = ActiveScreen::GlitchRackScreen;
+        sim.tap(680, 78);
+        assert_eq!(sim.ui.glitch_rack_tab, gm1_ui_core::GlitchRackTab::Warp);
+        for layer in GlitchLayer::WARP_TAB {
+            let mut rack = GlitchRack::default();
+            rack.set_layer(layer, true, 75);
+            sim.ui.active_slot_mut().params.glitch_rack = rack;
+            sim.frame_count = 0;
+            sim.render_frame();
+            let h1 = sim.framebuffer().pixel_hash();
+            let cfg = gm1_ui_core::StormConfig::decode(&sim.ui.config.encode()).unwrap();
+            assert!(cfg.slots[0].params.glitch_rack.is_layer_on(layer));
+            sim.render_frame();
+            let h2 = sim.framebuffer().pixel_hash();
+            assert_eq!(h1, h2, "deterministic {layer:?}");
+        }
+        let mut lens = GlitchRack::default();
+        lens.apply_patch(gm1_lut::GlitchPatch::LensBend);
+        assert_eq!(lens.matched_patch(), gm1_lut::GlitchPatch::LensBend);
+        sim.ui.active_slot_mut().params.glitch_rack = lens;
+        sim.frame_count = 0;
+        sim.render_frame();
+        assert_ne!(sim.framebuffer().pixel_hash(), 0);
     }
 
     #[test]

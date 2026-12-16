@@ -15,8 +15,8 @@ theorem wave_reflection (v : BitVec 32) : wave (511#32 - v) = wave v := by
   bv_decide
 
 theorem mask_normalizes (mask : BitVec 32) :
-    ((mask &&& 0x3ffff#32) >>> 18) = 0 ∧
-    ((mask &&& 0x3ffff#32) &&& 0x3ffff#32) = (mask &&& 0x3ffff#32) := by bv_decide
+    ((mask &&& 0x3fffff#32) >>> 22) = 0 ∧
+    ((mask &&& 0x3fffff#32) &&& 0x3fffff#32) = (mask &&& 0x3fffff#32) := by bv_decide
 
 /-- The signal rack folds a deterministic pixel function over enabled stages. -/
 def rack (stages : List (Bool × (Nat → Nat))) (pixel : Nat) : Nat :=

@@ -47,6 +47,14 @@ pub enum GlitchMode {
     Feedback = 17,
     /// 1970s Sandin / Fairlight CVI neon iso-luminance topographic contour video synth.
     IsoContour = 18,
+    /// Radial barrel/pincushion lens squeeze with anamorphic vertical shaping.
+    LensWarp = 19,
+    /// Liquid horizontal/vertical ripple displacement.
+    Ripple = 20,
+    /// Block-wise vortex rotation around the frame center.
+    Twirl = 21,
+    /// Horizontal/vertical kaleidoscope mirror fold.
+    Mirror = 22,
 }
 
 impl GlitchMode {
@@ -70,12 +78,16 @@ impl GlitchMode {
             16 => Self::Trinitron,
             17 => Self::Feedback,
             18 => Self::IsoContour,
+            19 => Self::LensWarp,
+            20 => Self::Ripple,
+            21 => Self::Twirl,
+            22 => Self::Mirror,
             _ => Self::Off,
         }
     }
 
     pub const fn cycle(self, delta: i8) -> Self {
-        let idx = (self as i8 + delta).rem_euclid(19) as u8;
+        let idx = (self as i8 + delta).rem_euclid(23) as u8;
         Self::from_u8(idx)
     }
 
@@ -100,6 +112,10 @@ impl GlitchMode {
             Self::Trinitron => "TRINITRON",
             Self::Feedback => "CRT ECHO",
             Self::IsoContour => "CONTOUR",
+            Self::LensWarp => "LENS WARP",
+            Self::Ripple => "RIPPLE",
+            Self::Twirl => "TWIRL",
+            Self::Mirror => "MIRROR",
         }
     }
 }
@@ -129,12 +145,17 @@ pub enum GlitchLayer {
     Trinitron = 15,
     Feedback = 16,
     IsoContour = 17,
+    // --- Tab 2: WARP & DISTORTION ---
+    LensWarp = 18,
+    Ripple = 19,
+    Twirl = 20,
+    Mirror = 21,
 }
 
 impl GlitchLayer {
-    pub const COUNT: usize = 18;
+    pub const COUNT: usize = 22;
 
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 22] = [
         Self::PixelSort,
         Self::BlockMosh,
         Self::SyncTear,
@@ -153,6 +174,10 @@ impl GlitchLayer {
         Self::IsoContour,
         Self::RuttEtra,
         Self::Trinitron,
+        Self::LensWarp,
+        Self::Ripple,
+        Self::Twirl,
+        Self::Mirror,
     ];
 
     pub const DIGITAL_TAB: [Self; 8] = [
@@ -178,6 +203,8 @@ impl GlitchLayer {
         Self::Feedback,
         Self::IsoContour,
     ];
+
+    pub const WARP_TAB: [Self; 4] = [Self::LensWarp, Self::Ripple, Self::Twirl, Self::Mirror];
 
     pub const fn bit(self) -> u32 {
         1u32 << (self as u8)
@@ -211,6 +238,10 @@ impl GlitchLayer {
             Self::Trinitron => "TRINITRON",
             Self::Feedback => "CRT ECHO",
             Self::IsoContour => "CONTOUR",
+            Self::LensWarp => "LENS WARP",
+            Self::Ripple => "RIPPLE",
+            Self::Twirl => "TWIRL",
+            Self::Mirror => "MIRROR",
         }
     }
 
@@ -234,6 +265,10 @@ impl GlitchLayer {
             Self::Trinitron => "PVM",
             Self::Feedback => "FDBK",
             Self::IsoContour => "ISO",
+            Self::LensWarp => "WARP",
+            Self::Ripple => "RIPL",
+            Self::Twirl => "TWIRL",
+            Self::Mirror => "MIRR",
         }
     }
 
@@ -257,6 +292,10 @@ impl GlitchLayer {
             Self::Trinitron => GlitchMode::Trinitron,
             Self::Feedback => GlitchMode::Feedback,
             Self::IsoContour => GlitchMode::IsoContour,
+            Self::LensWarp => GlitchMode::LensWarp,
+            Self::Ripple => GlitchMode::Ripple,
+            Self::Twirl => GlitchMode::Twirl,
+            Self::Mirror => GlitchMode::Mirror,
         }
     }
 }
@@ -285,6 +324,10 @@ pub enum GlitchPatch {
     SynthTunnel = 8,
     /// True 8×8 JPEG DCT rot + chroma desync + H-sync tear + VHS bleed.
     DeepFry = 9,
+    /// Lens warp + ripple liquid glass + RGB split.
+    LensBend = 10,
+    /// Twirl vortex + mirror fold + chromatic RGB split.
+    Kaleido = 11,
 }
 
 impl GlitchPatch {
@@ -299,21 +342,23 @@ impl GlitchPatch {
             7 => Self::RuttSynth,
             8 => Self::SynthTunnel,
             9 => Self::DeepFry,
+            10 => Self::LensBend,
+            11 => Self::Kaleido,
             _ => Self::Custom,
         }
     }
 
     pub const fn cycle(self, delta: i8) -> Self {
-        // Cycle through the 9 curated patches (1..=9); from Custom, +1 -> BentCmos, -1 -> DeepFry
+        // Cycle through the 11 curated patches (1..=11); from Custom, +1 -> BentCmos, -1 -> Kaleido
         let next = if (self as u8) == 0 {
             if delta >= 0 {
                 1
             } else {
-                9
+                11
             }
         } else {
             let cur = (self as i8) - 1;
-            (cur + delta).rem_euclid(9) as u8 + 1
+            (cur + delta).rem_euclid(11) as u8 + 1
         };
         Self::from_u8(next)
     }
@@ -330,6 +375,8 @@ impl GlitchPatch {
             Self::RuttSynth => "RUTT ETRA",
             Self::SynthTunnel => "CRT TUNNEL",
             Self::DeepFry => "JPEG ROT",
+            Self::LensBend => "LENS BEND",
+            Self::Kaleido => "KALEIDO",
         }
     }
 }
@@ -337,10 +384,10 @@ impl GlitchPatch {
 /// 18-stage modular circuit-bend / video-synth rack (`#![no_std]`, zero heap allocation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlitchRack {
-    /// 18-bit bitmask of enabled layers (`GlitchLayer::bit`). `0` = bypass.
+    /// 22-bit bitmask of enabled layers (`GlitchLayer::bit`). `0` = bypass.
     pub enabled_mask: u32,
     /// Per-layer intensity (`0..=100` in 5% steps), indexed by `GlitchLayer::index()`.
-    pub amounts: [u8; 18],
+    pub amounts: [u8; 22],
     /// Deterministic glitch pattern seed (rerollable in the Glitch Rack UI).
     pub seed: u16,
     /// Live-View auto-drift mode: mutates `seed` continuously like a live video synth.
@@ -351,7 +398,7 @@ impl Default for GlitchRack {
     fn default() -> Self {
         Self {
             enabled_mask: 0,
-            amounts: [55; 18],
+            amounts: [55; 22],
             seed: 0x1337,
             live_drift: false,
         }
@@ -452,6 +499,16 @@ impl GlitchRack {
                 self.set_layer(GlitchLayer::SyncTear, true, 35);
                 self.set_layer(GlitchLayer::NtscVhs, true, 55);
             }
+            GlitchPatch::LensBend => {
+                self.set_layer(GlitchLayer::LensWarp, true, 65);
+                self.set_layer(GlitchLayer::Ripple, true, 50);
+                self.set_layer(GlitchLayer::RgbSplit, true, 35);
+            }
+            GlitchPatch::Kaleido => {
+                self.set_layer(GlitchLayer::Twirl, true, 70);
+                self.set_layer(GlitchLayer::Mirror, true, 60);
+                self.set_layer(GlitchLayer::RgbSplit, true, 40);
+            }
         }
     }
 
@@ -516,6 +573,16 @@ impl GlitchRack {
                 | GlitchLayer::NtscVhs.bit())
         {
             GlitchPatch::DeepFry
+        } else if m
+            == (GlitchLayer::LensWarp.bit()
+                | GlitchLayer::Ripple.bit()
+                | GlitchLayer::RgbSplit.bit())
+        {
+            GlitchPatch::LensBend
+        } else if m
+            == (GlitchLayer::Twirl.bit() | GlitchLayer::Mirror.bit() | GlitchLayer::RgbSplit.bit())
+        {
+            GlitchPatch::Kaleido
         } else {
             GlitchPatch::Custom
         }
@@ -688,6 +755,10 @@ pub fn apply_glitch_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: Glitc
         GlitchMode::Trinitron => glitch_trinitron_rgb8(rgb, width, height, amt),
         GlitchMode::Feedback => glitch_feedback_rgb8(rgb, width, height, amt, cfg.seed),
         GlitchMode::IsoContour => glitch_iso_contour_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::LensWarp => glitch_lens_warp_rgb8(rgb, width, height, amt),
+        GlitchMode::Ripple => glitch_ripple_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::Twirl => glitch_twirl_rgb8(rgb, width, height, amt, cfg.seed),
+        GlitchMode::Mirror => glitch_mirror_rgb8(rgb, width, height, amt, cfg.seed),
     }
 }
 
@@ -723,6 +794,10 @@ pub fn apply_glitch_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Glit
         GlitchMode::Trinitron => glitch_trinitron_yuyv(yuyv, width, height, amt),
         GlitchMode::Feedback => glitch_feedback_yuyv(yuyv, width, height, amt, cfg.seed),
         GlitchMode::IsoContour => glitch_iso_contour_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::LensWarp => glitch_lens_warp_yuyv(yuyv, width, height, amt),
+        GlitchMode::Ripple => glitch_ripple_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::Twirl => glitch_twirl_yuyv(yuyv, width, height, amt, cfg.seed),
+        GlitchMode::Mirror => glitch_mirror_yuyv(yuyv, width, height, amt, cfg.seed),
     }
 }
 
@@ -2595,12 +2670,309 @@ fn glitch_iso_contour_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed
     }
 }
 
+// ============================================================================
+// 19-22. WARP & DISTORTION — lens squeeze, liquid ripple, block twirl, mirror
+// ============================================================================
+
+fn warp_wave(t: i32) -> i32 {
+    let p = t.rem_euclid(512);
+    if p < 256 {
+        p - 128
+    } else {
+        384 - p
+    }
+}
+
+fn glitch_lens_warp_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize) {
+    let row_bytes = w * 3;
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: byte scratch is fully overwritten before sampling each row.
+    let row = unsafe { lease.view::<[u8; 24576]>() };
+    let strength = (amt as i32).min(100) * 2;
+    let cx = (w as i32 - 1) / 2;
+    let cy = (h as i32 - 1) / 2;
+    for y in 0..h.min(8192) {
+        let line = &mut rgb[y * row_bytes..y * row_bytes + row_bytes];
+        row[..row_bytes].copy_from_slice(line);
+        let ny = (y as i32 - cy) * 1024 / cy.max(1);
+        for x in 0..w.min(8192) {
+            let nx = (x as i32 - cx) * 1024 / cx.max(1);
+            let r2 = (nx * nx + ny * ny) / 4096;
+            let factor = (1024 - r2 * strength / 512).max(128);
+            let sx = ((x as i32 - cx) * factor / 1024 + cx).clamp(0, w as i32 - 1) as usize;
+            let si = sx * 3;
+            line[x * 3..x * 3 + 3].copy_from_slice(&row[si..si + 3]);
+        }
+    }
+}
+
+fn glitch_lens_warp_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize) {
+    let row_bytes = w * 2;
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: byte scratch is fully overwritten before sampling each row.
+    let row = unsafe { lease.view::<[u8; 24576]>() };
+    let strength = (amt as i32).min(100) * 2;
+    let cx = (w as i32 - 1) / 2;
+    let cy = (h as i32 - 1) / 2;
+    for y in 0..h.min(8192) {
+        let line = &mut yuyv[y * row_bytes..y * row_bytes + row_bytes];
+        row[..row_bytes].copy_from_slice(line);
+        let ny = (y as i32 - cy) * 1024 / cy.max(1);
+        for pair in 0..w / 2 {
+            let x = pair * 2;
+            let nx = (x as i32 - cx) * 1024 / cx.max(1);
+            let r2 = (nx * nx + ny * ny) / 4096;
+            let factor = (1024 - r2 * strength / 512).max(128);
+            let sx = ((x as i32 - cx) * factor / 1024 + cx).clamp(0, w as i32 - 2) as usize & !1;
+            line[pair * 4..pair * 4 + 4].copy_from_slice(&row[sx * 2..sx * 2 + 4]);
+        }
+    }
+}
+
+fn glitch_ripple_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let row_bytes = w * 3;
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: byte scratch is fully overwritten before sampling each row.
+    let row = unsafe { lease.view::<[u8; 24576]>() };
+    let amp = ((w.min(8192) as i32) * (amt.min(100) as i32) / 600).max(1);
+    let freq = 6 + ((seed as usize) & 7) as i32;
+    let phase = (seed as i32) & 511;
+    for y in 0..h.min(8192) {
+        let line = &mut rgb[y * row_bytes..y * row_bytes + row_bytes];
+        row[..row_bytes].copy_from_slice(line);
+        let shift = warp_wave(y as i32 * freq + phase) * amp / 128
+            + warp_wave(y as i32 * (freq / 2 + 1) + phase * 3) * amp / 256;
+        for x in 0..w.min(8192) {
+            let sx = (x as i32 + shift).rem_euclid(w as i32) as usize;
+            let si = sx * 3;
+            line[x * 3..x * 3 + 3].copy_from_slice(&row[si..si + 3]);
+        }
+    }
+}
+
+fn glitch_ripple_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let row_bytes = w * 2;
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: byte scratch is fully overwritten before sampling each row.
+    let row = unsafe { lease.view::<[u8; 24576]>() };
+    let amp = ((w.min(8192) as i32) * (amt.min(100) as i32) / 600).max(1);
+    let freq = 6 + ((seed as usize) & 7) as i32;
+    let phase = (seed as i32) & 511;
+    for y in 0..h.min(8192) {
+        let line = &mut yuyv[y * row_bytes..y * row_bytes + row_bytes];
+        row[..row_bytes].copy_from_slice(line);
+        let shift = warp_wave(y as i32 * freq + phase) * amp / 128
+            + warp_wave(y as i32 * (freq / 2 + 1) + phase * 3) * amp / 256;
+        for pair in 0..w / 2 {
+            let x = pair * 2;
+            let sx = ((x as i32 + shift).rem_euclid(w as i32) as usize) & !1;
+            line[pair * 4..pair * 4 + 4].copy_from_slice(&row[sx * 2..sx * 2 + 4]);
+        }
+    }
+}
+
+const WARP_SIN_Q8: [i32; 32] = [
+    0, 50, 98, 142, 181, 213, 237, 251, 256, 251, 237, 213, 181, 142, 98, 50, 0, -50, -98, -142,
+    -181, -213, -237, -251, -256, -251, -237, -213, -181, -142, -98, -50,
+];
+
+fn glitch_twirl_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    const B: usize = 16;
+    if w < B || h < B {
+        return;
+    }
+    let cx = w as i32 / 2;
+    let cy = h as i32 / 2;
+    let max_r = (cx * cx + cy * cy).max(1);
+    let mut cell = [[0u8; 3]; B * B];
+    let step = 4 + ((seed as usize) & 3);
+    for by in (0..h - B + 1).step_by(step) {
+        for bx in (0..w - B + 1).step_by(step) {
+            let bx_i = bx as i32 + 8 - cx;
+            let by_i = by as i32 + 8 - cy;
+            let r2 = (bx_i * bx_i + by_i * by_i).min(max_r);
+            let angle = (r2 * (amt as i32).min(100) * 32) / (max_r * 100);
+            let idx = (angle & 31) as usize;
+            let (sn, cs) = (WARP_SIN_Q8[idx], WARP_SIN_Q8[(idx + 8) & 31]);
+            for y in 0..B {
+                for x in 0..B {
+                    let i = ((by + y) * w + bx + x) * 3;
+                    cell[y * B + x].copy_from_slice(&rgb[i..i + 3]);
+                }
+            }
+            for y in 0..B {
+                for x in 0..B {
+                    let dx = x as i32 - 8;
+                    let dy = y as i32 - 8;
+                    let sx = ((dx * cs + dy * sn) / 256 + 8).clamp(0, B as i32 - 1) as usize;
+                    let sy = ((dy * cs - dx * sn) / 256 + 8).clamp(0, B as i32 - 1) as usize;
+                    let i = ((by + y) * w + bx + x) * 3;
+                    rgb[i..i + 3].copy_from_slice(&cell[sy * B + sx]);
+                }
+            }
+        }
+    }
+}
+
+fn glitch_twirl_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    const B: usize = 16;
+    if w < B || h < B {
+        return;
+    }
+    let cx = w as i32 / 2;
+    let cy = h as i32 / 2;
+    let max_r = (cx * cx + cy * cy).max(1);
+    let mut cell = [[0u8; 4]; (B / 2) * B];
+    let step = 4 + ((seed as usize) & 3);
+    for by in (0..h - B + 1).step_by(step) {
+        for bx in (0..w - B + 1).step_by(2 * step) {
+            let bx_i = bx as i32 + 8 - cx;
+            let by_i = by as i32 + 8 - cy;
+            let r2 = (bx_i * bx_i + by_i * by_i).min(max_r);
+            let angle = (r2 * (amt as i32).min(100) * 32) / (max_r * 100);
+            let idx = (angle & 31) as usize;
+            let (sn, cs) = (WARP_SIN_Q8[idx], WARP_SIN_Q8[(idx + 8) & 31]);
+            for y in 0..B {
+                for pair in 0..B / 2 {
+                    let i = ((by + y) * w + bx + pair * 2) * 2;
+                    cell[y * (B / 2) + pair].copy_from_slice(&yuyv[i..i + 4]);
+                }
+            }
+            for y in 0..B {
+                for pair in 0..B / 2 {
+                    let dx = pair as i32 * 2 - 8;
+                    let dy = y as i32 - 8;
+                    let sx = (((dx * cs + dy * sn) / 256) + 8).clamp(0, B as i32 - 2) as usize & !1;
+                    let sy = (((dy * cs - dx * sn) / 256) + 8).clamp(0, B as i32 - 1) as usize;
+                    let i = ((by + y) * w + bx + pair * 2) * 2;
+                    yuyv[i..i + 4].copy_from_slice(&cell[sy * (B / 2) + sx / 2]);
+                }
+            }
+        }
+    }
+}
+
+fn glitch_mirror_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let mix = ((amt.min(100) as u32) * 256 / 100).min(256);
+    let row_bytes = w * 3;
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: byte scratch is fully overwritten before sampling each row.
+    let row = unsafe { lease.view::<[u8; 24576]>() };
+    if seed & 1 == 0 {
+        let half = w / 2;
+        for y in 0..h.min(8192) {
+            let line = &mut rgb[y * row_bytes..y * row_bytes + row_bytes];
+            row[..row_bytes].copy_from_slice(line);
+            for x in 0..w.min(8192) {
+                let sx = if x < half { x } else { w - 1 - x };
+                let si = sx * 3;
+                for c in 0..3 {
+                    line[x * 3 + c] = lerp_u8(line[x * 3 + c], row[si + c], mix);
+                }
+            }
+        }
+    } else {
+        let half_h = h / 2;
+        for y in 0..h.min(8192) {
+            let sy = if y < half_h { y } else { h - 1 - y };
+            let src_row = sy * row_bytes;
+            for x in 0..w.min(8192) * 3 {
+                rgb[y * row_bytes + x] = lerp_u8(rgb[y * row_bytes + x], rgb[src_row + x], mix);
+            }
+        }
+    }
+}
+
+fn glitch_mirror_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
+    let mix = ((amt.min(100) as u32) * 256 / 100).min(256);
+    let row_bytes = w * 2;
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: byte scratch is fully overwritten before sampling each row.
+    let row = unsafe { lease.view::<[u8; 24576]>() };
+    if seed & 1 == 0 {
+        let half = w / 2;
+        for y in 0..h.min(8192) {
+            let line = &mut yuyv[y * row_bytes..y * row_bytes + row_bytes];
+            row[..row_bytes].copy_from_slice(line);
+            for x in 0..w.min(8192) {
+                let sx = if x < half { x } else { w - 1 - x };
+                line[x * 2] = lerp_u8(line[x * 2], row[sx * 2], mix);
+                line[x * 2 + 1] = lerp_u8(line[x * 2 + 1], row[sx * 2 + 1], mix);
+            }
+        }
+    } else {
+        let half_h = h / 2;
+        for y in 0..h.min(8192) {
+            let sy = if y < half_h { y } else { h - 1 - y };
+            let src_row = sy * row_bytes;
+            for x in 0..w.min(8192) * 2 {
+                yuyv[y * row_bytes + x] = lerp_u8(yuyv[y * row_bytes + x], yuyv[src_row + x], mix);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
     use std::vec;
 
     use super::*;
+
+    #[test]
+    fn warp_layers_modify_rgb_and_yuyv_and_are_deterministic() {
+        let w = 32usize;
+        let h = 24usize;
+        let mut seed = 0x51ed270bu32;
+        let mut src_rgb = vec![0u8; w * h * 3];
+        let mut src_yuyv = vec![0u8; w * h * 2];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 3;
+                src_rgb[i] = (x * 7 + y * 3) as u8;
+                src_rgb[i + 1] = (x * 2 + y * 9 + 40) as u8;
+                src_rgb[i + 2] = (255 - x * 5 - y * 2) as u8;
+                let j = (y * w + x) * 2;
+                src_yuyv[j] = src_rgb[i];
+                src_yuyv[j + 1] = 128;
+            }
+        }
+        for layer in GlitchLayer::WARP_TAB {
+            let mut rgb = src_rgb.clone();
+            let mut yuyv = src_yuyv.clone();
+            let mut rack = GlitchRack::default();
+            rack.set_layer(layer, true, 80);
+            rack.seed = seed as u16;
+            apply_glitch_rack_rgb8(&mut rgb, w, h, rack);
+            apply_glitch_rack_yuyv(&mut yuyv, w, h, rack);
+            assert_ne!(rgb, src_rgb, "{layer:?}");
+            assert_ne!(yuyv, src_yuyv, "{layer:?}");
+            let mut rgb2 = src_rgb.clone();
+            apply_glitch_rack_rgb8(&mut rgb2, w, h, rack);
+            assert_eq!(rgb, rgb2);
+            seed = seed.wrapping_add(1);
+        }
+        for patch in [GlitchPatch::LensBend, GlitchPatch::Kaleido] {
+            let mut rack = GlitchRack::default();
+            rack.apply_patch(patch);
+            assert_eq!(rack.matched_patch(), patch);
+            let mut rgb = src_rgb.clone();
+            apply_glitch_rack_rgb8(&mut rgb, w, h, rack);
+            assert_ne!(rgb, src_rgb, "{patch:?}");
+        }
+    }
 
     #[test]
     fn rack_seeded_shapes_and_guard_bytes() {
@@ -2709,6 +3081,10 @@ mod tests {
             GlitchMode::Trinitron,
             GlitchMode::Feedback,
             GlitchMode::IsoContour,
+            GlitchMode::LensWarp,
+            GlitchMode::Ripple,
+            GlitchMode::Twirl,
+            GlitchMode::Mirror,
         ];
         for mode in modes {
             let cfg = GlitchConfig {
@@ -2728,7 +3104,7 @@ mod tests {
             assert!(!mode.label().is_empty());
         }
         assert_eq!(GlitchMode::Off.cycle(1), GlitchMode::ChromaBend);
-        assert_eq!(GlitchMode::Off.cycle(-1), GlitchMode::IsoContour);
+        assert_eq!(GlitchMode::Off.cycle(-1), GlitchMode::Mirror);
 
         // Curated 1-tap GlitchPatch presets match & apply cleanly
         for patch in [
@@ -2741,6 +3117,8 @@ mod tests {
             GlitchPatch::RuttSynth,
             GlitchPatch::SynthTunnel,
             GlitchPatch::DeepFry,
+            GlitchPatch::LensBend,
+            GlitchPatch::Kaleido,
         ] {
             let mut pr = GlitchRack::default();
             pr.apply_patch(patch);

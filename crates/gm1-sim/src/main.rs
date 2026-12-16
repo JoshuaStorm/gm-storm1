@@ -66,6 +66,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--glitch-showcase")
         .map(|w| PathBuf::from(&w[1]));
+    let warp_showcase = args
+        .windows(2)
+        .find(|w| w[0] == "--warp-showcase")
+        .map(|w| PathBuf::from(&w[1]));
     let analog_fx_showcase = args
         .windows(2)
         .find(|w| w[0] == "--analog-fx-showcase")
@@ -265,6 +269,17 @@ fn main() {
         sim.render_glitch_showcase(fullres.as_ref(), out_p)
             .expect("failed to render glitch showcase");
         println!("Rendered glitch showcase to {}", out_p.display());
+        return;
+    }
+
+    if let Some(ref out_p) = warp_showcase {
+        let fullres = img_path
+            .as_ref()
+            .filter(|p| is_raw_extension(p))
+            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+        sim.render_warp_showcase(fullres.as_ref(), out_p)
+            .expect("failed to render warp showcase");
+        println!("Rendered warp showcase to {}", out_p.display());
         return;
     }
 

@@ -133,7 +133,7 @@ class TestUnicornArmPayload(unittest.TestCase):
     def test_full_rack_and_editor(self):
         data = MOCK_YUYV_ADDR
         src = bytes((i*73 + i//11) % 256 for i in range(64*32*2))
-        for mask in [1 << i for i in range(18)] + [0x3ffff]:
+        for mask in [1 << i for i in range(22)] + [0x3fffff]:
             outputs = []
             for _ in range(2):
                 self.mu.mem_write(data, src + b"guard")
