@@ -36,7 +36,9 @@ Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real
 In-camera Color Chrome Effect, organic film-door light leaks, and a 1990s quartz-date LED stamp with film-emulsion halation (shown full frame and 1:1 crop).
 
 ### Film Grain
-![All 5 Film Grain Modes](docs/media/grain_modes_showcase.png)
+![Core Film Grain Modes](docs/media/grain_modes_showcase.png)
+
+![T-Grain and Print/Scan Grain Profiles](docs/media/grain_profiles_showcase.png)
 
 ### Film Halation, Black Pro-Mist & Anamorphic Flares
 ![Analog Film Halation Showcase](docs/media/halation_showcase.png)
@@ -73,7 +75,7 @@ Live preview while framing, paired with full-precision grading and grain on capt
 
 ## Simulator Features
 - **In-Camera Film Grading & Color Clone:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in recipes, point-and-shoot **`[CLN]` Color Clone**, dual-LUT A/B blending, Color Chrome Effect, and 5 custom slots (`C1`–`C5`) with live post-shot latency readout.
-- **Analog Film & Optical Effects:** 5 film grain textures, 7 highlight-optics presets (remjet-free halation, Black Pro-Mist diffusion, blue/gold anamorphic flares), 4 film-door light leaks, a 1990s quartz-date LED stamp, and an optional spatial Neural Look engine (with drop-in SD `.nn` models).
+- **Analog Film & Optical Effects:** 7 film grain textures (including fine T-Grain and coarse Print/Scan grain), 7 highlight-optics presets (remjet-free halation, Black Pro-Mist diffusion, blue/gold anamorphic flares), 4 film-door light leaks, a 1990s quartz-date LED stamp, and an optional spatial Neural Look engine (with drop-in SD `.nn` models).
 - **18-Stage Modular Glitch Rack:** Stackable digital circuit-bend, CRT, and analog video-synth stages across `[DIGITAL]` and `[ANALOG]` tabs with 9 curated patches and live-view `DRIFT`.
 - **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, live histogram, battery/shots readout, electronic horizon level, edge-detect Focus Peaking, live Hyperfocal DOF bar (`20mm` default), touch AF reticle, highlight zebras, `[A|B]` split compare, and `Fn1`-hold fallback to stock Panasonic menus.
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD recipe export.

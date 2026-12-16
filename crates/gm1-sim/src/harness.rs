@@ -935,7 +935,9 @@ impl SimHarness {
                 GrainAlgorithm::Off => (0.0, 0.0, 0.0, 0.0),
                 GrainAlgorithm::FastHashLuma
                 | GrainAlgorithm::OrganicHalide
-                | GrainAlgorithm::BlueNoiseDither => (5.6, 11.8, 256.0, 543.0),
+                | GrainAlgorithm::BlueNoiseDither
+                | GrainAlgorithm::TabularTGrain
+                | GrainAlgorithm::PrintScanGrain => (5.6, 11.8, 256.0, 543.0),
                 GrainAlgorithm::HalideCoprime => (10.4, 22.1, 477.0, 1014.0),
                 GrainAlgorithm::ColorDyeCloud => (17.3, 36.9, 795.0, 1693.0),
             };
@@ -2041,6 +2043,177 @@ impl SimHarness {
             );
         }
 
+        sheet.save(out_path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Renders a 2×6 full-frame and 1:1 crop comparison for the new tabular and print/scan
+    /// grain profiles against clean and existing Halide+ baselines.
+    pub fn render_grain_profiles_showcase(
+        &mut self,
+        fullres_raw: Option<&LinearRawFrame>,
+        out_path: &Path,
+    ) -> Result<(), String> {
+        use embedded_graphics::{
+            mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+            prelude::Point,
+            text::Text,
+            Drawable,
+        };
+        use gm1_lut::{GrainSize, LutParams};
+
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.exposure.ev_thirds = 0;
+        self.ui.split_compare = false;
+        let names = self.sd.list_cube_names();
+        let gold_idx = names
+            .iter()
+            .position(|n| n == "KODAK_GOLD_200")
+            .unwrap_or(0);
+        let cols: [(GrainAlgorithm, GrainStrength, GrainSize, &str); 6] = [
+            (
+                GrainAlgorithm::Off,
+                GrainStrength::Off,
+                GrainSize::Small,
+                "CLEAN",
+            ),
+            (
+                GrainAlgorithm::HalideCoprime,
+                GrainStrength::Weak,
+                GrainSize::Small,
+                "HALIDE+ SMALL",
+            ),
+            (
+                GrainAlgorithm::TabularTGrain,
+                GrainStrength::Strong,
+                GrainSize::Small,
+                "T-GRAIN SMALL",
+            ),
+            (
+                GrainAlgorithm::TabularTGrain,
+                GrainStrength::Strong,
+                GrainSize::Large,
+                "T-GRAIN LARGE",
+            ),
+            (
+                GrainAlgorithm::PrintScanGrain,
+                GrainStrength::Strong,
+                GrainSize::Small,
+                "PRINT SCAN SMALL",
+            ),
+            (
+                GrainAlgorithm::PrintScanGrain,
+                GrainStrength::Strong,
+                GrainSize::Large,
+                "PRINT SCAN LARGE",
+            ),
+        ];
+        let (tile_w, tile_h) = if fullres_raw.is_some() {
+            (480u32, 320u32)
+        } else {
+            (360u32, 240u32)
+        };
+        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 6, tile_h * 2);
+        let mut crop_origin: Option<(usize, usize)> = None;
+        for (col_idx, (algo, strength, size, title)) in cols.iter().enumerate() {
+            let params = LutParams {
+                opacity_pct: 90,
+                contrast: 10,
+                highlights: -20,
+                shadows: 20,
+                saturation: 10,
+                grain_algo: *algo,
+                grain_strength: *strength,
+                grain_size: *size,
+                ..LutParams::default()
+            };
+            {
+                let slot = self.ui.active_slot_mut();
+                slot.lut_index = gold_idx as u8;
+                slot.lut_name = gm1_ui_core::FixedName::new("KODAK_GOLD_200");
+                slot.params = params;
+            }
+            self.reload_active_lut();
+            let ox = col_idx as u32 * tile_w;
+            let (full_buf, src_w, src_h) = if let Some(raw) = fullres_raw {
+                (
+                    self.render_fullres_still_rgb(raw, &params),
+                    raw.width as usize,
+                    raw.height as usize,
+                )
+            } else {
+                self.render_frame();
+                (
+                    self.frame.rgb.clone(),
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                )
+            };
+            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, 0, tile_w, tile_h);
+            let (cx, cy) = *crop_origin.get_or_insert_with(|| {
+                (
+                    ((src_w * 36) / 100).min(src_w.saturating_sub(tile_w as usize)),
+                    ((src_h * 14) / 100).min(src_h.saturating_sub(tile_h as usize)),
+                )
+            });
+            for ty in 0..tile_h as usize {
+                for tx in 0..tile_w as usize {
+                    let sx = cx + (tx * 480 / tile_w as usize).min(src_w - 1);
+                    let sy = cy + (ty * 320 / tile_h as usize).min(src_h - 1);
+                    let i = (sy * src_w + sx) * 3;
+                    sheet.put_pixel(
+                        ox + tx as u32,
+                        tile_h + ty as u32,
+                        Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                    );
+                }
+            }
+            let draw_label = |sheet: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, y0: u32, text: &str| {
+                for ly in 0..22u32 {
+                    for lx in 0..tile_w {
+                        sheet.put_pixel(ox + lx, y0 + ly, Rgb([18, 14, 30]));
+                    }
+                }
+                struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+                impl OriginDimensions for ImgTarget<'_> {
+                    fn size(&self) -> Size {
+                        Size::new(self.0.width(), self.0.height())
+                    }
+                }
+                impl DrawTarget for ImgTarget<'_> {
+                    type Color = Rgb888;
+                    type Error = core::convert::Infallible;
+                    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                    where
+                        I: IntoIterator<Item = Pixel<Self::Color>>,
+                    {
+                        for Pixel(pt, c) in pixels {
+                            if pt.x >= 0
+                                && pt.y >= 0
+                                && (pt.x as u32) < self.0.width()
+                                && (pt.y as u32) < self.0.height()
+                            {
+                                self.0.put_pixel(
+                                    pt.x as u32,
+                                    pt.y as u32,
+                                    Rgb([c.r(), c.g(), c.b()]),
+                                );
+                            }
+                        }
+                        Ok(())
+                    }
+                }
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 158, 44));
+                let mut dt = ImgTarget(sheet);
+                let _ =
+                    Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style).draw(&mut dt);
+            };
+            draw_label(&mut sheet, 0, title);
+            draw_label(&mut sheet, tile_h, "1:1 GRAIN CROP");
+        }
         sheet.save(out_path).map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -3386,6 +3559,37 @@ mod tests {
         let after_slot = render(&mut sim);
         assert_eq!(after_slot, first, "slot change must reset history");
         sim.shutter = false;
+    }
+
+    #[test]
+    fn new_grain_algorithms_render_distinct_frames_and_roundtrip_config() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let mut hashes = Vec::new();
+        for algo in [
+            GrainAlgorithm::TabularTGrain,
+            GrainAlgorithm::PrintScanGrain,
+        ] {
+            let slot = sim.ui.active_slot_mut();
+            slot.params.grain_algo = algo;
+            slot.params.grain_strength = GrainStrength::Strong;
+            slot.params.grain_size = gm1_lut::GrainSize::Large;
+            let cfg = gm1_ui_core::StormConfig::decode(&sim.ui.config.encode()).unwrap();
+            assert_eq!(cfg.slots[0].params.grain_algo, algo);
+            sim.render_frame();
+            hashes.push(sim.framebuffer().pixel_hash());
+        }
+        assert_ne!(hashes[0], hashes[1]);
+        let names = sim.sd.list_cube_names();
+        for (recipe, expected) in [
+            (FilmRecipe::AcrosMono, GrainAlgorithm::TabularTGrain),
+            (FilmRecipe::TriX400, GrainAlgorithm::PrintScanGrain),
+        ] {
+            assert_eq!(recipe.recommended_grain().0, expected);
+        }
+        let _ = names;
     }
 
     #[test]
