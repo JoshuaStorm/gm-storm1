@@ -2799,7 +2799,7 @@ fn glitch_twirl_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) 
             let bx_i = bx as i32 + 8 - cx;
             let by_i = by as i32 + 8 - cy;
             let r2 = (bx_i * bx_i + by_i * by_i).min(max_r);
-            let angle = (r2 * (amt as i32).min(100) * 32) / (max_r * 100);
+            let angle = ((r2 as i64 * (amt as i64).min(100) * 32) / (max_r as i64 * 100)) as i32;
             let idx = (angle & 31) as usize;
             let (sn, cs) = (WARP_SIN_Q8[idx], WARP_SIN_Q8[(idx + 8) & 31]);
             for y in 0..B {
@@ -2837,7 +2837,7 @@ fn glitch_twirl_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32)
             let bx_i = bx as i32 + 8 - cx;
             let by_i = by as i32 + 8 - cy;
             let r2 = (bx_i * bx_i + by_i * by_i).min(max_r);
-            let angle = (r2 * (amt as i32).min(100) * 32) / (max_r * 100);
+            let angle = ((r2 as i64 * (amt as i64).min(100) * 32) / (max_r as i64 * 100)) as i32;
             let idx = (angle & 31) as usize;
             let (sn, cs) = (WARP_SIN_Q8[idx], WARP_SIN_Q8[(idx + 8) & 31]);
             for y in 0..B {
