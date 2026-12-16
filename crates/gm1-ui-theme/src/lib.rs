@@ -1177,6 +1177,45 @@ impl ThemeColors {
         Ok(())
     }
 
+    fn render_studio<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        vm: &UiViewModel,
+        target: &mut D,
+    ) -> Result<(), D::Error> {
+        use gm1_ui_core::studio::{Studio, LABELS, PAGES};
+        let page = vm.studio_cursor / 10;
+        Self::draw_box(target, 360, 0, 360, 480, self.panel_bg, Some(self.border))?;
+        self.draw_header_pill(target, 370, 76, false, "BACK")?;
+        let mut title = StackStr::<32>::new();
+        let _ = write!(title, "{} {}/{} >", PAGES[page], page + 1, PAGES.len());
+        Self::draw_text(target, 460, 26, self.accent_cyan, title.as_str())?;
+        for (row, label) in LABELS[page].iter().enumerate() {
+            let i = page * 10 + row;
+            let y = 40 + 40 * row as i32;
+            let color = if i == vm.studio_cursor {
+                self.accent_amber
+            } else {
+                self.text_muted
+            };
+            Self::draw_text(target, 377, y + 24, color, label)?;
+            let v = vm.studio.0[i];
+            let mut value = StackStr::<24>::new();
+            if let Some(name) = Studio::choices(i).get(v as usize) {
+                let _ = write!(value, "{}", name);
+            } else {
+                let _ = write!(value, "{}", v);
+            }
+            Self::draw_text(target, 570, y + 24, color, value.as_str())?;
+        }
+        Self::draw_text(
+            target,
+            375,
+            466,
+            self.accent_cyan,
+            "-    DIAL / DISP PAGE  +   RESET",
+        )
+    }
+
     fn render_lab<D: DrawTarget<Color = Rgb888>>(
         &self,
         vm: &UiViewModel,
@@ -1221,7 +1260,7 @@ impl ThemeColors {
             self.accent_cyan,
             vm.preview_quality.label(),
         )?;
-        Self::draw_text(target, 524, 466, self.text_muted, "DISP PAGE   RESET")?;
+        Self::draw_text(target, 524, 466, self.text_muted, " STUDIO    RESET")?;
         Ok(())
     }
 
@@ -1543,6 +1582,7 @@ impl ThemeRenderer for MinimalHighContrastTheme {
             ActiveScreen::LutEditorScreen => colors.render_lut_editor(vm, target),
             ActiveScreen::GlitchRackScreen => colors.render_glitch_rack(vm, target),
             ActiveScreen::AnalogLab => colors.render_lab(vm, target),
+            ActiveScreen::Studio => colors.render_studio(vm, target),
         }
     }
 }
@@ -1681,3 +1721,5 @@ mod tests {
         }
     }
 }
+
+pub mod scopes;

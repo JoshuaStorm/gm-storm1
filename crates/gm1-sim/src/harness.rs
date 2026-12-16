@@ -27,6 +27,7 @@ use gm1_ui_core::{
 use gm1_ui_theme::{MinimalHighContrastTheme, ThemeRenderer, OSD_HEIGHT, OSD_WIDTH};
 use image::{ImageBuffer, Rgb};
 
+pub const TOOLS_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN";
 pub const CFG_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN";
 pub const LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/";
 pub const CUSTOM_LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/CUSTOM/";
@@ -335,6 +336,13 @@ impl SimHarness {
         if !refs.is_empty() {
             self.ui.set_catalog(&refs);
         }
+        if let Some(tools) = self
+            .sd
+            .get_bytes(TOOLS_PATH)
+            .and_then(gm1_ui_core::studio::Toolkit::decode)
+        {
+            self.ui.tools = tools;
+        }
         if let Some(cfg_bytes) = self.sd.get_bytes(CFG_PATH) {
             if let Some(cfg) = StormConfig::decode(cfg_bytes) {
                 self.ui.load_config(cfg);
@@ -390,7 +398,11 @@ impl SimHarness {
     }
 
     fn dispatch(&mut self, event: HardwareEvent) {
+        let before = self.ui.tools;
         let effect = self.ui.handle_event(event);
+        if before != self.ui.tools {
+            let _ = self.sd.write_file(TOOLS_PATH, &self.ui.tools.encode());
+        }
         match effect {
             UiSideEffect::None => {}
             UiSideEffect::SetStockOsdSuppressed(s) => self.set_stock_osd_suppressed(s),
@@ -602,6 +614,12 @@ impl SimHarness {
                 *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
             }
         }
+        let scope = self.ui.studio().exposure();
+        let sample_input = if gm1_ui_theme::scopes::active(scope) && scope[8] == 0 {
+            Some(self.frame.rgb.clone())
+        } else {
+            None
+        };
         self.pipeline
             .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
 
@@ -611,6 +629,13 @@ impl SimHarness {
             self.history[0].reset();
         }
 
+        if !self.shutter && gm1_ui_theme::scopes::active(scope) {
+            let image = sample_input.unwrap_or_else(|| self.frame.rgb.clone());
+            let _ = gm1_ui_theme::scopes::draw(&mut self.frame, scope, |x, y| {
+                let i = (720 * y + x) * 3;
+                image[i..i + 3].try_into().unwrap()
+            });
+        }
         // Live-view-only manual focus peaking overlay (never baked into saved stills)
         if self.ui.focus_peaking != gm1_ui_core::FocusPeakingMode::Off {
             gm1_ui_theme::apply_focus_peaking_rgb8(
@@ -2966,6 +2991,43 @@ mod tests {
         previews.sort();
         previews.dedup();
         assert_eq!(previews.len(), 3);
+    }
+
+    #[test]
+    fn exposure_studio_round_trip() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let original = sim.source_rgb.clone();
+        sim.hold_button(PhysicalButton::Display);
+        sim.tap(575, 459);
+        assert_eq!(sim.ui.active_screen, ActiveScreen::Studio);
+        let mut seen = Vec::new();
+        for mode in 1..=4 {
+            sim.tap(670, 55);
+            assert_eq!(sim.ui.studio().0[0], mode);
+            seen.push(
+                sim.frame.rgb[..720 * 3 * 400]
+                    .chunks_exact(720 * 3)
+                    .flat_map(|r| r[..330 * 3].iter().copied())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 4);
+        for i in 1..10 {
+            sim.tap(670, 55 + i * 40);
+        }
+        let tools = sim.ui.tools;
+        sim.reboot();
+        assert_eq!(sim.ui.tools, tools);
+        assert_eq!(sim.source_rgb, original);
+        std::fs::create_dir_all(e2e_out_dir()).unwrap();
+        sim.frame
+            .save_png(&e2e_out_dir().join("exposure.png"))
+            .unwrap();
     }
 
     fn e2e_out_dir() -> PathBuf {

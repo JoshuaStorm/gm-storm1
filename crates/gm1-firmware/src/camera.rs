@@ -142,6 +142,7 @@ pub unsafe extern "C" fn gm1_live_frame(desc: *const LiveFrame) -> u32 {
     tick_live_view();
     update_histogram_yuyv(f.data, f.width, f.height);
     d.overlay.write_bytes(0, OSD_BYTES / 4);
+    draw_exposure(f, d.overlay);
     render_osd_frame(d.overlay);
     render_focus_peaking_osd(f.data, d.overlay, f.width, f.height);
     // Include rows erased since the previous frame.
@@ -530,4 +531,75 @@ pub(super) unsafe fn check_slot_worker() {
             );
         }
     }
+}
+
+unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
+    let rt = runtime_mut();
+    let settings = rt.ui.studio().exposure();
+    let frame = core::slice::from_raw_parts(f.data, f.bytes);
+    let mut target = OsdArgb8888Target {
+        fb: core::slice::from_raw_parts_mut(plane, OSD_BYTES / 4),
+        drawn_pixels: 0,
+        dirty_rows: [0; 15],
+    };
+    let _ = gm1_ui_theme::scopes::draw(&mut target, settings, |x, y| {
+        let i = (y * f.height / 480) * f.width + x * f.width / 720;
+        let j = i / 2 * 4;
+        let rgb: [u8; 3] =
+            gm1_lut::glitch::yuv_to_rgb_u8(frame[i * 2], frame[j + 1], frame[j + 3]).into();
+        if settings[8] == 0 {
+            return rgb;
+        }
+        gm1_lut::pipeline::tetrahedral_sample_q12(
+            &rt.working_lut_33,
+            33,
+            rgb.map(|v| (u32::from(v) * 4096 / 255) as u16),
+        )
+        .map(|v| ((u32::from(v) * 255 + 2048) / 4096) as u8)
+    });
+}
+
+/// Read (0) or commit (1) a complete Studio sector outside interrupt context.
+/// # Safety
+/// The platform must honor the synchronous ConfigIo contract.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_tools_io(service: Option<ConfigIo>, write: u32) -> u32 {
+    let Some(service) = service else {
+        return INVALID;
+    };
+    if write > 1 {
+        return INVALID;
+    }
+    let Some(_sd) = RuntimeLease::try_lock(&SD_IN_USE) else {
+        return BUSY;
+    };
+    let mut bytes = if write == 1 {
+        let Some(_lease) = RuntimeLease::acquire() else {
+            return BUSY;
+        };
+        runtime_mut().ui.tools.encode()
+    } else {
+        [0; 512]
+    };
+    if service(
+        write,
+        c"/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN".as_ptr().cast(),
+        bytes.as_mut_ptr(),
+        512,
+    ) != 512
+    {
+        return 1;
+    }
+    if write == 0 {
+        let Some(settings) = gm1_ui_core::studio::Toolkit::decode(&bytes) else {
+            return 1;
+        };
+        let Some(_lease) = RuntimeLease::acquire() else {
+            return BUSY;
+        };
+        let rt = runtime_mut();
+        rt.ui.tools = settings;
+        rebake_active_slot(rt, false);
+    }
+    0
 }

@@ -147,6 +147,7 @@ pub struct DispatchTable {
     pub save_slot: unsafe extern "C" fn(Option<SlotIo>, u32, *mut u8, usize) -> u32,
     pub restore_slot: unsafe extern "C" fn(Option<ConfigIo>, *mut u8, usize) -> u32,
     pub preview_frame: unsafe extern "C" fn(*const CameraFrame) -> u32,
+    pub tools_io: unsafe extern "C" fn(Option<ConfigIo>, u32) -> u32,
 }
 
 #[no_mangle]
@@ -189,6 +190,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     save_slot: gm1_save_slot,
     restore_slot: gm1_restore_slot,
     preview_frame: gm1_preview_frame,
+    tools_io: gm1_tools_io,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -618,6 +620,7 @@ fn route_input(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
         ActiveScreen::StartupSplash => 3,
         ActiveScreen::GlitchRackScreen => 4,
         ActiveScreen::AnalogLab => 5,
+        ActiveScreen::Studio => 6,
     };
     let mut slot_bits = 0;
     let eff_bits: u32 = match eff {

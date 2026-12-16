@@ -252,7 +252,7 @@ class TestUnicornArmPayload(unittest.TestCase):
 
             def sd(uc, address, size, unused):
                 name = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 40)).split(b"\0")[0]
-                self.assertEqual(name, b"/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN")
+                self.assertEqual(name, b"/PRIVATE/LUMIX/LUTS/" + path.name.encode())
                 buf, length = uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)
                 if uc.reg_read(UC_ARM_REG_R0):
                     path.write_bytes(bytes(uc.mem_read(buf, length)))
@@ -273,6 +273,18 @@ class TestUnicornArmPayload(unittest.TestCase):
             struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]))
             path.write_bytes(cfg)
             self.assertEqual(self._call(config, service, 0), 0)
+
+            tools = struct.unpack_from("<I", self.payload, 37 * 4)[0]
+            path = Path(folder) / "STORM1_TOOLS.BIN"
+            self.assertEqual(self._call(tools, service, 1), 0)
+            sector = bytearray(path.read_bytes())
+            self.assertEqual(sector[:5], b"STTL\x01")
+            sector[8:13] = bytes.fromhex("5413882231")
+            path.write_bytes(sector)
+            self.assertEqual(self._call(tools, service, 0), 1)
+            struct.pack_into("<I", sector, 508, zlib.crc32(sector[:508]))
+            path.write_bytes(sector)
+            self.assertEqual(self._call(tools, service, 0), 0)
 
         save, restore = struct.unpack_from("<2I", self.payload, 34 * 4)
         # Bind an editable source to the exact configuration loaded above.
@@ -319,6 +331,12 @@ class TestUnicornArmPayload(unittest.TestCase):
             return self._call(live, desc)
 
         self.assertEqual(refresh(0, 8, data), 0xffffffff)
+        self.assertEqual(refresh(1, 5) >> 2 & 7, 5)
+        self.assertEqual(refresh(3, 575, y=459) >> 2 & 7, 6)
+        self.assertEqual(refresh(3, 390, y=55) >> 2 & 7, 6)
+        self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
+        self.assertEqual(refresh(3, 650, y=459) >> 2 & 7, 6)
+        self.assertEqual(refresh(3, 390, y=18) >> 2 & 7, 0)
         self.assertEqual(refresh(0, 8) >> 2 & 7, 1)
         self.assertTrue(any(self.mu.mem_read(overlay, 720*480*4)))
         self.assertEqual(refresh(0, 4) >> 2 & 7, 2)
