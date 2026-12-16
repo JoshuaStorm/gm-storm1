@@ -3,6 +3,7 @@
 //! `#![no_std]` headless UI state machine, input remapper, and Lumix L10-inspired LUT editor model.
 
 pub mod input;
+pub mod shooting;
 pub mod studio;
 pub mod verified_ui_kernels;
 
@@ -769,6 +770,7 @@ pub struct UiViewModel {
 
 /// Headless `#![no_std]` UI state machine.
 pub struct UiController {
+    pub audio_level: u8,
     pub tools: studio::Toolkit,
     pub studio_cursor: usize,
     pub mapper: InputMapper,
@@ -813,6 +815,12 @@ impl Default for UiController {
 }
 
 impl UiController {
+    pub fn signal_input(&self, seed: u32) -> gm1_lut::signal::Input {
+        gm1_lut::signal::Input {
+            frame: self.film_frame(seed),
+            audio: self.audio_level,
+        }
+    }
     pub fn film_frame(&self, seed: u32) -> gm1_lut::lab::Frame {
         gm1_lut::lab::Frame {
             seed,
@@ -861,6 +869,7 @@ impl UiController {
             editor_tab: EditorTab::Grade,
             editor_field: LutEditorField::BaseLut,
             preview_quality: Default::default(),
+            audio_level: 0,
             tools: Default::default(),
             studio_cursor: 0,
             lab_cursor: 0,
@@ -938,7 +947,13 @@ impl UiController {
     pub fn handle_event(&mut self, event: HardwareEvent) -> UiSideEffect {
         let in_menu = self.active_screen != ActiveScreen::LiveViewHud;
         let action = self.mapper.map(event, in_menu);
-        self.handle_action(action)
+        let action = match event {
+            HardwareEvent::ButtonPress(b) if !in_menu => self.remap(b, action),
+            _ => action,
+        };
+        let effect = self.handle_action(action);
+        self.sync_shooting();
+        effect
     }
 
     /// Processes a semantic `CameraAction` and returns any host/firmware side effect.

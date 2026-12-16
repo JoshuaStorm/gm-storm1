@@ -29,3 +29,29 @@ On MASK, turn Grad ND below zero to darken one edge and choose its direction wit
 On LOCAL, turn Dodge / burn up to brighten or down to darken. Tap the visible picture on either local page to position the center. The Center X and Y controls cover the whole image, including the portion behind the drawer. Radius sets the feathered area. Exposure applies throughout the key. Try negative Clarity to soften contrast, Diffuse for neighboring highlights and Cool shadows for color separation. Detail size sets the sampling distance for clarity, softening and sharpening.
 
 Local effects use an overview of the current image, so they stay separate from exported color LUTs. The camera adapter reports bit 11 when the local pass runs. Measure the processing time on a camera before enabling it continuously.
+
+## Experimental shooting
+
+PRINT combines a negative response and paper response. Try Silver with Fiber, then adjust paper grade, enlarger exposure and cyan, magenta or yellow filtration. Inhibition changes the interaction between color layers. Reciprocity applies a manually controlled shadow color shift. These are stylized models without measured stock or shutter calibration.
+
+CHEMISTRY mixes clustered silver grain and exposure-dependent dye noise. Correlation controls the shared noise component. Mackie enhances boundaries and Remjet loss adds warm edge spill. Develop reveals an instant print over successive frames. Uneven, Decay and Fog add patchy development, staining and fading.
+
+FEEDBACK routes a delayed image back through shifted coordinates, a channel permutation and a choice of mix, inverse, difference or lighten. Set Feedback to 8 and Tap to 2, then move Shift X. SIGNAL limits the blend by luma, displaces rows, attenuates or reverses one of four horizontal eight-sample cosine components, and delays channels independently. Motion sort orders short spans when their sampled brightness changes. The history holds four 40×24 thumbnails per stream. Preview and capture have separate histories. Slot and size changes start a new history.
+
+SEQUENCE controls sorting, a two-component reaction-diffusion field, and three oscillators in RGB or YUV. Turn up an oscillator on FEEDBACK first. Audio gain modulates phase from an optional external envelope supplied to dispatch word 38 (0–255). There is no microphone binding. Roll rate switches oscillator timing to the roll position and Roll depth modulates the feedback mix. Enable a roll in Analog Lab to advance it. Stage bit 12 reports experimental image processing. These operations can be expensive. Live preview bypasses them.
+
+## Recipes and shooting
+
+Open RECIPES and switch Browser on. The six tiles show the current scene through Sun, Chrome, Silver, Tungsten, Soft and Ink. Tap a tile to use its color transform on top of the active grade. The browser and brackets compare these transforms on the input image in isolation. The primary shutter result also includes your other edits.
+
+Choose two or three bracket renders and assign Look A, B and C. Off in a look position keeps the input colors. In the desktop simulator press C. Bracket PNGs and the optional settings sidecar are written to a fresh folder under `build/shots/`. They use the simulator's 720×480 source. The Seed and Variation controls choose a repeatable set of small changes to curves, color and saturation. Press SET on Randomize to apply it. The same seed and strength reproduce the same edits.
+
+SHOOTING lets you limit a roll to 6, 12, 24 or 36 exposures. Manual requires Advance after each exposure. Press SET on New roll to start over. Delay review holds the session contact sheet until the roll fills. Sheet shows small reference thumbnails from the current session. Only the current roll's thumbnails are kept in memory. Reboot preserves the counter and advance lock, and clears the thumbnails. The limit is separate from the film simulation's 24/36-frame chemistry cycle. Neither feature controls the camera's stock gallery.
+
+Assign live-view shortcuts to Q.Menu, dial push or Playback. The fallback hold always stays available. Snap focus selects one of six target distances. The simulator updates its distance indicator. Actual lens movement needs a calibrated platform adapter.
+
+## Capture adapter
+
+Keep the source synchronized and unchanged while processing bracket variants. Call word 39 before releasing the source, once per configured zero-based index. Pass separate readable source and writable destination CameraFrame descriptors. The function returns the byte count. Each invocation renders only the specified profile and does not consume a shot. The adapter owns output storage and encoding. Call the primary capture once. A return of `0xfffffffc` means manual advance or a new roll is required. Stage bit 13 means the Studio roll count changed. Persist word 37 after such a capture or an Advance. Save the main configuration too when resetting an Analog Lab roll.
+
+Word 40 copies the last enabled 1,044-byte pre-exposure snapshot into caller storage. Read it before another capture. It contains GM1S, little-endian seed, slot, audio level, ISO, shutter denominator, signed EV thirds, version, both 512-byte sectors and an outer CRC32. The external LUT source, frame history and image data must be kept separately for replay. Word 41 maps the selected distance to a supplied six-entry u16 lens table for 1, 1.5, 2, 3, 5 metres and infinity. A missing entry is 65535. Reject invalid and busy responses before using any position. This lookup never issues motor commands.

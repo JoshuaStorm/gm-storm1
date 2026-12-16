@@ -348,7 +348,7 @@ impl Lab {
     }
 }
 
-fn noise(x: usize, y: usize, seed: u32) -> i32 {
+pub(crate) fn noise(x: usize, y: usize, seed: u32) -> i32 {
     let n = seed
         .wrapping_add((x as u32).wrapping_mul(374761393))
         .wrapping_add((y as u32).wrapping_mul(668265263));

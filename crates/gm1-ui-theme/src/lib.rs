@@ -471,13 +471,28 @@ impl ThemeColors {
             self.bg_bar,
             badge.as_str(),
         )?;
+        let mut roll = StackStr::<18>::new();
+        if vm.studio.limit() > 0 {
+            let state = if vm.studio.used() >= vm.studio.limit() {
+                "FULL"
+            } else if vm.studio.locked() {
+                "ADVANCE"
+            } else {
+                "ROLL"
+            };
+            let _ = write!(roll, "{} {}/{}", state, vm.studio.used(), vm.studio.limit());
+        }
         Self::draw_text_bg(
             target,
             378,
             27,
             self.text_muted,
             self.bg_bar,
-            vm.status_toast.as_str(),
+            if vm.studio.limit() > 0 {
+                roll.as_str()
+            } else {
+                vm.status_toast.as_str()
+            },
         )?;
         self.draw_header_pill(
             target,
@@ -1725,3 +1740,4 @@ mod tests {
 }
 
 pub mod scopes;
+pub mod sheets;

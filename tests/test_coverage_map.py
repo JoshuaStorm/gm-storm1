@@ -34,7 +34,7 @@ class TestVerificationCoverageMap(unittest.TestCase):
         self.assertGreaterEqual(m["lean_theorem_count"], 13)
 
     def test_arm_floor_and_individual_exports(self):
-        entries = {f"gm1_fn{i}": {"executed": 1} for i in range(36)}
+        entries = {f"gm1_fn{i}": {"executed": 1} for i in range(41)}
         layer = dict(gm1_total_insns=1001, gm1_executed_insns=701, per_function=entries)
         self.assertEqual(coverage_report.arm_regressions(layer), [])
         layer["gm1_executed_insns"] = 700
