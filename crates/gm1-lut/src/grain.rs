@@ -2,10 +2,12 @@
 //! `BlueNoiseDither`, `HalideCoprime`, `ColorDyeCloud`).
 //!
 //! Uses true Central-Limit-Theorem Gaussian noise + isotropic separable `[1, 2, 1]` band-pass
-//! filtering over seamless `64×64` (and coprime `53×53`, effective period `3,392×3,392` px)
-//! periodic tiles with authentic film-density response curves that peak in midtones / Zone III–V
-//! and taper cleanly to zero in specular highlights. Accelerated by 8-pixel ARMv7-A NEON
-//! YUYV kernels.
+//! filtering over four pairwise-coprime seamless luma tiles (`37×37`, `47×47`, `53×53`, `61×61`,
+//! joint period `5,622,209 × 5,622,209` px) and dual coprime chroma dye tiles (`41/59` U,
+//! `43/61` V). Four-tile luma averaging suppresses periodic aliasing while variance-calibrated
+//! kernels avoid integer clipping and preserve Small < Medium < Large spatial grain scale.
+//! Authentic density curves peak in midtones / Zone III–V and taper cleanly to zero in specular
+//! highlights. Accelerated by 8-pixel ARMv7-A NEON YUYV kernels.
 
 /// Selectable film grain simulation algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,24 +218,105 @@ impl GrainTileScratch {
     }
 }
 
-/// Single separable periodic `[1, 2, 1] / 4` isotropic 3×3 Gaussian blur pass over a `64×64` tile.
-fn blur_64x64_pass(src: &[i16; 4096], tmp: &mut [i16; 4096], dst: &mut [i16; 4096]) {
-    // Horizontal pass
-    for y in 0..64 {
-        let r = y * 64;
-        for x in 0..64 {
-            let l = src[r + ((x + 63) & 63)] as i32;
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const TILE_PAD: usize = 16;
+/// Four pairwise-coprime luma tile dimensions. Combining four independent smoothed
+/// tiles shrinks the residual repeat correlation from `1.0` (single `64×64` tile) and
+/// `0.5` (old dual-coprime average) to `0.25`, while the joint period is the product
+/// `37 × 47 × 53 × 61 = 5,622,209` pixels in both axes — larger than any GM1 frame.
+const LUMA_DIMS: [usize; 4] = [37, 47, 53, 61];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const LUMA_STRIDES: [usize; 4] = [
+    LUMA_DIMS[0] + TILE_PAD,
+    LUMA_DIMS[1] + TILE_PAD,
+    LUMA_DIMS[2] + TILE_PAD,
+    LUMA_DIMS[3] + TILE_PAD,
+];
+const LUMA_LENS: [usize; 4] = [
+    LUMA_DIMS[0] * LUMA_DIMS[0],
+    LUMA_DIMS[1] * LUMA_DIMS[1],
+    LUMA_DIMS[2] * LUMA_DIMS[2],
+    LUMA_DIMS[3] * LUMA_DIMS[3],
+];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const LUMA_PADDED_LENS: [usize; 4] = [
+    LUMA_DIMS[0] * LUMA_STRIDES[0],
+    LUMA_DIMS[1] * LUMA_STRIDES[1],
+    LUMA_DIMS[2] * LUMA_STRIDES[2],
+    LUMA_DIMS[3] * LUMA_STRIDES[3],
+];
+const CHROMA_U_DIMS: [usize; 2] = [41, 59];
+const CHROMA_U_LENS: [usize; 2] = [
+    CHROMA_U_DIMS[0] * CHROMA_U_DIMS[0],
+    CHROMA_U_DIMS[1] * CHROMA_U_DIMS[1],
+];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const CHROMA_U_STRIDES: [usize; 2] = [CHROMA_U_DIMS[0] + TILE_PAD, CHROMA_U_DIMS[1] + TILE_PAD];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const CHROMA_U_PADDED_LENS: [usize; 2] = [
+    CHROMA_U_DIMS[0] * CHROMA_U_STRIDES[0],
+    CHROMA_U_DIMS[1] * CHROMA_U_STRIDES[1],
+];
+const CHROMA_V_DIMS: [usize; 2] = [43, 61];
+const CHROMA_V_LENS: [usize; 2] = [
+    CHROMA_V_DIMS[0] * CHROMA_V_DIMS[0],
+    CHROMA_V_DIMS[1] * CHROMA_V_DIMS[1],
+];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const CHROMA_V_STRIDES: [usize; 2] = [CHROMA_V_DIMS[0] + TILE_PAD, CHROMA_V_DIMS[1] + TILE_PAD];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const CHROMA_V_PADDED_LENS: [usize; 2] = [
+    CHROMA_V_DIMS[0] * CHROMA_V_STRIDES[0],
+    CHROMA_V_DIMS[1] * CHROMA_V_STRIDES[1],
+];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const LUMA_OFFSETS: [usize; 4] = [
+    0,
+    LUMA_PADDED_LENS[0],
+    LUMA_PADDED_LENS[0] + LUMA_PADDED_LENS[1],
+    LUMA_PADDED_LENS[0] + LUMA_PADDED_LENS[1] + LUMA_PADDED_LENS[2],
+];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const LUMA_END: usize =
+    LUMA_PADDED_LENS[0] + LUMA_PADDED_LENS[1] + LUMA_PADDED_LENS[2] + LUMA_PADDED_LENS[3];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const CHROMA_U_OFFSETS: [usize; 2] = [LUMA_END, LUMA_END + CHROMA_U_PADDED_LENS[0]];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const CHROMA_V_OFFSETS: [usize; 2] = [
+    LUMA_END + CHROMA_U_PADDED_LENS[0] + CHROMA_U_PADDED_LENS[1],
+    LUMA_END + CHROMA_U_PADDED_LENS[0] + CHROMA_U_PADDED_LENS[1] + CHROMA_V_PADDED_LENS[0],
+];
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+const TILE_DATA_LEN: usize = LUMA_END
+    + CHROMA_U_PADDED_LENS[0]
+    + CHROMA_U_PADDED_LENS[1]
+    + CHROMA_V_PADDED_LENS[0]
+    + CHROMA_V_PADDED_LENS[1];
+const MAX_TILE_SIDE: usize = 64;
+const MAX_TILE_LEN: usize = MAX_TILE_SIDE * MAX_TILE_SIDE;
+
+/// Single separable periodic `[1, 2, 1] / 4` isotropic 3×3 Gaussian blur pass over an `N×N` tile.
+fn blur_tile_pass<const N: usize>(
+    src: &[i16; MAX_TILE_LEN],
+    tmp: &mut [i16; MAX_TILE_LEN],
+    dst: &mut [i16; MAX_TILE_LEN],
+) {
+    for y in 0..N {
+        let r = y * N;
+        for x in 0..N {
+            let xl = if x == 0 { N - 1 } else { x - 1 };
+            let xr = if x + 1 == N { 0 } else { x + 1 };
+            let l = src[r + xl] as i32;
             let c = src[r + x] as i32;
-            let ri = src[r + ((x + 1) & 63)] as i32;
+            let ri = src[r + xr] as i32;
             tmp[r + x] = ((l + (c << 1) + ri + 2) >> 2) as i16;
         }
     }
-    // Vertical pass
-    for y in 0..64 {
-        let ru = ((y + 63) & 63) * 64;
-        let rc = y * 64;
-        let rd = ((y + 1) & 63) * 64;
-        for x in 0..64 {
+    for y in 0..N {
+        let ru = (if y == 0 { N - 1 } else { y - 1 }) * N;
+        let rc = y * N;
+        let rd = (if y + 1 == N { 0 } else { y + 1 }) * N;
+        for x in 0..N {
             let u = tmp[ru + x] as i32;
             let c = tmp[rc + x] as i32;
             let d = tmp[rd + x] as i32;
@@ -242,37 +325,45 @@ fn blur_64x64_pass(src: &[i16; 4096], tmp: &mut [i16; 4096], dst: &mut [i16; 409
     }
 }
 
-/// Builds a seamless `64×64` Fuji-grade periodic `i8` grain tile into `sc.out`.
-/// All 3 algorithms use true Gaussian noise and isotropic `[1, 2, 1]` spatial filtering
-/// (never `>> 1` pixel doubling and never repeating `8×8` checkerboards).
-fn build_grain_tile_64x64_into(
+/// Builds a seamless `N×N` film grain tile into `sc.out[..N*N]`.
+///
+/// All sizes are variance-calibrated to avoid integer clipping (which previously created
+/// harsh salt-and-pepper aliasing at Extra strength) and to make spatial correlation increase
+/// cleanly from Small -> Medium -> Large.
+fn build_grain_tile_into<const N: usize>(
     algo: GrainAlgorithm,
     size: GrainSize,
     seed: u32,
     sc: &mut GrainTileScratch,
 ) {
+    let n2 = N * N;
     let s = seed.wrapping_mul(0xC2B2_AE3D);
-    for y in 0..64u32 {
-        let r = (y as usize) * 64;
-        for x in 0..64u32 {
+    for y in 0..N as u32 {
+        let r = (y as usize) * N;
+        for x in 0..N as u32 {
             sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
         }
     }
 
     match (algo, size) {
         (GrainAlgorithm::Off, _) => {
-            sc.out.fill(0);
+            sc.out[..n2].fill(0);
         }
         (GrainAlgorithm::FastHashLuma, GrainSize::Small) => {
-            // Crisp pure Gaussian micro-grain (Fuji Acros 100 style)
-            for i in 0..4096 {
+            for i in 0..n2 {
                 sc.out[i] = ((sc.g0[i] as i32 * 3) >> 2).clamp(-127, 127) as i8;
             }
         }
+        (GrainAlgorithm::FastHashLuma, GrainSize::Medium) => {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            for i in 0..n2 {
+                let v = (sc.g0[i] as i32 * 5 + sc.b1[i] as i32 * 3) >> 3;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
         (GrainAlgorithm::FastHashLuma, GrainSize::Large) => {
-            // 1-pass isotropic Gaussian blur (variance-compensated) -> round ~1.5 px grain
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            for i in 0..4096 {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            for i in 0..n2 {
                 sc.out[i] = ((sc.b1[i] as i32 * 3) >> 1).clamp(-127, 127) as i8;
             }
         }
@@ -282,10 +373,22 @@ fn build_grain_tile_64x64_into(
             | GrainAlgorithm::ColorDyeCloud,
             GrainSize::Small,
         ) => {
-            // 1-pass isotropic halide clumps blended with Gaussian micro-bite
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            for i in 0..4096 {
-                let v = (sc.b1[i] as i32 * 5 + sc.g0[i] as i32) >> 2;
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            for i in 0..n2 {
+                let v = (sc.g0[i] as i32 * 5 + sc.b1[i] as i32) >> 3;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (
+            GrainAlgorithm::OrganicHalide
+            | GrainAlgorithm::HalideCoprime
+            | GrainAlgorithm::ColorDyeCloud,
+            GrainSize::Medium,
+        ) => {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
+                let v = (sc.b1[i] as i32 * 5 + sc.b2[i] as i32 * 3) >> 2;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
@@ -295,56 +398,65 @@ fn build_grain_tile_64x64_into(
             | GrainAlgorithm::ColorDyeCloud,
             GrainSize::Large,
         ) => {
-            // 2-pass isotropic silver-halide clumps + 1-pass structure (round ~2.4 px clumps, zero blocks)
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..4096 {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
                 let v = (sc.b2[i] as i32 * 7 + sc.b1[i] as i32 * 2) >> 2;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::BlueNoiseDither, GrainSize::Small) => {
-            // True 64×64 high-pass blue noise: `gauss - blur1(gauss)` (silky, zero checkerboard!)
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            for i in 0..4096 {
-                let hp = (sc.g0[i] as i32 - sc.b1[i] as i32) * 5;
-                sc.out[i] = (hp >> 2).clamp(-127, 127) as i8;
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            for i in 0..n2 {
+                let hp = (sc.g0[i] as i32 - sc.b1[i] as i32) * 7;
+                sc.out[i] = (hp >> 3).clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::BlueNoiseDither, GrainSize::Medium) => {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
+                let hp = sc.g0[i] as i32 - sc.b1[i] as i32;
+                let dog = sc.b1[i] as i32 - sc.b2[i] as i32;
+                sc.out[i] = ((hp * 3 + dog * 3) >> 2).clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::BlueNoiseDither, GrainSize::Large) => {
-            // Band-pass Difference-of-Gaussians (`blur1 - blur2`) -> smooth organic mid-freq blue noise
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..4096 {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
                 let dog = (sc.b1[i] as i32 - sc.b2[i] as i32) * 7;
                 sc.out[i] = (dog >> 1).clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::TabularTGrain, GrainSize::Small) => {
-            // Crisp T-grain: Gaussian core plus edge-sharpened high-pass bite.
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            for i in 0..4096 {
-                let g = sc.g0[i] as i32;
-                let hp = g - sc.b1[i] as i32;
-                sc.out[i] = ((g * 2 + hp * 3) >> 2).clamp(-127, 127) as i8;
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            for i in 0..n2 {
+                let v = (sc.g0[i] as i32 * 7 - sc.b1[i] as i32 * 3) >> 3;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::TabularTGrain, GrainSize::Medium) => {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            for i in 0..n2 {
+                let v = (sc.g0[i] as i32 * 3 + sc.b1[i] as i32 * 5) >> 3;
+                sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::TabularTGrain, GrainSize::Large) => {
-            // Fine tabular clusters: keep crisp edges while softening the clump core.
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..4096 {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
                 let band = sc.b1[i] as i32 - sc.b2[i] as i32;
-                sc.out[i] = ((sc.b1[i] as i32 + band * 3) >> 1).clamp(-127, 127) as i8;
+                let v = (sc.b1[i] as i32 + band * 3) >> 1;
+                sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::PrintScanGrain, GrainSize::Small) => {
-            // Darkroom print/scan grain: clumped mid-frequency texture with density bite.
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..4096 {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
                 let clump = sc.b2[i] as i32;
-                let edge = clump - sc.b1[i] as i32;
                 let bite = if clump > 10 {
                     10
                 } else if clump < -10 {
@@ -352,15 +464,23 @@ fn build_grain_tile_64x64_into(
                 } else {
                     0
                 };
-                sc.out[i] = ((clump * 2 + edge * 2 + bite) >> 1).clamp(-127, 127) as i8;
+                let v = clump * 3 - sc.b1[i] as i32 + bite;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::PrintScanGrain, GrainSize::Medium) => {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
+                let v = (sc.b2[i] as i32 * 2 + sc.b1[i] as i32) >> 1;
+                sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::PrintScanGrain, GrainSize::Large) => {
-            // Coarse scanner/print grain: 3-pass diffuse clump with compressed extremes.
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            blur_64x64_pass(&sc.b2, &mut sc.tmp, &mut sc.g0);
-            for i in 0..4096 {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.g0);
+            for i in 0..n2 {
                 let coarse = sc.g0[i] as i32;
                 let mid = sc.b2[i] as i32;
                 let v = mid * 2 + coarse;
@@ -371,149 +491,26 @@ fn build_grain_tile_64x64_into(
                 } else {
                     0
                 };
-                sc.out[i] = ((v + s) >> 2).clamp(-127, 127) as i8;
-            }
-        }
-        (GrainAlgorithm::FastHashLuma, GrainSize::Medium) => {
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            for i in 0..4096 {
-                sc.out[i] =
-                    ((((sc.g0[i] as i32) * 3 + sc.b1[i] as i32) * 2) >> 2).clamp(-127, 127) as i8;
-            }
-        }
-        (
-            GrainAlgorithm::OrganicHalide
-            | GrainAlgorithm::HalideCoprime
-            | GrainAlgorithm::ColorDyeCloud,
-            GrainSize::Medium,
-        ) => {
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..4096 {
-                sc.out[i] =
-                    ((sc.b1[i] as i32 * 5 + sc.b2[i] as i32 * 3) >> 2).clamp(-127, 127) as i8;
-            }
-        }
-        (GrainAlgorithm::BlueNoiseDither, GrainSize::Medium) => {
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..4096 {
-                let hp = sc.g0[i] as i32 - sc.b1[i] as i32;
-                let dog = sc.b1[i] as i32 - sc.b2[i] as i32;
-                sc.out[i] = ((hp * 3 + dog * 3) >> 2).clamp(-127, 127) as i8;
-            }
-        }
-        (GrainAlgorithm::TabularTGrain, GrainSize::Medium) => {
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..4096 {
-                let hp = sc.g0[i] as i32 - sc.b1[i] as i32;
-                sc.out[i] = ((sc.b1[i] as i32 * 3 + hp * 2) >> 2).clamp(-127, 127) as i8;
-            }
-        }
-        (GrainAlgorithm::PrintScanGrain, GrainSize::Medium) => {
-            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..4096 {
-                let v = sc.b2[i] as i32 * 2 + sc.b1[i] as i32;
-                sc.out[i] = (v >> 1).clamp(-127, 127) as i8;
+                let out = ((v * 3) >> 2) + (s >> 1);
+                sc.out[i] = out.clamp(-127, 127) as i8;
             }
         }
     }
 }
 
-fn build_grain_tile_64x64(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> [i8; 4096] {
-    let mut sc = GrainTileScratch::zeroed();
-    build_grain_tile_64x64_into(algo, size, seed, &mut sc);
-    sc.out
-}
-
-/// Coprime secondary tile dimension (`gcd(64, 53) == 1` -> `3,392 × 3,392` px non-repeating period).
-const COPRIME_N: usize = 53;
-const COPRIME_LEN: usize = COPRIME_N * COPRIME_N;
-
-/// Single separable periodic `[1, 2, 1] / 4` isotropic 3×3 Gaussian blur pass over a `53×53` tile.
-fn blur_53x53_pass(src: &[i16], tmp: &mut [i16], dst: &mut [i16]) {
-    for y in 0..COPRIME_N {
-        let r = y * COPRIME_N;
-        for x in 0..COPRIME_N {
-            let xl = if x == 0 { COPRIME_N - 1 } else { x - 1 };
-            let xr = if x + 1 == COPRIME_N { 0 } else { x + 1 };
-            let l = src[r + xl] as i32;
-            let c = src[r + x] as i32;
-            let ri = src[r + xr] as i32;
-            tmp[r + x] = ((l + (c << 1) + ri + 2) >> 2) as i16;
-        }
-    }
-    for y in 0..COPRIME_N {
-        let ru = (if y == 0 { COPRIME_N - 1 } else { y - 1 }) * COPRIME_N;
-        let rc = y * COPRIME_N;
-        let rd = (if y + 1 == COPRIME_N { 0 } else { y + 1 }) * COPRIME_N;
-        for x in 0..COPRIME_N {
-            let u = tmp[ru + x] as i32;
-            let c = tmp[rc + x] as i32;
-            let d = tmp[rd + x] as i32;
-            dst[rc + x] = ((u + (c << 1) + d + 2) >> 2) as i16;
-        }
-    }
-}
-
-/// Builds a seamless `53×53` coprime silver-halide tile (decorrelated seed) into `sc.out[..COPRIME_LEN]`.
-fn build_coprime_tile_53x53_into(size: GrainSize, seed: u32, sc: &mut GrainTileScratch) {
-    let s = seed.wrapping_mul(0x9E37_79B1) ^ 0x5A5A_A5A5;
-    for y in 0..COPRIME_N as u32 {
-        let r = (y as usize) * COPRIME_N;
-        for x in 0..COPRIME_N as u32 {
-            sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
-        }
-    }
-    match size {
-        GrainSize::Small => {
-            blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            for i in 0..COPRIME_LEN {
-                let v = (sc.b1[i] as i32 * 5 + sc.g0[i] as i32) >> 2;
-                sc.out[i] = v.clamp(-127, 127) as i8;
-            }
-        }
-        GrainSize::Medium => {
-            blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_53x53_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..COPRIME_LEN {
-                let v = (sc.b1[i] as i32 * 5 + sc.b2[i] as i32 * 3) >> 2;
-                sc.out[i] = v.clamp(-127, 127) as i8;
-            }
-        }
-        GrainSize::Large => {
-            blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_53x53_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            for i in 0..COPRIME_LEN {
-                let v = (sc.b2[i] as i32 * 7 + sc.b1[i] as i32 * 2) >> 2;
-                sc.out[i] = v.clamp(-127, 127) as i8;
-            }
-        }
-    }
-}
-
-fn build_coprime_tile_53x53(size: GrainSize, seed: u32) -> [i8; COPRIME_LEN] {
-    let mut sc = GrainTileScratch::zeroed();
-    build_coprime_tile_53x53_into(size, seed, &mut sc);
-    let mut tile = [0i8; COPRIME_LEN];
-    tile.copy_from_slice(&sc.out[..COPRIME_LEN]);
-    tile
-}
-
-/// Builds a softer (`2`-pass isotropic blurred) `64×64` chroma dye-cloud tile (`U` layer) into `sc.out`.
-fn build_dye_chroma_64x64_into(size: GrainSize, seed: u32, sc: &mut GrainTileScratch) {
+/// Builds a softer 2-pass chroma dye-cloud tile into `sc.out[..N*N]`.
+fn build_dye_chroma_into<const N: usize>(size: GrainSize, seed: u32, sc: &mut GrainTileScratch) {
+    let n2 = N * N;
     let s = seed.wrapping_mul(0x27D4_EB2D) ^ 0x3C6E_F372;
-    for y in 0..64u32 {
-        let r = (y as usize) * 64;
-        for x in 0..64u32 {
+    for y in 0..N as u32 {
+        let r = (y as usize) * N;
+        for x in 0..N as u32 {
             sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
         }
     }
-    blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-    blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-    for i in 0..4096 {
+    blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+    blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+    for i in 0..n2 {
         let v = match size {
             GrainSize::Large => (sc.b2[i] as i32 * 5) >> 1,
             GrainSize::Medium => (sc.b2[i] as i32 * 9) >> 2,
@@ -523,39 +520,74 @@ fn build_dye_chroma_64x64_into(size: GrainSize, seed: u32, sc: &mut GrainTileScr
     }
 }
 
-fn build_dye_chroma_64x64(size: GrainSize, seed: u32) -> [i8; 4096] {
-    let mut sc = GrainTileScratch::zeroed();
-    build_dye_chroma_64x64_into(size, seed, &mut sc);
-    sc.out
+/// Scale-calibrated four-tile average matching the ARM `vhadd.s8` nesting exactly.
+#[inline(always)]
+fn quad_avg(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    (((a + b) >> 1) + ((c + d) >> 1)) >> 1
 }
 
-/// Builds a softer (`2`-pass isotropic blurred) `53×53` chroma dye-cloud tile (`V` layer) into `sc.out[..COPRIME_LEN]`.
-fn build_dye_chroma_53x53_into(size: GrainSize, seed: u32, sc: &mut GrainTileScratch) {
-    let s = seed.wrapping_mul(0x1656_67B1) ^ 0xA5A5_5A5A;
-    for y in 0..COPRIME_N as u32 {
-        let r = (y as usize) * COPRIME_N;
-        for x in 0..COPRIME_N as u32 {
-            sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
-        }
-    }
-    blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
-    blur_53x53_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
-    for i in 0..COPRIME_LEN {
-        let v = match size {
-            GrainSize::Large => (sc.b2[i] as i32 * 5) >> 1,
-            GrainSize::Medium => (sc.b2[i] as i32 * 9) >> 2,
-            GrainSize::Small => sc.b2[i] as i32 * 2,
-        };
-        sc.out[i] = v.clamp(-127, 127) as i8;
-    }
+#[inline(always)]
+fn pair_avg(a: i32, b: i32) -> i32 {
+    (a + b) >> 1
 }
 
-fn build_dye_chroma_53x53(size: GrainSize, seed: u32) -> [i8; COPRIME_LEN] {
+const LUMA_SALTS: [u32; 4] = [0x0000_0000, 0x1B87_3593, 0x9E37_79B1, 0x517C_C1B7];
+const CHROMA_U_SALTS: [u32; 2] = [0x3C6E_F372, 0x85EB_CA77];
+const CHROMA_V_SALTS: [u32; 2] = [0xA5A5_5A5A, 0xC2B2_AE3D];
+
+/// Owned host-side tile set (used by the simulator/RGB path and unit tests).
+struct HostGrainTiles {
+    luma: [[i8; MAX_TILE_LEN]; 4],
+    chroma_u: [[i8; MAX_TILE_LEN]; 2],
+    chroma_v: [[i8; MAX_TILE_LEN]; 2],
+}
+
+fn build_host_tiles(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> HostGrainTiles {
+    let mut out = HostGrainTiles {
+        luma: [[0; MAX_TILE_LEN]; 4],
+        chroma_u: [[0; MAX_TILE_LEN]; 2],
+        chroma_v: [[0; MAX_TILE_LEN]; 2],
+    };
     let mut sc = GrainTileScratch::zeroed();
-    build_dye_chroma_53x53_into(size, seed, &mut sc);
-    let mut tile = [0i8; COPRIME_LEN];
-    tile.copy_from_slice(&sc.out[..COPRIME_LEN]);
-    tile
+    build_grain_tile_into::<37>(algo, size, seed ^ LUMA_SALTS[0], &mut sc);
+    out.luma[0][..LUMA_LENS[0]].copy_from_slice(&sc.out[..LUMA_LENS[0]]);
+    build_grain_tile_into::<47>(algo, size, seed ^ LUMA_SALTS[1], &mut sc);
+    out.luma[1][..LUMA_LENS[1]].copy_from_slice(&sc.out[..LUMA_LENS[1]]);
+    build_grain_tile_into::<53>(algo, size, seed ^ LUMA_SALTS[2], &mut sc);
+    out.luma[2][..LUMA_LENS[2]].copy_from_slice(&sc.out[..LUMA_LENS[2]]);
+    build_grain_tile_into::<61>(algo, size, seed ^ LUMA_SALTS[3], &mut sc);
+    out.luma[3][..LUMA_LENS[3]].copy_from_slice(&sc.out[..LUMA_LENS[3]]);
+    if algo == GrainAlgorithm::ColorDyeCloud {
+        build_dye_chroma_into::<41>(size, seed ^ CHROMA_U_SALTS[0], &mut sc);
+        out.chroma_u[0][..CHROMA_U_LENS[0]].copy_from_slice(&sc.out[..CHROMA_U_LENS[0]]);
+        build_dye_chroma_into::<59>(size, seed ^ CHROMA_U_SALTS[1], &mut sc);
+        out.chroma_u[1][..CHROMA_U_LENS[1]].copy_from_slice(&sc.out[..CHROMA_U_LENS[1]]);
+        build_dye_chroma_into::<43>(size, seed ^ CHROMA_V_SALTS[0], &mut sc);
+        out.chroma_v[0][..CHROMA_V_LENS[0]].copy_from_slice(&sc.out[..CHROMA_V_LENS[0]]);
+        build_dye_chroma_into::<61>(size, seed ^ CHROMA_V_SALTS[1], &mut sc);
+        out.chroma_v[1][..CHROMA_V_LENS[1]].copy_from_slice(&sc.out[..CHROMA_V_LENS[1]]);
+    }
+    out
+}
+
+/// The curve used by `OrganicHalide`/coprime algorithms is the asymmetric negative-film
+/// response; the remaining algorithms retain the symmetric bell response.
+#[inline]
+fn uses_asymmetric_curve(algo: GrainAlgorithm) -> bool {
+    matches!(
+        algo,
+        GrainAlgorithm::HalideCoprime | GrainAlgorithm::ColorDyeCloud
+    )
+}
+
+/// Amplitude compensation for four-tile averaging (std is half of one tile).
+#[inline]
+fn quad_amplitude(algo: GrainAlgorithm, amp: i32) -> i32 {
+    if uses_asymmetric_curve(algo) {
+        (amp * 31) >> 4
+    } else {
+        amp * 2
+    }
 }
 
 /// Builds a 256-entry authentic film-density response LUT:
@@ -591,22 +623,48 @@ fn add_delta_u8(val: u8, g: i32, scale_lut: &[u16; 256]) -> u8 {
     (val as i32 + ((g * scale) >> 11)).clamp(0, 255) as u8
 }
 
-/// ARMv7-A NEON 8-pixel (16-byte YUYV) luminance-weighted film grain kernel.
-///
-/// Computes exact highlight-clean parabolic film density `bell(Y) = (Y * (255 - Y)) >> 6`,
-/// scales 8 signed `i8` grain samples by `amp`, saturates `Y + delta` to `[0, 255]`, and
-/// preserves chroma `UV` untouched. Uses only caller-saved `d0..d7` (soft-float C-ABI safe).
+/// Advances a tile coordinate by `step`, wrapping once (dimensions are all > step).
+#[inline(always)]
+fn step_tx(tx: &mut usize, step: usize, dim: usize) {
+    *tx += step;
+    if *tx >= dim {
+        *tx -= dim;
+    }
+}
+
+#[inline(always)]
+fn advance4(a: &mut usize, b: &mut usize, c: &mut usize, d: &mut usize, step: usize) {
+    step_tx(a, step, LUMA_DIMS[0]);
+    step_tx(b, step, LUMA_DIMS[1]);
+    step_tx(c, step, LUMA_DIMS[2]);
+    step_tx(d, step, LUMA_DIMS[3]);
+}
+
+/// ARMv7-A NEON 8-pixel (16-byte YUYV) four-coprime luma kernel with symmetric bell response.
 ///
 /// # Safety
 /// - `yuyv_ptr` must point to at least 16 writable bytes.
-/// - `noise_ptr` must point to at least 8 readable `i8` bytes.
+/// - Each noise pointer must point to at least 8 readable `i8` bytes.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline(always)]
-unsafe fn apply_grain_yuyv_8px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, amp: i32) {
+unsafe fn apply_grain_yuyv_8px_quad_bell_neon(
+    yuyv_ptr: *mut u8,
+    n0: *const i8,
+    n1: *const i8,
+    n2: *const i8,
+    n3: *const i8,
+    amp: i32,
+) {
     core::arch::asm!(
         ".fpu neon",
         "vld2.8 {{d0, d1}}, [{yuyv}]",
-        "vld1.8 {{d2}}, [{noise}]",
+        "vld1.8 {{d2}}, [{n0}]",
+        "vld1.8 {{d3}}, [{n1}]",
+        "vld1.8 {{d4}}, [{n2}]",
+        "vld1.8 {{d5}}, [{n3}]",
+        "vhadd.s8 d2, d2, d3",
+        "vhadd.s8 d4, d4, d5",
+        "vhadd.s8 d2, d2, d4",
         "vdup.8 d6, {amp}",
         "vmvn d3, d0",
         "vmull.u8 q2, d0, d3",
@@ -620,28 +678,43 @@ unsafe fn apply_grain_yuyv_8px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, amp
         "vqmovun.s16 d0, q2",
         "vst2.8 {{d0, d1}}, [{yuyv}]",
         yuyv = in(reg) yuyv_ptr,
-        noise = in(reg) noise_ptr,
+        n0 = in(reg) n0,
+        n1 = in(reg) n1,
+        n2 = in(reg) n2,
+        n3 = in(reg) n3,
         amp = in(reg) amp,
         options(nostack),
     );
 }
 
-/// ARMv7-A NEON 16-pixel (32-byte YUYV) unrolled highlight-clean parabolic film grain kernel
-/// (`FastHashLuma`, `OrganicHalide`, `BlueNoiseDither`). Uses only caller-saved `q0..q3`, `q8..q12`.
+/// ARMv7-A NEON 16-pixel (32-byte YUYV) four-coprime luma kernel with symmetric bell response.
 ///
 /// # Safety
 /// - `yuyv_ptr` must point to at least 32 writable bytes.
-/// - `noise_ptr` must point to at least 16 readable `i8` bytes.
+/// - Each noise pointer must point to at least 16 readable `i8` bytes.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline(always)]
-unsafe fn apply_grain_yuyv_16px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, amp: i32) {
+unsafe fn apply_grain_yuyv_16px_quad_bell_neon(
+    yuyv_ptr: *mut u8,
+    n0: *const i8,
+    n1: *const i8,
+    n2: *const i8,
+    n3: *const i8,
+    amp: i32,
+) {
     core::arch::asm!(
         ".fpu neon",
-        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]", // q0 = 16 Y, q1 = 16 UV
-        "vld1.8 {{q8}}, [{noise}]",            // q8 = 16 signed i8 grain
+        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
+        "vld1.8 {{q8}}, [{n0}]",
+        "vld1.8 {{q9}}, [{n1}]",
+        "vld1.8 {{q12}}, [{n2}]",
+        "vld1.8 {{q13}}, [{n3}]",
+        "vhadd.s8 q8, q8, q9",
+        "vhadd.s8 q12, q12, q13",
+        "vhadd.s8 q8, q8, q12",
         "vdup.8 d24, {amp}",
-        "vmvn q9, q0",                         // q9 = 16 (255 - Y)
-        // --- Lower 8 pixels (d0) ---
+        "vmvn q9, q0",
+        // Lower 8 pixels (d0)
         "vmull.u8 q2, d0, d18",
         "vshr.u16 q2, q2, #6",
         "vshl.i16 q2, q2, #7",
@@ -651,7 +724,7 @@ unsafe fn apply_grain_yuyv_16px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, am
         "vmovl.u8 q2, d0",
         "vadd.i16 q2, q2, q3",
         "vqmovun.s16 d0, q2",
-        // --- Upper 8 pixels (d1) ---
+        // Upper 8 pixels (d1)
         "vmull.u8 q2, d1, d19",
         "vshr.u16 q2, q2, #6",
         "vshl.i16 q2, q2, #7",
@@ -663,131 +736,40 @@ unsafe fn apply_grain_yuyv_16px_neon(yuyv_ptr: *mut u8, noise_ptr: *const i8, am
         "vqmovun.s16 d1, q2",
         "vst2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
         yuyv = in(reg) yuyv_ptr,
-        noise = in(reg) noise_ptr,
+        n0 = in(reg) n0,
+        n1 = in(reg) n1,
+        n2 = in(reg) n2,
+        n3 = in(reg) n3,
         amp = in(reg) amp,
         options(nostack),
     );
 }
 
-/// Applies a pre-doubled 128-byte periodic signed `i8` noise row across a YUYV scanline using
-/// 16-pixel ARMv7-A NEON (zero per-row stack copies).
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-#[inline]
-fn apply_periodic_64_row_yuyv_neon(row: &mut [u8], doubled: &[i8; 128], x_phase: usize, amp: i32) {
-    let mut off = 0usize;
-    let mut tx = x_phase & 63;
-    let n32 = row.len() & !31;
-    while off < n32 {
-        // SAFETY: `off + 32 <= row.len()` and `tx + 16 <= 79 < 128`.
-        unsafe {
-            apply_grain_yuyv_16px_neon(row.as_mut_ptr().add(off), doubled.as_ptr().add(tx), amp);
-        }
-        off += 32;
-        tx = (tx + 16) & 63;
-    }
-    let n16 = row.len() & !15;
-    if off < n16 {
-        // SAFETY: `off + 16 <= row.len()` and `tx + 8 <= 71 < 128`.
-        unsafe {
-            apply_grain_yuyv_8px_neon(row.as_mut_ptr().add(off), doubled.as_ptr().add(tx), amp);
-        }
-        off += 16;
-        tx = (tx + 8) & 63;
-    }
-    if off < row.len() {
-        let scale_lut = build_luma_scale_lut(amp);
-        for (p, pair) in row[off..].chunks_exact_mut(4).enumerate() {
-            let i0 = (tx + p * 2) & 63;
-            pair[0] = add_delta_u8(pair[0], doubled[i0] as i32, &scale_lut);
-            pair[2] = add_delta_u8(pair[2], doubled[(i0 + 1) & 63] as i32, &scale_lut);
-        }
-    }
-}
-
-/// ARMv7-A NEON 16-pixel (32-byte YUYV) unrolled dual-coprime (`64×64` + `53×53`) silver-halide
-/// kernel with asymmetric Zone III–V negative-film density curve.
-///
-/// Uses `vld2.8 {d0, d1, d2, d3}` (32-byte deinterleaving load) and 128-bit Q-register ops
-/// across caller-saved `q0..q3`, `q8..q15` (zero callee-saved `q4..q7` touched). Lane math is
-/// formally verified overflow-free and highlight/shadow-clean in `formal/Gm1Formal/GrainNeon.lean`.
-///
-/// # Safety
-/// - `yuyv_ptr` must point to at least 32 writable bytes.
-/// - `n64_ptr` and `n53_ptr` must each point to at least 16 readable `i8` bytes.
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-#[inline(always)]
-unsafe fn apply_grain_yuyv_16px_coprime_neon(
-    yuyv_ptr: *mut u8,
-    n64_ptr: *const i8,
-    n53_ptr: *const i8,
-    amp_coprime: i32,
-) {
-    core::arch::asm!(
-        ".fpu neon",
-        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]", // q0 = 16 Y, q1 = 16 UV
-        "vld1.8 {{q8}}, [{n64}]",              // q8 = 16 n64
-        "vld1.8 {{q9}}, [{n53}]",              // q9 = 16 n53
-        "vhadd.s8 q8, q8, q9",                 // q8 = 16 averaged grain bytes
-        "vdup.8 d24, {amp}",
-        "vmvn q9, q0",                         // q9 = 16 inv = 255 - Y
-        "vshr.u8 q10, q9, #1",
-        "vmov.u8 q11, #64",
-        "vadd.u8 q10, q10, q11",               // q10 = 16 factor = (inv>>1) + 64
-        // --- Lower 8 pixels (d0) ---
-        "vmull.s8 q2, d16, d24",
-        "vmull.u8 q3, d0, d18",
-        "vshr.u16 q3, q3, #6",
-        "vmovl.u8 q11, d20",
-        "vmul.u16 q3, q3, q11",
-        "vshr.u16 q3, q3, #7",
-        "vshl.i16 q3, q3, #6",
-        "vqdmulh.s16 q2, q2, q3",
-        "vshr.s16 q2, q2, #6",
-        "vmovl.u8 q3, d0",
-        "vadd.i16 q3, q3, q2",
-        "vqmovun.s16 d0, q3",
-        // --- Upper 8 pixels (d1) ---
-        "vmull.s8 q2, d17, d24",
-        "vmull.u8 q3, d1, d19",
-        "vshr.u16 q3, q3, #6",
-        "vmovl.u8 q11, d21",
-        "vmul.u16 q3, q3, q11",
-        "vshr.u16 q3, q3, #7",
-        "vshl.i16 q3, q3, #6",
-        "vqdmulh.s16 q2, q2, q3",
-        "vshr.s16 q2, q2, #6",
-        "vmovl.u8 q3, d1",
-        "vadd.i16 q3, q3, q2",
-        "vqmovun.s16 d1, q3",
-        "vst2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
-        yuyv = in(reg) yuyv_ptr,
-        n64 = in(reg) n64_ptr,
-        n53 = in(reg) n53_ptr,
-        amp = in(reg) amp_coprime,
-        options(nostack),
-    );
-}
-
-/// ARMv7-A NEON 8-pixel (16-byte YUYV) dual-coprime (`64×64` + `53×53`) silver-halide kernel
-/// (used for the final 8-pixel remainder when scanline width is not a multiple of 16).
+/// ARMv7-A NEON 8-pixel (16-byte YUYV) four-coprime kernel with asymmetric Zone III–V response.
 ///
 /// # Safety
 /// - `yuyv_ptr` must point to at least 16 writable bytes.
-/// - `n64_ptr` and `n53_ptr` must each point to at least 8 readable `i8` bytes.
+/// - Each noise pointer must point to at least 8 readable `i8` bytes.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline(always)]
-unsafe fn apply_grain_yuyv_8px_coprime_neon(
+unsafe fn apply_grain_yuyv_8px_quad_asym_neon(
     yuyv_ptr: *mut u8,
-    n64_ptr: *const i8,
-    n53_ptr: *const i8,
-    amp_coprime: i32,
+    n0: *const i8,
+    n1: *const i8,
+    n2: *const i8,
+    n3: *const i8,
+    amp: i32,
 ) {
     core::arch::asm!(
         ".fpu neon",
         "vld2.8 {{d0, d1}}, [{yuyv}]",
-        "vld1.8 {{d2}}, [{n64}]",
-        "vld1.8 {{d3}}, [{n53}]",
+        "vld1.8 {{d2}}, [{n0}]",
+        "vld1.8 {{d3}}, [{n1}]",
+        "vld1.8 {{d4}}, [{n2}]",
+        "vld1.8 {{d5}}, [{n3}]",
         "vhadd.s8 d2, d2, d3",
+        "vhadd.s8 d4, d4, d5",
+        "vhadd.s8 d2, d2, d4",
         "vdup.8 d6, {amp}",
         "vmull.s8 q1, d2, d6",
         "vmvn d3, d0",
@@ -807,58 +789,216 @@ unsafe fn apply_grain_yuyv_8px_coprime_neon(
         "vqmovun.s16 d0, q2",
         "vst2.8 {{d0, d1}}, [{yuyv}]",
         yuyv = in(reg) yuyv_ptr,
-        n64 = in(reg) n64_ptr,
-        n53 = in(reg) n53_ptr,
-        amp = in(reg) amp_coprime,
+        n0 = in(reg) n0,
+        n1 = in(reg) n1,
+        n2 = in(reg) n2,
+        n3 = in(reg) n3,
+        amp = in(reg) amp,
         options(nostack),
     );
 }
 
-/// ARMv7-A NEON 16-pixel (32-byte YUYV) unrolled true 3-layer color negative emulsion kernel:
-/// coprime silver-halide luma + softer, weakly correlated chroma (`U`/`V`) dye-cloud offsets
-/// interleaved in-register via `vzip.8` and weighted by the asymmetric Zone III–V density curve.
-///
-/// Uses only caller-saved `q0..q3`, `q8..q15` (zero `q4..q7` touched). Lane math is formally
-/// verified in `formal/Gm1Formal/GrainNeon.lean`.
+/// ARMv7-A NEON 16-pixel (32-byte YUYV) four-coprime kernel with asymmetric Zone III–V response.
 ///
 /// # Safety
 /// - `yuyv_ptr` must point to at least 32 writable bytes.
-/// - `n64_ptr` and `n53_ptr` must each point to at least 16 readable `i8` bytes.
-/// - `u_ptr` and `v_ptr` must each point to at least 8 readable `i8` bytes.
+/// - Each noise pointer must point to at least 16 readable `i8` bytes.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline(always)]
-unsafe fn apply_grain_yuyv_16px_dye_neon(
+unsafe fn apply_grain_yuyv_16px_quad_asym_neon(
     yuyv_ptr: *mut u8,
-    n64_ptr: *const i8,
-    n53_ptr: *const i8,
-    u_ptr: *const i8,
-    v_ptr: *const i8,
-    amp_luma: i32,
-    amp_chroma: i32,
+    n0: *const i8,
+    n1: *const i8,
+    n2: *const i8,
+    n3: *const i8,
+    amp: i32,
 ) {
     core::arch::asm!(
         ".fpu neon",
-        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]", // q0 = 16 Y, q1 = 16 UV
-        "vld1.8 {{q8}}, [{n64}]",              // q8 = 16 n64
-        "vld1.8 {{q9}}, [{n53}]",              // q9 = 16 n53
-        "vhadd.s8 q8, q8, q9",                 // q8 = 16 averaged luma grain
-        "vld1.8 {{d26}}, [{u_p}]",             // d26 = 8 U grain bytes
-        "vld1.8 {{d27}}, [{v_p}]",             // d27 = 8 V grain bytes
-        "vzip.8 d26, d27",                     // q13 = 16 interleaved UV grain bytes
-        "vdup.8 d24, {amp_l}",
-        "vdup.8 d25, {amp_c}",
-        "vmvn q9, q0",                         // q9 = 16 inv = 255 - Y
+        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
+        "vld1.8 {{q8}}, [{n0}]",
+        "vld1.8 {{q9}}, [{n1}]",
+        "vld1.8 {{q12}}, [{n2}]",
+        "vld1.8 {{q13}}, [{n3}]",
+        "vhadd.s8 q8, q8, q9",
+        "vhadd.s8 q12, q12, q13",
+        "vhadd.s8 q8, q8, q12",
+        "vdup.8 d24, {amp}",
+        "vmvn q9, q0",
         "vshr.u8 q10, q9, #1",
         "vmov.u8 q11, #64",
-        "vadd.u8 q10, q10, q11",               // q10 = 16 factor = (inv>>1) + 64
-        // --- Lower 8 pixels: luma (d0) + chroma (d2) ---
+        "vadd.u8 q10, q10, q11",
+        // Lower 8 pixels
         "vmull.s8 q2, d16, d24",
         "vmull.u8 q3, d0, d18",
         "vshr.u16 q3, q3, #6",
         "vmovl.u8 q11, d20",
         "vmul.u16 q3, q3, q11",
         "vshr.u16 q3, q3, #7",
-        "vshl.i16 q3, q3, #6",                 // q3 = asym << 6 (reused for chroma)
+        "vshl.i16 q3, q3, #6",
+        "vqdmulh.s16 q2, q2, q3",
+        "vshr.s16 q2, q2, #6",
+        "vmovl.u8 q3, d0",
+        "vadd.i16 q3, q3, q2",
+        "vqmovun.s16 d0, q3",
+        // Upper 8 pixels
+        "vmull.s8 q2, d17, d24",
+        "vmull.u8 q3, d1, d19",
+        "vshr.u16 q3, q3, #6",
+        "vmovl.u8 q11, d21",
+        "vmul.u16 q3, q3, q11",
+        "vshr.u16 q3, q3, #7",
+        "vshl.i16 q3, q3, #6",
+        "vqdmulh.s16 q2, q2, q3",
+        "vshr.s16 q2, q2, #6",
+        "vmovl.u8 q3, d1",
+        "vadd.i16 q3, q3, q2",
+        "vqmovun.s16 d1, q3",
+        "vst2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
+        yuyv = in(reg) yuyv_ptr,
+        n0 = in(reg) n0,
+        n1 = in(reg) n1,
+        n2 = in(reg) n2,
+        n3 = in(reg) n3,
+        amp = in(reg) amp,
+        options(nostack),
+    );
+}
+
+/// ARMv7-A NEON 8-pixel (16-byte YUYV) four-coprime `ColorDyeCloud` kernel: averaged luma
+/// grain plus independent U/V chroma dye-cloud layers.
+///
+/// # Safety
+/// - `yuyv_ptr` must point to at least 16 writable bytes.
+/// - `n0..n3` must each point to at least 8 readable `i8` bytes.
+/// - `u0`/`u1`/`v0`/`v1` must each point to at least 4 readable `i8` bytes.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn apply_grain_yuyv_8px_quad_dye_neon(
+    yuyv_ptr: *mut u8,
+    n0: *const i8,
+    n1: *const i8,
+    n2: *const i8,
+    n3: *const i8,
+    u0: *const i8,
+    u1: *const i8,
+    v0: *const i8,
+    v1: *const i8,
+    amp_luma: i32,
+    amp_chroma: i32,
+) {
+    core::arch::asm!(
+        ".fpu neon",
+        "vld2.8 {{d0, d1}}, [{yuyv}]",
+        "vld1.8 {{d2}}, [{n0}]",
+        "vld1.8 {{d3}}, [{n1}]",
+        "vld1.8 {{d4}}, [{n2}]",
+        "vld1.8 {{d5}}, [{n3}]",
+        "vhadd.s8 d2, d2, d3",
+        "vhadd.s8 d4, d4, d5",
+        "vhadd.s8 d2, d2, d4",
+        "vdup.8 d6, {amp_l}",
+        "vmull.s8 q1, d2, d6",
+        "vmvn d3, d0",
+        "vmull.u8 q2, d0, d3",
+        "vshr.u16 q2, q2, #6",
+        "vshr.u8 d3, d3, #1",
+        "vmov.u8 d6, #64",
+        "vadd.u8 d3, d3, d6",
+        "vmovl.u8 q3, d3",
+        "vmul.u16 q2, q2, q3",
+        "vshr.u16 q2, q2, #7",
+        "vshl.i16 q2, q2, #6",
+        "vmov q8, q2",
+        "vqdmulh.s16 q1, q1, q2",
+        "vshr.s16 q1, q1, #6",
+        "vmovl.u8 q2, d0",
+        "vadd.i16 q2, q2, q1",
+        "vqmovun.s16 d0, q2",
+        "vld1.32 {{d2[0]}}, [{u0}]",
+        "vld1.32 {{d3[0]}}, [{u1}]",
+        "vhadd.s8 d2, d2, d3",
+        "vld1.32 {{d3[0]}}, [{v0}]",
+        "vld1.32 {{d4[0]}}, [{v1}]",
+        "vhadd.s8 d3, d3, d4",
+        "vzip.8 d2, d3",
+        "vdup.8 d6, {amp_c}",
+        "vmull.s8 q1, d2, d6",
+        "vqdmulh.s16 q1, q1, q8",
+        "vshr.s16 q1, q1, #6",
+        "vmovl.u8 q2, d1",
+        "vadd.i16 q2, q2, q1",
+        "vqmovun.s16 d1, q2",
+        "vst2.8 {{d0, d1}}, [{yuyv}]",
+        yuyv = in(reg) yuyv_ptr,
+        n0 = in(reg) n0,
+        n1 = in(reg) n1,
+        n2 = in(reg) n2,
+        n3 = in(reg) n3,
+        u0 = in(reg) u0,
+        u1 = in(reg) u1,
+        v0 = in(reg) v0,
+        v1 = in(reg) v1,
+        amp_l = in(reg) amp_luma,
+        amp_c = in(reg) amp_chroma,
+        options(nostack),
+    );
+}
+
+/// ARMv7-A NEON 16-pixel (32-byte YUYV) four-coprime `ColorDyeCloud` kernel.
+///
+/// # Safety
+/// - `yuyv_ptr` must point to at least 32 writable bytes.
+/// - `n0..n3` must each point to at least 16 readable `i8` bytes.
+/// - `u0`/`u1`/`v0`/`v1` must each point to at least 8 readable `i8` bytes.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn apply_grain_yuyv_16px_quad_dye_neon(
+    yuyv_ptr: *mut u8,
+    n0: *const i8,
+    n1: *const i8,
+    n2: *const i8,
+    n3: *const i8,
+    u0: *const i8,
+    u1: *const i8,
+    v0: *const i8,
+    v1: *const i8,
+    amp_luma: i32,
+    amp_chroma: i32,
+) {
+    core::arch::asm!(
+        ".fpu neon",
+        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
+        "vld1.8 {{q8}}, [{n0}]",
+        "vld1.8 {{q9}}, [{n1}]",
+        "vld1.8 {{q12}}, [{n2}]",
+        "vld1.8 {{q13}}, [{n3}]",
+        "vhadd.s8 q8, q8, q9",
+        "vhadd.s8 q12, q12, q13",
+        "vhadd.s8 q8, q8, q12",
+        "vld1.8 {{d26}}, [{u0}]",
+        "vld1.8 {{d27}}, [{u1}]",
+        "vhadd.s8 d26, d26, d27",
+        "vld1.8 {{d28}}, [{v0}]",
+        "vld1.8 {{d29}}, [{v1}]",
+        "vhadd.s8 d27, d28, d29",
+        "vzip.8 d26, d27",
+        "vdup.8 d24, {amp_l}",
+        "vdup.8 d25, {amp_c}",
+        "vmvn q9, q0",
+        "vshr.u8 q10, q9, #1",
+        "vmov.u8 q11, #64",
+        "vadd.u8 q10, q10, q11",
+        // Lower 8 pixels: luma (d0) + chroma (d2)
+        "vmull.s8 q2, d16, d24",
+        "vmull.u8 q3, d0, d18",
+        "vshr.u16 q3, q3, #6",
+        "vmovl.u8 q11, d20",
+        "vmul.u16 q3, q3, q11",
+        "vshr.u16 q3, q3, #7",
+        "vshl.i16 q3, q3, #6",
         "vqdmulh.s16 q2, q2, q3",
         "vshr.s16 q2, q2, #6",
         "vmovl.u8 q11, d0",
@@ -870,7 +1010,7 @@ unsafe fn apply_grain_yuyv_16px_dye_neon(
         "vmovl.u8 q11, d2",
         "vadd.i16 q11, q11, q2",
         "vqmovun.s16 d2, q11",
-        // --- Upper 8 pixels: luma (d1) + chroma (d3) ---
+        // Upper 8 pixels: luma (d1) + chroma (d3)
         "vmull.s8 q2, d17, d24",
         "vmull.u8 q3, d1, d19",
         "vshr.u16 q3, q3, #6",
@@ -891,93 +1031,29 @@ unsafe fn apply_grain_yuyv_16px_dye_neon(
         "vqmovun.s16 d3, q11",
         "vst2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
         yuyv = in(reg) yuyv_ptr,
-        n64 = in(reg) n64_ptr,
-        n53 = in(reg) n53_ptr,
-        u_p = in(reg) u_ptr,
-        v_p = in(reg) v_ptr,
+        n0 = in(reg) n0,
+        n1 = in(reg) n1,
+        n2 = in(reg) n2,
+        n3 = in(reg) n3,
+        u0 = in(reg) u0,
+        u1 = in(reg) u1,
+        v0 = in(reg) v0,
+        v1 = in(reg) v1,
         amp_l = in(reg) amp_luma,
         amp_c = in(reg) amp_chroma,
         options(nostack),
     );
 }
 
-/// ARMv7-A NEON 8-pixel (16-byte YUYV) true 3-layer color negative emulsion kernel:
-/// coprime silver-halide luma + softer, weakly correlated chroma (`U`/`V`) dye-cloud offsets
-/// interleaved in-register via `vzip.8` and weighted by the asymmetric Zone III–V density curve.
-///
-/// # Safety
-/// - `yuyv_ptr` must point to at least 16 writable bytes.
-/// - `n64_ptr` and `n53_ptr` must each point to at least 8 readable `i8` bytes.
-/// - `u_ptr` and `v_ptr` must each point to at least 4 readable `i8` bytes.
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-#[inline(always)]
-unsafe fn apply_grain_yuyv_8px_dye_neon(
-    yuyv_ptr: *mut u8,
-    n64_ptr: *const i8,
-    n53_ptr: *const i8,
-    u_ptr: *const i8,
-    v_ptr: *const i8,
-    amp_luma: i32,
-    amp_chroma: i32,
-) {
-    core::arch::asm!(
-        ".fpu neon",
-        "vld2.8 {{d0, d1}}, [{yuyv}]",
-        "vld1.8 {{d2}}, [{n64}]",
-        "vld1.8 {{d3}}, [{n53}]",
-        "vhadd.s8 d2, d2, d3",
-        "vdup.8 d6, {amp_l}",
-        "vmull.s8 q1, d2, d6",
-        "vmvn d3, d0",
-        "vmull.u8 q2, d0, d3",
-        "vshr.u16 q2, q2, #6",
-        "vshr.u8 d3, d3, #1",
-        "vmov.u8 d6, #64",
-        "vadd.u8 d3, d3, d6",
-        "vmovl.u8 q3, d3",
-        "vmul.u16 q2, q2, q3",
-        "vshr.u16 q2, q2, #7",
-        "vshl.i16 q2, q2, #6",
-        "vmov q8, q2",
-        "vqdmulh.s16 q1, q1, q2",
-        "vshr.s16 q1, q1, #6",
-        "vmovl.u8 q2, d0",
-        "vadd.i16 q2, q2, q1",
-        "vqmovun.s16 d0, q2",
-        "vld1.32 {{d2[0]}}, [{u_p}]",
-        "vld1.32 {{d3[0]}}, [{v_p}]",
-        "vzip.8 d2, d3",
-        "vdup.8 d6, {amp_c}",
-        "vmull.s8 q1, d2, d6",
-        "vqdmulh.s16 q1, q1, q8",
-        "vshr.s16 q1, q1, #6",
-        "vmovl.u8 q2, d1",
-        "vadd.i16 q2, q2, q1",
-        "vqmovun.s16 d1, q2",
-        "vst2.8 {{d0, d1}}, [{yuyv}]",
-        yuyv = in(reg) yuyv_ptr,
-        n64 = in(reg) n64_ptr,
-        n53 = in(reg) n53_ptr,
-        u_p = in(reg) u_ptr,
-        v_p = in(reg) v_ptr,
-        amp_l = in(reg) amp_luma,
-        amp_c = in(reg) amp_chroma,
-        options(nostack),
-    );
-}
-
-/// Static `#![no_std]` pre-doubled grain tile cache in `.bss` (`LUT_ARENA`, `27 KiB`) so
-/// consecutive live-view frames and every scanline pay **zero** per-row stack `memcpy` overhead.
+/// Static pre-padded four-coprime grain tile cache in `.bss` (`LUT_ARENA`).
+/// Padded row tails keep every 16-byte NEON load in bounds without duplicating whole rows.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 struct GrainTileCache {
     valid: bool,
     algo: u8,
     size: u8,
     seed: u32,
-    tile64_x2: [[i8; 128]; 64],
-    tile53_x2: [[i8; COPRIME_N * 2]; COPRIME_N],
-    chroma_u64_x2: [[i8; 128]; 64],
-    chroma_v53_x2: [[i8; COPRIME_N * 2]; COPRIME_N],
+    data: [i8; TILE_DATA_LEN],
 }
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
@@ -986,27 +1062,20 @@ static mut GRAIN_CACHE: GrainTileCache = GrainTileCache {
     algo: 0,
     size: 0,
     seed: 0,
-    tile64_x2: [[0; 128]; 64],
-    tile53_x2: [[0; COPRIME_N * 2]; COPRIME_N],
-    chroma_u64_x2: [[0; 128]; 64],
-    chroma_v53_x2: [[0; COPRIME_N * 2]; COPRIME_N],
+    data: [0; TILE_DATA_LEN],
 };
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-fn fill_doubled_64(src: &[i8], dst: &mut [[i8; 128]; 64]) {
-    for y in 0..64 {
-        let row = &src[y * 64..y * 64 + 64];
-        dst[y][..64].copy_from_slice(row);
-        dst[y][64..].copy_from_slice(row);
-    }
-}
+const _: () = assert!(core::mem::size_of::<GrainTileCache>() <= 27_628);
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-fn fill_doubled_53(src: &[i8], dst: &mut [[i8; COPRIME_N * 2]; COPRIME_N]) {
-    for y in 0..COPRIME_N {
-        let row = &src[y * COPRIME_N..y * COPRIME_N + COPRIME_N];
-        dst[y][..COPRIME_N].copy_from_slice(row);
-        dst[y][COPRIME_N..].copy_from_slice(row);
+fn fill_padded_tile(dst: &mut [i8], src: &[i8], dim: usize) {
+    let stride = dim + TILE_PAD;
+    for y in 0..dim {
+        let row = &src[y * dim..(y + 1) * dim];
+        let out = &mut dst[y * stride..(y + 1) * stride];
+        out[..dim].copy_from_slice(row);
+        out[dim..dim + TILE_PAD].copy_from_slice(&row[..TILE_PAD]);
     }
 }
 
@@ -1020,20 +1089,55 @@ unsafe fn cached_grain_tiles(
     let a = cfg.algo as u8;
     let s = cfg.size as u8;
     if !cache.valid || cache.algo != a || cache.size != s || cache.seed != cfg.seed {
-        build_grain_tile_64x64_into(cfg.algo, cfg.size, cfg.seed, sc);
-        fill_doubled_64(&sc.out, &mut cache.tile64_x2);
-        if matches!(
-            cfg.algo,
-            GrainAlgorithm::HalideCoprime | GrainAlgorithm::ColorDyeCloud
-        ) {
-            build_coprime_tile_53x53_into(cfg.size, cfg.seed, sc);
-            fill_doubled_53(&sc.out[..COPRIME_LEN], &mut cache.tile53_x2);
-        }
+        build_grain_tile_into::<37>(cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[0], sc);
+        fill_padded_tile(
+            &mut cache.data[LUMA_OFFSETS[0]..LUMA_OFFSETS[0] + LUMA_PADDED_LENS[0]],
+            &sc.out[..LUMA_LENS[0]],
+            LUMA_DIMS[0],
+        );
+        build_grain_tile_into::<47>(cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[1], sc);
+        fill_padded_tile(
+            &mut cache.data[LUMA_OFFSETS[1]..LUMA_OFFSETS[1] + LUMA_PADDED_LENS[1]],
+            &sc.out[..LUMA_LENS[1]],
+            LUMA_DIMS[1],
+        );
+        build_grain_tile_into::<53>(cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[2], sc);
+        fill_padded_tile(
+            &mut cache.data[LUMA_OFFSETS[2]..LUMA_OFFSETS[2] + LUMA_PADDED_LENS[2]],
+            &sc.out[..LUMA_LENS[2]],
+            LUMA_DIMS[2],
+        );
+        build_grain_tile_into::<61>(cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[3], sc);
+        fill_padded_tile(
+            &mut cache.data[LUMA_OFFSETS[3]..LUMA_OFFSETS[3] + LUMA_PADDED_LENS[3]],
+            &sc.out[..LUMA_LENS[3]],
+            LUMA_DIMS[3],
+        );
         if cfg.algo == GrainAlgorithm::ColorDyeCloud {
-            build_dye_chroma_64x64_into(cfg.size, cfg.seed, sc);
-            fill_doubled_64(&sc.out, &mut cache.chroma_u64_x2);
-            build_dye_chroma_53x53_into(cfg.size, cfg.seed, sc);
-            fill_doubled_53(&sc.out[..COPRIME_LEN], &mut cache.chroma_v53_x2);
+            build_dye_chroma_into::<41>(cfg.size, cfg.seed ^ CHROMA_U_SALTS[0], sc);
+            fill_padded_tile(
+                &mut cache.data[CHROMA_U_OFFSETS[0]..CHROMA_U_OFFSETS[0] + CHROMA_U_PADDED_LENS[0]],
+                &sc.out[..CHROMA_U_LENS[0]],
+                CHROMA_U_DIMS[0],
+            );
+            build_dye_chroma_into::<59>(cfg.size, cfg.seed ^ CHROMA_U_SALTS[1], sc);
+            fill_padded_tile(
+                &mut cache.data[CHROMA_U_OFFSETS[1]..CHROMA_U_OFFSETS[1] + CHROMA_U_PADDED_LENS[1]],
+                &sc.out[..CHROMA_U_LENS[1]],
+                CHROMA_U_DIMS[1],
+            );
+            build_dye_chroma_into::<43>(cfg.size, cfg.seed ^ CHROMA_V_SALTS[0], sc);
+            fill_padded_tile(
+                &mut cache.data[CHROMA_V_OFFSETS[0]..CHROMA_V_OFFSETS[0] + CHROMA_V_PADDED_LENS[0]],
+                &sc.out[..CHROMA_V_LENS[0]],
+                CHROMA_V_DIMS[0],
+            );
+            build_dye_chroma_into::<61>(cfg.size, cfg.seed ^ CHROMA_V_SALTS[1], sc);
+            fill_padded_tile(
+                &mut cache.data[CHROMA_V_OFFSETS[1]..CHROMA_V_OFFSETS[1] + CHROMA_V_PADDED_LENS[1]],
+                &sc.out[..CHROMA_V_LENS[1]],
+                CHROMA_V_DIMS[1],
+            );
         }
         cache.algo = a;
         cache.size = s;
@@ -1043,469 +1147,453 @@ unsafe fn cached_grain_tiles(
     &*core::ptr::addr_of!(GRAIN_CACHE)
 }
 
-/// Applies dual-coprime (`64×64` + `53×53`) luma grain (and optional chroma dye clouds) to a YUYV
-/// buffer using 16-pixel ARMv7-A NEON (or scalar host path).
-fn apply_coprime_or_dye_yuyv(
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+unsafe fn tile_row_ptr(
+    cache: &GrainTileCache,
+    offset: usize,
+    stride: usize,
+    dim: usize,
+    y: usize,
+) -> *const i8 {
+    cache.data.as_ptr().add(offset + (y % dim) * stride)
+}
+
+/// ARMv7-A YUYV luma grain over four coprime tiles.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+fn apply_luma_rows_arm<const ASYM: bool>(
     yuyv: &mut [u8],
-    width: usize,
+    row_bytes: usize,
     height: usize,
-    cfg: GrainConfig,
+    cache: &GrainTileCache,
     amp: i32,
 ) {
-    let row_bytes = width * 2;
-    let is_dye = cfg.algo == GrainAlgorithm::ColorDyeCloud;
-    let amp_coprime = (amp * 11) >> 3;
-    let amp_chroma = (amp >> 2).max(2);
-
-    #[cfg(all(target_arch = "arm", target_os = "none"))]
-    let Some(mut lease) = crate::scratch::Lease::acquire() else {
-        return;
-    };
-    #[cfg(all(target_arch = "arm", target_os = "none"))]
-    let (tile64_x2, tile53_x2, chroma_u64_x2, chroma_v53_x2) = {
-        let c = unsafe { cached_grain_tiles(cfg, &mut lease) };
-        (
-            &c.tile64_x2,
-            &c.tile53_x2,
-            &c.chroma_u64_x2,
-            &c.chroma_v53_x2,
-        )
-    };
-
-    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-    let tile64_owned = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
-    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-    let tile53_owned = build_coprime_tile_53x53(cfg.size, cfg.seed);
-    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-    let (tile64, tile53) = (&tile64_owned, &tile53_owned);
-
-    if is_dye {
-        #[cfg(all(target_arch = "arm", target_os = "none"))]
-        apply_dye_yuyv_inner_neon(
-            yuyv,
-            row_bytes,
-            height,
-            tile64_x2,
-            tile53_x2,
-            chroma_u64_x2,
-            chroma_v53_x2,
-            amp_coprime,
-            amp_chroma,
-        );
-        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-        {
-            let chroma_u64 = build_dye_chroma_64x64(cfg.size, cfg.seed);
-            let chroma_v53 = build_dye_chroma_53x53(cfg.size, cfg.seed);
-            apply_dye_yuyv_inner(
-                yuyv,
-                row_bytes,
-                height,
-                tile64,
-                tile53,
-                &chroma_u64,
-                &chroma_v53,
-                amp_coprime,
-                amp_chroma,
-            );
-        }
-        return;
-    }
-
-    #[cfg(all(target_arch = "arm", target_os = "none"))]
-    {
-        let mut y53 = 0usize;
-        for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-            let d64 = &tile64_x2[y & 63];
-            let d53 = &tile53_x2[y53];
-            y53 += 1;
-            if y53 == COPRIME_N {
-                y53 = 0;
-            }
-
-            let mut off = 0usize;
-            let mut tx64 = 0usize;
-            let mut tx53 = 0usize;
-            let n32 = row.len() & !31;
-            while off < n32 {
-                // SAFETY: `off + 32 <= row.len()`, `tx64 + 16 <= 79 < 128`, `tx53 + 16 <= 68 < 106`.
-                unsafe {
-                    apply_grain_yuyv_16px_coprime_neon(
+    for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+        let p0 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[0], LUMA_STRIDES[0], LUMA_DIMS[0], y) };
+        let p1 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[1], LUMA_STRIDES[1], LUMA_DIMS[1], y) };
+        let p2 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[2], LUMA_STRIDES[2], LUMA_DIMS[2], y) };
+        let p3 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[3], LUMA_STRIDES[3], LUMA_DIMS[3], y) };
+        let mut tx0 = 0usize;
+        let mut tx1 = 0usize;
+        let mut tx2 = 0usize;
+        let mut tx3 = 0usize;
+        let mut off = 0usize;
+        let n32 = row.len() & !31;
+        while off < n32 {
+            unsafe {
+                if ASYM {
+                    apply_grain_yuyv_16px_quad_asym_neon(
                         row.as_mut_ptr().add(off),
-                        d64.as_ptr().add(tx64),
-                        d53.as_ptr().add(tx53),
-                        amp_coprime,
+                        p0.add(tx0),
+                        p1.add(tx1),
+                        p2.add(tx2),
+                        p3.add(tx3),
+                        amp,
+                    );
+                } else {
+                    apply_grain_yuyv_16px_quad_bell_neon(
+                        row.as_mut_ptr().add(off),
+                        p0.add(tx0),
+                        p1.add(tx1),
+                        p2.add(tx2),
+                        p3.add(tx3),
+                        amp,
                     );
                 }
-                off += 32;
-                tx64 = (tx64 + 16) & 63;
-                tx53 += 16;
-                if tx53 >= COPRIME_N {
-                    tx53 -= COPRIME_N;
-                }
             }
-            let n16 = row.len() & !15;
-            if off < n16 {
-                // SAFETY: `off + 16 <= row.len()`, `tx64 + 8 <= 71 < 128`, `tx53 + 8 <= 60 < 106`.
-                unsafe {
-                    apply_grain_yuyv_8px_coprime_neon(
+            off += 32;
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 16);
+        }
+        let n16 = row.len() & !15;
+        if off < n16 {
+            unsafe {
+                if ASYM {
+                    apply_grain_yuyv_8px_quad_asym_neon(
                         row.as_mut_ptr().add(off),
-                        d64.as_ptr().add(tx64),
-                        d53.as_ptr().add(tx53),
-                        amp_coprime,
+                        p0.add(tx0),
+                        p1.add(tx1),
+                        p2.add(tx2),
+                        p3.add(tx3),
+                        amp,
+                    );
+                } else {
+                    apply_grain_yuyv_8px_quad_bell_neon(
+                        row.as_mut_ptr().add(off),
+                        p0.add(tx0),
+                        p1.add(tx1),
+                        p2.add(tx2),
+                        p3.add(tx3),
+                        amp,
                     );
                 }
-                off += 16;
-                tx64 = (tx64 + 8) & 63;
-                tx53 += 8;
-                if tx53 >= COPRIME_N {
-                    tx53 -= COPRIME_N;
-                }
             }
-            if off < row.len() {
-                let scale_lut = build_asymmetric_film_lut(amp_coprime);
-                for pair in row[off..].chunks_exact_mut(4) {
-                    let g0 = (d64[tx64] as i32 + d53[tx53] as i32) >> 1;
-                    let g1 = (d64[tx64 + 1] as i32 + d53[tx53 + 1] as i32) >> 1;
-                    pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
-                    pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
-                    tx64 = (tx64 + 2) & 63;
-                    tx53 += 2;
-                    if tx53 >= COPRIME_N {
-                        tx53 -= COPRIME_N;
-                    }
-                }
-            }
+            off += 16;
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 8);
         }
-    }
-
-    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-    {
-        let scale_lut = build_asymmetric_film_lut(amp_coprime);
-        let mut y53 = 0usize;
-        for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-            let r64 = &tile64[(y & 63) * 64..(y & 63) * 64 + 64];
-            let r53 = &tile53[y53 * COPRIME_N..y53 * COPRIME_N + COPRIME_N];
-            y53 += 1;
-            if y53 == COPRIME_N {
-                y53 = 0;
-            }
-            let mut tx64 = 0usize;
-            let mut tx53 = 0usize;
-            for pair in row.chunks_exact_mut(4) {
-                let tx64_1 = (tx64 + 1) & 63;
-                let tx53_1 = if tx53 + 1 == COPRIME_N { 0 } else { tx53 + 1 };
-                let g0 = (r64[tx64] as i32 + r53[tx53] as i32) >> 1;
-                let g1 = (r64[tx64_1] as i32 + r53[tx53_1] as i32) >> 1;
+        if off < row.len() {
+            let scale_lut = if ASYM {
+                build_asymmetric_film_lut(amp)
+            } else {
+                build_luma_scale_lut(amp)
+            };
+            for pair in row[off..].chunks_exact_mut(4) {
+                let g0 = unsafe {
+                    quad_avg(
+                        *p0.add(tx0) as i32,
+                        *p1.add(tx1) as i32,
+                        *p2.add(tx2) as i32,
+                        *p3.add(tx3) as i32,
+                    )
+                };
+                advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+                let g1 = unsafe {
+                    quad_avg(
+                        *p0.add(tx0) as i32,
+                        *p1.add(tx1) as i32,
+                        *p2.add(tx2) as i32,
+                        *p3.add(tx3) as i32,
+                    )
+                };
+                advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
                 pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
                 pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
-                tx64 = (tx64 + 2) & 63;
-                tx53 += 2;
-                if tx53 >= COPRIME_N {
-                    tx53 -= COPRIME_N;
-                }
             }
         }
     }
 }
 
+/// ARMv7-A YUYV `ColorDyeCloud` grain over four luma tiles plus dual U/V chroma tiles.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-#[allow(clippy::too_many_arguments)]
-fn apply_dye_yuyv_inner_neon(
+fn apply_dye_rows_arm(
     yuyv: &mut [u8],
     row_bytes: usize,
     height: usize,
-    tile64_x2: &[[i8; 128]; 64],
-    tile53_x2: &[[i8; COPRIME_N * 2]; COPRIME_N],
-    chroma_u64_x2: &[[i8; 128]; 64],
-    chroma_v53_x2: &[[i8; COPRIME_N * 2]; COPRIME_N],
-    amp_coprime: i32,
+    cache: &GrainTileCache,
+    amp_luma: i32,
     amp_chroma: i32,
 ) {
-    let mut y53 = 0usize;
     for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-        let d64 = &tile64_x2[y & 63];
-        let du64 = &chroma_u64_x2[y & 63];
-        let d53 = &tile53_x2[y53];
-        let dv53 = &chroma_v53_x2[y53];
-        y53 += 1;
-        if y53 == COPRIME_N {
-            y53 = 0;
-        }
-
+        let p0 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[0], LUMA_STRIDES[0], LUMA_DIMS[0], y) };
+        let p1 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[1], LUMA_STRIDES[1], LUMA_DIMS[1], y) };
+        let p2 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[2], LUMA_STRIDES[2], LUMA_DIMS[2], y) };
+        let p3 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[3], LUMA_STRIDES[3], LUMA_DIMS[3], y) };
+        let pu0 = unsafe {
+            tile_row_ptr(
+                cache,
+                CHROMA_U_OFFSETS[0],
+                CHROMA_U_STRIDES[0],
+                CHROMA_U_DIMS[0],
+                y,
+            )
+        };
+        let pu1 = unsafe {
+            tile_row_ptr(
+                cache,
+                CHROMA_U_OFFSETS[1],
+                CHROMA_U_STRIDES[1],
+                CHROMA_U_DIMS[1],
+                y,
+            )
+        };
+        let pv0 = unsafe {
+            tile_row_ptr(
+                cache,
+                CHROMA_V_OFFSETS[0],
+                CHROMA_V_STRIDES[0],
+                CHROMA_V_DIMS[0],
+                y,
+            )
+        };
+        let pv1 = unsafe {
+            tile_row_ptr(
+                cache,
+                CHROMA_V_OFFSETS[1],
+                CHROMA_V_STRIDES[1],
+                CHROMA_V_DIMS[1],
+                y,
+            )
+        };
+        let mut tx0 = 0usize;
+        let mut tx1 = 0usize;
+        let mut tx2 = 0usize;
+        let mut tx3 = 0usize;
+        let mut txu0 = 0usize;
+        let mut txu1 = 0usize;
+        let mut txv0 = 0usize;
+        let mut txv1 = 0usize;
         let mut off = 0usize;
-        let mut tx64 = 0usize;
-        let mut tx53 = 0usize;
         let n32 = row.len() & !31;
         while off < n32 {
-            // SAFETY: `off + 32 <= row.len()`, `tx64 + 16 <= 79 < 128`, `tx53 + 16 <= 68 < 106`.
             unsafe {
-                apply_grain_yuyv_16px_dye_neon(
+                apply_grain_yuyv_16px_quad_dye_neon(
                     row.as_mut_ptr().add(off),
-                    d64.as_ptr().add(tx64),
-                    d53.as_ptr().add(tx53),
-                    du64.as_ptr().add(tx64),
-                    dv53.as_ptr().add(tx53),
-                    amp_coprime,
+                    p0.add(tx0),
+                    p1.add(tx1),
+                    p2.add(tx2),
+                    p3.add(tx3),
+                    pu0.add(txu0),
+                    pu1.add(txu1),
+                    pv0.add(txv0),
+                    pv1.add(txv1),
+                    amp_luma,
                     amp_chroma,
                 );
             }
             off += 32;
-            tx64 = (tx64 + 16) & 63;
-            tx53 += 16;
-            if tx53 >= COPRIME_N {
-                tx53 -= COPRIME_N;
-            }
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 16);
+            step_tx(&mut txu0, 8, CHROMA_U_DIMS[0]);
+            step_tx(&mut txu1, 8, CHROMA_U_DIMS[1]);
+            step_tx(&mut txv0, 8, CHROMA_V_DIMS[0]);
+            step_tx(&mut txv1, 8, CHROMA_V_DIMS[1]);
         }
         let n16 = row.len() & !15;
         if off < n16 {
-            // SAFETY: `off + 16 <= row.len()`, `tx64 + 8 < 128`, `tx53 + 8 < 106`.
             unsafe {
-                apply_grain_yuyv_8px_dye_neon(
+                apply_grain_yuyv_8px_quad_dye_neon(
                     row.as_mut_ptr().add(off),
-                    d64.as_ptr().add(tx64),
-                    d53.as_ptr().add(tx53),
-                    du64.as_ptr().add(tx64),
-                    dv53.as_ptr().add(tx53),
-                    amp_coprime,
+                    p0.add(tx0),
+                    p1.add(tx1),
+                    p2.add(tx2),
+                    p3.add(tx3),
+                    pu0.add(txu0),
+                    pu1.add(txu1),
+                    pv0.add(txv0),
+                    pv1.add(txv1),
+                    amp_luma,
                     amp_chroma,
                 );
             }
             off += 16;
-            tx64 = (tx64 + 8) & 63;
-            tx53 += 8;
-            if tx53 >= COPRIME_N {
-                tx53 -= COPRIME_N;
-            }
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 8);
+            step_tx(&mut txu0, 4, CHROMA_U_DIMS[0]);
+            step_tx(&mut txu1, 4, CHROMA_U_DIMS[1]);
+            step_tx(&mut txv0, 4, CHROMA_V_DIMS[0]);
+            step_tx(&mut txv1, 4, CHROMA_V_DIMS[1]);
         }
         if off < row.len() {
-            let scale_y = build_asymmetric_film_lut(amp_coprime);
+            let scale_y = build_asymmetric_film_lut(amp_luma);
             let scale_c = build_asymmetric_film_lut(amp_chroma);
             for pair in row[off..].chunks_exact_mut(4) {
                 let y0 = pair[0];
                 let y1 = pair[2];
-                let g0 = (d64[tx64] as i32 + d53[tx53] as i32) >> 1;
-                let g1 = (d64[tx64 + 1] as i32 + d53[tx53 + 1] as i32) >> 1;
+                let g0 = unsafe {
+                    quad_avg(
+                        *p0.add(tx0) as i32,
+                        *p1.add(tx1) as i32,
+                        *p2.add(tx2) as i32,
+                        *p3.add(tx3) as i32,
+                    )
+                };
+                advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+                let g1 = unsafe {
+                    quad_avg(
+                        *p0.add(tx0) as i32,
+                        *p1.add(tx1) as i32,
+                        *p2.add(tx2) as i32,
+                        *p3.add(tx3) as i32,
+                    )
+                };
+                advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
                 pair[0] = add_delta_u8(y0, g0, &scale_y);
                 pair[2] = add_delta_u8(y1, g1, &scale_y);
-                let cu = ((du64[tx64] as i32) * (scale_c[y0 as usize] as i32)) >> 11;
-                let cv = ((dv53[tx53] as i32) * (scale_c[y1 as usize] as i32)) >> 11;
+                let cu = (pair_avg(unsafe { *pu0.add(txu0) as i32 }, unsafe {
+                    *pu1.add(txu1) as i32
+                }) * scale_c[y0 as usize] as i32)
+                    >> 11;
+                let cv = (pair_avg(unsafe { *pv0.add(txv0) as i32 }, unsafe {
+                    *pv1.add(txv1) as i32
+                }) * scale_c[y1 as usize] as i32)
+                    >> 11;
+                step_tx(&mut txu0, 1, CHROMA_U_DIMS[0]);
+                step_tx(&mut txu1, 1, CHROMA_U_DIMS[1]);
+                step_tx(&mut txv0, 1, CHROMA_V_DIMS[0]);
+                step_tx(&mut txv1, 1, CHROMA_V_DIMS[1]);
                 pair[1] = (pair[1] as i32 + cu).clamp(0, 255) as u8;
                 pair[3] = (pair[3] as i32 + cv).clamp(0, 255) as u8;
-                tx64 = (tx64 + 2) & 63;
-                tx53 += 2;
-                if tx53 >= COPRIME_N {
-                    tx53 -= COPRIME_N;
-                }
             }
         }
     }
 }
 
+/// Host YUYV grain path using the same four luma tiles (and dual U/V chroma tiles for DyeCloud).
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-#[allow(clippy::too_many_arguments)]
-fn apply_dye_yuyv_inner(
+fn apply_grain_yuyv_host(
     yuyv: &mut [u8],
-    row_bytes: usize,
+    width: usize,
     height: usize,
-    tile64: &[i8; 4096],
-    tile53: &[i8; COPRIME_LEN],
-    chroma_u64: &[i8; 4096],
-    chroma_v53: &[i8; COPRIME_LEN],
-    amp_coprime: i32,
-    amp_chroma: i32,
+    cfg: GrainConfig,
+    amp_luma: i32,
 ) {
-    {
-        let scale_y = build_asymmetric_film_lut(amp_coprime);
-        let scale_c = build_asymmetric_film_lut(amp_chroma);
-        let mut y53 = 0usize;
-        for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-            let b64 = (y & 63) * 64;
-            let r64 = &tile64[b64..b64 + 64];
-            let ru64 = &chroma_u64[b64..b64 + 64];
-            let b53 = y53 * COPRIME_N;
-            let r53 = &tile53[b53..b53 + COPRIME_N];
-            let rv53 = &chroma_v53[b53..b53 + COPRIME_N];
-            y53 += 1;
-            if y53 == COPRIME_N {
-                y53 = 0;
-            }
-            let mut tx64 = 0usize;
-            let mut tx53 = 0usize;
-            for pair in row.chunks_exact_mut(4) {
-                let tx64_1 = (tx64 + 1) & 63;
-                let tx53_1 = if tx53 + 1 == COPRIME_N { 0 } else { tx53 + 1 };
-                let y0 = pair[0];
-                let y1 = pair[2];
-                let g0 = (r64[tx64] as i32 + r53[tx53] as i32) >> 1;
-                let g1 = (r64[tx64_1] as i32 + r53[tx53_1] as i32) >> 1;
-                pair[0] = add_delta_u8(y0, g0, &scale_y);
-                pair[2] = add_delta_u8(y1, g1, &scale_y);
-                let cu = ((ru64[tx64] as i32) * (scale_c[y0 as usize] as i32)) >> 11;
-                let cv = ((rv53[tx53] as i32) * (scale_c[y1 as usize] as i32)) >> 11;
+    let row_bytes = width * 2;
+    let tiles = build_host_tiles(cfg.algo, cfg.size, cfg.seed);
+    let asym = uses_asymmetric_curve(cfg.algo);
+    let scale_y = if asym {
+        build_asymmetric_film_lut(amp_luma)
+    } else {
+        build_luma_scale_lut(amp_luma)
+    };
+    let is_dye = cfg.algo == GrainAlgorithm::ColorDyeCloud;
+    let amp_chroma = ((cfg.strength.amplitude().max(8) >> 2) * 11) >> 3;
+    let scale_c = build_asymmetric_film_lut(amp_chroma.max(2));
+    for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+        let r0 = &tiles.luma[0][(y % LUMA_DIMS[0]) * LUMA_DIMS[0]..][..LUMA_DIMS[0]];
+        let r1 = &tiles.luma[1][(y % LUMA_DIMS[1]) * LUMA_DIMS[1]..][..LUMA_DIMS[1]];
+        let r2 = &tiles.luma[2][(y % LUMA_DIMS[2]) * LUMA_DIMS[2]..][..LUMA_DIMS[2]];
+        let r3 = &tiles.luma[3][(y % LUMA_DIMS[3]) * LUMA_DIMS[3]..][..LUMA_DIMS[3]];
+        let ru0 =
+            &tiles.chroma_u[0][(y % CHROMA_U_DIMS[0]) * CHROMA_U_DIMS[0]..][..CHROMA_U_DIMS[0]];
+        let ru1 =
+            &tiles.chroma_u[1][(y % CHROMA_U_DIMS[1]) * CHROMA_U_DIMS[1]..][..CHROMA_U_DIMS[1]];
+        let rv0 =
+            &tiles.chroma_v[0][(y % CHROMA_V_DIMS[0]) * CHROMA_V_DIMS[0]..][..CHROMA_V_DIMS[0]];
+        let rv1 =
+            &tiles.chroma_v[1][(y % CHROMA_V_DIMS[1]) * CHROMA_V_DIMS[1]..][..CHROMA_V_DIMS[1]];
+        let mut tx0 = 0usize;
+        let mut tx1 = 0usize;
+        let mut tx2 = 0usize;
+        let mut tx3 = 0usize;
+        let mut txu0 = 0usize;
+        let mut txu1 = 0usize;
+        let mut txv0 = 0usize;
+        let mut txv1 = 0usize;
+        for pair in row.chunks_exact_mut(4) {
+            let y0 = pair[0];
+            let y1 = pair[2];
+            let g0 = quad_avg(
+                r0[tx0] as i32,
+                r1[tx1] as i32,
+                r2[tx2] as i32,
+                r3[tx3] as i32,
+            );
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+            let g1 = quad_avg(
+                r0[tx0] as i32,
+                r1[tx1] as i32,
+                r2[tx2] as i32,
+                r3[tx3] as i32,
+            );
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+            pair[0] = add_delta_u8(y0, g0, &scale_y);
+            pair[2] = add_delta_u8(y1, g1, &scale_y);
+            if is_dye {
+                let u = pair_avg(ru0[txu0] as i32, ru1[txu1] as i32);
+                let v = pair_avg(rv0[txv0] as i32, rv1[txv1] as i32);
+                let cu = (u * scale_c[y0 as usize] as i32) >> 11;
+                let cv = (v * scale_c[y1 as usize] as i32) >> 11;
                 pair[1] = (pair[1] as i32 + cu).clamp(0, 255) as u8;
                 pair[3] = (pair[3] as i32 + cv).clamp(0, 255) as u8;
-                tx64 = (tx64 + 2) & 63;
-                tx53 += 2;
-                if tx53 >= COPRIME_N {
-                    tx53 -= COPRIME_N;
-                }
+                step_tx(&mut txu0, 1, CHROMA_U_DIMS[0]);
+                step_tx(&mut txu1, 1, CHROMA_U_DIMS[1]);
+                step_tx(&mut txv0, 1, CHROMA_V_DIMS[0]);
+                step_tx(&mut txv1, 1, CHROMA_V_DIMS[1]);
             }
         }
     }
 }
 
-/// Applies Fuji-style luminance-weighted film grain in-place to a packed YUYV (`YUV422`) buffer.
-/// Operates directly on the Y (and for `ColorDyeCloud`, UV) channel, accelerated by 8-pixel ARMv7-A NEON.
+/// Applies film grain in-place to a packed YUYV (`YUV422`) buffer.
 pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: GrainConfig) {
     let amp = cfg.strength.amplitude();
     if cfg.algo == GrainAlgorithm::Off || amp == 0 || width < 2 || height == 0 {
         return;
     }
-    if matches!(
-        cfg.algo,
-        GrainAlgorithm::HalideCoprime | GrainAlgorithm::ColorDyeCloud
-    ) {
-        apply_coprime_or_dye_yuyv(yuyv, width, height, cfg, amp);
-        return;
-    }
-    let row_bytes = width * 2;
+    let amp_luma = quad_amplitude(cfg.algo, amp);
 
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     {
+        let row_bytes = width * 2;
         let Some(mut lease) = crate::scratch::Lease::acquire() else {
             return;
         };
-        let tile_x2 = &unsafe { cached_grain_tiles(cfg, &mut lease) }.tile64_x2;
-        for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-            let x_phase = ((y >> 6) * 23) & 63;
-            apply_periodic_64_row_yuyv_neon(row, &tile_x2[y & 63], x_phase, amp);
+        let cache = unsafe { cached_grain_tiles(cfg, &mut lease) };
+        let asym = uses_asymmetric_curve(cfg.algo);
+        if cfg.algo == GrainAlgorithm::ColorDyeCloud {
+            let amp_chroma = (((amp >> 2).max(2)) * 11) >> 3;
+            apply_dye_rows_arm(yuyv, row_bytes, height, cache, amp_luma, amp_chroma);
+        } else if asym {
+            apply_luma_rows_arm::<true>(yuyv, row_bytes, height, cache, amp_luma);
+        } else {
+            apply_luma_rows_arm::<false>(yuyv, row_bytes, height, cache, amp_luma);
         }
         return;
     }
 
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     {
-        let tile = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
-        let scale_lut = build_luma_scale_lut(amp);
-        for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
-            let tile_row = &tile[(y & 63) * 64..(y & 63) * 64 + 64];
-            let x_phase = ((y >> 6) * 23) & 63;
-            for (p, pair) in row.chunks_exact_mut(4).enumerate() {
-                let tx0 = (p * 2 + x_phase) & 63;
-                let tx1 = (tx0 + 1) & 63;
-                // SAFETY: `tx0, tx1` masked to `0..64`, `tile_row.len() == 64`.
-                let (g0, g1) = unsafe {
-                    (
-                        *tile_row.get_unchecked(tx0) as i32,
-                        *tile_row.get_unchecked(tx1) as i32,
-                    )
-                };
-                pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
-                pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
-            }
-        }
+        apply_grain_yuyv_host(yuyv, width, height, cfg, amp_luma);
     }
 }
 
-/// Applies Fuji-style / analog film grain in-place to an interleaved RGB888 buffer.
+/// Applies film grain in-place to an interleaved RGB888 buffer.
 pub fn apply_grain_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: GrainConfig) {
     let amp = cfg.strength.amplitude();
     if cfg.algo == GrainAlgorithm::Off || amp == 0 || width == 0 || height == 0 {
         return;
     }
     let row_bytes = width * 3;
-    let tile64 = build_grain_tile_64x64(cfg.algo, cfg.size, cfg.seed);
+    let tiles = build_host_tiles(cfg.algo, cfg.size, cfg.seed);
+    let asym = uses_asymmetric_curve(cfg.algo);
+    let amp_luma = quad_amplitude(cfg.algo, amp);
+    let scale_y = if asym {
+        build_asymmetric_film_lut(amp_luma)
+    } else {
+        build_luma_scale_lut(amp_luma)
+    };
+    let is_dye = cfg.algo == GrainAlgorithm::ColorDyeCloud;
+    let amp_chroma = (((amp >> 2).max(2)) * 11) >> 3;
+    let scale_c = build_asymmetric_film_lut(amp_chroma);
 
-    if matches!(
-        cfg.algo,
-        GrainAlgorithm::HalideCoprime | GrainAlgorithm::ColorDyeCloud
-    ) {
-        let amp_coprime = (amp * 11) >> 3;
-        let scale_y = build_asymmetric_film_lut(amp_coprime);
-        let tile53 = build_coprime_tile_53x53(cfg.size, cfg.seed);
-        if cfg.algo == GrainAlgorithm::ColorDyeCloud {
-            let amp_chroma = (amp >> 2).max(2);
-            let scale_c = build_asymmetric_film_lut(amp_chroma);
-            let chroma_u64 = build_dye_chroma_64x64(cfg.size, cfg.seed);
-            let chroma_v53 = build_dye_chroma_53x53(cfg.size, cfg.seed);
-            let mut y53 = 0usize;
-            for (y, row) in rgb.chunks_exact_mut(row_bytes).take(height).enumerate() {
-                let b64 = (y & 63) * 64;
-                let r64 = &tile64[b64..b64 + 64];
-                let ru64 = &chroma_u64[b64..b64 + 64];
-                let b53 = y53 * COPRIME_N;
-                let r53 = &tile53[b53..b53 + COPRIME_N];
-                let rv53 = &chroma_v53[b53..b53 + COPRIME_N];
-                y53 += 1;
-                if y53 == COPRIME_N {
-                    y53 = 0;
-                }
-                let mut tx53 = 0usize;
-                for (x, px) in row.chunks_exact_mut(3).enumerate() {
-                    let tx64 = x & 63;
-                    let luma =
-                        ((px[0] as u16 * 54 + px[1] as u16 * 183 + px[2] as u16 * 19) >> 8) as u8;
-                    let g = (r64[tx64] as i32 + r53[tx53] as i32) >> 1;
-                    let dy = (g * scale_y[luma as usize] as i32) >> 11;
-                    let du = (ru64[tx64] as i32 * scale_c[luma as usize] as i32) >> 11;
-                    let dv = (rv53[tx53] as i32 * scale_c[luma as usize] as i32) >> 11;
-                    let dr = dy + dv;
-                    let dg = dy - ((du + dv) >> 2);
-                    let db = dy + ((du * 5) >> 2);
-                    px[0] = (px[0] as i32 + dr).clamp(0, 255) as u8;
-                    px[1] = (px[1] as i32 + dg).clamp(0, 255) as u8;
-                    px[2] = (px[2] as i32 + db).clamp(0, 255) as u8;
-                    tx53 += 1;
-                    if tx53 == COPRIME_N {
-                        tx53 = 0;
-                    }
-                }
-            }
-        } else {
-            let mut y53 = 0usize;
-            for (y, row) in rgb.chunks_exact_mut(row_bytes).take(height).enumerate() {
-                let r64 = &tile64[(y & 63) * 64..(y & 63) * 64 + 64];
-                let r53 = &tile53[y53 * COPRIME_N..y53 * COPRIME_N + COPRIME_N];
-                y53 += 1;
-                if y53 == COPRIME_N {
-                    y53 = 0;
-                }
-                let mut tx53 = 0usize;
-                for (x, px) in row.chunks_exact_mut(3).enumerate() {
-                    let luma =
-                        ((px[0] as u16 * 54 + px[1] as u16 * 183 + px[2] as u16 * 19) >> 8) as u8;
-                    let g = (r64[x & 63] as i32 + r53[tx53] as i32) >> 1;
-                    let delta = (g * scale_y[luma as usize] as i32) >> 11;
-                    px[0] = (px[0] as i32 + delta).clamp(0, 255) as u8;
-                    px[1] = (px[1] as i32 + delta).clamp(0, 255) as u8;
-                    px[2] = (px[2] as i32 + delta).clamp(0, 255) as u8;
-                    tx53 += 1;
-                    if tx53 == COPRIME_N {
-                        tx53 = 0;
-                    }
-                }
-            }
-        }
-        return;
-    }
-
-    let scale_lut = build_luma_scale_lut(amp);
     for (y, row) in rgb.chunks_exact_mut(row_bytes).take(height).enumerate() {
-        let tile_row = &tile64[(y & 63) * 64..(y & 63) * 64 + 64];
-        let x_phase = ((y >> 6) * 23) & 63;
-        for (x, px) in row.chunks_exact_mut(3).enumerate() {
+        let r0 = &tiles.luma[0][(y % LUMA_DIMS[0]) * LUMA_DIMS[0]..][..LUMA_DIMS[0]];
+        let r1 = &tiles.luma[1][(y % LUMA_DIMS[1]) * LUMA_DIMS[1]..][..LUMA_DIMS[1]];
+        let r2 = &tiles.luma[2][(y % LUMA_DIMS[2]) * LUMA_DIMS[2]..][..LUMA_DIMS[2]];
+        let r3 = &tiles.luma[3][(y % LUMA_DIMS[3]) * LUMA_DIMS[3]..][..LUMA_DIMS[3]];
+        let ru0 =
+            &tiles.chroma_u[0][(y % CHROMA_U_DIMS[0]) * CHROMA_U_DIMS[0]..][..CHROMA_U_DIMS[0]];
+        let ru1 =
+            &tiles.chroma_u[1][(y % CHROMA_U_DIMS[1]) * CHROMA_U_DIMS[1]..][..CHROMA_U_DIMS[1]];
+        let rv0 =
+            &tiles.chroma_v[0][(y % CHROMA_V_DIMS[0]) * CHROMA_V_DIMS[0]..][..CHROMA_V_DIMS[0]];
+        let rv1 =
+            &tiles.chroma_v[1][(y % CHROMA_V_DIMS[1]) * CHROMA_V_DIMS[1]..][..CHROMA_V_DIMS[1]];
+        let mut tx0 = 0usize;
+        let mut tx1 = 0usize;
+        let mut tx2 = 0usize;
+        let mut tx3 = 0usize;
+        let mut txu0 = 0usize;
+        let mut txu1 = 0usize;
+        let mut txv0 = 0usize;
+        let mut txv1 = 0usize;
+        for px in row.chunks_exact_mut(3) {
             let luma = ((px[0] as u16 * 54 + px[1] as u16 * 183 + px[2] as u16 * 19) >> 8) as u8;
-            // SAFETY: `(x + x_phase) & 63 < 64` and `luma <= 255`.
-            let (g, scale) = unsafe {
-                (
-                    *tile_row.get_unchecked((x + x_phase) & 63) as i32,
-                    *scale_lut.get_unchecked(luma as usize) as i32,
-                )
-            };
-            let delta = (g * scale) >> 11;
-            px[0] = (px[0] as i32 + delta).clamp(0, 255) as u8;
-            px[1] = (px[1] as i32 + delta).clamp(0, 255) as u8;
-            px[2] = (px[2] as i32 + delta).clamp(0, 255) as u8;
+            let g = quad_avg(
+                r0[tx0] as i32,
+                r1[tx1] as i32,
+                r2[tx2] as i32,
+                r3[tx3] as i32,
+            );
+            let dy = (g * scale_y[luma as usize] as i32) >> 11;
+            if is_dye {
+                let u = pair_avg(ru0[txu0] as i32, ru1[txu1] as i32);
+                let v = pair_avg(rv0[txv0] as i32, rv1[txv1] as i32);
+                let du = (u * scale_c[luma as usize] as i32) >> 11;
+                let dv = (v * scale_c[luma as usize] as i32) >> 11;
+                let dr = dy + dv;
+                let dg = dy - ((du + dv) >> 2);
+                let db = dy + ((du * 5) >> 2);
+                px[0] = (px[0] as i32 + dr).clamp(0, 255) as u8;
+                px[1] = (px[1] as i32 + dg).clamp(0, 255) as u8;
+                px[2] = (px[2] as i32 + db).clamp(0, 255) as u8;
+                step_tx(&mut txu0, 1, CHROMA_U_DIMS[0]);
+                step_tx(&mut txu1, 1, CHROMA_U_DIMS[1]);
+                step_tx(&mut txv0, 1, CHROMA_V_DIMS[0]);
+                step_tx(&mut txv1, 1, CHROMA_V_DIMS[1]);
+            } else {
+                px[0] = (px[0] as i32 + dy).clamp(0, 255) as u8;
+                px[1] = (px[1] as i32 + dy).clamp(0, 255) as u8;
+                px[2] = (px[2] as i32 + dy).clamp(0, 255) as u8;
+            }
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
         }
     }
 }
@@ -1615,6 +1703,134 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn four_coprime_tiles_suppress_periodic_aliasing_and_calibrate_sizes() {
+        let width = 512usize;
+        let height = 192usize;
+        for algo in GrainAlgorithm::ALL.into_iter().skip(1) {
+            let mut buf = vec![128u8; width * height * 2];
+            apply_grain_yuyv(
+                &mut buf,
+                width,
+                height,
+                GrainConfig {
+                    algo,
+                    strength: GrainStrength::Extra,
+                    size: GrainSize::Medium,
+                    seed: 42,
+                },
+            );
+            let y: std::vec::Vec<f64> = buf.iter().step_by(2).map(|&v| v as f64).collect();
+            let mean = y.iter().sum::<f64>() / y.len() as f64;
+            let y: std::vec::Vec<f64> = y.into_iter().map(|v| v - mean).collect();
+            let variance = y.iter().map(|v| v * v).sum::<f64>() / y.len() as f64;
+            assert!(variance > 4.0, "{algo:?} should produce visible grain");
+            let mut max_lag_corr = 0.0f64;
+            for lag in [37usize, 47, 53, 61, 64] {
+                let mut sum = 0.0;
+                let mut count = 0usize;
+                for row in 0..height {
+                    let base = row * width;
+                    for x in 0..(width - lag) {
+                        sum += y[base + x] * y[base + x + lag];
+                        count += 1;
+                    }
+                }
+                let corr = (sum / count as f64) / variance;
+                if corr >= 0.36 {
+                    std::println!(
+                        "DEBUG {algo:?} lag{lag} corr {corr:.3} var {variance:.2} mean {mean:.2}"
+                    );
+                }
+                assert!(
+                    corr < 0.36,
+                    "{algo:?} retained periodic aliasing at lag {lag}: corr={corr:.3}"
+                );
+                max_lag_corr = max_lag_corr.max(corr);
+            }
+            assert!(max_lag_corr < 0.36);
+
+            let local_corr = |size: GrainSize| -> f64 {
+                let mut b = vec![128u8; 256 * 96 * 2];
+                apply_grain_yuyv(
+                    &mut b,
+                    256,
+                    96,
+                    GrainConfig {
+                        algo,
+                        strength: GrainStrength::Extra,
+                        size,
+                        seed: 42,
+                    },
+                );
+                let pv: std::vec::Vec<f64> =
+                    b.iter().step_by(2).map(|&v| v as f64 - 128.0).collect();
+                let var = pv.iter().map(|v| v * v).sum::<f64>() / pv.len() as f64;
+                let mut sum = 0.0;
+                let mut n = 0usize;
+                for row in 0..96 {
+                    for x in 0..255 {
+                        sum += pv[row * 256 + x] * pv[row * 256 + x + 1];
+                        n += 1;
+                    }
+                }
+                (sum / n as f64) / var
+            };
+            if matches!(
+                algo,
+                GrainAlgorithm::FastHashLuma
+                    | GrainAlgorithm::OrganicHalide
+                    | GrainAlgorithm::BlueNoiseDither
+                    | GrainAlgorithm::TabularTGrain
+            ) {
+                let small = local_corr(GrainSize::Small);
+                let medium = local_corr(GrainSize::Medium);
+                let large = local_corr(GrainSize::Large);
+                assert!(
+                    small < medium && medium < large,
+                    "{algo:?} local grain scale not ordered: {small:.3}, {medium:.3}, {large:.3}"
+                );
+            }
+        }
+
+        // ColorDyeCloud chroma dye layers use dual coprime tiles too: R-B color residual
+        // must not lock onto the old single-tile 64 px / 53 px periods.
+        let mut rgb = vec![128u8; 512 * 192 * 3];
+        apply_grain_rgb8(
+            &mut rgb,
+            512,
+            192,
+            GrainConfig {
+                algo: GrainAlgorithm::ColorDyeCloud,
+                strength: GrainStrength::Extra,
+                size: GrainSize::Medium,
+                seed: 42,
+            },
+        );
+        let rb: std::vec::Vec<f64> = rgb
+            .chunks_exact(3)
+            .map(|p| p[0] as f64 - p[2] as f64)
+            .collect();
+        let mean = rb.iter().sum::<f64>() / rb.len() as f64;
+        let rb: std::vec::Vec<f64> = rb.into_iter().map(|v| v - mean).collect();
+        let var = rb.iter().map(|v| v * v).sum::<f64>() / rb.len() as f64;
+        for lag in [53usize, 64] {
+            let mut sum = 0.0;
+            let mut n = 0usize;
+            for row in 0..192 {
+                for x in 0..(512 - lag) {
+                    sum += rb[row * 512 + x] * rb[row * 512 + x + lag];
+                    n += 1;
+                }
+            }
+            let corr = (sum / n as f64) / var;
+            assert!(
+                corr < 0.3,
+                "ColorDyeCloud chroma aliasing at lag {lag}: corr={corr:.3}"
+            );
         }
     }
 

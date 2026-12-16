@@ -1,28 +1,4 @@
 {
-  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_neon#1": {
-    "sha256": "e9d3dafd05303f7138da4e720d31ae3bd0fe4e4bddb56d2191772b8392d0ca4a",
-    "category": "NEON register audit"
-  },
-  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_neon#1": {
-    "sha256": "f555a74c98d4f292d74cf4fa85a599f139bd449ae265534680200b23759b0454",
-    "category": "NEON register audit"
-  },
-  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_coprime_neon#1": {
-    "sha256": "03aff386b319ac83fa7cb5545c011a0ea5ff1dd90e22dd6e2bb09d3efb0ec154",
-    "category": "NEON register audit"
-  },
-  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_coprime_neon#1": {
-    "sha256": "02a31a245193f6657ade12e01ee09f23934a84d3c0a279a1d7474487594d18f0",
-    "category": "NEON register audit"
-  },
-  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_dye_neon#1": {
-    "sha256": "81cb16bbc8a2780c419b13cb41ba26c4a14abfb261374466a02d2d05de1544da",
-    "category": "NEON register audit"
-  },
-  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_dye_neon#1": {
-    "sha256": "091dc37142ac3c9a70135f987b0c40f567ca71f6f6ec3e4c2c79f2b3b9f29d7f",
-    "category": "NEON register audit"
-  },
   "crates/gm1-lut/src/pipeline.rs::tetrahedral_px0_to_d16_neon#1": {
     "sha256": "08c53b198e0117c5071ff55550afa86b5b364df4f7abdb368be9d8a5973e0ba9",
     "category": "NEON register audit"
@@ -65,6 +41,30 @@
   },
   "crates/gm1-firmware/src/lib.rs::fill_u32_neon#2": {
     "sha256": "9b0bdd2c74eb6496cacecee44a73498620db27db59065db9293f320797f434e1",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_quad_bell_neon#1": {
+    "sha256": "ee0c87ca3de3255d922f9c308f2a4959e7d3499559bf0f1c190ee974580c8319",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_quad_bell_neon#1": {
+    "sha256": "a45a22ef28f45b5dc39d43eed28e8ddcad3f045886fb3ecfc03668fe099fa00c",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_quad_asym_neon#1": {
+    "sha256": "608496ea90df6673bac0a9daa184a863a87cac8af2da26c222751de3e09c23aa",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_quad_asym_neon#1": {
+    "sha256": "4281f36c963c61975685fa716ff6e2744d65fe39cfe845ae5e2a1f107dd5643c",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_quad_dye_neon#1": {
+    "sha256": "4051fdf9eb9cfa6d2259e6de36e4cdf7bfce4e83f3c10333403edb5a75839905",
+    "category": "NEON register audit"
+  },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_quad_dye_neon#1": {
+    "sha256": "c4327feb92b6f1fa9ef4493cee48d2432e901b1428bd29784584d80b8183a4e5",
     "category": "NEON register audit"
   }
 }
