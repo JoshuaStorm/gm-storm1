@@ -2062,7 +2062,7 @@ impl SimHarness {
 
         self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
         self.ui.focus_point.visible = false;
-        let cine_idx = (0..self.ui.catalog_count)
+        let cine_idx = (0..usize::from(self.ui.catalog_count))
             .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
             .unwrap_or(0);
 
@@ -2280,7 +2280,7 @@ impl SimHarness {
 
         self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
         self.ui.focus_point.visible = false;
-        let cine_idx = (0..self.ui.catalog_count)
+        let cine_idx = (0..usize::from(self.ui.catalog_count))
             .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
             .unwrap_or(0);
 
@@ -3285,6 +3285,107 @@ mod tests {
 
     fn e2e_out_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/e2e_screenshots")
+    }
+
+    #[test]
+    fn cross_frame_sequence_replay_lock_advance_roll_and_history() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        {
+            let studio = sim.ui.studio_mut();
+            studio.0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1;
+            studio.0[gm1_ui_core::studio::Studio::MANUAL_ADVANCE] = 1;
+            studio.0[gm1_ui_core::studio::Studio::DELAY_REVIEW] = 0;
+            studio.0[gm1_ui_core::studio::Studio::SIDECAR] = 1;
+        }
+        {
+            let lab = &mut sim.ui.active_slot_mut().lab;
+            lab.set(50, 1);
+            lab.set(51, 8);
+            lab.set(52, 1);
+        }
+        sim.rebake_lut();
+
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.studio().used(), 1);
+        assert_eq!(sim.ui.active_slot().roll_shot, 1);
+        assert!(sim.ui.studio().advance_lock());
+        let locked_cfg = sim.sd.get_bytes(CFG_PATH).unwrap().to_vec();
+        let locked_tools = sim.ui.tools.encode();
+        let locked_hash = sim.framebuffer().pixel_hash();
+
+        assert!(!sim.trigger_shutter_capture());
+        assert_eq!(sim.view_model().status_toast.as_str(), "ADVANCE / NEW ROLL");
+        assert_eq!(sim.ui.studio().used(), 1);
+        assert_eq!(sim.ui.active_slot().roll_shot, 1);
+        assert_eq!(sim.framebuffer().pixel_hash(), locked_hash);
+        assert_eq!(sim.sd.get_bytes(CFG_PATH).unwrap(), locked_cfg.as_slice());
+        assert_eq!(sim.ui.tools.encode(), locked_tools);
+
+        sim.ui.studio_mut().set_advance_lock(false);
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.studio().used(), 2);
+        assert_eq!(sim.ui.active_slot().roll_shot, 2);
+        while sim.ui.studio().used() < 6 {
+            sim.ui.studio_mut().set_advance_lock(false);
+            assert!(sim.trigger_shutter_capture());
+        }
+        assert_eq!(sim.ui.studio().used(), 6);
+        assert_eq!(sim.ui.active_slot().roll_shot, 6);
+        assert!(sim.ui.studio().locked());
+        assert!(!sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.studio().used(), 6);
+        assert_eq!(sim.ui.active_slot().roll_shot, 6);
+
+        let generation = sim.ui.studio().generation();
+        sim.ui.studio_mut().new_roll();
+        sim.ui.active_slot_mut().roll_shot = 0;
+        assert_eq!(sim.ui.studio().used(), 0);
+        assert_eq!(sim.ui.studio().generation(), (generation + 1) % 16);
+        assert!(!sim.ui.studio().locked());
+        sim.ui.active_slot_mut().roll_shot = u16::MAX;
+        let shot_id = sim.frame_count;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.active_slot().roll_shot, 0);
+        assert_eq!(sim.ui.studio().used(), 1);
+        let meta = sim
+            .sd
+            .get_bytes(&format!("/PRIVATE/LUMIX/LUTS/SHOT_{shot_id}.BIN"))
+            .expect("metadata snapshot");
+        assert_eq!(&meta[..4], b"GM1S");
+        assert_eq!(meta.len(), gm1_ui_core::shooting::META_BYTES);
+        assert_eq!(
+            gm1_ui_core::crc32_ieee(&meta[..1040]).to_le_bytes(),
+            meta[1040..]
+        );
+
+        // Slot change resets the temporal history; the first frame matches a fresh slot.
+        sim.ui.active_slot_mut().lab.set(52, 0);
+        let lab = sim.ui.active_slot().lab;
+        sim.ui.config.slots[1].lab = lab;
+        sim.ui.studio_mut().set_advance_lock(false);
+        sim.shutter = true;
+        sim.history[1].reset();
+        let source = sim.source_rgb.clone();
+        let render = |sim: &mut SimHarness| {
+            sim.frame.rgb.copy_from_slice(&source);
+            sim.render_effects(sim.ui.active_slot().params);
+            let mut hash = 0xcbf29ce484222325u64;
+            for &b in &sim.frame.rgb[..720 * 3 * 120] {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            hash
+        };
+        let first = render(&mut sim);
+        let second = render(&mut sim);
+        assert_ne!(first, second, "temporal echo must use the previous frame");
+        sim.ui.config.active_slot = 1;
+        let after_slot = render(&mut sim);
+        assert_eq!(after_slot, first, "slot change must reset history");
+        sim.shutter = false;
     }
 
     #[test]

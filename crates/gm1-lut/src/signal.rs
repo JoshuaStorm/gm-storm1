@@ -121,9 +121,9 @@ pub fn estimated_still_ms(settings: &[u8; 180]) -> u32 {
     }
     let chemistry = settings[110..120].iter().any(|&v| v != 0);
     let ipp = if chemistry {
-        1076 // grain-only emulsion + history update
+        905 // grain-only emulsion, history update pruned
     } else if settings[142] != 0 {
-        565 // reaction-diffusion
+        388 // reaction-diffusion
     } else if settings[136..=138].iter().any(|&v| v != 0) {
         423 // channel delay taps
     } else if settings[139] != 0 {
@@ -164,12 +164,18 @@ impl Feedback {
         // SAFETY: all fields are byte arrays overwritten before reads.
         let tmp = unsafe { lease.view::<Work>() };
         let v = &settings.map(|x| x.min(15));
-        let key = (w, h, input.frame.slot);
-        if self.key != key {
-            self.key = key;
-            self.reset()
-        }
         let n = |i: usize| i32::from(v[i]);
+        let history_consumer =
+            v[136..=139].iter().any(|&x| x != 0) || n(120) > 0 || (v[145] != 0 && v[146] != 0);
+        let key = (w, h, input.frame.slot);
+        let same_key = self.key.0 == key.0 && self.key.1 == key.1 && (self.key.2 & 0x7f) == key.2;
+        let stale = self.key.2 & 0x80 != 0;
+        if !same_key {
+            self.key = key;
+            self.reset();
+        } else if history_consumer && stale {
+            self.reset();
+        }
         let serial = if v[145] == 0 {
             input.frame.seed
         } else {
@@ -230,7 +236,7 @@ impl Feedback {
                 let gx = x * W / w;
                 let i = gy * W + gx;
                 let addr = (gy * W + (gx + usize::from(v[122])) % W + usize::from(v[123]) * W) % N;
-                if ready {
+                if ready && history_consumer {
                     for (c, q) in p.iter_mut().enumerate() {
                         if v[136 + c] > 0 {
                             *q = i32::from(delayed[c][i][c]);
@@ -297,9 +303,16 @@ impl Feedback {
             }
             write(row, bytes, packed);
         }
-        let dst = &mut self.taps[(self.count % 4) as usize];
-        for (i, p) in dst.iter_mut().enumerate() {
-            *p = read(data, (i / W * h / H) * w + i % W * w / W, packed);
+        if history_consumer {
+            let dst = &mut self.taps[(self.count % 4) as usize];
+            for (i, p) in dst.iter_mut().enumerate() {
+                *p = read(data, (i / W * h / H) * w + i % W * w / W, packed);
+            }
+            self.key = key;
+        } else {
+            // No active consumer: skip the 40x24 tap copy and mark taps stale.
+            // A later feedback/delay/sort frame resets and seeds history afresh.
+            self.key = (key.0, key.1, key.2 | 0x80);
         }
         self.count = self.count.checked_add(1).unwrap_or(4);
         true
@@ -319,6 +332,96 @@ mod tests {
             audio: 22,
         }
     }
+    fn frequency_reference(block: &mut [[u8; 3]], basis: &[i32; 8], amount: i32) {
+        let dot: i64 = block
+            .iter()
+            .zip(basis)
+            .map(|(&p, &k)| i64::from(y(p)) * i64::from(k))
+            .sum();
+        for (p, &k) in block.iter_mut().zip(basis) {
+            let delta = dot * i64::from(k) / 65536 * i64::from(amount) / 8;
+            *p = p.map(|v| (i64::from(v) - delta).clamp(0, 255) as u8);
+        }
+    }
+
+    fn step_reference(field: &[[u8; 2]; N], next: &mut [[u8; 2]; N], feed: i32) {
+        for (i, dst) in next.iter_mut().enumerate() {
+            let [a, b] = field[i].map(i64::from);
+            let left = if i % W == 0 { i } else { i - 1 };
+            let right = if i % W == W - 1 { i } else { i + 1 };
+            let lap = |c: usize| {
+                [
+                    left,
+                    right,
+                    i.saturating_sub(W).max(i % W),
+                    (i + W).min((H - 1) * W + i % W),
+                ]
+                .iter()
+                .map(|&j| i64::from(field[j][c]) - i64::from(field[i][c]))
+                .sum::<i64>()
+            };
+            let reaction = a * b * b / 65536;
+            dst[0] = (a + lap(0) / 6 - reaction + (255 - a) * i64::from(5 + feed) / 256)
+                .clamp(0, 255) as u8;
+            dst[1] =
+                (b + lap(1) / 12 + reaction - b * i64::from(21 + feed) / 256).clamp(0, 255) as u8;
+        }
+    }
+
+    #[test]
+    fn fixed_point_reference_bounds_for_dct_and_reaction() {
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 24) as u8
+        };
+        let extremes = [[0u8; 3], [255; 3], [0, 128, 255], [255, 0, 128]];
+        for (band, basis) in BASIS.iter().enumerate() {
+            for amount in [0, 1, 7, 15] {
+                for case in 0..80 {
+                    let mut row: [[u8; 3]; 8] = core::array::from_fn(|i| {
+                        if case < extremes.len() {
+                            extremes[(case + i) % extremes.len()]
+                        } else {
+                            [next(), next(), next()]
+                        }
+                    });
+                    let original = row;
+                    let mut reference = row;
+                    frequency(&mut row, band, amount);
+                    frequency_reference(&mut reference, basis, amount);
+                    assert_eq!(row, reference, "band {band} amount {amount} case {case}");
+                    if amount == 0 {
+                        assert_eq!(row, original);
+                    }
+                }
+            }
+        }
+        let mut field = [[0u8; 2]; N];
+        for feed in 0..=15 {
+            for case in 0..12 {
+                for (i, p) in field.iter_mut().enumerate() {
+                    *p = match case {
+                        0 => [0, 0],
+                        1 => [255, 255],
+                        2 => [255, 0],
+                        3 => [0, 255],
+                        _ => [next(), next()],
+                    };
+                    if i % 17 == 0 && case > 3 {
+                        *p = [255, 255];
+                    }
+                }
+                let mut actual = [[0u8; 2]; N];
+                let mut reference = [[0u8; 2]; N];
+                step(&field, &mut actual, feed);
+                step_reference(&field, &mut reference, feed);
+                assert_eq!(actual, reference, "feed {feed} case {case}");
+                field = actual;
+            }
+        }
+    }
+
     #[test]
     fn delays_read_prior_frames_and_reset_on_slot_change() {
         let mut v = [0; 180];
@@ -334,6 +437,36 @@ mod tests {
         assert_eq!(run(90, 0), [10, 10, 90, 10, 10, 90]);
         assert_eq!(run(200, 1), [200; 6]);
     }
+    #[test]
+    fn grain_only_skips_history_and_seeds_feedback_later() {
+        let mut grain = [0u8; 180];
+        grain[110] = 7;
+        let mut state = Feedback::default();
+        let mut frame = [128u8; 8 * 6 * 3];
+        for _ in 0..3 {
+            assert!(state.apply(&grain, &mut frame, (8, 6), false, input(0)));
+        }
+        assert!(state.taps.iter().flatten().all(|p| *p == [0; 3]));
+        let mut taps = [0u8; 180];
+        taps[136] = 1;
+        let mut first = [10u8; 8 * 6 * 3];
+        let mut second = [90u8; 8 * 6 * 3];
+        assert!(state.apply(&taps, &mut first, (8, 6), false, input(0)));
+        assert_eq!(
+            first,
+            [10u8; 8 * 6 * 3],
+            "first consumer frame seeds history"
+        );
+        assert_ne!(state.taps[0][0], [0; 3]);
+        assert!(state.apply(&taps, &mut second, (8, 6), false, input(0)));
+        assert_eq!(&second[..3], &[10, 90, 90]);
+        assert_ne!(
+            second,
+            [90u8; 8 * 6 * 3],
+            "second consumer frame reads seeded tap"
+        );
+    }
+
     #[test]
     fn repeatable_feedback_and_packed_bounds() {
         let mut v = [0; 180];

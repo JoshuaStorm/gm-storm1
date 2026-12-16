@@ -156,6 +156,84 @@ mod tests {
         bake(&v, &mut samples);
         assert!(samples.iter().all(|p| p[0] == p[1] && p[1] == p[2]));
     }
+    fn selective_reference(p: [i32; 3], v: &[u8; 180]) -> [i32; 3] {
+        let (h, c, lo) = hue(p);
+        if c == 0 {
+            return p;
+        }
+        let n = |i: usize| i64::from(v[i]);
+        let band = h as usize / 192;
+        let mix = |start: usize| {
+            let a = n(start + band) - 8;
+            let b = n(start + (band + 1) % 8) - 8;
+            a * i64::from(192 - h % 192) + b * i64::from(h % 192)
+        };
+        let target = n(74) * 96;
+        let distance = (i64::from(h) - target + 768).rem_euclid(1536) - 768;
+        let range = 48 + 24 * n(75);
+        let mask = (range - distance.abs()).max(0) * 256 / range;
+        let replacement = n(76) * 96;
+        let turn = (replacement - i64::from(h) + 768).rem_euclid(1536) - 768;
+        let new_h = (i64::from(h) + mix(50) / 16 + turn * mask * n(77) / (256 * 15)) as i32;
+        let mid = i64::from(lo + c / 2);
+        let sat = (i64::from(c) * (3072 + mix(58)) / 3072).min(2 * mid.min(4096 - mid)) as i32;
+        let light = (mix(66) * i64::from(c) / 24576) as i32;
+        let grey = luma(p);
+        let isolate = ((256 - mask) * n(78) / 15) as i32;
+        let protect = if (12..=164).contains(&h) {
+            i32::from(v[79])
+        } else {
+            0
+        };
+        let mut out = wheel(new_h, sat);
+        for (i, q) in out.iter_mut().enumerate() {
+            let x = *q + mid as i32 - sat / 2 + light;
+            let keyed = x + (grey - x) * isolate / 256;
+            *q = keyed + (p[i] - keyed) * protect / 15;
+        }
+        out
+    }
+
+    #[test]
+    fn selective_matches_wide_reference_at_extrema_and_random_inputs() {
+        let mut seed = 0x1234_5678u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 16) as u8 % 16
+        };
+        let pixels = [
+            [0, 0, 0],
+            [4096, 4096, 4096],
+            [4096, 0, 0],
+            [0, 4096, 0],
+            [0, 0, 4096],
+            [4096, 4096, 0],
+            [0, 4096, 4096],
+            [4096, 0, 4096],
+            [2048, 2048, 2048],
+        ];
+        for case in 0..400 {
+            let v = core::array::from_fn::<_, 180, _>(|_| next());
+            for px in pixels {
+                assert_eq!(
+                    selective(px, &v),
+                    selective_reference(px, &v),
+                    "case {case}"
+                );
+            }
+            let p = [
+                i32::from(next()) * 256,
+                i32::from(next()) * 256,
+                i32::from(next()) * 256,
+            ];
+            assert_eq!(
+                selective(p, &v),
+                selective_reference(p, &v),
+                "random {case}"
+            );
+        }
+    }
+
     #[test]
     fn hue_key_leaves_unselected_colors_alone() {
         let mut v = controls();

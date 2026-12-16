@@ -172,12 +172,78 @@ class TestUnicornArmPayload(unittest.TestCase):
                     b"DOMAIN_MIN 0 1 2\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n",
                     b"DOMAIN_MAX nan 1 1\nLUT_3D_SIZE 2\n", b"LUT_3D_SIZE abc\n",
                     b"LUT_1D_SIZE 2\n0 0 0\n1.0 1.0 extra\n", shaper + b"0 0 0\n",
-                    b"LUT_1D_SIZE 2\n0.0 0.0 0.0\n"):
+                    b"LUT_1D_SIZE 2\n0.0 0.0 0.0\n",
+                    b"LUT_3D_SIZE\n", b"LUT_3D_SIZE 1\n", b"LUT_3D_SIZE 66\n",
+                    b"LUT_1D_SIZE\n", b"LUT_1D_SIZE 1\n",
+                    b"TITLE \"only\"\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n",
+                    b"DOMAIN_MIN 0 0\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n",
+                    b"DOMAIN_MIN 0 0 0 0\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n",
+                    b"UNKNOWN 1 2 3\n", b"LUT_3D_SIZE 2\n0 0\n",
+                    b"LUT_3D_SIZE 2\n0 0 0 0\n", b"LUT_3D_SIZE 2\nnan 0 0\n",
+                    b"LUT_3D_SIZE 2\n" + b"0 0 0\n" * 7,
+                    b"LUT_3D_SIZE 2\n" + b"0 0 0\n" * 9):
             self.mu.mem_write(data, bad)
             self.assertEqual(self._call(load, data, len(bad), 0), 1)
             self.mu.mem_write(data, bytes([35, 128, 180, 128]))
             self.assertEqual(self._call(jpeg, data, 4), 0)
             self.assertEqual(bytes(self.mu.mem_read(data, 4)), bytes([35, 128, 180, 128]))
+        valid_cube = b"LUT_3D_SIZE 2\n" + b"0 0 0\n" * 8
+        self.mu.mem_write(data, valid_cube)
+        self.assertEqual(self._call(load, data, len(valid_cube), 0), 0)
+        token_cube = (
+            b"TITLE \"TOKENS\"\n\r\n# comment\r\nLUT_3D_SIZE 2\r\n"
+            b"+0.5 1e-3 1E+1\n"
+            b"0.0 -0.0 0.250000\n"
+            b"1.0000000000000000000001 0.999999 2.5e0\n"
+            b"1e-20 1e20 0.125\n"
+            b".5 0.5 0.5\n"
+            b"1 0 0\n"
+            b"0 1 0\n"
+            b"0 0 1\n"
+        )
+        self.mu.mem_write(data, token_cube)
+        self.assertEqual(self._call(load, data, len(token_cube), 0), 0)
+        for bad in (b"LUT_3D_SIZE 999999999999999999999999999999\n",
+                    b"LUT_3D_SIZE 2\n1e\n0 0 0\n",
+                    b"LUT_3D_SIZE 2\n1e999 0 0\n",
+                    b"LUT_3D_SIZE 2\n. 0 0\n",
+                    b"LUT_3D_SIZE 2\n+ 0 0\n",
+                    b"LUT_3D_SIZE 2\n0. 0 0\n",
+                    b"LUT_3D_SIZE 2\n00000000000000000000000000000000000000000000000000000000000001 0 0\n"):
+            self.mu.mem_write(data, bad)
+            self.assertEqual(self._call(load, data, len(bad), 0), 1)
+        # Short 34 and 65 headers execute the streaming decimation rows before count rejection.
+        for bad in (b"LUT_3D_SIZE 34\n" + b"0.5 0.5 0.5\n" * 10,
+                    b"LUT_3D_SIZE 65\n" + b"0.5 0.5 0.5\n" * 10):
+            self.mu.mem_write(data, bad)
+            self.assertEqual(self._call(load, data, len(bad), 0), 1)
+        # Overflowing integer tokens in vlt/3dl paths.
+        for fmt, bad in [
+            (1, b"LUT_3D_SIZE 2\n70000 0 0\n"),
+            (1, b"LUT_3D_SIZE 2\n999999999999999999999 0 0\n"),
+            (2, b"Mesh 0 12\n70000 0 0\n"),
+        ]:
+            self.mu.mem_write(data, bad)
+            self.assertEqual(self._call(load, data, len(bad), fmt), 1)
+        self.assertEqual(self._call(load, data, 7, 0), 1)
+        self.assertEqual(self._call(load, 0, 16, 0), 1)
+        self.assertEqual(self._call(load, data, len(bad), 3), 1)
+        # .vlt malformed and edge branches.
+        for bad in (b"LUT_3D_SIZE 34\n", b"LUT_3D_SIZE\n", b"LUT_3D_SIZE 2 extra\n",
+                    b"LUT_3D_SIZE 2\n0 0\n", b"LUT_3D_SIZE 2\n0 x 0\n",
+                    b"LUT_3D_SIZE 2\n0 0 0 0\n", b"LUT_3D_SIZE 2\n" + b"0 0 0\n" * 9):
+            self.mu.mem_write(data, bad)
+            self.assertEqual(self._call(load, data, len(bad), 1), 1)
+        # 10-bit .3dl and malformed 3DL branches.
+        three_dl = b"Mesh 0 12\n" + b"".join(
+            f"{i * 100} {i * 50} {1023 - i}\n".encode() for i in range(8)
+        ) * 1
+        self.mu.mem_write(data, three_dl)
+        self.assertEqual(self._call(load, data, len(three_dl), 2), 0)
+        for bad in (b"Mesh 0 12\n0 0\n", b"Mesh 0 12\n0 x 0\n",
+                    b"Mesh 0 12\n" + b"1 2 3\n" * 9):
+            self.mu.mem_write(data, bad)
+            self.assertEqual(self._call(load, data, len(bad), 2), 1)
         model = b"GMN1" + bytes(1880)
         self.mu.mem_write(data, model)
         self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)-1), 1)
@@ -420,6 +486,352 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(self._call(capture, desc), 0xfffffffc)
         self.assertEqual(bytes(self.mu.mem_read(data,len(source))), frozen)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
+
+    def test_cross_frame_roll_sequence_replay(self) -> None:
+        import zlib
+        from unicorn.arm_const import UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
+
+        cold = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        capture = struct.unpack_from("<I", self.payload, 33 * 4)[0]
+        preview = struct.unpack_from("<I", self.payload, 36 * 4)[0]
+        tools_io = struct.unpack_from("<I", self.payload, 37 * 4)[0]
+        metadata = struct.unpack_from("<I", self.payload, 40 * 4)[0]
+        self.assertEqual(self._call(cold), 0x53545231)
+        base = 0x34000000
+        self.mu.mem_map(base, 0x400000)
+        config_ptr = base + 0x100
+        service = base + 0x1000
+        desc = base + 0x2000
+        data = base + 0x10000
+        snap = base + 0x80
+        meta_out = base + 0x20000
+        self.mu.mem_write(service, bytes.fromhex("1eff2fe1"))
+        files = {}
+
+        def set_nibble(buf, byte, high, value):
+            shift = 4 if high else 0
+            buf[byte] = (buf[byte] & ~(0xF << shift)) | ((value & 0xF) << shift)
+
+        def set_lab(buf, slot, setting, value):
+            if setting < 24:
+                byte = 16 + 80 * slot + 68 + setting // 2
+            else:
+                byte = 416 + 18 * slot + (setting - 24) // 2
+            set_nibble(buf, byte, setting % 2 == 1, value)
+
+        def set_studio(buf, slot, setting, value):
+            set_nibble(buf, 8 + slot * 90 + setting // 2, setting % 2 == 1, value)
+
+        def fix_crc(buf):
+            struct.pack_into("<I", buf, 508, zlib.crc32(buf[:508]))
+
+        def service_hook(uc, address, size, unused):
+            write = uc.reg_read(UC_ARM_REG_R0)
+            name = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 64)).split(b"\0")[0]
+            key = "tools" if name.endswith(b"STORM1_TOOLS.BIN") else "config" if name.endswith(b"STORM1_CFG.BIN") else None
+            ptr, n = uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)
+            if write:
+                if key:
+                    files[key] = bytes(uc.mem_read(ptr, n))
+                    uc.reg_write(UC_ARM_REG_R0, n)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                return
+            content = files.get(key, b"")
+            uc.mem_write(ptr, content[:n])
+            uc.reg_write(UC_ARM_REG_R0, len(content))
+
+        self.mu.hook_add(UC_HOOK_CODE, service_hook, begin=service, end=service)
+        self.assertEqual(self._call(self.fn_save_config_bytes, config_ptr, 512), 512)
+        cfg = bytearray(self.mu.mem_read(config_ptr, 512))
+        self.assertEqual(self._call(tools_io, service, 1), 0)
+        tools = bytearray(files["tools"])
+        for slot in (0, 1):
+            set_lab(cfg, slot, 50, 1)
+            set_lab(cfg, slot, 51, 8)
+            set_lab(cfg, slot, 52, 1)
+        cfg[5] = 0
+        fix_crc(cfg)
+        for setting, value in [(159, 1), (160, 1), (161, 1), (162, 0), (170, 0), (171, 0), (172, 0), (173, 0)]:
+            set_studio(tools, 0, setting, value)
+        fix_crc(tools)
+        files["config"], files["tools"] = bytes(cfg), bytes(tools)
+        self.mu.mem_write(config_ptr, files["config"])
+        self.assertEqual(self._call(self.fn_load_config_bytes, config_ptr, 512), 0)
+        self.assertEqual(self._call(tools_io, service, 0), 0)
+
+        def cfg_now():
+            self.assertEqual(self._call(self.fn_save_config_bytes, snap, 512), 512)
+            return bytes(self.mu.mem_read(snap, 512))
+
+        def tools_now():
+            self.assertEqual(self._call(tools_io, service, 1), 0)
+            return bytes(files["tools"])
+
+        def reload_tools(mutator=None):
+            buf = bytearray(files["tools"])
+            if mutator:
+                mutator(buf)
+            fix_crc(buf)
+            files["tools"] = bytes(buf)
+            self.assertEqual(self._call(tools_io, service, 0), 0)
+
+        def used_and_lock():
+            buf = tools_now()
+            used = (buf[8 + 85] & 15) + 16 * ((buf[8 + 85] >> 4) & 15)
+            lock = buf[8 + 86] & 15
+            generation = (buf[8 + 86] >> 4) & 15
+            return used, lock, generation
+
+        def frame(w, h, offset):
+            stride = w * 2
+            size = stride * h
+            src = bytes(((i * 37 + i // 11 + offset) % 256) for i in range(size))
+            self.mu.mem_write(data, src + b"guard")
+            self.mu.mem_write(
+                desc,
+                struct.pack("<7I", data, size, w, h, stride, int.from_bytes(b"YUYV", "little"), 1),
+            )
+            return src, size
+
+        src, size = frame(64, 32, 1)
+        stages = self._call(capture, desc)
+        self.assertNotIn(stages, (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
+        self.assertTrue(stages & (1 << 10))
+        self.assertTrue(stages & (1 << 13))
+        self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 1)
+        self.assertEqual(used_and_lock()[:2], (1, 1))
+
+        src, size = frame(64, 32, 2)
+        locked_before = bytes(self.mu.mem_read(data, size))
+        self.assertEqual(self._call(capture, desc), 0xFFFFFFFC)
+        self.assertEqual(bytes(self.mu.mem_read(data, size)), locked_before)
+        self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 1)
+        self.assertEqual(used_and_lock()[:2], (1, 1))
+
+        reload_tools(lambda b: set_studio(b, 0, 172, 0))
+        frame(64, 32, 3)
+        self.assertNotIn(self._call(capture, desc), (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
+        self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 2)
+        self.assertEqual(used_and_lock()[:2], (2, 1))
+
+        for expected in range(3, 7):
+            reload_tools(lambda b: set_studio(b, 0, 172, 0))
+            frame(64, 32, expected)
+            self.assertNotIn(self._call(capture, desc), (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
+            self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], expected)
+            self.assertEqual(used_and_lock()[0], expected)
+        reload_tools(lambda b: set_studio(b, 0, 172, 0))
+        frame(64, 32, 7)
+        before = bytes(self.mu.mem_read(data, size))
+        self.assertEqual(self._call(capture, desc), 0xFFFFFFFC)
+        self.assertEqual(bytes(self.mu.mem_read(data, size)), before)
+
+        def new_roll(b):
+            set_studio(b, 0, 170, 0)
+            set_studio(b, 0, 171, 0)
+            set_studio(b, 0, 172, 0)
+            set_studio(b, 0, 173, 1)
+
+        reload_tools(new_roll)
+        self.assertEqual(used_and_lock(), (0, 0, 1))
+        frame(64, 32, 8)
+        self.assertNotIn(self._call(capture, desc), (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
+        self.assertEqual(used_and_lock()[0], 1)
+
+        # Roll counter wraps at 16 bits while Lab roll length is active.
+        reload_tools(lambda b: (set_studio(b, 0, 170, 0), set_studio(b, 0, 171, 0), set_studio(b, 0, 172, 0)))
+        cfg = bytearray(files["config"])
+        struct.pack_into("<H", cfg, 8, 0xFFFF)
+        fix_crc(cfg)
+        files["config"] = bytes(cfg)
+        self.mu.mem_write(config_ptr, files["config"])
+        self.assertEqual(self._call(self.fn_load_config_bytes, config_ptr, 512), 0)
+        frame(64, 32, 9)
+        stages = self._call(capture, desc)
+        self.assertTrue(stages & (1 << 10))
+        self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 0)
+        self.assertEqual(used_and_lock()[0], 1)
+
+        # Disable transport roll length so temporal history keys can be isolated.
+        cfg = bytearray(files["config"])
+        set_lab(cfg, 0, 52, 0)
+        set_lab(cfg, 1, 52, 0)
+        cfg[5] = 0
+        fix_crc(cfg)
+        files["config"] = bytes(cfg)
+        self.mu.mem_write(config_ptr, files["config"])
+        self.assertEqual(self._call(self.fn_load_config_bytes, config_ptr, 512), 0)
+
+        def preview_frame_bytes(w, h, offset):
+            src, size = frame(w, h, offset)
+            rc = self._call(preview, desc)
+            self.assertNotIn(rc, (0xFFFFFFFE, 0xFFFFFFFF))
+            return bytes(self.mu.mem_read(data, size))
+
+        p0 = preview_frame_bytes(64, 32, 5)
+        p1 = preview_frame_bytes(64, 32, 5)
+        self.assertNotEqual(p0, p1)
+        s0 = preview_frame_bytes(96, 48, 5)
+        s1 = preview_frame_bytes(96, 48, 5)
+        self.assertNotEqual(s0, s1)
+        self.assertEqual(preview_frame_bytes(64, 32, 5), p0)
+        cfg = bytearray(files["config"])
+        cfg[5] = 1
+        fix_crc(cfg)
+        files["config"] = bytes(cfg)
+        self.mu.mem_write(config_ptr, files["config"])
+        self.assertEqual(self._call(self.fn_load_config_bytes, config_ptr, 512), 0)
+        q0 = preview_frame_bytes(64, 32, 5)
+        self.assertEqual(q0, p0)
+        self.assertNotEqual(preview_frame_bytes(64, 32, 5), q0)
+
+        # Metadata snapshot binds the pre-capture config and Studio sectors.
+        cfg = bytearray(files["config"])
+        cfg[5] = 0
+        fix_crc(cfg)
+        files["config"] = bytes(cfg)
+        self.mu.mem_write(config_ptr, files["config"])
+        self.assertEqual(self._call(self.fn_load_config_bytes, config_ptr, 512), 0)
+        reload_tools(lambda b: (set_studio(b, 0, 170, 0), set_studio(b, 0, 171, 0), set_studio(b, 0, 172, 0), set_studio(b, 0, 159, 1)))
+        cfg_before, tools_before = cfg_now(), tools_now()
+        frame(64, 32, 11)
+        self.assertNotIn(self._call(capture, desc), (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
+        self.assertEqual(self._call(metadata, meta_out, 1044), 1044)
+        meta = bytes(self.mu.mem_read(meta_out, 1044))
+        self.assertEqual(meta[:4], b"GM1S")
+        self.assertEqual(zlib.crc32(meta[:1040]), struct.unpack_from("<I", meta, 1040)[0])
+        self.assertEqual(meta[16:528], cfg_before)
+        self.assertEqual(meta[528:1040], tools_before)
+
+    def test_signal_fixed_point_arm_replay(self) -> None:
+        import os
+        import subprocess
+        import tempfile
+        from unicorn.arm_const import UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "signal_fixtures.bin"
+            subprocess.run(
+                ["cargo", "test", "-q", "-p", "gm1-firmware", "--lib", "signal_fixed_point_arm_fixture"],
+                cwd=ROOT,
+                check=True,
+                env=dict(os.environ, GM1_SIGNAL_FIXTURES=str(path)),
+            )
+            blob = path.read_bytes()
+        config = blob[:512]
+        tools = blob[512:1024]
+        off = 1024
+        frames = []
+        for _ in range(2):
+            length = struct.unpack_from("<I", blob, off)[0]
+            off += 4
+            source = blob[off:off + length]
+            off += length
+            expected = blob[off:off + length]
+            off += length
+            frames.append((source, expected))
+        self.assertEqual(off, len(blob))
+
+        self.assertEqual(self._call(self.fn_entry), 0x53545231)
+        base = 0x34000000
+        self.mu.mem_map(base, 0x200000)
+        config_ptr, service, desc, data = base + 0x100, base + 0x1000, base + 0x2000, base + 0x10000
+        self.mu.mem_write(service, bytes.fromhex("1eff2fe1"))
+
+        def service_hook(uc, address, size, unused):
+            name = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 64)).split(b"\0")[0]
+            ptr, n = uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)
+            if uc.reg_read(UC_ARM_REG_R0):
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                return
+            content = tools if name.endswith(b"STORM1_TOOLS.BIN") else config if name.endswith(b"STORM1_CFG.BIN") else b""
+            uc.mem_write(ptr, content[:n])
+            uc.reg_write(UC_ARM_REG_R0, len(content))
+
+        self.mu.hook_add(UC_HOOK_CODE, service_hook, begin=service, end=service)
+        tools_io = struct.unpack_from("<I", self.payload, 37 * 4)[0]
+        preview = struct.unpack_from("<I", self.payload, 36 * 4)[0]
+        self.mu.mem_write(config_ptr, config)
+        self.assertEqual(self._call(self.fn_load_config_bytes, config_ptr, 512), 0)
+        self.assertEqual(self._call(tools_io, service, 0), 0)
+        for source, expected in frames:
+            self.mu.mem_write(data, source + b"guard")
+            self.mu.mem_write(
+                desc,
+                struct.pack("<7I", data, len(source), 96, 48, 192, int.from_bytes(b"YUYV", "little"), 1),
+            )
+            rc = self._call(preview, desc)
+            self.assertNotEqual(rc, 0xFFFFFFFE)
+            self.assertNotEqual(rc, 0xFFFFFFFF)
+            self.assertEqual(bytes(self.mu.mem_read(data, len(source))), expected)
+            self.assertEqual(self.mu.mem_read(data + len(source), 5), b"guard")
+
+    def test_memory_boundary_guards(self) -> None:
+        import struct
+        from unicorn.arm_const import UC_ARM_REG_R1
+
+        cold = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        preview = struct.unpack_from("<I", self.payload, 36 * 4)[0]
+        live = struct.unpack_from("<I", self.payload, 31 * 4)[0]
+        self.assertEqual(self._call(cold), 0x53545231)
+        base = 0x34000000
+        self.mu.mem_map(base, 0x200000)
+        exact = 0x3FFFF000
+        self.mu.mem_map(exact, 0x1000)
+        desc = base + 0x100
+        source = bytes((i * 29 + i // 7) % 256 for i in range(64 * 32 * 2))
+        self.mu.mem_write(exact, source)
+        yuyv = int.from_bytes(b"YUYV", "little")
+        frame = [exact, len(source), 64, 32, 128, yuyv, 1]
+        self.mu.mem_write(desc, struct.pack("<7I", *frame))
+        rc = self._call(preview, desc)
+        self.assertNotIn(rc, (0xFFFFFFFE, 0xFFFFFFFF))
+
+        # Exact end + 1 byte over the 32-bit window must be rejected without reading.
+        self.mu.mem_write(desc, struct.pack("<7I", exact + 1, *frame[1:]))
+        self.assertEqual(self._call(preview, desc), 0xFFFFFFFF)
+        # Misaligned descriptor pointer.
+        self.mu.mem_write(desc, struct.pack("<7I", *frame))
+        self.assertEqual(self._call(preview, desc + 1), 0xFFFFFFFF)
+        # Descriptor overlapping the frame buffer.
+        data = base + 0x1000
+        self.mu.mem_write(data, source)
+        self.mu.mem_write(data, struct.pack("<7I", data, *frame[1:]))
+        self.assertEqual(self._call(preview, data), 0xFFFFFFFF)
+        # Invalid ownership/format/geometry/stride combinations.
+        bad_frames = [
+            [data, len(source), 64, 32, 128, yuyv, 2],
+            [data, len(source), 64, 32, 128, 0, 1],
+            [data, len(source), 63, 32, 128, yuyv, 1],
+            [data, len(source), 64, 32, 132, yuyv, 1],
+            [data, len(source) - 4, 64, 32, 128, yuyv, 1],
+            [data, len(source), 8194, 32, 16388, yuyv, 1],
+        ]
+        for bad in bad_frames:
+            self.mu.mem_write(desc, struct.pack("<7I", *bad))
+            self.assertEqual(self._call(preview, desc), 0xFFFFFFFF)
+        # Frame buffer inside the reserved arena/code cave is external-invalid.
+        arena_frame = [0x13000000, len(source), 64, 32, 128, yuyv, 1]
+        self.mu.mem_write(desc, struct.pack("<7I", *arena_frame))
+        self.assertEqual(self._call(preview, desc), 0xFFFFFFFF)
+
+        # Live overlay overlap and alignment guards.
+        overlay = base + 0x40000
+        osd_bytes = 720 * 480 * 4
+        values = [data, len(source), 64, 32, 128, yuyv, 1,
+                  overlay, osd_bytes, 250, 800, 0, 80, 120, 0, -1, 0, 0]
+        self.mu.mem_write(desc, struct.pack("<18i", *values))
+        rc = self._call(live, desc)
+        self.assertNotIn(rc, (0xFFFFFFFE, 0xFFFFFFFF))
+        for idx, bad in [(7, data), (7, overlay + 2), (1, overlay)]:
+            test = values.copy()
+            test[idx] = bad
+            if idx == 1:
+                test[0] = overlay
+            self.mu.mem_write(desc, struct.pack("<18i", *test))
+            self.assertEqual(self._call(live, desc), 0xFFFFFFFF)
+        self.assertEqual(self._call(live, desc + 1), 0xFFFFFFFF)
 
     def test_grade_pipeline_arm_parity(self) -> None:
         import os

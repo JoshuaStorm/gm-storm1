@@ -17,6 +17,9 @@ pub struct CameraFrame {
     pub owner: u32,
 }
 
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<CameraFrame>() == 28);
+
 fn external(ptr: *const u8, bytes: usize) -> bool {
     let addr = ptr as usize;
     valid_span(ptr, bytes)
@@ -93,6 +96,9 @@ pub struct LiveFrame {
     pub arg0: i32,
     pub arg1: i32,
 }
+
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<LiveFrame>() == 72);
 
 /// Update a dedicated transparent ARGB8888 back buffer. Return input state and
 /// side effects as in gm1_on_input_event. Bit zero requests the stock plane.

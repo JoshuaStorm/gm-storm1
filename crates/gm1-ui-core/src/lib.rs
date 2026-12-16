@@ -801,7 +801,7 @@ pub struct UiViewModel {
 pub struct UiController {
     pub audio_level: u8,
     pub tools: studio::Toolkit,
-    pub studio_cursor: usize,
+    pub studio_cursor: u8,
     pub mapper: InputMapper,
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
@@ -817,21 +817,21 @@ pub struct UiController {
     pub config: StormConfig,
     /// Whether the active LUT's off-lattice probe recommends `ModeB17_L1Cache` over `ModeA`.
     pub auto_recommend_l1_17: bool,
-    pub capture_busy_frames: u16,
-    pub capture_total_frames: u16,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
     pub preview_quality: gm1_lut::lab::Quality,
-    pub lab_cursor: usize,
+    pub lab_cursor: u8,
     pub glitch_rack_tab: GlitchRackTab,
     pub glitch_rack_layer: GlitchLayer,
-    pub catalog_count: usize,
+    pub catalog_count: u8,
     pub catalog_names: [FixedName; MAX_CATALOG_LUTS],
     pub histogram_bins: [u8; 16],
     pub highlight_clipping: bool,
     pub shadow_clipping: bool,
     pub battery_pct: u8,
     pub remaining_shots: u16,
+    pub capture_busy_frames: u16,
+    pub capture_total_frames: u16,
     pub level_enabled: bool,
     pub roll_tenths_deg: i16,
     pub status_toast: FixedName,
@@ -920,7 +920,7 @@ impl UiController {
     /// Populates the available `.cube` catalog discovered under `/PRIVATE/LUMIX/LUTS/`.
     pub fn set_catalog(&mut self, names: &[&str]) {
         let count = names.len().clamp(1, MAX_CATALOG_LUTS);
-        self.catalog_count = count;
+        self.catalog_count = count as u8;
         for (i, &name) in names.iter().take(MAX_CATALOG_LUTS).enumerate() {
             self.catalog_names[i] = FixedName::new(name);
         }
@@ -938,7 +938,8 @@ impl UiController {
     /// Restores persisted `STORM1_CFG.BIN` state (e.g. after boot/reboot).
     pub fn load_config(&mut self, cfg: StormConfig) {
         self.config = cfg;
-        let idx = (self.active_slot().lut_index as usize).min(self.catalog_count.saturating_sub(1));
+        let idx = (self.active_slot().lut_index as usize)
+            .min(usize::from(self.catalog_count.saturating_sub(1)));
         self.active_slot_mut().lut_index = idx as u8;
         self.status_toast = FixedName::new("CFG RESTORED");
     }
@@ -1369,7 +1370,7 @@ impl UiController {
             CameraAction::TouchAt { x, y } if x >= 380 && y >= 80 => {
                 // Mode 1 right panel: x >= 380, rows of 40px starting at y = 80
                 let row = ((y - 80) / 40) as usize;
-                if row < self.catalog_count {
+                if row < usize::from(self.catalog_count) {
                     let name = self.catalog_names[row];
                     let slot = self.active_slot_mut();
                     slot.lut_index = row as u8;
@@ -1732,22 +1733,22 @@ impl UiController {
                 x: 451..,
                 y: 0..=39,
             } => {
-                self.lab_cursor = (self.lab_cursor + 10) % n;
+                self.lab_cursor = ((usize::from(self.lab_cursor) + 10) % n) as u8;
                 return UiSideEffect::None;
             }
             CameraAction::NavigateDown => {
-                self.lab_cursor = (self.lab_cursor + 1) % n;
+                self.lab_cursor = ((usize::from(self.lab_cursor) + 1) % n) as u8;
                 return UiSideEffect::None;
             }
             CameraAction::NavigateUp => {
-                self.lab_cursor = (self.lab_cursor + n - 1) % n;
+                self.lab_cursor = ((usize::from(self.lab_cursor) + n - 1) % n) as u8;
                 return UiSideEffect::None;
             }
             CameraAction::NavigateLeft => -1,
             CameraAction::NavigateRight => 1,
             CameraAction::DialDelta(d) => d,
             CameraAction::Confirm => {
-                let i = self.lab_cursor;
+                let i = usize::from(self.lab_cursor);
                 self.active_slot_mut().lab.set(i, 0);
                 return Self::lab_edit_effect(i);
             }
@@ -1759,7 +1760,7 @@ impl UiController {
                 return UiSideEffect::LutParamsChanged;
             }
             CameraAction::TouchAt { x, y } if x >= 360 && (40..440).contains(&y) => {
-                self.lab_cursor = self.lab_cursor / 10 * 10 + (y as usize - 40) / 40;
+                self.lab_cursor = (self.lab_cursor / 10) * 10 + ((y - 40) / 40) as u8;
                 if x < 540 {
                     -1
                 } else {
@@ -1768,7 +1769,7 @@ impl UiController {
             }
             _ => return UiSideEffect::None,
         };
-        let i = self.lab_cursor;
+        let i = usize::from(self.lab_cursor);
         let lab = &mut self.active_slot_mut().lab;
         lab.set(i, lab.get(i).saturating_add_signed(delta));
         Self::lab_edit_effect(i)
@@ -1951,7 +1952,7 @@ impl UiController {
     }
 
     fn step_lut_selection(&mut self, delta: i32) -> UiSideEffect {
-        let n = self.catalog_count.max(1) as i32;
+        let n = i32::from(self.catalog_count.max(1));
         let cur = self.active_slot().lut_index as i32;
         let next = (cur + delta).rem_euclid(n) as usize;
         let name = self.catalog_names[next];
@@ -1970,7 +1971,7 @@ impl UiController {
 
     /// Selects the secondary LUT B index for Dual-LUT A/B blending.
     pub fn set_secondary_lut(&mut self, index: usize) -> UiSideEffect {
-        let clamped = index.min(self.catalog_count.saturating_sub(1));
+        let clamped = index.min(usize::from(self.catalog_count.saturating_sub(1)));
         self.active_slot_mut().lut_b_index = clamped as u8;
         UiSideEffect::LutSelectionChanged { index: clamped }
     }
@@ -1978,7 +1979,8 @@ impl UiController {
     /// Emits a pure, immutable `UiViewModel` snapshot for the current frame.
     pub fn view_model(&self) -> UiViewModel {
         let slot = *self.active_slot();
-        let sec_idx = (slot.lut_b_index as usize).min(self.catalog_count.saturating_sub(1));
+        let sec_idx =
+            (slot.lut_b_index as usize).min(usize::from(self.catalog_count.saturating_sub(1)));
         UiViewModel {
             shell_mode: self.shell_mode,
             active_screen: self.active_screen,
@@ -2010,11 +2012,11 @@ impl UiController {
             lab: slot.lab,
             preview_quality: self.preview_quality,
             studio: *self.studio(),
-            studio_cursor: self.studio_cursor,
-            lab_cursor: self.lab_cursor,
+            studio_cursor: usize::from(self.studio_cursor),
+            lab_cursor: usize::from(self.lab_cursor),
             glitch_rack_tab: self.glitch_rack_tab,
             glitch_rack_layer: self.glitch_rack_layer,
-            catalog_count: self.catalog_count,
+            catalog_count: usize::from(self.catalog_count),
             catalog_names: self.catalog_names,
             histogram_bins: self.histogram_bins,
             highlight_clipping: self.highlight_clipping,
@@ -2168,10 +2170,13 @@ mod tests {
 
         ui.studio_mut().0[80] = 12;
         let local_ms = ui.estimated_shot_ms();
-        assert!(local_ms > base_ms + 30_000);
+        assert_eq!(local_ms, base_ms + gm1_lut::measured_ipp_to_still_ms(356));
         ui.studio_mut().0[136] = 1;
         let feedback_ms = ui.estimated_shot_ms();
-        assert!(feedback_ms > local_ms + 25_000);
+        assert_eq!(
+            feedback_ms,
+            local_ms + gm1_lut::measured_ipp_to_still_ms(423)
+        );
         ui.start_capture_progress();
         let expected =
             ((u64::from(feedback_ms) * 30).div_ceil(1000)).min(u64::from(u16::MAX)) as u16;

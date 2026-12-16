@@ -155,6 +155,9 @@ pub struct DispatchTable {
     pub snap_position: unsafe extern "C" fn(*const u16, usize) -> u32,
 }
 
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<DispatchTable>() == 168);
+
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".rodata.gm1_dispatch")]
 pub static GM1_DISPATCH: DispatchTable = DispatchTable {
@@ -1765,6 +1768,141 @@ mod tests {
     use super::*;
 
     #[test]
+    fn signal_fixed_point_arm_fixture() {
+        use gm1_ui_core::studio::{Studio, Toolkit};
+        let mut cfg = StormConfig::default();
+        cfg.slots[0].engine_mode = LutEngineMode::ModeA_HybridIsp;
+        let mut tools = Toolkit::default();
+        let s = &mut tools.0[0];
+        s.0[Studio::CAMERA_PROFILE] = 0;
+        s.0[110] = 0;
+        s.0[121] = 2;
+        s.0[134] = 2;
+        s.0[135] = 10;
+        s.0[136] = 1;
+        s.0[137] = 2;
+        s.0[138] = 3;
+        s.0[139] = 8;
+        s.0[140] = 2;
+        s.0[141] = 3;
+        s.0[142] = 8;
+        s.0[143] = 4;
+        let mut frames = Vec::new();
+        let mut state = gm1_lut::signal::Feedback::default();
+        for frame in 0..2u32 {
+            let mut input = vec![0u8; 96 * 48 * 2];
+            for y in 0..48usize {
+                for x in (0..96usize).step_by(2) {
+                    let i = (y * 96 + x) * 2;
+                    input[i] = ((x * 7 + y * 5 + frame as usize * 19) % 256) as u8;
+                    input[i + 1] = (80 + (x + frame as usize * 3) % 96) as u8;
+                    input[i + 2] = ((x * 11 + y * 3 + 50 + frame as usize * 13) % 256) as u8;
+                    input[i + 3] = (170 - (y + frame as usize * 5) % 120) as u8;
+                }
+            }
+            let mut output = input.clone();
+            assert!(state.apply(
+                &s.0,
+                &mut output,
+                (96, 48),
+                true,
+                gm1_lut::signal::Input {
+                    frame: gm1_lut::lab::Frame {
+                        seed: frame,
+                        slot: 0,
+                        shot: 0,
+                    },
+                    audio: 0,
+                },
+            ));
+            frames.push((input, output));
+        }
+        if let Some(path) = std::env::var_os("GM1_SIGNAL_FIXTURES") {
+            let mut file = Vec::new();
+            file.extend_from_slice(&cfg.encode());
+            file.extend_from_slice(&tools.encode());
+            for (input, output) in frames {
+                file.extend_from_slice(&(input.len() as u32).to_le_bytes());
+                file.extend_from_slice(&input);
+                file.extend_from_slice(&output);
+            }
+            std::fs::write(path, file).unwrap();
+        }
+    }
+
+    #[test]
+    fn proof_layout_offsets_match_rust() {
+        use core::mem::{offset_of, size_of};
+        let p = size_of::<usize>();
+        assert_eq!(size_of::<DispatchTable>(), 42 * p);
+        macro_rules! offsets {
+            ($ty:ty, $($field:ident => $off:expr),* $(,)?) => {
+                $(assert_eq!(offset_of!($ty, $field), $off, stringify!($ty.$field));)*
+            };
+        }
+        offsets!(DispatchTable,
+            magic => 0, entry => p, clean_dcache => 2 * p, upload_identity_isp_lut => 3 * p,
+            on_input_event => 4 * p, render_osd_frame => 5 * p, process_yuv_capture => 6 * p,
+            benchmark_slider_rebake => 7 * p, apply_grain_yuyv => 8 * p,
+            slider_preview_10 => 9 * p, hook_touch_hitbox => 10 * p,
+            hook_pre_jpeg_yuv => 11 * p, apply_mode_b17_yuyv => 12 * p,
+            apply_halation_yuyv => 13 * p, apply_light_leak_yuyv => 14 * p,
+            apply_glitch_rack_yuyv => 15 * p, apply_retro_dither_yuyv => 16 * p,
+            clone_look_from_yuyv => 17 * p, apply_neural_look_yuyv => 18 * p,
+            apply_date_stamp_yuyv => 19 * p, process_still_frame_yuyv => 20 * p,
+            load_config_bytes => 21 * p, save_config_bytes => 22 * p,
+            load_lut_file_bytes => 23 * p, load_neural_model_bytes => 24 * p,
+            sync_camera_telemetry => 25 * p, tick_live_view => 26 * p,
+            render_focus_peaking_osd => 27 * p, update_histogram_yuyv => 28 * p,
+            sync_hud_sensors => 29 * p, cold_start => 30 * p, live_frame => 31 * p,
+            config_io => 32 * p, capture_frame => 33 * p, save_slot => 34 * p,
+            restore_slot => 35 * p, preview_frame => 36 * p, tools_io => 37 * p,
+            audio_level => 38 * p, bracket => 39 * p, shot_metadata => 40 * p,
+            snap_position => 41 * p,
+        );
+        assert_eq!(size_of::<CameraFrame>(), 5 * p + 8);
+        offsets!(CameraFrame,
+            data => 0, bytes => p, width => 2 * p, height => 3 * p,
+            stride => 4 * p, format => 5 * p, owner => 5 * p + 4,
+        );
+        let live_unaligned = 5 * p + 8 + p + p + 9 * 4;
+        assert_eq!(size_of::<LiveFrame>(), live_unaligned.div_ceil(p) * p);
+        offsets!(LiveFrame,
+            frame => 0, overlay => 5 * p + 8, overlay_bytes => 5 * p + 8 + p,
+            exposure => 5 * p + 8 + 2 * p, lens => 5 * p + 8 + 2 * p + 4,
+            rtc => 5 * p + 8 + 2 * p + 8, battery => 5 * p + 8 + 2 * p + 12,
+            shots => 5 * p + 8 + 2 * p + 16, roll => 5 * p + 8 + 2 * p + 20,
+            event => 5 * p + 8 + 2 * p + 24, arg0 => 5 * p + 8 + 2 * p + 28,
+            arg1 => 5 * p + 8 + 2 * p + 32,
+        );
+        assert_eq!(size_of::<gm1_ui_core::studio::Studio>(), 180);
+        assert_eq!(size_of::<gm1_ui_core::studio::Toolkit>(), 5 * 180);
+        assert_eq!(STORM_CFG_BYTES, 512);
+        assert_eq!((OSD_WIDTH, OSD_HEIGHT), (720, 480));
+        assert_eq!(OSD_BYTES, 720 * 480 * 4);
+        assert_eq!(
+            (DCACHE_LINE_BYTES, SHAPER_LEN, RESIDUAL_SIZE),
+            (32, 256, 10)
+        );
+        assert_eq!((WORKING_LUT_SIZE, gm1_lut::L1_LUT_SIZE), (33, 17));
+        assert_eq!((WORKING_LUT_ENTRIES, L1_LUT_ENTRIES), (35937, 4913));
+        assert_eq!(WORKING_LUT_ENTRIES + 1, 35938);
+        assert_eq!(gm1_ui_core::shooting::META_BYTES, 1044);
+        assert_eq!(gm1_ui_core::CUSTOM_SLOT_COUNT, 5);
+        assert_eq!(BASE_BYTES, 35937 * 6 + 12);
+        assert_eq!(SLOT_SNAPSHOT_BYTES, 431256);
+        // Disk offsets mirror Runtime.lean: config_slot_bounds, lab_sector, studio_sector.
+        for slot in 0..5usize {
+            assert!(16 + slot * 80 + 26 + 42 <= 508);
+            assert!(16 + slot * 80 + 68 + 12 <= 416);
+            assert!(416 + slot * 18 + 18 <= 506);
+            let roll = if slot == 4 { 506 } else { 8 + 2 * slot };
+            assert!(roll + 2 <= 508);
+            assert!(8 + slot * 90 + 179 / 2 < 508);
+        }
+    }
+
+    #[test]
     fn grade_pipeline_arm_fixture() {
         use gm1_ui_core::studio::{Studio, Toolkit};
         const CUBE: &str =
@@ -1780,6 +1918,12 @@ mod tests {
         tools.0[0].0[Studio::TONE_CONTRAST] = 12;
         tools.0[0].0[Studio::TONE_WARMTH] = 10;
         tools.0[0].0[Studio::NEGATIVE] = 1;
+        tools.0[0].0[Studio::KEY_HUE] = 4;
+        tools.0[0].0[Studio::KEY_WIDTH] = 6;
+        tools.0[0].0[Studio::REPLACE_HUE] = 3;
+        tools.0[0].0[Studio::REPLACE_MIX] = 9;
+        tools.0[0].0[Studio::ISOLATION] = 5;
+        tools.0[0].0[Studio::SKIN_PROTECT] = 2;
         tools.0[0].0[Studio::CAMERA_PROFILE] = 2;
         let mut working = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
         gm1_lut::bake_grade_33(

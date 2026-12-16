@@ -537,21 +537,21 @@ impl UiController {
                 x: 451..,
                 y: 0..=39,
             } => {
-                *cursor = (*cursor + 10) % n;
+                *cursor = ((usize::from(*cursor) + 10) % n) as u8;
                 return UiSideEffect::None;
             }
             NavigateUp => {
-                *cursor = (*cursor + n - 1) % n;
+                *cursor = ((usize::from(*cursor) + n - 1) % n) as u8;
                 return UiSideEffect::None;
             }
             NavigateDown => {
-                *cursor = (*cursor + 1) % n;
+                *cursor = ((usize::from(*cursor) + 1) % n) as u8;
                 return UiSideEffect::None;
             }
             TouchAt { x, y }
                 if x < 360
                     && (60..420).contains(&y)
-                    && (150..160).contains(cursor)
+                    && (150..160).contains(&usize::from(*cursor))
                     && self.tools.0
                         [(self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1)]
                     .browser() =>
@@ -561,14 +561,14 @@ impl UiController {
                 s.set_browser(false);
                 return UiSideEffect::LutParamsChanged;
             }
-            TouchAt { x, y } if x < 360 && (80..100).contains(cursor) => {
+            TouchAt { x, y } if x < 360 && (80..100).contains(&usize::from(*cursor)) => {
                 let v = &mut self.studio_mut().0;
                 v[82] = (x / 48).min(15) as u8;
                 v[83] = (y / 32).min(15) as u8;
                 return UiSideEffect::None;
             }
             TouchAt { x, y } if x >= 360 && (40..440).contains(&y) => {
-                *cursor = *cursor / 10 * 10 + (y as usize - 40) / 40;
+                *cursor = (*cursor / 10) * 10 + ((y - 40) / 40) as u8;
                 if x < 540 {
                     -1
                 } else {
@@ -580,14 +580,14 @@ impl UiController {
             DialDelta(d) => d,
             Confirm => 0,
             TouchAt { x: 630.., y: 440.. } => {
-                let start = *cursor / 10 * 10;
+                let start = usize::from(*cursor / 10 * 10);
                 self.studio_mut().0[start..start + 10]
                     .copy_from_slice(&Studio::default().0[start..start + 10]);
                 return UiSideEffect::LutParamsChanged;
             }
             _ => return UiSideEffect::None,
         };
-        let i = *cursor;
+        let i = usize::from(*cursor);
         if action == Confirm || matches!(action, TouchAt { .. }) {
             match i {
                 158 => {
