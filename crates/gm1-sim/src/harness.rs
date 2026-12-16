@@ -377,6 +377,7 @@ impl SimHarness {
         };
         bake_working_lut(&self.base_lut_a, lut_b, &slot.params, &mut self.working_lut);
         slot.lab.develop(&mut self.working_lut);
+        gm1_lut::darkroom::bake(&self.ui.studio().0, &mut self.working_lut);
         self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
         self.ui
             .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
@@ -3028,6 +3029,29 @@ mod tests {
         sim.frame
             .save_png(&e2e_out_dir().join("exposure.png"))
             .unwrap();
+    }
+
+    #[test]
+    fn darkroom_rebakes_and_restores() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let original = sim.working_lut.clone();
+        sim.hold_button(PhysicalButton::Display);
+        sim.hold_button(PhysicalButton::Display);
+        sim.tap(540, 20);
+        sim.tap(650, 130);
+        assert_eq!(sim.ui.studio().0[12], 9);
+        assert_ne!(sim.working_lut, original);
+        let edited = sim.working_lut.clone();
+        sim.reboot();
+        assert_eq!(sim.working_lut, edited);
+        sim.hold_button(PhysicalButton::Display);
+        sim.hold_button(PhysicalButton::Display);
+        sim.tap(540, 20);
+        sim.tap(670, 455);
+        assert_eq!(sim.working_lut, original);
     }
 
     fn e2e_out_dir() -> PathBuf {

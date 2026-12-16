@@ -1202,6 +1202,8 @@ impl ThemeColors {
             let mut value = StackStr::<24>::new();
             if let Some(name) = Studio::choices(i).get(v as usize) {
                 let _ = write!(value, "{}", name);
+            } else if gm1_lut::darkroom::centered(i) {
+                let _ = write!(value, "{:+}", i16::from(v) - 8);
             } else {
                 let _ = write!(value, "{}", v);
             }

@@ -4,6 +4,7 @@
 
 pub mod color_clone;
 pub mod cube;
+pub mod darkroom;
 pub mod date_stamp;
 pub mod glitch;
 pub mod grain;

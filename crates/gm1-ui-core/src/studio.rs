@@ -3,19 +3,114 @@ use super::{
     crc32_ieee, ActiveScreen, CameraAction, UiController, UiSideEffect, CUSTOM_SLOT_COUNT,
 };
 
-pub const PAGES: &[&str] = &["EXPOSURE"];
-pub const LABELS: &[[&str; 10]] = &[[
-    "Scope",
-    "Skin zebra",
-    "High zebra",
-    "Spot RGB",
-    "Spot X",
-    "Spot Y",
-    "Floor alert",
-    "Clip alert",
-    "Signal",
-    "Guides",
-]];
+pub const PAGES: &[&str] = &[
+    "EXPOSURE",
+    "MASTER + RED",
+    "GREEN + BLUE",
+    "TONE",
+    "COLOR",
+    "HUE",
+    "SAT + LIGHT",
+    "SELECTIVE",
+];
+pub const LABELS: &[[&str; 10]] = &[
+    [
+        "Scope",
+        "Skin zebra",
+        "High zebra",
+        "Spot RGB",
+        "Spot X",
+        "Spot Y",
+        "Floor alert",
+        "Clip alert",
+        "Signal",
+        "Guides",
+    ],
+    [
+        "Master 0",
+        "Master 25",
+        "Master 50",
+        "Master 75",
+        "Master 100",
+        "Red 0",
+        "Red 25",
+        "Red 50",
+        "Red 75",
+        "Red 100",
+    ],
+    [
+        "Green 0",
+        "Green 25",
+        "Green 50",
+        "Green 75",
+        "Green 100",
+        "Blue 0",
+        "Blue 25",
+        "Blue 50",
+        "Blue 75",
+        "Blue 100",
+    ],
+    [
+        "Black point",
+        "White point",
+        "Shoulder",
+        "Lift",
+        "Contrast",
+        "Pivot",
+        "Highlight fade",
+        "Gamut",
+        "Density",
+        "Warmth",
+    ],
+    [
+        "Tint",
+        "Mono mix",
+        "Shadow sat",
+        "High sat",
+        "Red weight",
+        "Green weight",
+        "Blue weight",
+        "Shadow hue",
+        "High hue",
+        "Split tone",
+    ],
+    [
+        "Red hue",
+        "Orange hue",
+        "Lime hue",
+        "Green hue",
+        "Cyan hue",
+        "Blue hue",
+        "Violet hue",
+        "Pink hue",
+        "Red sat",
+        "Orange sat",
+    ],
+    [
+        "Lime sat",
+        "Green sat",
+        "Cyan sat",
+        "Blue sat",
+        "Violet sat",
+        "Pink sat",
+        "Red light",
+        "Orange light",
+        "Lime light",
+        "Green light",
+    ],
+    [
+        "Cyan light",
+        "Blue light",
+        "Violet light",
+        "Pink light",
+        "Key hue",
+        "Key width",
+        "Replace hue",
+        "Replace mix",
+        "Isolation",
+        "Skin protect",
+    ],
+];
 pub const SCOPES: &[&str] = &["Off", "False color", "Zones", "Waveform", "RGB parade"];
 pub const GUIDES: &[&str] = &["Off", "65:24", "1:1", "6:7", "4:5", "16:9", "2.39:1"];
 
@@ -24,6 +119,11 @@ pub struct Studio(pub [u8; 180]);
 impl Default for Studio {
     fn default() -> Self {
         let mut s = Self([0; 180]);
+        for (i, v) in s.0.iter_mut().enumerate() {
+            if gm1_lut::darkroom::centered(i) {
+                *v = 8;
+            }
+        }
         s.0[4] = 8;
         s.0[5] = 8;
         s
@@ -58,8 +158,15 @@ impl Toolkit {
         let mut buf = [0; 512];
         buf[..5].copy_from_slice(b"STTL\x01");
         for (slot, dst) in self.0.iter().zip(buf[8..508].chunks_exact_mut(90)) {
-            for (p, b) in slot.0.chunks_exact(2).zip(dst) {
-                *b = p[0].min(15) + 16 * p[1].min(15);
+            for (i, b) in dst.iter_mut().enumerate() {
+                let code = |j: usize| {
+                    if gm1_lut::darkroom::centered(j) {
+                        (slot.0[j].min(15) + 8) % 16
+                    } else {
+                        slot.0[j].min(15)
+                    }
+                };
+                *b = code(2 * i) + 16 * code(2 * i + 1);
             }
         }
         let sum = crc32_ieee(&buf[..508]);
@@ -77,6 +184,9 @@ impl Toolkit {
         for (slot, src) in out.0.iter_mut().zip(buf[8..508].chunks_exact(90)) {
             for (i, p) in slot.0.iter_mut().enumerate() {
                 *p = ((src[i / 2] >> (4 * (i % 2))) & 15).min(Studio::max(i));
+                if gm1_lut::darkroom::centered(i) {
+                    *p = (*p + 8) % 16;
+                }
             }
         }
         Some(out)
@@ -152,4 +262,23 @@ impl UiController {
             UiSideEffect::LutParamsChanged
         }
     }
+}
+
+#[test]
+fn all_studio_slots_roundtrip_and_reject_damage() {
+    assert_eq!(PAGES.len(), LABELS.len());
+    let mut tools = Toolkit::default();
+    for (i, slot) in tools.0.iter_mut().enumerate() {
+        for (j, v) in slot.0.iter_mut().enumerate() {
+            *v = ((i * 5 + j) % 16) as u8;
+            *v = (*v).min(Studio::max(j));
+        }
+    }
+    let mut bytes = tools.encode();
+    assert_eq!(Toolkit::decode(&bytes), Some(tools));
+    bytes[42] ^= 1;
+    assert!(Toolkit::decode(&bytes).is_none());
+    assert!(Toolkit::decode(&bytes[..511]).is_none());
+    let defaults = Toolkit::default().encode();
+    assert!(defaults[13..48].iter().all(|&v| v == 0));
 }

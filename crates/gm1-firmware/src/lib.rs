@@ -260,6 +260,10 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
     );
     slot.lab
         .develop(&mut rt.working_lut_33[..WORKING_LUT_ENTRIES]);
+    gm1_lut::darkroom::bake(
+        &rt.ui.studio().0,
+        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+    );
     rt.base_hybrid
         .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
     let recommend = rt

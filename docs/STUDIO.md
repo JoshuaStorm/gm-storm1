@@ -11,3 +11,13 @@ The readout shows input or graded signal, code values remaining until the bright
 ## Adapter
 
 The overlay reads a synchronized packed frame and draws only on the dedicated ARGB plane. Studio settings occupy a separate 512-byte CRC-protected file at `/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN`. Dispatch word 37 accepts the same worker service as word 32. Load with operation 0 after restoring the main settings. Save with operation 1 after edits, outside the frame callback. A failed load leaves the current controls intact. The simulator automatically saves edits. Check service availability, signal range, overlays and timing on the camera before enabling these tools.
+
+## Digital darkroom
+
+The two curve pages give five control points each for master, red, green and blue. The number beside each control is its position along the tonal range in percent. Start by raising Master 25 and lowering Master 75 for a softer image. Signed values rest at zero. SET restores one default.
+
+Tone sets the black and white points, shoulder compression, shadow lift, contrast around a movable pivot, highlight desaturation, gamut compression, density and warmth. Color adds tint, monochrome mixing with independent channel weights, shadow and highlight saturation, and split toning. Set the two hues before increasing Split tone.
+
+The final three color pages interpolate hue, saturation and lightness adjustments across eight bands. For selective replacement, choose Key hue and Key width, then choose Replace hue and raise Replace mix. Hue positions run around the color wheel from red at 0 through cyan at 8. Isolation desaturates colors outside the key. Skin protect reduces selective edits for warm hues. This is a hue heuristic and does not detect people.
+
+The working LUT incorporates these edits before the ISP fit. A baked export already contains the grade. Restore the original source with the Studio settings to keep it editable.

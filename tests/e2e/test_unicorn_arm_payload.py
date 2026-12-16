@@ -280,8 +280,16 @@ class TestUnicornArmPayload(unittest.TestCase):
             sector = bytearray(path.read_bytes())
             self.assertEqual(sector[:5], b"STTL\x01")
             sector[8:13] = bytes.fromhex("5413882231")
+            # Master midpoint, shoulder and keyed hue change before ISP fitting.
+            sector[14], sector[24], sector[46] = 3, 5, 0xf8
             path.write_bytes(sector)
             self.assertEqual(self._call(tools, service, 0), 1)
+            struct.pack_into("<I", sector, 508, zlib.crc32(sector[:508]))
+            path.write_bytes(sector)
+            self.assertEqual(self._call(tools, service, 0), 0)
+            self.assertEqual(self._call(tools, service, 1), 0)
+            self.assertEqual(path.read_bytes(), sector)
+            sector[13:48] = bytes(35)
             struct.pack_into("<I", sector, 508, zlib.crc32(sector[:508]))
             path.write_bytes(sector)
             self.assertEqual(self._call(tools, service, 0), 0)
