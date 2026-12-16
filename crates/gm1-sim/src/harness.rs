@@ -260,6 +260,7 @@ pub struct SimHarness {
     pub frame_count: usize,
     shutter: bool,
     history: Box<[gm1_lut::lab::History; 2]>,
+    feedback: Box<[gm1_lut::signal::Feedback; 2]>,
     pub linear_raw: Option<LinearRawFrame>,
     source_rgb: Vec<u8>,
     base_lut_a: Vec<[u16; 3]>,
@@ -316,6 +317,7 @@ impl SimHarness {
             frame_count: 0,
             shutter: false,
             history: Box::default(),
+            feedback: Box::default(),
             linear_raw,
             source_rgb: source_rgb.clone(),
             base_lut_a,
@@ -377,6 +379,7 @@ impl SimHarness {
         };
         bake_working_lut(&self.base_lut_a, lut_b, &slot.params, &mut self.working_lut);
         slot.lab.develop(&mut self.working_lut);
+        gm1_lut::chemistry::print(&self.ui.studio().0, &mut self.working_lut);
         gm1_lut::darkroom::bake(&self.ui.studio().0, &mut self.working_lut);
         self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
         self.ui
@@ -482,6 +485,9 @@ impl SimHarness {
 
     /// Simulates a full camera power-cycle, preserving only `VirtualSdCard`.
     pub fn reboot(&mut self) {
+        for f in self.feedback.iter_mut() {
+            f.reset()
+        }
         for h in self.history.iter_mut() {
             h.reset();
         }
@@ -587,6 +593,13 @@ impl SimHarness {
                 Some(&mut self.history[self.shutter as usize]),
             )
         };
+        self.feedback[self.shutter as usize].apply(
+            &self.ui.studio().0,
+            &mut self.frame.rgb,
+            (OSD_WIDTH as usize, OSD_HEIGHT as usize),
+            false,
+            self.ui.signal_input(self.frame_count as u32),
+        );
         if applied && self.shutter && self.ui.advance_roll() {
             let _ = self.sd.write_file(CFG_PATH, &self.ui.config.encode());
         }
@@ -635,6 +648,7 @@ impl SimHarness {
             self.render_effects(params);
         } else {
             self.history[0].reset();
+            self.feedback[0].reset();
         }
 
         if !self.shutter && gm1_ui_theme::scopes::active(scope) {
@@ -1644,6 +1658,13 @@ impl SimHarness {
             false,
             self.ui.film_frame(self.frame_count as u32),
             Some(&mut history),
+        );
+        self.feedback[1].clone().apply(
+            &self.ui.studio().0,
+            &mut rgb,
+            (w, h),
+            false,
+            self.ui.signal_input(self.frame_count as u32),
         );
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(

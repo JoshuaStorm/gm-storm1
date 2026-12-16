@@ -305,6 +305,8 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(self._call(tools, service, 1), 0)
             self.assertEqual(path.read_bytes(), sector)
             sector[13:48] = bytes(35)
+            sector[58:63] = bytes.fromhex("2143658732")
+            sector[63:83] = bytes.fromhex("5465568581261234783202492321125645321512")
             sector[48] = 0x23  # horizontal gradient
             sector[53] = 0x42  # radial exposure and clarity
             sector[54] = 0x45  # dehaze and diffusion
@@ -380,13 +382,18 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(self._call(capture, desc), 0)
         self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
         self.assertEqual(refresh(1, 7) & 1, 0)
-        self.assertEqual(self._call(preview, desc) & 0x24, 0x24)
+        audio = struct.unpack_from("<I", self.payload, 38 * 4)[0]
+        self.assertEqual(self._call(audio, 256), 0xffffffff)
+        self.assertEqual(self._call(audio, 112), 0)
+        self.assertEqual(self._call(preview, desc) & 0x1024, 0x1024)
+        self.assertEqual(self._call(preview, desc) & 0x1000, 0x1000)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
         self.mu.mem_write(data, source)
         stages = self._call(capture, desc)
         self.assertEqual(stages & 0x24, 0x24)
         self.assertEqual(stages & 2048, 2048)
-        self.assertLess(stages & ~2048, 512)
+        self.assertEqual(stages & 4096, 4096)
+        self.assertLess(stages & ~6144, 512)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
 
     def test_entry_returns_magic(self) -> None:

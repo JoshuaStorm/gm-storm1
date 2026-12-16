@@ -462,7 +462,9 @@ fn main() {
         }
         drift_frame_div = drift_frame_div.wrapping_add(1);
         if drift_frame_div.is_multiple_of(6)
-            && (sim.ui.tick_live_drift() || sim.ui.active_slot().lab.animated())
+            && (sim.ui.tick_live_drift()
+                || sim.ui.active_slot().lab.animated()
+                || sim.ui.studio().animated())
         {
             sim.render_frame();
         }

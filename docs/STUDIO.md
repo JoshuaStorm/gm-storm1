@@ -29,3 +29,13 @@ On MASK, turn Grad ND below zero to darken one edge and choose its direction wit
 On LOCAL, turn Dodge / burn up to brighten or down to darken. Tap the visible picture on either local page to position the center. The Center X and Y controls cover the whole image, including the portion behind the drawer. Radius sets the feathered area. Exposure applies throughout the key. Try negative Clarity to soften contrast, Diffuse for neighboring highlights and Cool shadows for color separation. Detail size sets the sampling distance for clarity, softening and sharpening.
 
 Local effects use an overview of the current image, so they stay separate from exported color LUTs. The camera adapter reports bit 11 when the local pass runs. Measure the processing time on a camera before enabling it continuously.
+
+## Experimental shooting
+
+PRINT combines a negative response and paper response. Try Silver with Fiber, then adjust paper grade, enlarger exposure and cyan, magenta or yellow filtration. Inhibition changes the interaction between color layers. Reciprocity applies a manually controlled shadow color shift. These are stylized models without measured stock or shutter calibration.
+
+CHEMISTRY mixes clustered silver grain and exposure-dependent dye noise. Correlation controls the shared noise component. Mackie enhances boundaries and Remjet loss adds warm edge spill. Develop reveals an instant print over successive frames. Uneven, Decay and Fog add patchy development, staining and fading.
+
+FEEDBACK routes a delayed image back through shifted coordinates, a channel permutation and a choice of mix, inverse, difference or lighten. Set Feedback to 8 and Tap to 2, then move Shift X. SIGNAL limits the blend by luma, displaces rows, attenuates or reverses one of four horizontal eight-sample cosine components, and delays channels independently. Motion sort orders short spans when their sampled brightness changes. The history holds four 40×24 thumbnails per stream. Preview and capture have separate histories. Slot and size changes start a new history.
+
+SEQUENCE controls sorting, a two-component reaction-diffusion field, and three oscillators in RGB or YUV. Turn up an oscillator on FEEDBACK first. Audio gain modulates phase from an optional external envelope supplied to dispatch word 38 (0–255). There is no microphone binding. Roll rate switches oscillator timing to the roll position and Roll depth modulates the feedback mix. Enable a roll in Analog Lab to advance it. Stage bit 12 reports experimental image processing. These operations can be expensive. Live preview bypasses them.

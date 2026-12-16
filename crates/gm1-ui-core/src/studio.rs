@@ -14,6 +14,11 @@ pub const PAGES: &[&str] = &[
     "SELECTIVE",
     "MASK",
     "LOCAL",
+    "PRINT",
+    "CHEMISTRY",
+    "FEEDBACK",
+    "SIGNAL",
+    "SEQUENCE",
 ];
 pub const LABELS: &[[&str; 10]] = &[
     [
@@ -136,6 +141,66 @@ pub const LABELS: &[[&str; 10]] = &[
         "Soften",
         "Sharpen",
     ],
+    [
+        "Negative",
+        "Paper",
+        "Paper grade",
+        "Cyan",
+        "Magenta",
+        "Yellow",
+        "Inhibition",
+        "Reciprocity",
+        "Enlarger",
+        "Paper toe",
+    ],
+    [
+        "Silver",
+        "Cluster",
+        "Dye grain",
+        "Correlation",
+        "Mackie",
+        "Remjet loss",
+        "Develop",
+        "Uneven",
+        "Decay",
+        "Fog",
+    ],
+    [
+        "Feedback",
+        "Tap",
+        "Shift X",
+        "Shift Y",
+        "Routing",
+        "Blend",
+        "R / Y osc",
+        "G / U osc",
+        "B / V osc",
+        "Rate",
+    ],
+    [
+        "Luma min",
+        "Luma max",
+        "Displace",
+        "Row span",
+        "DCT band",
+        "DCT mix",
+        "Red delay",
+        "Green delay",
+        "Blue delay",
+        "Motion sort",
+    ],
+    [
+        "Threshold",
+        "Sort span",
+        "Diffusion",
+        "Feed",
+        "Audio gain",
+        "Roll rate",
+        "Roll depth",
+        "Channels",
+        "Slope",
+        "Wave",
+    ],
 ];
 pub const SCOPES: &[&str] = &["Off", "False color", "Zones", "Waveform", "RGB parade"];
 pub const GUIDES: &[&str] = &["Off", "65:24", "1:1", "6:7", "4:5", "16:9", "2.39:1"];
@@ -165,6 +230,15 @@ impl Studio {
             3 => &["Off", "On"],
             8 => &["Input", "Grade"],
             9 => GUIDES,
+            100 => &["Neutral", "Warm", "Cool", "Silver"],
+            101 => &["Neutral", "Fiber", "Pearl", "Gloss"],
+            121 => &["Latest", "1", "2", "3", "4"],
+            136..=138 => &["Off", "1", "2", "3", "4"],
+            124 => &["RGB", "GBR", "BRG"],
+            125 => &["Mix", "Inverse", "Difference", "Lighten"],
+            134 => &["Low", "Low mid", "High mid", "High"],
+            147 => &["RGB", "YUV"],
+            149 => &["Triangle", "Saw", "Square"],
             81 => &["Top", "Bottom", "Left", "Right"],
             89 => &["Off", "On"],
             _ => &[],
@@ -177,6 +251,9 @@ impl Studio {
         } else {
             (n - 1) as u8
         }
+    }
+    pub fn animated(&self) -> bool {
+        self.0[116..150].iter().any(|&v| v != 0)
     }
     pub fn exposure(self) -> [u8; 10] {
         self.0[..10].try_into().unwrap()
@@ -293,7 +370,7 @@ impl UiController {
         } else {
             v.saturating_add_signed(delta).min(Studio::max(i))
         };
-        if !(10..80).contains(&i) {
+        if !(10..80).contains(&i) && !(100..110).contains(&i) {
             UiSideEffect::None
         } else {
             UiSideEffect::LutParamsChanged

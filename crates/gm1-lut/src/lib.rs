@@ -2,6 +2,7 @@
 
 //! `#![no_std]` 3D `.cube` parser, 1D+10³ Hybrid ISP solver, and NEON Q12 tetrahedral interpolator.
 
+pub mod chemistry;
 pub mod color_clone;
 pub mod cube;
 pub mod darkroom;
@@ -18,6 +19,7 @@ pub mod pipeline;
 pub mod recipes;
 pub mod retro;
 mod scratch;
+pub mod signal;
 pub mod verified_kernels;
 pub mod verified_ptr_kernels;
 

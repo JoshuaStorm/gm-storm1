@@ -148,6 +148,7 @@ pub struct DispatchTable {
     pub restore_slot: unsafe extern "C" fn(Option<ConfigIo>, *mut u8, usize) -> u32,
     pub preview_frame: unsafe extern "C" fn(*const CameraFrame) -> u32,
     pub tools_io: unsafe extern "C" fn(Option<ConfigIo>, u32) -> u32,
+    pub audio_level: extern "C" fn(u32) -> u32,
 }
 
 #[no_mangle]
@@ -191,6 +192,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     restore_slot: gm1_restore_slot,
     preview_frame: gm1_preview_frame,
     tools_io: gm1_tools_io,
+    audio_level: gm1_audio_level,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -208,6 +210,7 @@ struct FirmwareRuntime {
     shot_counter: u32,
     preview_counter: u32,
     history: [gm1_lut::lab::History; 2],
+    feedback: [gm1_lut::signal::Feedback; 2],
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -260,6 +263,10 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
     );
     slot.lab
         .develop(&mut rt.working_lut_33[..WORKING_LUT_ENTRIES]);
+    gm1_lut::chemistry::print(
+        &rt.ui.studio().0,
+        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+    );
     gm1_lut::darkroom::bake(
         &rt.ui.studio().0,
         &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
@@ -590,6 +597,18 @@ pub extern "C" fn gm1_on_input_event(event_kind: u32, arg0: i32, arg1: i32) -> u
         return BUSY;
     };
     route_input(event_kind, arg0, arg1)
+}
+/// Optional external envelope. The platform supplies a normalized 0–255 value.
+#[no_mangle]
+pub extern "C" fn gm1_audio_level(level: u32) -> u32 {
+    let Some(_lease) = RuntimeLease::acquire() else {
+        return BUSY;
+    };
+    let Ok(level) = u8::try_from(level) else {
+        return u32::MAX;
+    };
+    unsafe { runtime_mut() }.ui.audio_level = level;
+    0
 }
 fn route_input(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
     let event = match event_kind {
@@ -1095,6 +1114,7 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     }
     if !shutter && rt.ui.preview_quality == gm1_lut::lab::Quality::Live {
         rt.history[0].reset();
+        rt.feedback[0].reset();
         return 0;
     }
     let len = width.saturating_mul(height).saturating_mul(2);
@@ -1204,6 +1224,15 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
             Some(&mut rt.history[shutter as usize]),
         )
     };
+    if rt.feedback[shutter as usize].apply(
+        &rt.ui.studio().0,
+        buf,
+        (width, height),
+        true,
+        rt.ui.signal_input(shot_seed),
+    ) {
+        stages |= 1 << 12;
+    }
     if applied {
         stages |= 1 << 9;
         if shutter && rt.ui.advance_roll() {
