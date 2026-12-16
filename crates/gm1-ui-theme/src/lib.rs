@@ -1219,9 +1219,8 @@ impl ThemeColors {
             375,
             466,
             self.accent_cyan,
-            vm.preview_quality.label(),
+            "-   DIAL / DISP PAGE   +   RESET",
         )?;
-        Self::draw_text(target, 524, 466, self.text_muted, "DISP PAGE   RESET")?;
         Ok(())
     }
 

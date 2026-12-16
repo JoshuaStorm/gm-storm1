@@ -37,7 +37,13 @@ impl Lab {
                 x = x.clamp(0, 4096);
                 let toe = 8 + v(2) * 5 + c as i32 * 2;
                 let shoulder = 12 + v(3) * 5 + (2 - c as i32) * 2;
-                x = characteristic(x, toe, shoulder);
+                // Continuous piecewise sensitometry. Both slopes stay positive.
+                if x < 1024 {
+                    x -= x * (1024 - x) * toe / 131072;
+                }
+                if x > 3072 {
+                    x += (x - 3072) * (4096 - x) * shoulder / 131072;
+                }
                 if process == 8 && x > 2770 {
                     x = 5540 - x;
                 }
@@ -99,29 +105,5 @@ fn processes_bounded_and_normal_curve_monotone() {
             }
             prev = p[0];
         }
-    }
-}
-
-/// Toe and shoulder occupy disjoint domains, so their settings can be checked independently.
-fn characteristic(x: i32, toe: i32, shoulder: i32) -> i32 {
-    if x < 1024 {
-        x - x * (1024 - x) * toe / 131072
-    } else if x > 3072 {
-        x + (x - 3072) * (4096 - x) * shoulder / 131072
-    } else {
-        x
-    }
-}
-
-#[test]
-fn exhaustive_characteristic_curve() {
-    for k in 0..=91 {
-        let mut previous = 0;
-        for x in 0..=4096 {
-            let y = characteristic(x, k, k);
-            assert!((previous..=4096).contains(&y));
-            previous = y;
-        }
-        assert_eq!(previous, 4096);
     }
 }

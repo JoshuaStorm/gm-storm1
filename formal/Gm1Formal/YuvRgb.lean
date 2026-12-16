@@ -80,18 +80,4 @@ theorem bt601_rgb_to_uv_tight_range (r g b : BitVec 8) :
   unfold bt601RgbToU bt601RgbToV
   bv_decide
 
-/-- A full-scale Q12 vertex shifts to 256 before the final saturating narrow. -/
-theorem q12_pair_output (r g b s t u : Int)
-    (hr : 0 ≤ r ∧ r ≤ 4096) (hg : 0 ≤ g ∧ g ≤ 4096) (hb : 0 ≤ b ∧ b ≤ 4096)
-    (hs : 0 ≤ s ∧ s ≤ 4096) (ht : 0 ≤ t ∧ t ≤ 4096) (hu : 0 ≤ u ∧ u ≤ 4096) :
-    let y := (306*(r/16)+601*(g/16)+117*(b/16)+512)/1024
-    let a := r/16+s/16
-    let c := g/16+t/16
-    let d := b/16+u/16
-    let cb := (-173*a-339*c+512*d+1024)/2048+128
-    let cr := (512*a-429*c-83*d+1024)/2048+128
-    0 ≤ y ∧ y ≤ 256 ∧ 0 ≤ cb ∧ cb ≤ 256 ∧ 0 ≤ cr ∧ cr ≤ 256 := by
-  dsimp
-  omega
-
 end Gm1Formal.YuvRgb

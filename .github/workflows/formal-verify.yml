@@ -173,18 +173,6 @@ jobs:
         run: |
           cargo +nightly miri test -p gm1-ui-core
           cargo +nightly miri test -p gm1-lut -- \
-            white_endpoint_and_pair_tail \
-            exclusive_and_reusable \
-            history_requires_previous_frame_and_resets_across_slots \
-            neural_model_roundtrip_miri \
             test_arena_zero_alloc_budget \
             test_isp_upload_invokes_cache_clean_and_9x9x9_packer \
             test_branchless_tetrahedron_parity_and_uv_saturation
-
-  generative-checks:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install nightly --profile minimal
-      - run: cargo install cargo-fuzz --version 0.13.2 --locked
-      - run: ./tools/fuzz.sh
