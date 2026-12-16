@@ -12,6 +12,10 @@ The readout shows input or graded signal, code values remaining until the bright
 
 The overlay reads a synchronized packed frame and draws only on the dedicated ARGB plane. Studio settings occupy a separate 512-byte CRC-protected file at `/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN`. Dispatch word 37 accepts the same worker service as word 32. Loading or saving with word 37 keeps the separate sector current for counter-only changes. Saving an edited grade through word 34 stages the baked cube, editable source, configuration and Studio sector in one transaction; word 35 validates the bound look digest and restores them together in either mount order. A failed or mismatched load leaves the current controls intact. Legacy version 1 sidecars still restore with the separately loaded sector. The simulator automatically saves edits. Check service availability, signal range, overlays and timing on the camera before enabling these tools.
 
+## Halation tuning
+
+The final `HALATION` Studio page adjusts highlight halation away from the selected LUT Editor preset's neutral defaults. Gain (0–15) scales the scatter, Spread widens or tightens the loose optical field, Threshold moves the highlight knee, Tint shifts the halo between red/remjet and cooler white, and Streak changes the horizontal/vertical anamorphic trail length. Individual pages reset back to neutral defaults.
+
 ## Digital darkroom
 
 The two curve pages give five control points each for master, red, green and blue. The number beside each control is its position along the tonal range in percent. Start by raising Master 25 and lowering Master 75 for a softer image. Signed values rest at zero. SET restores one default.

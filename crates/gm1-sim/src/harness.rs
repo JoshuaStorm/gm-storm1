@@ -15,11 +15,11 @@ use embedded_graphics_core::{
 };
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
-    apply_glitch_rack_rgb8, apply_grain_rgb8, apply_halation_rgb8, apply_light_leak_rgb8,
-    bake_grade_33, fit_hybrid_isp_into, generate_recipe_lut_33, parse_any_lut_into_33,
-    serialize_cube_33, ColorChromeEffect, FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm,
-    GrainConfig, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, LutPipeline,
-    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
+    apply_glitch_rack_rgb8, apply_grain_rgb8, apply_light_leak_rgb8, bake_grade_33,
+    fit_hybrid_isp_into, generate_recipe_lut_33, parse_any_lut_into_33, serialize_cube_33,
+    ColorChromeEffect, FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm, GrainConfig,
+    GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES,
+    WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -578,11 +578,12 @@ impl SimHarness {
 
     fn render_effects(&mut self, params: gm1_lut::LutParams) {
         if self.linear_raw.is_none() && params.halation != HalationMode::Off {
-            apply_halation_rgb8(
+            gm1_lut::apply_halation_rgb8_tuned(
                 &mut self.frame.rgb,
                 OSD_WIDTH as usize,
                 OSD_HEIGHT as usize,
                 params.halation,
+                gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
             );
         }
 
@@ -701,9 +702,10 @@ impl SimHarness {
         let ev_thirds = self.ui.exposure.ev_thirds;
         let params = self.ui.active_slot().params;
         if let Some(ref raw_frame) = self.linear_raw {
-            raw_frame.develop_to_srgb8_with_halation(
+            raw_frame.develop_to_srgb8_with_halation_tuned(
                 ev_thirds,
                 params.halation,
+                gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
                 &mut self.frame.rgb,
             );
         } else if ev_thirds == 0 {
@@ -1711,7 +1713,12 @@ impl SimHarness {
         let w = raw.width as usize;
         let h = raw.height as usize;
         let mut rgb = vec![0u8; w * h * 3];
-        raw.develop_to_srgb8_with_halation(self.ui.exposure.ev_thirds, params.halation, &mut rgb);
+        raw.develop_to_srgb8_with_halation_tuned(
+            self.ui.exposure.ev_thirds,
+            params.halation,
+            gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+            &mut rgb,
+        );
         for px in rgb.chunks_exact_mut(3) {
             let q = [
                 ((px[0] as u16) << 4) | ((px[0] as u16) >> 4),
@@ -2430,6 +2437,195 @@ impl SimHarness {
             );
         }
 
+        sheet.save(out_path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Renders a 2×6 full-frame / 1:1-crop showcase for halation tuning and new modes.
+    pub fn render_halation_lab_showcase(
+        &mut self,
+        fullres_raw: Option<&LinearRawFrame>,
+        out_path: &Path,
+    ) -> Result<(), String> {
+        use embedded_graphics::{
+            mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+            prelude::Point,
+            text::Text,
+            Drawable,
+        };
+        use gm1_lut::{GrainSize, HalationMode as HM, HalationTuning as HT, LutParams};
+
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        self.ui.focus_point.visible = false;
+        let cine_idx = (0..usize::from(self.ui.catalog_count))
+            .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
+            .unwrap_or(0);
+        let cols: [(HM, HT, &str); 6] = [
+            (HM::Off, HT::default(), "HALATION OFF"),
+            (HM::Cine800T, HT::default(), "CINE800T DEFAULT"),
+            (
+                HM::Cine800T,
+                HT {
+                    gain: 15,
+                    spread: 15,
+                    threshold: 4,
+                    tint: 2,
+                    streak: 8,
+                },
+                "CINE800T GAIN+ WIDE",
+            ),
+            (
+                HM::Cine800T,
+                HT {
+                    gain: 13,
+                    spread: 2,
+                    threshold: 11,
+                    tint: 12,
+                    streak: 8,
+                },
+                "CINE800T TIGHT COOL",
+            ),
+            (HM::EktachromeBlue, HT::default(), "EKTACHROME BLUE"),
+            (HM::AnamVertical, HT::default(), "ANAMORPHIC VERTICAL"),
+        ];
+        let (tile_w, tile_h) = if fullres_raw.is_some() {
+            (480u32, 320u32)
+        } else {
+            (360u32, 240u32)
+        };
+        let mut sheet = ImageBuffer::<Rgb<u8>, Vec<u8>>::new(tile_w * 6, tile_h * 2);
+        let mut crop_origin: Option<(usize, usize)> = None;
+        for (col_idx, (mode, tuning, title)) in cols.iter().enumerate() {
+            let params = LutParams {
+                opacity_pct: 95,
+                contrast: 10,
+                highlights: -10,
+                shadows: 15,
+                saturation: 10,
+                grain_algo: GrainAlgorithm::HalideCoprime,
+                grain_strength: GrainStrength::Weak,
+                grain_size: GrainSize::Small,
+                halation: *mode,
+                ..LutParams::default()
+            };
+            {
+                let slot = self.ui.active_slot_mut();
+                slot.lut_index = cine_idx as u8;
+                slot.lut_name = gm1_ui_core::FixedName::new("CINESTILL_800T");
+                slot.params = params;
+            }
+            {
+                let s = self.ui.studio_mut();
+                s.0[gm1_ui_core::studio::Studio::HALATION_GAIN] = tuning.gain;
+                s.0[gm1_ui_core::studio::Studio::HALATION_SPREAD] = tuning.spread;
+                s.0[gm1_ui_core::studio::Studio::HALATION_THRESHOLD] = tuning.threshold;
+                s.0[gm1_ui_core::studio::Studio::HALATION_TINT] = tuning.tint;
+                s.0[gm1_ui_core::studio::Studio::HALATION_STREAK] = tuning.streak;
+            }
+            self.reload_active_lut();
+            let ox = col_idx as u32 * tile_w;
+            let (full_buf, src_w, src_h) = if let Some(raw) = fullres_raw {
+                (
+                    self.render_fullres_still_rgb(raw, &params),
+                    raw.width as usize,
+                    raw.height as usize,
+                )
+            } else {
+                self.render_frame();
+                (
+                    self.frame.rgb.clone(),
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                )
+            };
+            Self::blit_box_downsample(&full_buf, src_w, src_h, &mut sheet, ox, 0, tile_w, tile_h);
+            let (cx, cy) = *crop_origin.get_or_insert_with(|| {
+                let (mut sum_x, mut sum_y, mut count) = (0usize, 0usize, 0usize);
+                for y in (src_h / 12)..(src_h - src_h / 12) {
+                    for x in (src_w / 12)..(src_w - src_w / 12) {
+                        let i = (y * src_w + x) * 3;
+                        let luma =
+                            (full_buf[i] as u32 + full_buf[i + 1] as u32 + full_buf[i + 2] as u32)
+                                / 3;
+                        if luma >= 235 {
+                            sum_x += x;
+                            sum_y += y;
+                            count += 1;
+                        }
+                    }
+                }
+                let cx = if count > 16 { sum_x / count } else { src_w / 2 };
+                let cy = if count > 16 { sum_y / count } else { src_h / 3 };
+                let half_w = tile_w as usize / 2;
+                let half_h = tile_h as usize / 2;
+                (
+                    cx.saturating_sub(half_w)
+                        .min(src_w.saturating_sub(half_w * 2)),
+                    cy.saturating_sub(half_h)
+                        .min(src_h.saturating_sub(half_h * 2)),
+                )
+            });
+            for ty in 0..tile_h as usize {
+                for tx in 0..tile_w as usize {
+                    let sx = cx + (tx * tile_w as usize / tile_w as usize).min(src_w - 1);
+                    let sy = cy + (ty * tile_h as usize / tile_h as usize).min(src_h - 1);
+                    let i = (sy * src_w + sx) * 3;
+                    sheet.put_pixel(
+                        ox + tx as u32,
+                        tile_h + ty as u32,
+                        Rgb([full_buf[i], full_buf[i + 1], full_buf[i + 2]]),
+                    );
+                }
+            }
+            let draw_label = |sheet: &mut ImageBuffer<Rgb<u8>, Vec<u8>>, y0: u32, text: &str| {
+                for ly in 0..22u32 {
+                    for lx in 0..tile_w {
+                        sheet.put_pixel(ox + lx, y0 + ly, Rgb([18, 14, 30]));
+                    }
+                }
+                struct ImgTarget<'a>(&'a mut ImageBuffer<Rgb<u8>, Vec<u8>>);
+                impl OriginDimensions for ImgTarget<'_> {
+                    fn size(&self) -> Size {
+                        Size::new(self.0.width(), self.0.height())
+                    }
+                }
+                impl DrawTarget for ImgTarget<'_> {
+                    type Color = Rgb888;
+                    type Error = core::convert::Infallible;
+                    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+                    where
+                        I: IntoIterator<Item = Pixel<Self::Color>>,
+                    {
+                        for Pixel(pt, c) in pixels {
+                            if pt.x >= 0
+                                && pt.y >= 0
+                                && (pt.x as u32) < self.0.width()
+                                && (pt.y as u32) < self.0.height()
+                            {
+                                self.0.put_pixel(
+                                    pt.x as u32,
+                                    pt.y as u32,
+                                    Rgb([c.r(), c.g(), c.b()]),
+                                );
+                            }
+                        }
+                        Ok(())
+                    }
+                }
+                let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(255, 158, 44));
+                let mut dt = ImgTarget(sheet);
+                let _ =
+                    Text::new(text, Point::new(ox as i32 + 8, y0 as i32 + 16), style).draw(&mut dt);
+            };
+            draw_label(&mut sheet, 0, title);
+            draw_label(&mut sheet, tile_h, "1:1 HIGHLIGHT CROP");
+        }
+        self.ui.studio_mut().0[gm1_ui_core::studio::Studio::HALATION_GAIN
+            ..=gm1_ui_core::studio::Studio::HALATION_STREAK]
+            .fill(8);
         sheet.save(out_path).map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -3590,6 +3786,50 @@ mod tests {
             assert_eq!(recipe.recommended_grain().0, expected);
         }
         let _ = names;
+    }
+
+    #[test]
+    fn halation_tuning_controls_change_rendered_frame_and_persist() {
+        let mut source = vec![12u8; 720 * 480 * 3];
+        for y in 180..250 {
+            for x in 320..410 {
+                let i = (y * 720 + x) * 3;
+                source[i..i + 3].fill(255);
+            }
+        }
+        let mut sim = SimHarness::new(source, VirtualSdCard::with_default_luts());
+        sim.ui.active_slot_mut().params.halation = HalationMode::Cine800T;
+        sim.ui.active_slot_mut().params.grain_strength = GrainStrength::Off;
+        sim.ui.hud_density = gm1_ui_core::HudDensity::Clean;
+        sim.frame_count = 0;
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::HALATION_GAIN] = 8;
+        sim.render_frame();
+        let default_hash = sim.framebuffer().pixel_hash();
+        let tuning = {
+            let s = sim.ui.studio_mut();
+            s.0[gm1_ui_core::studio::Studio::HALATION_GAIN] = 14;
+            s.0[gm1_ui_core::studio::Studio::HALATION_SPREAD] = 13;
+            s.0[gm1_ui_core::studio::Studio::HALATION_TINT] = 4;
+            s.0
+        };
+        sim.render_frame();
+        let tuned_hash = sim.framebuffer().pixel_hash();
+        assert_ne!(default_hash, tuned_hash);
+        let encoded = sim.ui.tools.encode();
+        let decoded = gm1_ui_core::studio::Toolkit::decode(&encoded).unwrap();
+        assert_eq!(
+            decoded.0[0].0[gm1_ui_core::studio::Studio::HALATION_GAIN],
+            tuning[gm1_ui_core::studio::Studio::HALATION_GAIN]
+        );
+        assert_eq!(
+            decoded.0[0].0[gm1_ui_core::studio::Studio::HALATION_SPREAD],
+            13
+        );
+        for mode in [HalationMode::EktachromeBlue, HalationMode::AnamVertical] {
+            sim.ui.active_slot_mut().params.halation = mode;
+            sim.render_frame();
+            assert_ne!(sim.framebuffer().pixel_hash(), default_hash);
+        }
     }
 
     #[test]

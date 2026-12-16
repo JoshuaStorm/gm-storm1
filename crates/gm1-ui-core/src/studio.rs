@@ -21,6 +21,7 @@ pub const PAGES: &[&str] = &[
     "SEQUENCE",
     "RECIPES",
     "SHOOTING",
+    "HALATION",
 ];
 pub const LABELS: &[[&str; 10]] = &[
     [
@@ -227,6 +228,18 @@ pub const LABELS: &[[&str; 10]] = &[
         "Dial push",
         "Playback",
     ],
+    [
+        "Gain",
+        "Spread",
+        "Threshold",
+        "Tint",
+        "Streak",
+        "",
+        "",
+        "",
+        "",
+        "",
+    ],
 ];
 pub const SCOPES: &[&str] = &["Off", "False color", "Zones", "Waveform", "RGB parade"];
 pub const GUIDES: &[&str] = &["Off", "65:24", "1:1", "6:7", "4:5", "16:9", "2.39:1"];
@@ -292,10 +305,28 @@ impl Studio {
     pub const ROLL_USED_HI: usize = 171;
     pub const ROLL_ADVANCE_LOCK: usize = 172;
     pub const ROLL_GENERATION: usize = 173;
+    pub const HALATION_GAIN: usize = 174;
+    pub const HALATION_SPREAD: usize = 175;
+    pub const HALATION_THRESHOLD: usize = 176;
+    pub const HALATION_TINT: usize = 177;
+    pub const HALATION_STREAK: usize = 178;
 
     /// Mutable roll state must never enter a saved-look grade digest.
     pub const fn is_roll_state(i: usize) -> bool {
         i >= ROLL_STATE_START && i < ROLL_STATE_END
+    }
+
+    /// Maps a Studio drawer cursor (`0..180`) to a real setting byte.
+    /// The final page reuses rows 0..5 for the five halation tuning bytes 174..178
+    /// without exposing the mutable roll state at 170..173.
+    pub const fn setting_index(cursor: usize) -> Option<usize> {
+        if cursor < 170 {
+            Some(cursor)
+        } else if cursor < 175 {
+            Some(174 + (cursor - 170))
+        } else {
+            None
+        }
     }
 
     /// Central default for every setting slot, including the non-zero neutral controls.
@@ -307,6 +338,7 @@ impl Studio {
             154 => 3,
             155 => 4,
             157 => 3,
+            174..=178 => 8,
             _ if Self::is_centered(i) => 8,
             _ => 0,
         }
@@ -342,7 +374,7 @@ impl Studio {
     /// Signed control offset from neutral for centered fields, raw code otherwise.
     pub fn signed(&self, i: usize) -> i16 {
         let value = i16::from(self.0[i]);
-        if Self::is_centered(i) {
+        if Self::is_centered(i) || matches!(i, Self::HALATION_GAIN..=Self::HALATION_STREAK) {
             value - 8
         } else {
             value
@@ -541,11 +573,25 @@ impl UiController {
                 return UiSideEffect::None;
             }
             NavigateUp => {
-                *cursor = ((usize::from(*cursor) + n - 1) % n) as u8;
+                let mut next = usize::from(*cursor);
+                for _ in 0..n {
+                    next = (next + n - 1) % n;
+                    if Studio::setting_index(next).is_some() {
+                        break;
+                    }
+                }
+                *cursor = next as u8;
                 return UiSideEffect::None;
             }
             NavigateDown => {
-                *cursor = ((usize::from(*cursor) + 1) % n) as u8;
+                let mut next = usize::from(*cursor);
+                for _ in 0..n {
+                    next = (next + 1) % n;
+                    if Studio::setting_index(next).is_some() {
+                        break;
+                    }
+                }
+                *cursor = next as u8;
                 return UiSideEffect::None;
             }
             TouchAt { x, y }
@@ -568,7 +614,11 @@ impl UiController {
                 return UiSideEffect::None;
             }
             TouchAt { x, y } if x >= 360 && (40..440).contains(&y) => {
-                *cursor = (*cursor / 10) * 10 + ((y - 40) / 40) as u8;
+                let row = ((y - 40) / 40) as u8;
+                let candidate = (*cursor / 10) * 10 + row;
+                if Studio::setting_index(usize::from(candidate)).is_some() {
+                    *cursor = candidate;
+                }
                 if x < 540 {
                     -1
                 } else {
@@ -581,13 +631,21 @@ impl UiController {
             Confirm => 0,
             TouchAt { x: 630.., y: 440.. } => {
                 let start = usize::from(*cursor / 10 * 10);
-                self.studio_mut().0[start..start + 10]
-                    .copy_from_slice(&Studio::default().0[start..start + 10]);
+                if start == 170 {
+                    for i in Studio::HALATION_GAIN..=Studio::HALATION_STREAK {
+                        self.studio_mut().0[i] = Studio::default_value(i);
+                    }
+                } else {
+                    self.studio_mut().0[start..start + 10]
+                        .copy_from_slice(&Studio::default().0[start..start + 10]);
+                }
                 return UiSideEffect::LutParamsChanged;
             }
             _ => return UiSideEffect::None,
         };
-        let i = usize::from(*cursor);
+        let Some(i) = Studio::setting_index(usize::from(*cursor)) else {
+            return UiSideEffect::None;
+        };
         if action == Confirm || matches!(action, TouchAt { .. }) {
             match i {
                 158 => {
@@ -617,10 +675,14 @@ impl UiController {
         } else if i == 165 && *v != 0 {
             self.studio_mut().set_browser(false);
         }
-        if !(10..80).contains(&i) && !(100..110).contains(&i) && i != 150 {
-            UiSideEffect::None
-        } else {
+        if (10..80).contains(&i)
+            || (100..110).contains(&i)
+            || i == 150
+            || (Studio::HALATION_GAIN..=Studio::HALATION_STREAK).contains(&i)
+        {
             UiSideEffect::LutParamsChanged
+        } else {
+            UiSideEffect::None
         }
     }
 }
@@ -745,6 +807,33 @@ fn golden_five_bank_sector_and_legacy_decoding_are_pinned() {
     }
     assert!(Toolkit::decode(&encoded[..511]).is_none());
     assert!(Toolkit::decode(&[0u8; 513]).is_none());
+}
+
+#[test]
+fn halation_page_edits_only_tuning_bytes_and_resets() {
+    let mut ui = UiController {
+        active_screen: ActiveScreen::Studio,
+        studio_cursor: 170,
+        ..UiController::default()
+    };
+    ui.handle_action(CameraAction::DialDelta(2));
+    assert_eq!(ui.studio().0[Studio::HALATION_GAIN], 10);
+    ui.handle_action(CameraAction::NavigateDown);
+    assert_eq!(ui.studio_cursor, 171);
+    ui.handle_action(CameraAction::DialDelta(1));
+    assert_eq!(ui.studio().0[Studio::HALATION_SPREAD], 9);
+    assert_eq!(ui.studio().0[Studio::ROLL_USED_LO], 0);
+    for _ in 0..12 {
+        ui.handle_action(CameraAction::NavigateDown);
+    }
+    assert!(Studio::setting_index(usize::from(ui.studio_cursor)).is_some());
+    ui.studio_cursor = 170;
+    ui.handle_action(CameraAction::TouchAt { x: 650, y: 459 });
+    for i in Studio::HALATION_GAIN..=Studio::HALATION_STREAK {
+        assert_eq!(ui.studio().0[i], 8);
+    }
+    ui.handle_action(CameraAction::DialDelta(1));
+    assert_eq!(ui.studio().0[Studio::HALATION_GAIN], 9);
 }
 
 #[test]

@@ -1151,7 +1151,13 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
 
     // 1. Analog highlight halation
     if params.halation != HalationMode::Off {
-        apply_halation_yuyv(buf, width, height, params.halation);
+        gm1_lut::apply_halation_yuyv_tuned(
+            buf,
+            width,
+            height,
+            params.halation,
+            gm1_lut::HalationTuning::from_studio(&rt.ui.studio().0),
+        );
         stages |= 1 << 0;
     }
 

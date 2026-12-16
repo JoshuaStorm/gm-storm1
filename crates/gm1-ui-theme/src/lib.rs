@@ -1207,9 +1207,12 @@ impl ThemeColors {
         let _ = write!(title, "{} {}/{} >", PAGES[page], page + 1, PAGES.len());
         Self::draw_text(target, 460, 26, self.accent_cyan, title.as_str())?;
         for (row, label) in LABELS[page].iter().enumerate() {
-            let i = page * 10 + row;
+            let cursor = page * 10 + row;
+            let Some(i) = Studio::setting_index(cursor) else {
+                continue;
+            };
             let y = 40 + 40 * row as i32;
-            let color = if i == vm.studio_cursor {
+            let color = if cursor == vm.studio_cursor {
                 self.accent_amber
             } else {
                 self.text_muted
@@ -1219,7 +1222,9 @@ impl ThemeColors {
             let mut value = StackStr::<24>::new();
             if let Some(name) = Studio::choices(i).get(v as usize) {
                 let _ = write!(value, "{}", name);
-            } else if gm1_lut::darkroom::centered(i) {
+            } else if gm1_lut::darkroom::centered(i)
+                || (Studio::HALATION_GAIN..=Studio::HALATION_STREAK).contains(&i)
+            {
                 let _ = write!(value, "{:+}", i16::from(v) - 8);
             } else {
                 let _ = write!(value, "{}", v);
