@@ -421,6 +421,110 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(bytes(self.mu.mem_read(data,len(source))), frozen)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
 
+    def test_camera_bound_look_transaction_v2(self) -> None:
+        import zlib
+
+        cold = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        save, restore = struct.unpack_from("<2I", self.payload, 34 * 4)
+        tools = struct.unpack_from("<I", self.payload, 37 * 4)[0]
+        self.assertEqual(self._call(cold), 0x53545231)
+        base = 0x34000000
+        self.mu.mem_map(base, 0x200000)
+        scratch = base + 0x180000
+        snapshot = base + 0x10000
+        driver = base + 0x100
+        reader = base + 0x200
+        self.mu.mem_write(driver, bytes.fromhex("1eff2fe1"))
+        self.mu.mem_write(reader, bytes.fromhex("1eff2fe1"))
+        disk = {}
+        staged = {}
+        operations = []
+
+        def driver_hook(uc, address, size, unused):
+            op = uc.reg_read(UC_ARM_REG_R0)
+            operations.append(op)
+            ptr, n = uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)
+            if op == 0:
+                staged.clear()
+            elif op == 1:
+                staged["cube"] = staged.get("cube", b"") + bytes(uc.mem_read(ptr, n))
+            elif op in (2, 5, 6):
+                staged[op] = bytes(uc.mem_read(ptr, n))
+            elif op == 3:
+                disk["cube"] = staged["cube"]
+                disk["config"] = staged[2]
+                disk["base"] = staged[5]
+                disk["tools"] = staged[6]
+            elif op == 4:
+                staged.clear()
+            uc.reg_write(UC_ARM_REG_R0, n if op in (1, 2, 5, 6) else 0)
+
+        def reader_hook(uc, address, size, unused):
+            write = uc.reg_read(UC_ARM_REG_R0)
+            name = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 48)).split(b"\0")[0]
+            ptr, n = uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)
+            key = {b"/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN": "config",
+                   b"/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN": "tools",
+                   b"/PRIVATE/LUMIX/LUTS/CUSTOM/CUSTOM_C1.q12": "base"}.get(name)
+            if write:
+                if key == "tools":
+                    disk["tools"] = bytes(uc.mem_read(ptr, min(n, 512)))
+                    uc.reg_write(UC_ARM_REG_R0, 512)
+                else:
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                return
+            data = disk.get(key) if key else None
+            if data is None:
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                return
+            uc.mem_write(ptr, data[:n])
+            uc.reg_write(UC_ARM_REG_R0, len(data))
+
+        self.mu.hook_add(UC_HOOK_CODE, driver_hook, begin=driver, end=driver)
+        self.mu.hook_add(UC_HOOK_CODE, reader_hook, begin=reader, end=reader)
+        self.assertEqual(self._call(save, driver, 0, scratch, 33**3 * 12 + 12), 0)
+        self.assertEqual(operations[0], 0)
+        self.assertEqual(operations[-1], 3)
+        self.assertIn(6, operations)
+        self.assertEqual(disk["base"][:4], b"Q33\x02")
+        self.assertEqual(len(disk["base"]), 33**3 * 6 + 12)
+        self.assertTrue(disk["cube"].startswith(b'TITLE "CUSTOM_C1"'))
+        self.assertEqual(disk["tools"][:5], b"STTL\x01")
+        self.assertEqual(struct.unpack_from("<I", disk["tools"], 508)[0], zlib.crc32(disk["tools"][:508]))
+        self.assertEqual(struct.unpack_from("<I", disk["config"], 508)[0], zlib.crc32(disk["config"][:508]))
+
+        # Bound save restores in both mount orders.
+        self.assertEqual(self._call(restore, reader, scratch, len(disk["base"])), 0)
+        self.assertEqual(self._call(tools, reader, 0), 0)
+        self.assertEqual(self._call(tools, reader, 0), 0)
+        self.assertEqual(self._call(restore, reader, scratch, len(disk["base"])), 0)
+        self.assertEqual(struct.unpack_from("<H", disk["config"], 8)[0], 0)
+        self.assertEqual(self._call(self.fn_save_config_bytes, snapshot, 512), 512)
+        self.assertEqual(bytes(self.mu.mem_read(snapshot, 512)), disk["config"])
+
+        # Valid CRC replacement of a grade nibble fails the bound look digest.
+        tampered = bytearray(disk["tools"])
+        tampered[8 + 17] ^= 0x10
+        struct.pack_into("<I", tampered, 508, zlib.crc32(tampered[:508]))
+        good_tools = disk["tools"]
+        disk["tools"] = bytes(tampered)
+        self.assertEqual(self._call(restore, reader, scratch, len(disk["base"])), 1)
+
+        # Mutable roll state remains outside the digest and still restores.
+        rolled = bytearray(good_tools)
+        rolled[8 + 85] = 0x2D
+        rolled[8 + 86] = 0x91
+        struct.pack_into("<I", rolled, 508, zlib.crc32(rolled[:508]))
+        cfg = bytearray(disk["config"])
+        struct.pack_into("<H", cfg, 8, 123)
+        struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]))
+        disk["tools"] = bytes(rolled)
+        disk["config"] = bytes(cfg)
+        self.assertEqual(self._call(restore, reader, scratch, len(disk["base"])), 0)
+        self.assertEqual(self._call(self.fn_save_config_bytes, snapshot, 512), 512)
+        self.assertEqual(struct.unpack_from("<H", self.mu.mem_read(snapshot, 512), 8)[0], 123)
+        self.assertEqual(self._call(tools, reader, 1), 0)
+
     def test_entry_returns_magic(self) -> None:
         self.assertEqual(self._call(self.fn_entry), 0x53545231)
 

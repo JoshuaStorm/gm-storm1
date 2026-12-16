@@ -386,7 +386,7 @@ impl SimHarness {
         slot.lab.develop(&mut self.working_lut);
         gm1_lut::chemistry::print(&self.ui.studio().0, &mut self.working_lut);
         gm1_lut::darkroom::bake(&self.ui.studio().0, &mut self.working_lut);
-        let profile = self.ui.studio().0[150];
+        let profile = self.ui.studio().profile();
         if profile != 0 {
             for p in &mut self.working_lut {
                 *p = gm1_lut::shooting::grade(*p, profile);
@@ -715,7 +715,7 @@ impl SimHarness {
             }
         }
         let scope = self.ui.studio().exposure();
-        let browser = self.ui.studio().0[151] != 0;
+        let browser = self.ui.studio().browser();
         let sample_input = if browser || (gm1_ui_theme::scopes::active(scope) && scope[8] == 0) {
             Some(self.frame.rgb.clone())
         } else {
@@ -748,7 +748,7 @@ impl SimHarness {
             let photo = &self.frame.rgb;
             self.sheet.record(
                 self.ui.config.active_slot,
-                self.ui.studio().0[173],
+                self.ui.studio().generation(),
                 720,
                 480,
                 |i| photo[i * 3..i * 3 + 3].try_into().unwrap(),

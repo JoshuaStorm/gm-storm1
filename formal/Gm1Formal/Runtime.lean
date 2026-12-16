@@ -54,7 +54,7 @@ theorem exclusive_acquire (held : Bool) :
   cases held <;> decide
 
 inductive SaveStep where
-  | beginTxn | append | stageBase | stageConfig | commit | abort
+  | beginTxn | append | stageBase | stageConfig | stageTools | commit | abort
 
 structure Transaction where
   published : Nat
@@ -62,15 +62,21 @@ structure Transaction where
   cube : Bool
   base : Bool
   config : Bool
+  tools : Bool
 
 def step (s : Transaction) (op : SaveStep) (ok : Bool) : Transaction :=
-  if !ok then {s with cube := false, base := false, config := false} else
+  if !ok then {s with cube := false, base := false, config := false, tools := false} else
   match op with
-  | .beginTxn | .abort => {s with cube := false, base := false, config := false}
+  | .beginTxn | .abort =>
+      {s with cube := false, base := false, config := false, tools := false}
   | .append => {s with cube := true}
   | .stageBase => {s with base := s.cube}
   | .stageConfig => {s with config := s.base}
-  | .commit => if s.cube && s.base && s.config then {s with published := s.pending} else s
+  | .stageTools => {s with tools := s.config}
+  | .commit =>
+      if s.cube && s.base && s.config && s.tools then
+        {s with published := s.pending}
+      else s
 
 /-- Assumes the external driver keeps unpublished files private and commit atomic. -/
 theorem failure_keeps_previous (s : Transaction) (op : SaveStep) :
@@ -78,9 +84,68 @@ theorem failure_keeps_previous (s : Transaction) (op : SaveStep) :
 
 theorem publish_requires_all (s : Transaction) (op : SaveStep) (ok : Bool)
     (changed : (step s op ok).published ≠ s.published) :
-    op = .commit ∧ ok = true ∧ s.cube = true ∧ s.base = true ∧ s.config = true := by
+    op = .commit ∧ ok = true ∧ s.cube = true ∧ s.base = true ∧
+      s.config = true ∧ s.tools = true := by
   cases ok <;> cases op <;> simp [step] at *
   split at changed <;> simp_all
+
+/-- The version 2 look digest binds configuration grade bytes and Studio grade
+    bytes only. Mutable roll state is deliberately outside the bound fields. -/
+def lookDigest (configGrade toolsGrade roll : Nat) : Nat :=
+  configGrade * 65536 + toolsGrade + 0 * roll
+
+theorem mutable_roll_not_bound (configGrade toolsGrade rollA rollB : Nat) :
+    lookDigest configGrade toolsGrade rollA = lookDigest configGrade toolsGrade rollB := by simp [lookDigest]
+
+/-- Mount-time policy. Version 2 requires all four staged artifacts plus a
+    matching bound digest; version 1 keeps the legacy config-only binding. -/
+structure DiskState where
+  cube : Bool
+  base : Bool
+  config : Bool
+  tools : Bool
+  digestOk : Bool
+  version : Nat
+  saved : Nat
+
+def accepts (disk : DiskState) : Bool :=
+  if disk.version = 2 then
+    disk.cube && disk.base && disk.config && disk.tools && disk.digestOk
+  else if disk.version = 1 then
+    disk.cube && disk.base && disk.config
+  else false
+
+def restore (current : DiskState) (disk : DiskState) : DiskState :=
+  if accepts disk then {current with saved := disk.saved} else current
+
+theorem restore_failure_keeps_runtime (current disk : DiskState)
+    (rejected : accepts disk = false) :
+    (restore current disk).saved = current.saved := by
+  simp [restore, rejected]
+
+theorem restore_requires_complete_save (current disk : DiskState)
+    (changed : (restore current disk).saved ≠ current.saved) :
+    accepts disk = true := by
+  unfold restore at changed
+  by_cases ok : accepts disk = true
+  · exact ok
+  · have rejected : accepts disk = false := by cases accepts disk <;> simp_all
+    simp [rejected] at changed
+
+theorem bound_restore_requires_all (disk : DiskState) (hversion : disk.version = 2)
+    (ok : accepts disk = true) :
+    disk.cube = true ∧ disk.base = true ∧ disk.config = true ∧
+      disk.tools = true ∧ disk.digestOk = true := by
+  simp [accepts, hversion] at ok
+  rcases ok with ⟨⟨⟨⟨hc, hb⟩, hcfg⟩, ht⟩, hd⟩
+  exact ⟨hc, hb, hcfg, ht, hd⟩
+
+theorem legacy_restore_requires_cube_base_config (disk : DiskState)
+    (hversion : disk.version = 1) (ok : accepts disk = true) :
+    disk.cube = true ∧ disk.base = true ∧ disk.config = true := by
+  simp [accepts, hversion] at ok
+  rcases ok with ⟨⟨hc, hb⟩, hcfg⟩
+  exact ⟨hc, hb, hcfg⟩
 
 theorem config_slot_bounds (slot : Nat) (h : slot < 5) :
     16 + slot * 80 + 26 + 42 ≤ 508 ∧ 16 + slot * 80 + 26 + 42 ≤ 16 + (slot+1)*80 := by omega

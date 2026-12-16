@@ -663,16 +663,45 @@ impl StormConfig {
     }
 }
 
-pub fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in data {
-        crc ^= b as u32;
+/// Incremental IEEE CRC32 state for zero-allocation multi-part digests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crc32(u32);
+
+impl Default for Crc32 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Crc32 {
+    pub const fn new() -> Self {
+        Self(0xFFFF_FFFF)
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        for &b in data {
+            self.update_byte(b);
+        }
+    }
+
+    pub fn update_byte(&mut self, b: u8) {
+        let mut crc = self.0 ^ u32::from(b);
         for _ in 0..8 {
             let mask = (crc & 1).wrapping_neg();
             crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
         }
+        self.0 = crc;
     }
-    !crc
+
+    pub const fn finish(self) -> u32 {
+        !self.0
+    }
+}
+
+pub fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = Crc32::new();
+    crc.update(data);
+    crc.finish()
 }
 
 /// Side effect emitted by `UiController` for firmware/simulator host execution.

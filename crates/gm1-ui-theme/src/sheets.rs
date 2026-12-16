@@ -24,7 +24,7 @@ pub fn draw<D: DrawTarget<Color = Rgb888>>(
         )?;
         if !studio.review_allowed() {
             Text::new("REVIEW AFTER LAST EXPOSURE", Point::new(30, 230), style).draw(target)?;
-        } else if !sheet.matches(slot, studio.0[173]) || sheet.count == 0 {
+        } else if !sheet.matches(slot, studio.generation()) || sheet.count == 0 {
             Text::new("NO SESSION FRAMES", Point::new(30, 230), style).draw(target)?;
         } else {
             for (i, frame) in sheet.frames[..sheet.count].iter().enumerate() {
@@ -38,7 +38,7 @@ pub fn draw<D: DrawTarget<Color = Rgb888>>(
                 }
             }
         }
-    } else if studio.0[151] != 0 {
+    } else if studio.browser() {
         for (i, &name) in PROFILES[1..].iter().enumerate() {
             let x0 = i % 2 * 180;
             let y0 = 60 + i / 2 * 120;

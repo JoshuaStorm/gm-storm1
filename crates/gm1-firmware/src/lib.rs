@@ -280,7 +280,7 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
         &rt.ui.studio().0,
         &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
     );
-    let profile = rt.ui.studio().0[150];
+    let profile = rt.ui.studio().profile();
     if profile != 0 {
         for p in &mut rt.working_lut_33[..WORKING_LUT_ENTRIES] {
             *p = gm1_lut::shooting::grade(*p, profile);
@@ -1147,7 +1147,7 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     let shot_seed = *counter;
     *counter = counter.wrapping_add(1);
     if shutter {
-        rt.has_metadata = rt.ui.studio().0[159] != 0;
+        rt.has_metadata = rt.ui.studio().0[gm1_ui_core::studio::Studio::SIDECAR] != 0;
         if rt.has_metadata {
             rt.ui.metadata(shot_seed, &mut rt.metadata);
         }
@@ -1273,7 +1273,7 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     if shutter && rt.ui.studio().limit() > 0 {
         rt.sheet.record(
             rt.ui.config.active_slot,
-            rt.ui.studio().0[173],
+            rt.ui.studio().generation(),
             width,
             height,
             |i| {
@@ -2115,6 +2115,7 @@ mod tests {
             assert_eq!(rt.ui.roll_tenths_deg, -25);
         }
         unsafe { camera::check_slot_worker() };
+        unsafe { camera::check_look_persistence() };
         let hist_flags = unsafe { gm1_update_histogram_yuyv(still_yuyv.as_ptr(), 64, 48) };
         assert_ne!(hist_flags, 0xFFFF_FFFF);
         assert_eq!(
