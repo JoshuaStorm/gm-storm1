@@ -1,6 +1,6 @@
 //! Per-slot photographic tools. Separate CRC sector preserves STM1 compatibility.
 use super::{
-    crc32_ieee, ActiveScreen, CameraAction, UiController, UiSideEffect, CUSTOM_SLOT_COUNT,
+    crc32_ieee, ActiveScreen, CameraAction, Crc32, UiController, UiSideEffect, CUSTOM_SLOT_COUNT,
 };
 
 pub const PAGES: &[&str] = &[
@@ -231,27 +231,124 @@ pub const LABELS: &[[&str; 10]] = &[
 pub const SCOPES: &[&str] = &["Off", "False color", "Zones", "Waveform", "RGB parade"];
 pub const GUIDES: &[&str] = &["Off", "65:24", "1:1", "6:7", "4:5", "16:9", "2.39:1"];
 
+/// Number of per-slot Studio setting bytes persisted in a sector bank.
+pub const STUDIO_BYTES: usize = 180;
+/// First byte of the mutable roll counter/lock/generation state.
+pub const ROLL_STATE_START: usize = 170;
+/// One past the last mutable roll state byte.
+pub const ROLL_STATE_END: usize = 174;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Studio(pub [u8; 180]);
+pub struct Studio(pub [u8; STUDIO_BYTES]);
 impl Default for Studio {
     fn default() -> Self {
-        let mut s = Self([0; 180]);
-        for (i, v) in s.0.iter_mut().enumerate() {
-            if gm1_lut::darkroom::centered(i) {
-                *v = 8;
-            }
-        }
-        s.0[153..156].copy_from_slice(&[1, 3, 4]);
-        s.0[157] = 3;
-        s.0[82] = 8;
-        s.0[83] = 8;
-        s.0[84] = 5;
-        s.0[4] = 8;
-        s.0[5] = 8;
-        s
+        Self(core::array::from_fn(Studio::default_value))
     }
 }
 impl Studio {
+    pub const SCOPE: usize = 0;
+    pub const SPOT_X: usize = 4;
+    pub const SPOT_Y: usize = 5;
+    pub const SIGNAL_MODE: usize = 8;
+    pub const GUIDES: usize = 9;
+    pub const TONE_CONTRAST: usize = 34;
+    pub const TONE_WARMTH: usize = 39;
+    pub const KEY_HUE: usize = 74;
+    pub const KEY_WIDTH: usize = 75;
+    pub const REPLACE_HUE: usize = 76;
+    pub const REPLACE_MIX: usize = 77;
+    pub const ISOLATION: usize = 78;
+    pub const SKIN_PROTECT: usize = 79;
+    pub const GRAD_ND: usize = 80;
+    pub const CENTER_X: usize = 82;
+    pub const CENTER_Y: usize = 83;
+    pub const RADIUS: usize = 84;
+    pub const DODGE_BURN: usize = 90;
+    pub const CLARITY: usize = 91;
+    pub const NEGATIVE: usize = 100;
+    pub const PAPER: usize = 101;
+    pub const FEEDBACK: usize = 120;
+    pub const CAMERA_PROFILE: usize = 150;
+    pub const BROWSER: usize = 151;
+    pub const BRACKET: usize = 152;
+    pub const LOOK_A: usize = 153;
+    pub const LOOK_B: usize = 154;
+    pub const LOOK_C: usize = 155;
+    pub const SEED: usize = 156;
+    pub const VARIATION: usize = 157;
+    pub const RANDOMIZE: usize = 158;
+    pub const SIDECAR: usize = 159;
+    pub const ROLL_LIMIT: usize = 160;
+    pub const MANUAL_ADVANCE: usize = 161;
+    pub const DELAY_REVIEW: usize = 162;
+    pub const ADVANCE: usize = 163;
+    pub const NEW_ROLL: usize = 164;
+    pub const SHEET: usize = 165;
+    pub const SNAP_FOCUS: usize = 166;
+    pub const SHORTCUT_QMENU: usize = 167;
+    pub const SHORTCUT_DIAL: usize = 168;
+    pub const SHORTCUT_PLAYBACK: usize = 169;
+    pub const ROLL_USED_LO: usize = 170;
+    pub const ROLL_USED_HI: usize = 171;
+    pub const ROLL_ADVANCE_LOCK: usize = 172;
+    pub const ROLL_GENERATION: usize = 173;
+
+    /// Mutable roll state must never enter a saved-look grade digest.
+    pub const fn is_roll_state(i: usize) -> bool {
+        i >= ROLL_STATE_START && i < ROLL_STATE_END
+    }
+
+    /// Central default for every setting slot, including the non-zero neutral controls.
+    pub fn default_value(i: usize) -> u8 {
+        match i {
+            4 | 5 | 82 | 83 => 8,
+            84 => 5,
+            153 => 1,
+            154 => 3,
+            155 => 4,
+            157 => 3,
+            _ if Self::is_centered(i) => 8,
+            _ => 0,
+        }
+    }
+
+    pub fn is_centered(i: usize) -> bool {
+        gm1_lut::darkroom::centered(i)
+    }
+
+    /// Nibble encoding used by `STORM1_TOOLS.BIN`; centered controls store `value + 8 mod 16`.
+    pub fn encode_value(i: usize, value: u8) -> u8 {
+        if Self::is_centered(i) {
+            (value.min(15) + 8) % 16
+        } else {
+            value.min(15)
+        }
+    }
+
+    /// Reference decoding for one nibble: clamp choices, then center signed controls.
+    pub fn decode_value(i: usize, raw: u8) -> u8 {
+        let mut value = raw.min(15).min(Self::max_value(i));
+        if Self::is_centered(i) {
+            value = (value + 8) % 16;
+        }
+        value
+    }
+
+    /// Canonical value after a wire encode/decode round trip.
+    pub fn canonical_value(i: usize, value: u8) -> u8 {
+        Self::decode_value(i, Self::encode_value(i, value))
+    }
+
+    /// Signed control offset from neutral for centered fields, raw code otherwise.
+    pub fn signed(&self, i: usize) -> i16 {
+        let value = i16::from(self.0[i]);
+        if Self::is_centered(i) {
+            value - 8
+        } else {
+            value
+        }
+    }
+
     pub fn choices(i: usize) -> &'static [&'static str] {
         match i {
             0 => SCOPES,
@@ -286,7 +383,7 @@ impl Studio {
             _ => &[],
         }
     }
-    fn max(i: usize) -> u8 {
+    pub fn max_value(i: usize) -> u8 {
         if i == 157 {
             return 7;
         }
@@ -303,6 +400,49 @@ impl Studio {
     pub fn exposure(self) -> [u8; 10] {
         self.0[..10].try_into().unwrap()
     }
+    pub fn scope(&self) -> u8 {
+        self.0[Self::SCOPE]
+    }
+    pub fn set_scope(&mut self, value: u8) {
+        self.0[Self::SCOPE] = value.min(Self::max_value(Self::SCOPE));
+    }
+    pub fn profile(&self) -> u8 {
+        self.0[Self::CAMERA_PROFILE]
+    }
+    pub fn set_profile(&mut self, value: u8) {
+        self.0[Self::CAMERA_PROFILE] = value.min(Self::max_value(Self::CAMERA_PROFILE));
+    }
+    pub fn browser(&self) -> bool {
+        self.0[Self::BROWSER] != 0
+    }
+    pub fn set_browser(&mut self, on: bool) {
+        self.0[Self::BROWSER] = u8::from(on);
+    }
+    pub fn bracket_count(&self) -> u8 {
+        self.0[Self::BRACKET].min(2)
+    }
+    pub fn roll_used(&self) -> u8 {
+        self.0[Self::ROLL_USED_LO] + 16 * self.0[Self::ROLL_USED_HI]
+    }
+    pub fn set_roll_used(&mut self, used: u8) {
+        self.0[Self::ROLL_USED_LO] = used % 16;
+        self.0[Self::ROLL_USED_HI] = used / 16;
+    }
+    pub fn advance_lock(&self) -> bool {
+        self.0[Self::ROLL_ADVANCE_LOCK] != 0
+    }
+    pub fn set_advance_lock(&mut self, locked: bool) {
+        self.0[Self::ROLL_ADVANCE_LOCK] = u8::from(locked);
+    }
+    pub fn generation(&self) -> u8 {
+        self.0[Self::ROLL_GENERATION]
+    }
+    pub fn set_generation(&mut self, value: u8) {
+        self.0[Self::ROLL_GENERATION] = value % 16;
+    }
+    pub fn bump_generation(&mut self) {
+        self.set_generation(self.generation() + 1);
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Toolkit(pub [Studio; CUSTOM_SLOT_COUNT]);
@@ -312,37 +452,63 @@ impl Toolkit {
         buf[..5].copy_from_slice(b"STTL\x01");
         for (slot, dst) in self.0.iter().zip(buf[8..508].chunks_exact_mut(90)) {
             for (i, b) in dst.iter_mut().enumerate() {
-                let code = |j: usize| {
-                    if gm1_lut::darkroom::centered(j) {
-                        (slot.0[j].min(15) + 8) % 16
-                    } else {
-                        slot.0[j].min(15)
-                    }
-                };
-                *b = code(2 * i) + 16 * code(2 * i + 1);
+                let low = Studio::encode_value(2 * i, slot.0[2 * i]);
+                let high = Studio::encode_value(2 * i + 1, slot.0[2 * i + 1]);
+                *b = low + 16 * high;
             }
         }
         let sum = crc32_ieee(&buf[..508]);
         buf[508..].copy_from_slice(&sum.to_le_bytes());
         buf
     }
-    pub fn decode(buf: &[u8]) -> Option<Self> {
-        if buf.len() != 512
-            || &buf[..5] != b"STTL\x01"
-            || buf[508..] != crc32_ieee(&buf[..508]).to_le_bytes()
-        {
-            return None;
+    pub fn valid_bytes(buf: &[u8]) -> bool {
+        buf.len() == 512
+            && &buf[..5] == b"STTL\x01"
+            && buf[508..] == crc32_ieee(&buf[..508]).to_le_bytes()
+    }
+    pub fn decode_into(&mut self, buf: &[u8]) -> bool {
+        if !Self::valid_bytes(buf) {
+            return false;
         }
-        let mut out = Self::default();
-        for (slot, src) in out.0.iter_mut().zip(buf[8..508].chunks_exact(90)) {
+        for (slot, src) in self.0.iter_mut().zip(buf[8..508].chunks_exact(90)) {
             for (i, p) in slot.0.iter_mut().enumerate() {
-                *p = ((src[i / 2] >> (4 * (i % 2))) & 15).min(Studio::max(i));
-                if gm1_lut::darkroom::centered(i) {
-                    *p = (*p + 8) % 16;
+                *p = Studio::decode_value(i, (src[i / 2] >> (4 * (i % 2))) & 15);
+            }
+        }
+        true
+    }
+    pub fn decode(buf: &[u8]) -> Option<Self> {
+        let mut out = Self::default();
+        if out.decode_into(buf) {
+            Some(out)
+        } else {
+            None
+        }
+    }
+    /// Feeds canonical Studio grade bytes to a digest, skipping mutable roll state.
+    pub fn update_grade_crc(&self, crc: &mut Crc32) {
+        for slot in &self.0 {
+            for (i, &value) in slot.0.iter().enumerate() {
+                if !Studio::is_roll_state(i) {
+                    crc.update_byte(Studio::canonical_value(i, value));
                 }
             }
         }
-        Some(out)
+    }
+    /// Feeds the persisted sector bytes to a digest with mutable roll nibbles masked.
+    /// Settings 170..173 occupy the two nibbles of bank bytes 85 and 86.
+    pub fn update_encoded_grade_crc(bytes: &[u8; 512], crc: &mut Crc32) {
+        for slot in 0..CUSTOM_SLOT_COUNT {
+            let base = 8 + slot * 90;
+            for i in 0..90 {
+                let byte = if i == 85 || i == 86 {
+                    0
+                } else {
+                    bytes[base + i]
+                };
+                crc.update_byte(byte);
+            }
+        }
     }
 }
 impl UiController {
@@ -371,39 +537,38 @@ impl UiController {
                 x: 451..,
                 y: 0..=39,
             } => {
-                *cursor = (*cursor + 10) % n;
+                *cursor = ((usize::from(*cursor) + 10) % n) as u8;
                 return UiSideEffect::None;
             }
             NavigateUp => {
-                *cursor = (*cursor + n - 1) % n;
+                *cursor = ((usize::from(*cursor) + n - 1) % n) as u8;
                 return UiSideEffect::None;
             }
             NavigateDown => {
-                *cursor = (*cursor + 1) % n;
+                *cursor = ((usize::from(*cursor) + 1) % n) as u8;
                 return UiSideEffect::None;
             }
             TouchAt { x, y }
                 if x < 360
                     && (60..420).contains(&y)
-                    && (150..160).contains(cursor)
+                    && (150..160).contains(&usize::from(*cursor))
                     && self.tools.0
                         [(self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1)]
-                    .0[151]
-                        != 0 =>
+                    .browser() =>
             {
                 let s = self.studio_mut();
-                s.0[150] = (1 + x / 180 + 2 * ((y - 60) / 120)) as u8;
-                s.0[151] = 0;
+                s.set_profile((1 + x / 180 + 2 * ((y - 60) / 120)) as u8);
+                s.set_browser(false);
                 return UiSideEffect::LutParamsChanged;
             }
-            TouchAt { x, y } if x < 360 && (80..100).contains(cursor) => {
+            TouchAt { x, y } if x < 360 && (80..100).contains(&usize::from(*cursor)) => {
                 let v = &mut self.studio_mut().0;
                 v[82] = (x / 48).min(15) as u8;
                 v[83] = (y / 32).min(15) as u8;
                 return UiSideEffect::None;
             }
             TouchAt { x, y } if x >= 360 && (40..440).contains(&y) => {
-                *cursor = *cursor / 10 * 10 + (y as usize - 40) / 40;
+                *cursor = (*cursor / 10) * 10 + ((y - 40) / 40) as u8;
                 if x < 540 {
                     -1
                 } else {
@@ -415,14 +580,14 @@ impl UiController {
             DialDelta(d) => d,
             Confirm => 0,
             TouchAt { x: 630.., y: 440.. } => {
-                let start = *cursor / 10 * 10;
+                let start = usize::from(*cursor / 10 * 10);
                 self.studio_mut().0[start..start + 10]
                     .copy_from_slice(&Studio::default().0[start..start + 10]);
                 return UiSideEffect::LutParamsChanged;
             }
             _ => return UiSideEffect::None,
         };
-        let i = *cursor;
+        let i = usize::from(*cursor);
         if action == Confirm || matches!(action, TouchAt { .. }) {
             match i {
                 158 => {
@@ -430,7 +595,7 @@ impl UiController {
                     return UiSideEffect::LutParamsChanged;
                 }
                 163 => {
-                    self.studio_mut().0[172] = 0;
+                    self.studio_mut().set_advance_lock(false);
                     return UiSideEffect::None;
                 }
                 164 => {
@@ -443,14 +608,14 @@ impl UiController {
         }
         let v = &mut self.studio_mut().0[i];
         *v = if action == Confirm {
-            Studio::default().0[i]
+            Studio::default_value(i)
         } else {
-            v.saturating_add_signed(delta).min(Studio::max(i))
+            v.saturating_add_signed(delta).min(Studio::max_value(i))
         };
         if i == 151 && *v != 0 {
             self.studio_mut().0[165] = 0;
         } else if i == 165 && *v != 0 {
-            self.studio_mut().0[151] = 0;
+            self.studio_mut().set_browser(false);
         }
         if !(10..80).contains(&i) && !(100..110).contains(&i) && i != 150 {
             UiSideEffect::None
@@ -460,6 +625,49 @@ impl UiController {
     }
 }
 
+#[cfg(test)]
+const GOLDEN_TOOLS_HEX: &str = concat!(
+    "5354544c01000000e309af054149af056bc1278de349af8d63c1af8d6349af85e3c1278de349af056bc1278de3c1278d",
+    "2b49af050b49270d634923056bc1278de349af054bc1228de349af0104c1278de3091f01610327000301004223c1278d",
+    "e349301ef45a609ef45ab0167cd2389ef4d2b816f4d2b89ef4da38167cd2389ef45ab0167cd238167cd2309ef45a109e",
+    "7c52b89e305ab0167cd2389ef45a101630d2389ef45221137cd2381e241312257c101000105434167cd2389e820349af",
+    "11e349af056bc1278de349270d6b49270de3492f8d6bc1278de349af056bc1278d6bc12705e349af05e3c1a70de301af",
+    "056bc1278de349af356b01278de349a34360c1278d0309053040410002010006456bc1278de3d4189ef430389ef45ab0",
+    "167cd2389e7c52b09e7c52389e74d2b0167cd2389ef45ab0167cd2b0167c1a389ef41a3816fc523812f45ab0167cd238",
+    "9ef40ab0127cd2389ef010b2167cd2181e10516216101400101150b0167cd238210de349518de349af056bc1278de3c1",
+    "a705e3c1a78de3c927056bc1278de349af056bc127056bc12f8de3490f8d6b41a78d2349af056bc1278de3492f0520c1",
+    "278de34132046bc1270d230202146b000101002301056bc1278d00000000000000000000000000000000000000000000",
+    "00000000000000000000000000000000000000000000000000000000527884bc",
+);
+
+#[cfg(test)]
+fn golden_tools() -> Toolkit {
+    let mut tools = Toolkit::default();
+    for (slot, bank) in tools.0.iter_mut().enumerate() {
+        for (i, v) in bank.0.iter_mut().enumerate() {
+            let max = usize::from(Studio::max_value(i));
+            *v = ((slot * 37 + i * 11 + 3) % (max + 1)) as u8;
+        }
+    }
+    tools
+}
+
+#[cfg(test)]
+fn golden_bytes() -> [u8; 512] {
+    let mut out = [0u8; 512];
+    for (i, dst) in out.iter_mut().enumerate() {
+        let hi = GOLDEN_TOOLS_HEX.as_bytes()[2 * i];
+        let lo = GOLDEN_TOOLS_HEX.as_bytes()[2 * i + 1];
+        let nibble = |b: u8| match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            _ => 0,
+        };
+        *dst = nibble(hi) * 16 + nibble(lo);
+    }
+    out
+}
+
 #[test]
 fn all_studio_slots_roundtrip_and_reject_damage() {
     assert_eq!(PAGES.len(), LABELS.len());
@@ -467,7 +675,7 @@ fn all_studio_slots_roundtrip_and_reject_damage() {
     for (i, slot) in tools.0.iter_mut().enumerate() {
         for (j, v) in slot.0.iter_mut().enumerate() {
             *v = ((i * 5 + j) % 16) as u8;
-            *v = (*v).min(Studio::max(j));
+            *v = (*v).min(Studio::max_value(j));
         }
     }
     let mut bytes = tools.encode();
@@ -477,4 +685,128 @@ fn all_studio_slots_roundtrip_and_reject_damage() {
     assert!(Toolkit::decode(&bytes[..511]).is_none());
     let defaults = Toolkit::default().encode();
     assert!(defaults[13..48].iter().all(|&v| v == 0));
+}
+
+#[test]
+fn golden_five_bank_sector_and_legacy_decoding_are_pinned() {
+    let tools = golden_tools();
+    let encoded = tools.encode();
+    assert_eq!(encoded, golden_bytes());
+    assert_eq!(Toolkit::decode(&encoded), Some(tools));
+
+    // Every bank contributes to the pinned fixture.
+    for slot in 0..CUSTOM_SLOT_COUNT {
+        assert_ne!(tools.0[slot], Studio::default());
+        assert!(encoded[8 + slot * 90..8 + (slot + 1) * 90]
+            .iter()
+            .any(|&b| b != 0));
+    }
+
+    // Older zero-filled banks decode centered controls to neutral and leave
+    // non-centered controls off without inventing new defaults.
+    let mut legacy = [0u8; 512];
+    legacy[..5].copy_from_slice(b"STTL\x01");
+    legacy[5..8].copy_from_slice(&[0xaa, 0xbb, 0xcc]);
+    let crc = crc32_ieee(&legacy[..508]);
+    legacy[508..].copy_from_slice(&crc.to_le_bytes());
+    let decoded = Toolkit::decode(&legacy).unwrap();
+    let expected = Studio(core::array::from_fn(|i| {
+        if Studio::is_centered(i) {
+            8
+        } else {
+            0
+        }
+    }));
+    assert!(decoded.0.iter().all(|slot| *slot == expected));
+
+    for bad in [
+        {
+            let mut b = encoded;
+            b[42] ^= 1;
+            b
+        },
+        {
+            let mut b = encoded;
+            b[508] ^= 1;
+            b
+        },
+        {
+            let mut b = encoded;
+            b[0] = b'X';
+            b
+        },
+        {
+            let mut b = encoded;
+            b[4] = 2;
+            b
+        },
+    ] {
+        assert!(Toolkit::decode(&bad).is_none());
+    }
+    assert!(Toolkit::decode(&encoded[..511]).is_none());
+    assert!(Toolkit::decode(&[0u8; 513]).is_none());
+}
+
+#[test]
+fn named_accessors_signed_decode_and_roll_exclusion() {
+    let mut studio = Studio::default();
+    assert_eq!(studio.signed(Studio::TONE_CONTRAST), 0);
+    studio.0[Studio::TONE_CONTRAST] = 0;
+    assert_eq!(studio.signed(Studio::TONE_CONTRAST), -8);
+    studio.0[Studio::TONE_CONTRAST] = 15;
+    assert_eq!(studio.signed(Studio::TONE_CONTRAST), 7);
+    studio.0[Studio::ROLL_LIMIT] = 5;
+    assert_eq!(studio.signed(Studio::ROLL_LIMIT), 5);
+    studio.set_scope(4);
+    studio.set_profile(3);
+    studio.set_browser(true);
+    assert_eq!(
+        (studio.scope(), studio.profile(), studio.browser()),
+        (4, 3, true)
+    );
+    for used in [0, 5, 15, 16, 43, 255] {
+        studio.set_roll_used(used);
+        assert_eq!(studio.roll_used(), used);
+    }
+    studio.set_advance_lock(true);
+    studio.set_generation(15);
+    studio.bump_generation();
+    assert_eq!((studio.advance_lock(), studio.generation()), (true, 0));
+
+    let tools = golden_tools();
+    let mut first = Crc32::new();
+    tools.update_grade_crc(&mut first);
+    let mut changed = tools;
+    for (slot, bank) in changed.0.iter_mut().enumerate() {
+        bank.set_roll_used(1 + slot as u8);
+        bank.set_advance_lock(slot % 2 == 0);
+        bank.set_generation(7 + slot as u8);
+    }
+    let mut second = Crc32::new();
+    changed.update_grade_crc(&mut second);
+    assert_eq!(first.finish(), second.finish());
+
+    changed.0[3].0[Studio::TONE_CONTRAST] ^= 1;
+    let mut third = Crc32::new();
+    changed.update_grade_crc(&mut third);
+    assert_ne!(first.finish(), third.finish());
+
+    let encoded = tools.encode();
+    let mut wire_a = Crc32::new();
+    Toolkit::update_encoded_grade_crc(&encoded, &mut wire_a);
+    let mut roll_changed = encoded;
+    for slot in 0..CUSTOM_SLOT_COUNT {
+        let base = 8 + slot * 90;
+        roll_changed[base + 85] ^= 0x5a;
+        roll_changed[base + 86] ^= 0xa5;
+    }
+    let mut wire_b = Crc32::new();
+    Toolkit::update_encoded_grade_crc(&roll_changed, &mut wire_b);
+    assert_eq!(wire_a.finish(), wire_b.finish());
+    roll_changed[8 + Studio::TONE_CONTRAST / 2] ^= 0x10;
+    let mut wire_c = Crc32::new();
+    Toolkit::update_encoded_grade_crc(&roll_changed, &mut wire_c);
+    assert_ne!(wire_a.finish(), wire_c.finish());
+    assert!(Toolkit::valid_bytes(&encoded));
+    assert!(!Toolkit::valid_bytes(&roll_changed));
 }

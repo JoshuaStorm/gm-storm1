@@ -81,4 +81,115 @@ theorem sector_separation (i j : Nat) (order : i < j) (bound : j < 5) :
     (if i = 4 then 506 else 8+2*i) + 2 ≤ (if j = 4 then 506 else 8+2*j) := by
   split <;> split <;> omega
 
+/-- Multiply two bounded signed integers without needing nonlinear arithmetic. -/
+theorem int_mul_bounds (a b A B : Int) (hA : 0 ≤ A) (hB : 0 ≤ B)
+    (ha : -A ≤ a ∧ a ≤ A) (hb : -B ≤ b ∧ b ≤ B) :
+    -(A * B) ≤ a * b ∧ a * b ≤ A * B := by
+  have haN : a.natAbs ≤ A.natAbs := by omega
+  have hbN : b.natAbs ≤ B.natAbs := by omega
+  have hmul : (a * b).natAbs ≤ A.natAbs * B.natAbs := by
+    rw [Int.natAbs_mul]
+    exact Nat.mul_le_mul haN hbN
+  have hAB : A.natAbs * B.natAbs = A * B := by
+    rw [Int.natAbs_of_nonneg hA, Int.natAbs_of_nonneg hB]
+  have hbound : (a * b).natAbs ≤ A * B := by omega
+  have hle : a * b ≤ (a * b).natAbs := Int.le_natAbs
+  have hge : -(a * b) ≤ (-(a * b)).natAbs := Int.le_natAbs
+  rw [Int.natAbs_neg] at hge
+  constructor
+  · have hlow : -(a * b) ≤ A * B := Int.le_trans hge hbound
+    have hneg : -(A * B) ≤ a * b := by
+      rw [show a * b = - (-(a * b)) by simp]
+      exact Int.neg_le_neg_iff.mpr hlow
+    exact hneg
+  · exact Int.le_trans hle hbound
+
+theorem ediv_bounds (x lo hi d : Int) (hd : 0 < d)
+    (hlo : lo * d ≤ x) (hhi : x ≤ hi * d) :
+    lo ≤ x / d ∧ x / d ≤ hi := by
+  constructor
+  · exact Int.le_ediv_of_mul_le hd hlo
+  · exact Int.ediv_le_of_le_mul hd hhi
+
+/-- An eight-sample DCT dot product and its scaled delta fit signed 32-bit arithmetic. -/
+theorem dct_delta_bounds (dot k amount : Int)
+    (hdot : -1485120 ≤ dot ∧ dot ≤ 1485120)
+    (hk : -126 ≤ k ∧ k ≤ 126) (ha : 0 ≤ amount ∧ amount ≤ 15) :
+    let product := dot * k
+    let delta := product / 65536 * amount / 8
+    (-187125120) ≤ product ∧ product ≤ 187125120 ∧ (-5355) ≤ delta ∧ delta ≤ 5355 := by
+  have hp := int_mul_bounds dot k 1485120 126 (by decide) (by decide)
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  dsimp
+  have hq := ediv_bounds (dot * k) (-2856) 2856 65536 (by decide)
+    (by omega) (by omega)
+  have hr := int_mul_bounds (dot * k / 65536) amount 2856 15 (by decide) (by decide)
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  have hd := ediv_bounds (dot * k / 65536 * amount) (-5355) 5355 8 (by decide)
+    (by omega) (by omega)
+  omega
+
+/-- Reaction-diffusion and feed steps stay in bounded signed intermediates before clamp. -/
+theorem reaction_diffusion_bounds (a b lap feed : Int)
+    (ha : 0 ≤ a ∧ a ≤ 255) (hb : 0 ≤ b ∧ b ≤ 255)
+    (hl : -1020 ≤ lap ∧ lap ≤ 1020) (hf : 0 ≤ feed ∧ feed ≤ 15) :
+    let reaction := a * b * b / 65536
+    let nextA := a + lap / 6 - reaction + (255 - a) * (5 + feed) / 256
+    let nextB := b + lap / 12 + reaction - b * (21 + feed) / 256
+    (-600) ≤ nextA ∧ nextA ≤ 600 ∧ (-600) ≤ nextB ∧ nextB ≤ 600 := by
+  have hab := int_mul_bounds a b 255 255 (by decide) (by decide)
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  have habn : 0 ≤ a * b := Int.mul_nonneg ha.1 hb.1
+  have habb := int_mul_bounds (a * b) b 65025 255 (by decide) (by decide)
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  have habbn : 0 ≤ a * b * b := Int.mul_nonneg habn hb.1
+  have hreact := ediv_bounds (a * b * b) 0 254 65536 (by decide)
+    (by omega) (by omega)
+  have hlap6 := ediv_bounds lap (-170) 170 6 (by decide) (by omega) (by omega)
+  have hlap12 := ediv_bounds lap (-85) 85 12 (by decide) (by omega) (by omega)
+  have hfill := int_mul_bounds (255 - a) (5 + feed) 255 20 (by decide) (by decide)
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  have hfilln : 0 ≤ (255 - a) * (5 + feed) := Int.mul_nonneg (by omega) (by omega)
+  have hfillq := ediv_bounds ((255 - a) * (5 + feed)) 0 20 256 (by decide)
+    (by omega) (by omega)
+  have hdecay := int_mul_bounds b (21 + feed) 255 36 (by decide) (by decide)
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  have hdecayn : 0 ≤ b * (21 + feed) := Int.mul_nonneg hb.1 (by omega)
+  have hdecayq := ediv_bounds (b * (21 + feed)) 0 36 256 (by decide)
+    (by omega) (by omega)
+  dsimp
+  omega
+
+/-- Selective-color hue mixing and its divided adjustment stay in bounded intermediates. -/
+theorem selective_mix_bounds (a b t : Int)
+    (ha : -8 ≤ a ∧ a ≤ 7) (hb : -8 ≤ b ∧ b ≤ 7) (ht : 0 ≤ t ∧ t ≤ 192) :
+    let mix := a * (192 - t) + b * t
+    (-3072) ≤ mix ∧ mix ≤ 3072 ∧ (-192) ≤ mix / 16 ∧ mix / 16 ≤ 192 := by
+  have h1 := int_mul_bounds a (192 - t) 8 192 (by decide) (by decide)
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  have h2 := int_mul_bounds b t 8 192 (by decide) (by decide)
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  have hq := ediv_bounds (a * (192 - t) + b * t) (-192) 192 16 (by decide)
+    (by omega) (by omega)
+  dsimp
+  omega
+
+/-- Selective saturation scales chroma within the Q12 gamut after the hue mix. -/
+theorem selective_saturation_bounds (c mix mid : Int)
+    (hc : 0 ≤ c ∧ c ≤ 4096) (hm : -128 ≤ mix ∧ mix ≤ 112)
+    (hmid : 0 ≤ mid ∧ mid ≤ 4096) :
+    let scaled := c * (3072 + mix) / 3072
+    let limit := 2 * min mid (4096 - mid)
+    let sat := min scaled limit
+    0 ≤ sat ∧ sat ≤ 4096 := by
+  have hprod := int_mul_bounds c (3072 + mix) 4096 3200 (by decide) (by decide)
+    ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+  have hpos : 0 ≤ c * (3072 + mix) := Int.mul_nonneg hc.1 (by omega)
+  have hq := ediv_bounds (c * (3072 + mix)) 0 4267 3072 (by decide)
+    (by omega) (by omega)
+  dsimp
+  have hlim : 2 * min mid (4096 - mid) ≤ 4096 := by omega
+  have hmin : min (c * (3072 + mix) / 3072) (2 * min mid (4096 - mid)) ≤ 4096 := by omega
+  omega
+
 end Gm1Formal.Effects

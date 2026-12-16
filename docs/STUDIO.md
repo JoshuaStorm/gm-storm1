@@ -10,7 +10,7 @@ The readout shows input or graded signal, code values remaining until the bright
 
 ## Adapter
 
-The overlay reads a synchronized packed frame and draws only on the dedicated ARGB plane. Studio settings occupy a separate 512-byte CRC-protected file at `/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN`. Dispatch word 37 accepts the same worker service as word 32. Load with operation 0 after restoring the main settings. Save with operation 1 after edits, outside the frame callback. A failed load leaves the current controls intact. The simulator automatically saves edits. Check service availability, signal range, overlays and timing on the camera before enabling these tools.
+The overlay reads a synchronized packed frame and draws only on the dedicated ARGB plane. Studio settings occupy a separate 512-byte CRC-protected file at `/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN`. Dispatch word 37 accepts the same worker service as word 32. Loading or saving with word 37 keeps the separate sector current for counter-only changes. Saving an edited grade through word 34 stages the baked cube, editable source, configuration and Studio sector in one transaction; word 35 validates the bound look digest and restores them together in either mount order. A failed or mismatched load leaves the current controls intact. Legacy version 1 sidecars still restore with the separately loaded sector. The simulator automatically saves edits. Check service availability, signal range, overlays and timing on the camera before enabling these tools.
 
 ## Digital darkroom
 

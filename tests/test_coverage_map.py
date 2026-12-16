@@ -34,14 +34,29 @@ class TestVerificationCoverageMap(unittest.TestCase):
         self.assertGreaterEqual(m["lean_theorem_count"], 13)
 
     def test_arm_floor_and_individual_exports(self):
-        entries = {f"gm1_fn{i}": {"executed": 1} for i in range(41)}
+        entries = {fn: {"executed": 1} for fn in coverage_report.EXPECTED_ARM_EXPORTS}
         layer = dict(gm1_total_insns=1001, gm1_executed_insns=701, per_function=entries)
         self.assertEqual(coverage_report.arm_regressions(layer), [])
         layer["gm1_executed_insns"] = 700
         self.assertTrue(coverage_report.arm_regressions(layer))
         layer["gm1_executed_insns"] = 990
-        entries["gm1_fn3"]["executed"] = 0
-        self.assertIn("gm1_fn3", coverage_report.arm_regressions(layer)[0])
+        entries["gm1_update_histogram_yuyv"]["executed"] = 0
+        self.assertIn("gm1_update_histogram_yuyv", coverage_report.arm_regressions(layer)[0])
+        entries["gm1_update_histogram_yuyv"]["executed"] = 1
+        replacement = dict(entries)
+        replacement.pop("gm1_tools_io")
+        replacement["gm1_replacement"] = {"executed": 1}
+        errors = coverage_report.arm_regressions(dict(layer, per_function=replacement))
+        self.assertIn("gm1_tools_io", "\n".join(errors))
+        self.assertIn("gm1_replacement", "\n".join(errors))
+
+    def test_dispatch_table_exports_match_expected_names(self):
+        import re
+        text = (ROOT / "crates/gm1-firmware/src/lib.rs").read_text()
+        block = re.search(r"pub static GM1_DISPATCH: DispatchTable = DispatchTable \{(.*?)\};", text, re.S)
+        self.assertIsNotNone(block)
+        names = set(re.findall(r":\s*(gm1_[a-z0-9_]+)", block.group(1)))
+        self.assertEqual(names, set(coverage_report.EXPECTED_ARM_EXPORTS))
 
     def test_assembly_changes_require_review(self):
         files = verification.inventory()

@@ -56,6 +56,34 @@ class NumericProofs(unittest.TestCase):
         rounded = z3.fpAdd(z3.RNE(), z3.fpMul(z3.RNE(), x, v(4095)), v(0.5))
         self.prove([x >= v(0), x <= v(1)], z3.And(rounded >= v(0), rounded < v(4096)))
 
+    def test_dct_reaction_and_selective_fixed_point_bounds(self):
+        signal = (SRC / "signal.rs").read_text()
+        basis = ast.literal_eval(re.search(r"const BASIS: \[\[i32; 8\]; 4\] = (\[.*?\n\]);", signal, re.S)[1])
+        self.assertEqual(len(basis), 4)
+        self.assertLessEqual(max(abs(v) for row in basis for v in row), 126)
+        limit = max(sum(abs(v) for v in row) for row in basis) * 255 * 8
+        self.assertEqual(limit, 1485120)
+        dot, k, amount = z3.Ints("dot k amount")
+        self.prove([dot >= -limit, dot <= limit, k >= -126, k <= 126,
+                    amount >= 0, amount <= 15],
+                   z3.And(-187125120 <= dot * k, dot * k <= 187125120,
+                          -5355 <= ((dot * k) / 65536) * amount / 8,
+                          ((dot * k) / 65536) * amount / 8 <= 5355))
+        a, b, lap, feed = z3.Ints("a b lap feed")
+        reaction = a * b * b / 65536
+        next_a = a + lap / 6 - reaction + (255 - a) * (5 + feed) / 256
+        next_b = b + lap / 12 + reaction - b * (21 + feed) / 256
+        self.prove([a >= 0, a <= 255, b >= 0, b <= 255,
+                    lap >= -1020, lap <= 1020, feed >= 0, feed <= 15],
+                   z3.And(next_a >= -600, next_a <= 600,
+                          next_b >= -600, next_b <= 600))
+        hue_a, hue_b, t = z3.Ints("hue_a hue_b t")
+        mix = hue_a * (192 - t) + hue_b * t
+        self.prove([hue_a >= -8, hue_a <= 7, hue_b >= -8, hue_b <= 7,
+                    t >= 0, t <= 192],
+                   z3.And(mix >= -3072, mix <= 3072,
+                          mix / 16 >= -192, mix / 16 <= 192))
+
     def test_tetrahedral_partial_sums(self):
         # Each product uses one Q12 vertex difference and one nonnegative weight.
         v, w = z3.Ints("delta weight")

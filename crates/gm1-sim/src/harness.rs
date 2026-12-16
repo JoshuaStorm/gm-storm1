@@ -16,10 +16,10 @@ use embedded_graphics_core::{
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
     apply_glitch_rack_rgb8, apply_grain_rgb8, apply_halation_rgb8, apply_light_leak_rgb8,
-    bake_working_lut, generate_recipe_lut_33, parse_any_lut_into_33, serialize_cube_33,
-    ColorChromeEffect, FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm, GrainConfig,
-    GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES,
-    WORKING_LUT_SIZE,
+    bake_grade_33, fit_hybrid_isp_into, generate_recipe_lut_33, parse_any_lut_into_33,
+    serialize_cube_33, ColorChromeEffect, FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm,
+    GrainConfig, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, LutPipeline,
+    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -377,22 +377,22 @@ impl SimHarness {
 
     fn rebake_lut(&mut self) {
         let slot = *self.ui.active_slot();
+        let studio = *self.ui.studio();
         let lut_b = if slot.params.dual_blend_pct > 0 {
             Some(self.base_lut_b.as_slice())
         } else {
             None
         };
-        bake_working_lut(&self.base_lut_a, lut_b, &slot.params, &mut self.working_lut);
-        slot.lab.develop(&mut self.working_lut);
-        gm1_lut::chemistry::print(&self.ui.studio().0, &mut self.working_lut);
-        gm1_lut::darkroom::bake(&self.ui.studio().0, &mut self.working_lut);
-        let profile = self.ui.studio().0[150];
-        if profile != 0 {
-            for p in &mut self.working_lut {
-                *p = gm1_lut::shooting::grade(*p, profile);
-            }
-        }
-        self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
+        bake_grade_33(
+            &self.base_lut_a,
+            lut_b,
+            &slot.params,
+            &slot.lab,
+            &studio.0,
+            &mut self.working_lut,
+        );
+        self.pipeline.mode = slot.engine_mode;
+        self.pipeline.fit = fit_hybrid_isp_into(&self.working_lut, &mut self.pipeline.hybrid);
         self.ui
             .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
     }
@@ -715,7 +715,7 @@ impl SimHarness {
             }
         }
         let scope = self.ui.studio().exposure();
-        let browser = self.ui.studio().0[151] != 0;
+        let browser = self.ui.studio().browser();
         let sample_input = if browser || (gm1_ui_theme::scopes::active(scope) && scope[8] == 0) {
             Some(self.frame.rgb.clone())
         } else {
@@ -748,7 +748,7 @@ impl SimHarness {
             let photo = &self.frame.rgb;
             self.sheet.record(
                 self.ui.config.active_slot,
-                self.ui.studio().0[173],
+                self.ui.studio().generation(),
                 720,
                 480,
                 |i| photo[i * 3..i * 3 + 3].try_into().unwrap(),
@@ -2062,7 +2062,7 @@ impl SimHarness {
 
         self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
         self.ui.focus_point.visible = false;
-        let cine_idx = (0..self.ui.catalog_count)
+        let cine_idx = (0..usize::from(self.ui.catalog_count))
             .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
             .unwrap_or(0);
 
@@ -2280,7 +2280,7 @@ impl SimHarness {
 
         self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
         self.ui.focus_point.visible = false;
-        let cine_idx = (0..self.ui.catalog_count)
+        let cine_idx = (0..usize::from(self.ui.catalog_count))
             .find(|&i| self.ui.catalog_names[i].as_str() == "CINESTILL_800T")
             .unwrap_or(0);
 
@@ -3285,6 +3285,155 @@ mod tests {
 
     fn e2e_out_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/e2e_screenshots")
+    }
+
+    #[test]
+    fn cross_frame_sequence_replay_lock_advance_roll_and_history() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        {
+            let studio = sim.ui.studio_mut();
+            studio.0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1;
+            studio.0[gm1_ui_core::studio::Studio::MANUAL_ADVANCE] = 1;
+            studio.0[gm1_ui_core::studio::Studio::DELAY_REVIEW] = 0;
+            studio.0[gm1_ui_core::studio::Studio::SIDECAR] = 1;
+        }
+        {
+            let lab = &mut sim.ui.active_slot_mut().lab;
+            lab.set(50, 1);
+            lab.set(51, 8);
+            lab.set(52, 1);
+        }
+        sim.rebake_lut();
+
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.studio().used(), 1);
+        assert_eq!(sim.ui.active_slot().roll_shot, 1);
+        assert!(sim.ui.studio().advance_lock());
+        let locked_cfg = sim.sd.get_bytes(CFG_PATH).unwrap().to_vec();
+        let locked_tools = sim.ui.tools.encode();
+        let locked_hash = sim.framebuffer().pixel_hash();
+
+        assert!(!sim.trigger_shutter_capture());
+        assert_eq!(sim.view_model().status_toast.as_str(), "ADVANCE / NEW ROLL");
+        assert_eq!(sim.ui.studio().used(), 1);
+        assert_eq!(sim.ui.active_slot().roll_shot, 1);
+        assert_eq!(sim.framebuffer().pixel_hash(), locked_hash);
+        assert_eq!(sim.sd.get_bytes(CFG_PATH).unwrap(), locked_cfg.as_slice());
+        assert_eq!(sim.ui.tools.encode(), locked_tools);
+
+        sim.ui.studio_mut().set_advance_lock(false);
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.studio().used(), 2);
+        assert_eq!(sim.ui.active_slot().roll_shot, 2);
+        while sim.ui.studio().used() < 6 {
+            sim.ui.studio_mut().set_advance_lock(false);
+            assert!(sim.trigger_shutter_capture());
+        }
+        assert_eq!(sim.ui.studio().used(), 6);
+        assert_eq!(sim.ui.active_slot().roll_shot, 6);
+        assert!(sim.ui.studio().locked());
+        assert!(!sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.studio().used(), 6);
+        assert_eq!(sim.ui.active_slot().roll_shot, 6);
+
+        let generation = sim.ui.studio().generation();
+        sim.ui.studio_mut().new_roll();
+        sim.ui.active_slot_mut().roll_shot = 0;
+        assert_eq!(sim.ui.studio().used(), 0);
+        assert_eq!(sim.ui.studio().generation(), (generation + 1) % 16);
+        assert!(!sim.ui.studio().locked());
+        sim.ui.active_slot_mut().roll_shot = u16::MAX;
+        let shot_id = sim.frame_count;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.active_slot().roll_shot, 0);
+        assert_eq!(sim.ui.studio().used(), 1);
+        let meta = sim
+            .sd
+            .get_bytes(&format!("/PRIVATE/LUMIX/LUTS/SHOT_{shot_id}.BIN"))
+            .expect("metadata snapshot");
+        assert_eq!(&meta[..4], b"GM1S");
+        assert_eq!(meta.len(), gm1_ui_core::shooting::META_BYTES);
+        assert_eq!(
+            gm1_ui_core::crc32_ieee(&meta[..1040]).to_le_bytes(),
+            meta[1040..]
+        );
+
+        // Slot change resets the temporal history; the first frame matches a fresh slot.
+        sim.ui.active_slot_mut().lab.set(52, 0);
+        let lab = sim.ui.active_slot().lab;
+        sim.ui.config.slots[1].lab = lab;
+        sim.ui.studio_mut().set_advance_lock(false);
+        sim.shutter = true;
+        sim.history[1].reset();
+        let source = sim.source_rgb.clone();
+        let render = |sim: &mut SimHarness| {
+            sim.frame.rgb.copy_from_slice(&source);
+            sim.render_effects(sim.ui.active_slot().params);
+            let mut hash = 0xcbf29ce484222325u64;
+            for &b in &sim.frame.rgb[..720 * 3 * 120] {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            hash
+        };
+        let first = render(&mut sim);
+        let second = render(&mut sim);
+        assert_ne!(first, second, "temporal echo must use the previous frame");
+        sim.ui.config.active_slot = 1;
+        let after_slot = render(&mut sim);
+        assert_eq!(after_slot, first, "slot change must reset history");
+        sim.shutter = false;
+    }
+
+    #[test]
+    fn shared_grade_stages_match_reference_on_non_identity_lut() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let names = sim.sd.list_cube_names();
+        let idx = names.iter().position(|n| n == "PORTRA_400").unwrap_or(1);
+        sim.ui.active_slot_mut().lut_index = idx as u8;
+        sim.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new(&names[idx]);
+        sim.ui.sync_shooting();
+        sim.reload_active_lut();
+        {
+            let slot = sim.ui.active_slot_mut();
+            slot.params.opacity_pct = 85;
+            slot.params.contrast = 12;
+            slot.lab.set(0, 1);
+        }
+        {
+            let studio = sim.ui.studio_mut();
+            studio.0[gm1_ui_core::studio::Studio::TONE_CONTRAST] = 12;
+            studio.0[gm1_ui_core::studio::Studio::NEGATIVE] = 1;
+            studio.0[gm1_ui_core::studio::Studio::CAMERA_PROFILE] = 2;
+        }
+        sim.rebake_lut();
+        let slot = *sim.ui.active_slot();
+        let mut reference = sim.base_lut_a.clone();
+        gm1_lut::bake_working_lut(&sim.base_lut_a, None, &slot.params, &mut reference);
+        slot.lab.develop(&mut reference);
+        gm1_lut::chemistry::print(&sim.ui.studio().0, &mut reference);
+        gm1_lut::darkroom::bake(&sim.ui.studio().0, &mut reference);
+        let profile = sim.ui.studio().profile();
+        if profile != 0 {
+            for p in &mut reference {
+                *p = gm1_lut::shooting::grade(*p, profile);
+            }
+        }
+        let mut identity = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        gm1_lut::Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut identity).unwrap();
+        assert_ne!(reference, identity);
+        assert_eq!(sim.working_lut, reference);
+        let mut hybrid = gm1_lut::HybridIspLut::identity();
+        let fit = gm1_lut::fit_hybrid_isp_into(&reference, &mut hybrid);
+        assert_eq!(sim.pipeline.hybrid.shaper, hybrid.shaper);
+        assert_eq!(sim.pipeline.hybrid.residual_10, hybrid.residual_10);
+        assert_eq!(sim.pipeline.fit, fit);
     }
 
     #[test]

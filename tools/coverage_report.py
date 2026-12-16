@@ -400,15 +400,36 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
     return "\n".join(out)
 
 
+EXPECTED_ARM_EXPORTS = frozenset({
+    "gm1_apply_date_stamp_yuyv", "gm1_apply_glitch_rack_yuyv",
+    "gm1_apply_grain_yuyv", "gm1_apply_halation_yuyv",
+    "gm1_apply_light_leak_yuyv", "gm1_apply_mode_b17_yuyv",
+    "gm1_apply_neural_look_yuyv", "gm1_apply_retro_dither_yuyv",
+    "gm1_audio_level", "gm1_benchmark_slider_rebake", "gm1_bracket",
+    "gm1_capture_frame", "gm1_clean_dcache_range", "gm1_clone_look_from_yuyv",
+    "gm1_cold_start", "gm1_config_io", "gm1_hook_pre_jpeg_yuv",
+    "gm1_hook_touch_hitbox", "gm1_live_frame", "gm1_load_config_bytes",
+    "gm1_load_lut_file_bytes", "gm1_load_neural_model_bytes",
+    "gm1_on_input_event", "gm1_preview_frame", "gm1_process_still_frame_yuyv",
+    "gm1_process_yuv_capture", "gm1_render_focus_peaking_osd",
+    "gm1_render_osd_frame", "gm1_restore_slot", "gm1_save_config_bytes",
+    "gm1_save_slot", "gm1_shot_metadata", "gm1_slider_preview_10",
+    "gm1_snap_position", "gm1_storm1_entry", "gm1_sync_camera_telemetry",
+    "gm1_sync_hud_sensors", "gm1_tick_live_view", "gm1_tools_io",
+    "gm1_update_histogram_yuyv", "gm1_upload_identity_isp_lut",
+})
+
+
 def arm_regressions(layer):
-    """Gate the complete ARM workload, including the exported entry points."""
+    """Gate the complete ARM workload, including the exact exported entry names."""
     errors = []
     if layer["gm1_executed_insns"] * 100 < 70 * layer["gm1_total_insns"]:
         errors.append("ARM instruction reachability below the 70% baseline")
     exports = {fn: stats for fn, stats in layer["per_function"].items()
                if fn.startswith("gm1_") and "::" not in fn}
-    if len(exports) < 41:
-        errors.append("Missing ARM exports in disassembly")
+    actual = set(exports)
+    errors.extend(f"Missing ARM export: {fn}" for fn in sorted(EXPECTED_ARM_EXPORTS - actual))
+    errors.extend(f"Unexpected ARM export: {fn}" for fn in sorted(actual - EXPECTED_ARM_EXPORTS))
     errors.extend(f"Unexercised ARM entry: {fn}" for fn, stats in exports.items()
                   if not stats["executed"])
     return errors

@@ -17,6 +17,9 @@ pub struct CameraFrame {
     pub owner: u32,
 }
 
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<CameraFrame>() == 28);
+
 fn external(ptr: *const u8, bytes: usize) -> bool {
     let addr = ptr as usize;
     valid_span(ptr, bytes)
@@ -93,6 +96,9 @@ pub struct LiveFrame {
     pub arg0: i32,
     pub arg1: i32,
 }
+
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(core::mem::size_of::<LiveFrame>() == 72);
 
 /// Update a dedicated transparent ARGB8888 back buffer. Return input state and
 /// side effects as in gm1_on_input_event. Bit zero requests the stock plane.
@@ -190,9 +196,10 @@ pub unsafe extern "C" fn gm1_config_io(service: Option<ConfigIo>, write: u32) ->
 
 static SD_IN_USE: AtomicBool = AtomicBool::new(false);
 const CONFIG_PATH: &[u8] = b"/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN\0";
+const TOOLS_PATH: &[u8] = b"/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN\0";
 const LUT_BYTES: usize = WORKING_LUT_ENTRIES * size_of::<[u16; 3]>();
 // Editable source and baked export must come from the same instant.
-// The sidecar stores magic, config checksum, little-endian Q12 triples and CRC.
+// The sidecar stores a versioned look digest, little-endian Q12 triples and CRC.
 pub const BASE_BYTES: usize = LUT_BYTES + 12;
 pub const SLOT_SNAPSHOT_BYTES: usize = LUT_BYTES + BASE_BYTES;
 fn base_path(slot: u8) -> [u8; 41] {
@@ -203,7 +210,7 @@ fn base_path(slot: u8) -> [u8; 41] {
 }
 
 /// Synchronous transactional SD driver. Begin, commit and abort return zero on
-/// success. Append and stage-config return the number of bytes accepted.
+/// success. Append and stage operations return the number of bytes accepted.
 pub type SlotIo = unsafe extern "C" fn(u32, *const u8, *const u8, usize) -> usize;
 const BEGIN: u32 = 0;
 const APPEND: u32 = 1;
@@ -211,6 +218,7 @@ const STAGE_CONFIG: u32 = 2;
 const COMMIT: u32 = 3;
 const ABORT: u32 = 4;
 const STAGE_BASE: u32 = 5;
+const STAGE_TOOLS: u32 = 6;
 
 struct CubeStream {
     io: SlotIo,
@@ -248,16 +256,37 @@ impl core::fmt::Write for CubeStream {
 }
 
 // Roll counters are mutable independently of the editable grade.
-fn grade_crc(mut config: [u8; STORM_CFG_BYTES]) -> [u8; 4] {
-    config[8..16].fill(0);
-    config[506..508].fill(0);
-    gm1_ui_core::crc32_ieee(&config[..508]).to_le_bytes()
+fn update_config_grade_crc(config: &[u8; STORM_CFG_BYTES], crc: &mut gm1_ui_core::Crc32) {
+    crc.update(&config[..8]);
+    for _ in 0..8 {
+        crc.update_byte(0);
+    }
+    crc.update(&config[16..506]);
+    for _ in 0..2 {
+        crc.update_byte(0);
+    }
+}
+
+/// Version 1 legacy digest: configuration grade bytes only.
+fn config_grade_crc(config: &[u8; STORM_CFG_BYTES]) -> [u8; 4] {
+    let mut crc = gm1_ui_core::Crc32::new();
+    update_config_grade_crc(config, &mut crc);
+    crc.finish().to_le_bytes()
+}
+
+/// Version 2 digest: configuration grade bytes plus all five Studio banks,
+/// masking mutable roll state (settings 170..174) in place.
+fn look_digest(config: &[u8; STORM_CFG_BYTES], tools: &[u8; 512]) -> [u8; 4] {
+    let mut crc = gm1_ui_core::Crc32::new();
+    update_config_grade_crc(config, &mut crc);
+    gm1_ui_core::studio::Toolkit::update_encoded_grade_crc(tools, &mut crc);
+    crc.finish().to_le_bytes()
 }
 
 /// Save a consistent snapshot of the active grade and config from an SD worker.
 /// # Safety
 /// Supply an exclusively owned aligned scratch area and a synchronous service
-/// that stages all three files privately until COMMIT. No pointers may be retained.
+/// that stages all four files privately until COMMIT. No pointers may be retained.
 /// Call before applying further edits to the requested slot.
 #[no_mangle]
 pub unsafe extern "C" fn gm1_save_slot(
@@ -279,7 +308,7 @@ pub unsafe extern "C" fn gm1_save_slot(
     };
     let pixels = scratch.cast::<[u16; 3]>();
     let base = scratch.add(LUT_BYTES);
-    let config = {
+    let (config, tools, digest) = {
         let Some(_lease) = RuntimeLease::acquire() else {
             return BUSY;
         };
@@ -293,12 +322,14 @@ pub unsafe extern "C" fn gm1_save_slot(
             base.add(8),
             LUT_BYTES,
         );
-        rt.ui.config.encode()
+        let config = rt.ui.config.encode();
+        let tools = rt.ui.tools.encode();
+        let digest = look_digest(&config, &tools);
+        (config, tools, digest)
     };
     let base_path = base_path(slot as u8);
-    base.copy_from_nonoverlapping(b"Q33\x01".as_ptr(), 4);
-    base.add(4)
-        .copy_from_nonoverlapping(grade_crc(config).as_ptr(), 4);
+    base.copy_from_nonoverlapping(b"Q33\x02".as_ptr(), 4);
+    base.add(4).copy_from_nonoverlapping(digest.as_ptr(), 4);
     let crc = gm1_ui_core::crc32_ieee(core::slice::from_raw_parts(base, BASE_BYTES - 4));
     base.add(BASE_BYTES - 4)
         .copy_from_nonoverlapping(crc.to_le_bytes().as_ptr(), 4);
@@ -331,6 +362,12 @@ pub unsafe extern "C" fn gm1_save_slot(
             config.as_ptr(),
             config.len(),
         ) != config.len()
+        || io(
+            STAGE_TOOLS,
+            TOOLS_PATH.as_ptr(),
+            tools.as_ptr(),
+            tools.len(),
+        ) != tools.len()
         || control(COMMIT) != 0
     {
         control(ABORT);
@@ -340,7 +377,8 @@ pub unsafe extern "C" fn gm1_save_slot(
 }
 
 /// Restore an editable grade at mount, before the first UI edit. A stale,
-/// truncated or corrupt pair leaves the previous runtime untouched.
+/// truncated, corrupted or mismatched bound set leaves the previous runtime untouched.
+/// Version 1 sidecars remain readable with the legacy configuration-only digest.
 /// # Safety
 /// The synchronous read service must respect capacity and initialize every
 /// returned byte. Provide an exclusive caller-owned buffer of BASE_BYTES.
@@ -370,8 +408,9 @@ pub unsafe extern "C" fn gm1_restore_slot(
     }
     let raw = core::slice::from_raw_parts(scratch, BASE_BYTES);
     let (body, crc) = raw.split_at(BASE_BYTES - 4);
-    if &body[..4] != b"Q33\x01"
-        || body[4..8] != grade_crc(config)
+    let legacy = &body[..4] == b"Q33\x01";
+    let bound = &body[..4] == b"Q33\x02";
+    if (!legacy && !bound)
         || gm1_ui_core::crc32_ieee(body).to_le_bytes() != crc
         || body[8..]
             .chunks_exact(2)
@@ -379,11 +418,28 @@ pub unsafe extern "C" fn gm1_restore_slot(
     {
         return 1;
     }
+    let mut tools = [0u8; 512];
+    if bound {
+        if io(0, TOOLS_PATH.as_ptr(), tools.as_mut_ptr(), tools.len()) != tools.len()
+            || !gm1_ui_core::studio::Toolkit::valid_bytes(&tools)
+            || body[4..8] != look_digest(&config, &tools)
+        {
+            return 1;
+        }
+    } else if body[4..8] != config_grade_crc(&config) {
+        return 1;
+    }
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
     let rt = runtime_mut();
+    if bound && !rt.ui.tools.decode_into(&tools) {
+        return 1;
+    }
     rt.ui.load_config(cfg);
+    if bound {
+        rt.ui.sync_shooting();
+    }
     core::ptr::copy_nonoverlapping(
         body[8..].as_ptr(),
         rt.base_lut_33.as_mut_ptr().cast::<u8>(),
@@ -404,6 +460,7 @@ pub(super) unsafe fn check_slot_worker() {
         cube: Vec<u8>,
         base: Vec<u8>,
         config: Vec<u8>,
+        tools: Vec<u8>,
         path: Vec<u8>,
         fail: Option<u32>,
         capture: u32,
@@ -448,6 +505,9 @@ pub(super) unsafe fn check_slot_worker() {
             STAGE_CONFIG => log
                 .config
                 .extend_from_slice(core::slice::from_raw_parts(ptr, n)),
+            STAGE_TOOLS => log
+                .tools
+                .extend_from_slice(core::slice::from_raw_parts(ptr, n)),
             _ => {}
         }
         n
@@ -460,6 +520,8 @@ pub(super) unsafe fn check_slot_worker() {
             &log.config
         } else if name == base_path(log.config[5]) {
             &log.base
+        } else if name == TOOLS_PATH {
+            &log.tools
         } else {
             return 0;
         };
@@ -482,6 +544,7 @@ pub(super) unsafe fn check_slot_worker() {
         Some(APPEND),
         Some(STAGE_BASE),
         Some(STAGE_CONFIG),
+        Some(STAGE_TOOLS),
         Some(COMMIT),
         None,
     ] {
@@ -505,6 +568,7 @@ pub(super) unsafe fn check_slot_worker() {
                 std::format!("/PRIVATE/LUMIX/LUTS/CUSTOM/CUSTOM_C{}.cube", slot + 1).as_bytes()
             );
             assert_eq!(log.config, runtime_mut().ui.config.encode());
+            assert_eq!(log.tools, runtime_mut().ui.tools.encode());
             let mut decoded = vec![[0; 3]; WORKING_LUT_ENTRIES];
             gm1_lut::parse_cube_into_33(core::str::from_utf8(&log.cube).unwrap(), &mut decoded)
                 .unwrap();
@@ -531,6 +595,398 @@ pub(super) unsafe fn check_slot_worker() {
             );
         }
     }
+}
+
+#[cfg(test)]
+pub(super) unsafe fn check_look_persistence() {
+    extern crate std;
+    use gm1_ui_core::studio::{Studio, Toolkit};
+    use std::{sync::Mutex, vec, vec::Vec};
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    struct Disk {
+        cube: Vec<u8>,
+        base: Vec<u8>,
+        config: Vec<u8>,
+        tools: Vec<u8>,
+    }
+
+    #[derive(Default)]
+    struct Store {
+        disk: Disk,
+        staged_cube: Vec<u8>,
+        staged_base: Vec<u8>,
+        staged_config: Vec<u8>,
+        staged_tools: Vec<u8>,
+        ops: Vec<u32>,
+        fail: Option<u32>,
+    }
+
+    static STORE: Mutex<Option<Store>> = Mutex::new(None);
+
+    unsafe extern "C" fn slot_service(op: u32, _: *const u8, ptr: *const u8, n: usize) -> usize {
+        let mut guard = STORE.lock().unwrap();
+        let store = guard.as_mut().unwrap();
+        store.ops.push(op);
+        if store.fail == Some(op) {
+            return match op {
+                BEGIN | COMMIT | ABORT => 1,
+                _ => n.saturating_sub(1),
+            };
+        }
+        match op {
+            BEGIN => {
+                store.staged_cube.clear();
+                store.staged_base.clear();
+                store.staged_config.clear();
+                store.staged_tools.clear();
+            }
+            APPEND => store
+                .staged_cube
+                .extend_from_slice(core::slice::from_raw_parts(ptr, n)),
+            STAGE_BASE => store.staged_base = core::slice::from_raw_parts(ptr, n).to_vec(),
+            STAGE_CONFIG => store.staged_config = core::slice::from_raw_parts(ptr, n).to_vec(),
+            STAGE_TOOLS => store.staged_tools = core::slice::from_raw_parts(ptr, n).to_vec(),
+            COMMIT => {
+                assert!(!store.staged_cube.is_empty());
+                assert_eq!(store.staged_base.len(), BASE_BYTES);
+                assert_eq!(store.staged_config.len(), STORM_CFG_BYTES);
+                assert_eq!(store.staged_tools.len(), 512);
+                store.disk = Disk {
+                    cube: core::mem::take(&mut store.staged_cube),
+                    base: core::mem::take(&mut store.staged_base),
+                    config: core::mem::take(&mut store.staged_config),
+                    tools: core::mem::take(&mut store.staged_tools),
+                };
+            }
+            ABORT => {
+                store.staged_cube.clear();
+                store.staged_base.clear();
+                store.staged_config.clear();
+                store.staged_tools.clear();
+            }
+            _ => {}
+        }
+        n
+    }
+
+    unsafe extern "C" fn config_io(write: u32, path: *const u8, ptr: *mut u8, n: usize) -> usize {
+        let mut guard = STORE.lock().unwrap();
+        let store = guard.as_mut().unwrap();
+        let name = core::ffi::CStr::from_ptr(path.cast()).to_bytes_with_nul();
+        if write == 1 {
+            if name != TOOLS_PATH || n != 512 {
+                return 0;
+            }
+            store
+                .disk
+                .tools
+                .copy_from_slice(core::slice::from_raw_parts(ptr, 512));
+            return 512;
+        }
+        let config = &store.disk.config;
+        let bytes = if name == CONFIG_PATH {
+            &store.disk.config
+        } else if name == TOOLS_PATH {
+            &store.disk.tools
+        } else if config.len() == STORM_CFG_BYTES && name == base_path(config[5]) {
+            &store.disk.base
+        } else {
+            return 0;
+        };
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, n.min(bytes.len()));
+        bytes.len()
+    }
+
+    let mut base = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+    generate_recipe_lut_33(FilmRecipe::Portra400, &mut base);
+    let mut look_a = Studio::default();
+    look_a.0[Studio::TONE_CONTRAST] = 13;
+    look_a.0[Studio::TONE_WARMTH] = 11;
+    look_a.set_roll_used(7);
+    look_a.set_generation(2);
+    let mut look_b = Studio::default();
+    look_b.0[Studio::TONE_CONTRAST] = 3;
+    look_b.0[Studio::TONE_WARMTH] = 5;
+    look_b.set_roll_used(19);
+    look_b.set_generation(9);
+
+    let mut source = vec![0u8; 64 * 48 * 2];
+    for y in 0..48usize {
+        for x in (0..64usize).step_by(2) {
+            let i = (y * 64 + x) * 2;
+            let shade = ((x * 7 + y * 5) % 200 + 20) as u8;
+            source[i] = shade;
+            source[i + 1] = 96 + (x as u8);
+            source[i + 2] = shade.saturating_sub(20);
+            source[i + 3] = 160 - (y as u8);
+        }
+    }
+    let preview = |src: &[u8]| -> Vec<u8> {
+        let mut data = src.to_vec();
+        let frame = CameraFrame {
+            data: data.as_mut_ptr(),
+            bytes: data.len(),
+            width: 64,
+            height: 48,
+            stride: 128,
+            format: YUYV,
+            owner: CPU_OWNED,
+        };
+        let result = gm1_preview_frame(&frame);
+        assert_ne!(result, INVALID);
+        assert_ne!(result, BUSY);
+        data
+    };
+    let install = |studio: Studio| {
+        let rt = runtime_mut();
+        rt.ui = UiController::default();
+        rt.ui.config.active_slot = 0;
+        rt.ui.active_slot_mut().engine_mode = LutEngineMode::ModeB_SoftwareNeon;
+        rt.ui.tools.0[0] = studio;
+        rt.cached_17 = false;
+        rt.base_lut_33.copy_from_slice(&base);
+        rebake_active_slot(rt, false);
+    };
+    type RuntimeSnapshot = (StormConfig, Toolkit, Vec<[u16; 3]>, Vec<[u16; 3]>);
+    let snapshot = || -> RuntimeSnapshot {
+        let rt = runtime_mut();
+        (
+            rt.ui.config,
+            rt.ui.tools,
+            rt.base_lut_33.to_vec(),
+            rt.working_lut_33[..WORKING_LUT_ENTRIES].to_vec(),
+        )
+    };
+    let mut memory = vec![0u16; SLOT_SNAPSHOT_BYTES / 2];
+    let scratch = memory.as_mut_ptr().cast();
+    let cube_lut = |cube: &[u8]| -> Vec<[u16; 3]> {
+        let mut decoded = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        gm1_lut::parse_cube_into_33(core::str::from_utf8(cube).unwrap(), &mut decoded).unwrap();
+        decoded
+    };
+    let save = |studio: Studio| -> (Disk, Vec<[u16; 3]>, Vec<u8>) {
+        install(studio);
+        let working = runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES].to_vec();
+        let frame = preview(&source);
+        *STORE.lock().unwrap() = Some(Store::default());
+        assert_eq!(
+            gm1_save_slot(Some(slot_service), 0, scratch, SLOT_SNAPSHOT_BYTES),
+            0
+        );
+        let store = STORE.lock().unwrap().take().unwrap();
+        assert_eq!(store.ops.last(), Some(&COMMIT));
+        assert!(store.ops.contains(&STAGE_TOOLS));
+        assert_eq!(&store.disk.base[..4], b"Q33\x02");
+        assert_eq!(store.disk.config, runtime_mut().ui.config.encode());
+        assert_eq!(store.disk.tools, runtime_mut().ui.tools.encode());
+        assert_eq!(cube_lut(&store.disk.cube), working);
+        (store.disk, working, frame)
+    };
+
+    let (disk_a, working_a, frame_a) = save(look_a);
+    let (disk_b, working_b, frame_b) = save(look_b);
+    assert_ne!(disk_a.cube, disk_b.cube);
+    assert_ne!(disk_a.tools, disk_b.tools);
+    assert_eq!(
+        disk_a.base[8..BASE_BYTES - 4],
+        disk_b.base[8..BASE_BYTES - 4]
+    );
+    assert_ne!(working_a, working_b);
+    assert_ne!(frame_a, frame_b);
+
+    // Every interrupted stage leaves the previous complete save and its look intact.
+    for fail in [APPEND, STAGE_BASE, STAGE_CONFIG, STAGE_TOOLS, COMMIT] {
+        install(look_a);
+        *STORE.lock().unwrap() = Some(Store {
+            disk: disk_a.clone(),
+            ..Store::default()
+        });
+        STORE.lock().unwrap().as_mut().unwrap().fail = Some(fail);
+        install(look_b);
+        assert_eq!(
+            gm1_save_slot(Some(slot_service), 0, scratch, SLOT_SNAPSHOT_BYTES),
+            1
+        );
+        {
+            let guard = STORE.lock().unwrap();
+            let store = guard.as_ref().unwrap();
+            assert_eq!(store.disk, disk_a);
+            assert_eq!(store.ops.last(), Some(&ABORT));
+        }
+        *STORE.lock().unwrap() = Some(Store {
+            disk: disk_a.clone(),
+            ..Store::default()
+        });
+        assert_eq!(gm1_restore_slot(Some(config_io), scratch, BASE_BYTES), 0);
+        assert_eq!(
+            &runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES],
+            working_a.as_slice()
+        );
+        assert_eq!(preview(&source), frame_a);
+    }
+
+    // Both mount orders finish with the exact complete save.
+    for (disk, working, frame) in [
+        (disk_a.clone(), &working_a, &frame_a),
+        (disk_b.clone(), &working_b, &frame_b),
+    ] {
+        for tools_first in [false, true] {
+            install(if tools_first { look_a } else { look_b });
+            *STORE.lock().unwrap() = Some(Store {
+                disk: disk.clone(),
+                ..Store::default()
+            });
+            if tools_first {
+                assert_eq!(gm1_tools_io(Some(config_io), 0), 0);
+                assert_eq!(gm1_restore_slot(Some(config_io), scratch, BASE_BYTES), 0);
+            } else {
+                assert_eq!(gm1_restore_slot(Some(config_io), scratch, BASE_BYTES), 0);
+                assert_eq!(gm1_tools_io(Some(config_io), 0), 0);
+            }
+            assert_eq!(
+                &runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES],
+                working.as_slice()
+            );
+            assert_eq!(preview(&source), *frame);
+        }
+    }
+
+    // A valid CRC on a swapped Studio sector is still rejected by the bound digest.
+    install(look_b);
+    let before = snapshot();
+    *STORE.lock().unwrap() = Some(Store {
+        disk: Disk {
+            tools: disk_b.tools.clone(),
+            ..disk_a.clone()
+        },
+        ..Store::default()
+    });
+    assert_eq!(gm1_restore_slot(Some(config_io), scratch, BASE_BYTES), 1);
+    assert_eq!(snapshot(), before);
+
+    // Flipping a grade nibble with a valid CRC must also be rejected.
+    let mut bad_grade = disk_a.clone();
+    let byte = 8 + Studio::TONE_CONTRAST / 2;
+    bad_grade.tools[byte] ^= 0x10;
+    let crc = gm1_ui_core::crc32_ieee(&bad_grade.tools[..508]);
+    bad_grade.tools[508..].copy_from_slice(&crc.to_le_bytes());
+    *STORE.lock().unwrap() = Some(Store {
+        disk: bad_grade,
+        ..Store::default()
+    });
+    assert_eq!(gm1_restore_slot(Some(config_io), scratch, BASE_BYTES), 1);
+    assert_eq!(snapshot(), before);
+
+    // Roll counters and generation are excluded from the digest and survive restore.
+    let mut roll_only = disk_a.clone();
+    let set_nibble = |buf: &mut [u8], setting: usize, value: u8| {
+        let byte = 8 + setting / 2;
+        let shift = 4 * (setting % 2);
+        buf[byte] = (buf[byte] & !(0x0f << shift)) | ((value & 0x0f) << shift);
+    };
+    for (offset, value) in [(0, 13u8), (1, 2), (2, 1), (3, 9)] {
+        set_nibble(&mut roll_only.tools, Studio::ROLL_USED_LO + offset, value);
+    }
+    let tools_crc = gm1_ui_core::crc32_ieee(&roll_only.tools[..508]);
+    roll_only.tools[508..].copy_from_slice(&tools_crc.to_le_bytes());
+    let mut cfg = StormConfig::decode(&roll_only.config).unwrap();
+    cfg.slots[0].roll_shot = 123;
+    roll_only.config.copy_from_slice(&cfg.encode());
+    *STORE.lock().unwrap() = Some(Store {
+        disk: roll_only,
+        ..Store::default()
+    });
+    assert_eq!(gm1_restore_slot(Some(config_io), scratch, BASE_BYTES), 0);
+    assert_eq!(runtime_mut().ui.config.slots[0].roll_shot, 123);
+    assert_eq!(runtime_mut().ui.tools.0[0].roll_used(), 13 + 32);
+    assert!(runtime_mut().ui.tools.0[0].advance_lock());
+    assert_eq!(runtime_mut().ui.tools.0[0].generation(), 9);
+    assert_eq!(
+        &runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES],
+        working_a.as_slice()
+    );
+    assert_eq!(preview(&source), frame_a);
+
+    // Legacy version 1 sidecars still restore with the separately loaded Studio sectors.
+    let mut legacy = disk_a.clone();
+    legacy.base[..4].copy_from_slice(b"Q33\x01");
+    let legacy_config: [u8; STORM_CFG_BYTES] = legacy.config.clone().try_into().unwrap();
+    legacy.base[4..8].copy_from_slice(&config_grade_crc(&legacy_config));
+    let old_crc = gm1_ui_core::crc32_ieee(&legacy.base[..BASE_BYTES - 4]);
+    legacy.base[BASE_BYTES - 4..].copy_from_slice(&old_crc.to_le_bytes());
+    for tools_first in [false, true] {
+        install(look_b);
+        *STORE.lock().unwrap() = Some(Store {
+            disk: legacy.clone(),
+            ..Store::default()
+        });
+        if tools_first {
+            assert_eq!(gm1_tools_io(Some(config_io), 0), 0);
+            assert_eq!(gm1_restore_slot(Some(config_io), scratch, BASE_BYTES), 0);
+        } else {
+            assert_eq!(gm1_restore_slot(Some(config_io), scratch, BASE_BYTES), 0);
+            assert_eq!(gm1_tools_io(Some(config_io), 0), 0);
+        }
+        assert_eq!(
+            &runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES],
+            working_a.as_slice()
+        );
+        assert_eq!(preview(&source), frame_a);
+    }
+}
+
+#[cfg(test)]
+pub(super) unsafe fn check_shared_grade_parity() {
+    extern crate std;
+    use gm1_ui_core::studio::{Studio, Toolkit};
+    use std::vec;
+
+    let mut base = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+    generate_recipe_lut_33(FilmRecipe::Portra400, &mut base);
+    let rt = runtime_mut();
+    rt.ui = UiController::default();
+    rt.ui.config.active_slot = 0;
+    rt.ui.active_slot_mut().engine_mode = LutEngineMode::ModeB_SoftwareNeon;
+    rt.ui.active_slot_mut().params.opacity_pct = 85;
+    rt.ui.active_slot_mut().params.contrast = 12;
+    rt.ui.active_slot_mut().lab.set(0, 1);
+    rt.ui.tools.0[0] = Studio::default();
+    rt.ui.tools.0[0].0[Studio::TONE_CONTRAST] = 12;
+    rt.ui.tools.0[0].0[Studio::TONE_WARMTH] = 10;
+    rt.ui.tools.0[0].0[Studio::NEGATIVE] = 1;
+    rt.ui.tools.0[0].0[Studio::CAMERA_PROFILE] = 2;
+    rt.base_lut_33.copy_from_slice(&base);
+    rebake_active_slot(rt, false);
+    let expected = {
+        let slot = *rt.ui.active_slot();
+        let studio = *rt.ui.studio();
+        let mut out = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        gm1_lut::bake_grade_33(&base, None, &slot.params, &slot.lab, &studio.0, &mut out);
+        out
+    };
+    assert_eq!(
+        &rt.working_lut_33[..WORKING_LUT_ENTRIES],
+        expected.as_slice()
+    );
+    // The config/toolkit inputs must also reproduce the same look after encode/decode.
+    let decoded_cfg = StormConfig::decode(&rt.ui.config.encode()).unwrap();
+    let decoded_tools = Toolkit::decode(&rt.ui.tools.encode()).unwrap();
+    let mut decoded_out = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+    gm1_lut::bake_grade_33(
+        &base,
+        None,
+        &decoded_cfg.slots[0].params,
+        &decoded_cfg.slots[0].lab,
+        &decoded_tools.0[0].0,
+        &mut decoded_out,
+    );
+    assert_eq!(expected, decoded_out);
+    let mut hybrid = HybridIspLut::identity();
+    let fit = fit_hybrid_isp_into(&expected, &mut hybrid);
+    assert_eq!(rt.base_hybrid.shaper, hybrid.shaper);
+    assert_eq!(rt.base_hybrid.residual_10, hybrid.residual_10);
+    assert_eq!(rt.ui.auto_recommend_l1_17, fit.recommend_l1_17);
 }
 
 unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
@@ -592,13 +1048,7 @@ pub unsafe extern "C" fn gm1_tools_io(service: Option<ConfigIo>, write: u32) -> 
     } else {
         [0; 512]
     };
-    if service(
-        write,
-        c"/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN".as_ptr().cast(),
-        bytes.as_mut_ptr(),
-        512,
-    ) != 512
-    {
+    if service(write, TOOLS_PATH.as_ptr(), bytes.as_mut_ptr(), 512) != 512 {
         return 1;
     }
     if write == 0 {
@@ -654,7 +1104,7 @@ pub unsafe extern "C" fn gm1_bracket(
         return 0;
     }
     let s = ui.studio();
-    if s.0[152] == 0 || index > u32::from(s.0[152].min(2)) {
+    if s.bracket_count() == 0 || index > u32::from(s.bracket_count()) {
         return INVALID;
     }
     core::ptr::copy_nonoverlapping(a.data, b.data, b.bytes);
@@ -703,7 +1153,7 @@ pub unsafe extern "C" fn gm1_snap_position(table: *const u16, len: usize) -> u32
     if ui.shell_mode == ShellMode::StockFallbackMode {
         return INVALID;
     }
-    let index = ui.studio().0[166];
+    let index = ui.studio().0[gm1_ui_core::studio::Studio::SNAP_FOCUS];
     if !(1..=6).contains(&index) {
         return INVALID;
     }

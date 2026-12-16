@@ -54,7 +54,7 @@ theorem exclusive_acquire (held : Bool) :
   cases held <;> decide
 
 inductive SaveStep where
-  | beginTxn | append | stageBase | stageConfig | commit | abort
+  | beginTxn | append | stageBase | stageConfig | stageTools | commit | abort
 
 structure Transaction where
   published : Nat
@@ -62,15 +62,21 @@ structure Transaction where
   cube : Bool
   base : Bool
   config : Bool
+  tools : Bool
 
 def step (s : Transaction) (op : SaveStep) (ok : Bool) : Transaction :=
-  if !ok then {s with cube := false, base := false, config := false} else
+  if !ok then {s with cube := false, base := false, config := false, tools := false} else
   match op with
-  | .beginTxn | .abort => {s with cube := false, base := false, config := false}
+  | .beginTxn | .abort =>
+      {s with cube := false, base := false, config := false, tools := false}
   | .append => {s with cube := true}
   | .stageBase => {s with base := s.cube}
   | .stageConfig => {s with config := s.base}
-  | .commit => if s.cube && s.base && s.config then {s with published := s.pending} else s
+  | .stageTools => {s with tools := s.config}
+  | .commit =>
+      if s.cube && s.base && s.config && s.tools then
+        {s with published := s.pending}
+      else s
 
 /-- Assumes the external driver keeps unpublished files private and commit atomic. -/
 theorem failure_keeps_previous (s : Transaction) (op : SaveStep) :
@@ -78,9 +84,110 @@ theorem failure_keeps_previous (s : Transaction) (op : SaveStep) :
 
 theorem publish_requires_all (s : Transaction) (op : SaveStep) (ok : Bool)
     (changed : (step s op ok).published ≠ s.published) :
-    op = .commit ∧ ok = true ∧ s.cube = true ∧ s.base = true ∧ s.config = true := by
+    op = .commit ∧ ok = true ∧ s.cube = true ∧ s.base = true ∧
+      s.config = true ∧ s.tools = true := by
   cases ok <;> cases op <;> simp [step] at *
   split at changed <;> simp_all
+
+/-- Canonical 32-bit byte-address model: values at or above 2^32 wrap. -/
+def addr32 (n : Nat) : Nat := n % 2^32
+
+theorem no_wrap_u32 (n : Nat) (h : n < 2^32) : addr32 n = n := by
+  exact Nat.mod_eq_of_lt h
+
+/-- The packed YUYV pair bound survives 32-bit address addition without wrapping. -/
+theorem yuyv_pair_u32 (rowStart stride frameBytes x : Nat)
+    (hrow : rowStart + stride ≤ frameBytes) (hx : 2*x + 4 ≤ stride)
+    (hsize : frameBytes ≤ 134217728) :
+    rowStart + 2*x + 3 < 2^32 ∧
+    addr32 (rowStart + 2*x + 3) = rowStart + 2*x + 3 ∧
+    addr32 (rowStart + 2*x + 4) = rowStart + 2*x + 4 := by
+  have h := yuyv_pair rowStart stride frameBytes x hrow hx hsize
+  refine ⟨by omega, no_wrap_u32 _ (by omega), no_wrap_u32 _ (by omega)⟩
+
+/-- A descriptor frame span fits the 32-bit address space after multiplication. -/
+theorem frame_size_u32 (w h : Nat) (hw : w ≤ 8192) (hh : h ≤ 8192) :
+    addr32 (w * h * 2) = w * h * 2 ∧ w * h * 2 < 2^32 := by
+  have h := frame_size w h hw hh
+  exact ⟨no_wrap_u32 _ (by omega), by omega⟩
+
+/-- Disjoint buffers remain disjoint and wrap-free at their indexed byte addresses. -/
+theorem separate_buffers_u32 (a n b m i j : Nat)
+    (disjoint : a + n ≤ b ∨ b + m ≤ a)
+    (fitsA : a + n < 2^32) (fitsB : b + m < 2^32)
+    (hi : i < n) (hj : j < m) :
+    a + i ≠ b + j ∧ addr32 (a + i) = a + i ∧ addr32 (b + j) = b + j := by
+  have h := separate_buffers a n b m i j disjoint hi hj
+  exact ⟨h, no_wrap_u32 _ (by omega), no_wrap_u32 _ (by omega)⟩
+
+/-- Arena allocation arithmetic cannot wrap a 32-bit pointer or overrun its capacity. -/
+theorem arena_allocation_u32 (addr old count capacity : Nat)
+    (fit : old + (addr + old) % 2 + 6 * count ≤ capacity)
+    (size : capacity ≤ 1048576) :
+    let start := old + (addr + old) % 2
+    addr32 start = start ∧ addr32 (start + 6 * count) = start + 6 * count ∧
+      start + 6 * count < 2^32 := by
+  have h := arena_allocation addr old count capacity fit size
+  dsimp [addr32] at h ⊢
+  refine ⟨no_wrap_u32 _ (by omega), no_wrap_u32 _ h.2.2.2, h.2.2.2⟩
+
+/-- The version 2 look digest binds configuration grade bytes and Studio grade
+    bytes only. Mutable roll state is deliberately outside the bound fields. -/
+def lookDigest (configGrade toolsGrade roll : Nat) : Nat :=
+  configGrade * 65536 + toolsGrade + 0 * roll
+
+theorem mutable_roll_not_bound (configGrade toolsGrade rollA rollB : Nat) :
+    lookDigest configGrade toolsGrade rollA = lookDigest configGrade toolsGrade rollB := by simp [lookDigest]
+
+/-- Mount-time policy. Version 2 requires all four staged artifacts plus a
+    matching bound digest; version 1 keeps the legacy config-only binding. -/
+structure DiskState where
+  cube : Bool
+  base : Bool
+  config : Bool
+  tools : Bool
+  digestOk : Bool
+  version : Nat
+  saved : Nat
+
+def accepts (disk : DiskState) : Bool :=
+  if disk.version = 2 then
+    disk.cube && disk.base && disk.config && disk.tools && disk.digestOk
+  else if disk.version = 1 then
+    disk.cube && disk.base && disk.config
+  else false
+
+def restore (current : DiskState) (disk : DiskState) : DiskState :=
+  if accepts disk then {current with saved := disk.saved} else current
+
+theorem restore_failure_keeps_runtime (current disk : DiskState)
+    (rejected : accepts disk = false) :
+    (restore current disk).saved = current.saved := by
+  simp [restore, rejected]
+
+theorem restore_requires_complete_save (current disk : DiskState)
+    (changed : (restore current disk).saved ≠ current.saved) :
+    accepts disk = true := by
+  unfold restore at changed
+  by_cases ok : accepts disk = true
+  · exact ok
+  · have rejected : accepts disk = false := by cases accepts disk <;> simp_all
+    simp [rejected] at changed
+
+theorem bound_restore_requires_all (disk : DiskState) (hversion : disk.version = 2)
+    (ok : accepts disk = true) :
+    disk.cube = true ∧ disk.base = true ∧ disk.config = true ∧
+      disk.tools = true ∧ disk.digestOk = true := by
+  simp [accepts, hversion] at ok
+  rcases ok with ⟨⟨⟨⟨hc, hb⟩, hcfg⟩, ht⟩, hd⟩
+  exact ⟨hc, hb, hcfg, ht, hd⟩
+
+theorem legacy_restore_requires_cube_base_config (disk : DiskState)
+    (hversion : disk.version = 1) (ok : accepts disk = true) :
+    disk.cube = true ∧ disk.base = true ∧ disk.config = true := by
+  simp [accepts, hversion] at ok
+  rcases ok with ⟨⟨hc, hb⟩, hcfg⟩
+  exact ⟨hc, hb, hcfg⟩
 
 theorem config_slot_bounds (slot : Nat) (h : slot < 5) :
     16 + slot * 80 + 26 + 42 ≤ 508 ∧ 16 + slot * 80 + 26 + 42 ≤ 16 + (slot+1)*80 := by omega
@@ -111,6 +218,17 @@ theorem padded_read (r g b off : Nat) (hr : r < 32) (hg : g < 32) (hb : b < 32)
     base * 6 + off + 8 ≤ 35938 * 6 := by
   dsimp
   omega
+
+/-- Padded eight-byte vertex loads stay inside the table and below the 32-bit limit. -/
+theorem padded_read_u32 (r g b off : Nat) (hr : r < 32) (hg : g < 32) (hb : b < 32)
+    (ho : off ≤ 6738) :
+    let base := r + 33*g + 1089*b
+    base * 6 + off + 8 ≤ 35938 * 6 ∧
+      addr32 (base * 6 + off + 8) = base * 6 + off + 8 := by
+  have h := padded_read r g b off hr hg hb ho
+  have hlim : 35938 * 6 < 2^32 := by decide
+  exact ⟨h, no_wrap_u32 _ (by omega)⟩
+
 
 theorem roll_commit (shot : BitVec 16) (capture active applied : Bool) :
     let next := if capture && active && applied then shot + 1 else shot

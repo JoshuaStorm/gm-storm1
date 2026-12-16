@@ -5,29 +5,29 @@ pub const BLOCKED: u32 = 0xffff_fffc;
 pub const DISTANCES: [u16; 6] = [10, 15, 20, 30, 50, 0];
 impl Studio {
     pub fn limit(&self) -> u8 {
-        [0, 6, 12, 24, 36][self.0[160].min(4) as usize]
+        [0, 6, 12, 24, 36][self.0[Self::ROLL_LIMIT].min(4) as usize]
     }
     pub fn used(&self) -> u8 {
-        self.0[170] + 16 * self.0[171]
+        self.roll_used()
     }
     pub fn locked(&self) -> bool {
-        self.limit() > 0 && (self.used() >= self.limit() || (self.0[161] != 0 && self.0[172] != 0))
+        let manual = self.0[Self::MANUAL_ADVANCE] != 0;
+        self.limit() > 0 && (self.used() >= self.limit() || (manual && self.advance_lock()))
     }
     pub fn review_allowed(&self) -> bool {
-        self.0[162] == 0 || self.used() >= self.limit()
+        self.0[Self::DELAY_REVIEW] == 0 || self.used() >= self.limit()
     }
     pub fn expose(&mut self) {
         if self.limit() == 0 || self.locked() {
             return;
         }
-        let used = self.used() + 1;
-        self.0[170] = used % 16;
-        self.0[171] = used / 16;
-        self.0[172] = self.0[161];
+        self.set_roll_used(self.used() + 1);
+        self.set_advance_lock(self.0[Self::MANUAL_ADVANCE] != 0);
     }
     pub fn new_roll(&mut self) {
-        self.0[170..173].fill(0);
-        self.0[173] = (self.0[173] + 1) % 16;
+        self.set_roll_used(0);
+        self.set_advance_lock(false);
+        self.bump_generation();
     }
     pub fn randomize(&mut self) {
         let mut seed = u32::from(self.0[156]) + 1;
@@ -42,7 +42,7 @@ impl Studio {
 impl UiController {
     pub fn sync_shooting(&mut self) {
         let v = self.studio().0;
-        if let Some(&dm) = DISTANCES.get(v[166].wrapping_sub(1) as usize) {
+        if let Some(&dm) = DISTANCES.get(v[Studio::SNAP_FOCUS].wrapping_sub(1) as usize) {
             self.zone_focus.enabled = true;
             self.zone_focus.focus_dist_dm = dm;
         }
@@ -54,9 +54,9 @@ impl UiController {
     ) -> CameraAction {
         use super::PhysicalButton::*;
         let i = match button {
-            Fn2QMenu => 167,
-            RearDialPush => 168,
-            Playback => 169,
+            Fn2QMenu => Studio::SHORTCUT_QMENU,
+            RearDialPush => Studio::SHORTCUT_DIAL,
+            Playback => Studio::SHORTCUT_PLAYBACK,
             _ => return original,
         };
         match self.studio().0[i] {
