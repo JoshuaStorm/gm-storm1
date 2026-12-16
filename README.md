@@ -52,6 +52,12 @@ Remjet-free highlight halation, neutral Black Pro-Mist highlight diffusion, and 
 
 18 stackable circuit-bend, datamosh, CRT, and analog video-synth effects (including diode wavefolding, Rutt/Etra scanline extrusion, camcorder feedback, iso-contours, 8×8 DCT crush, and Trinitron phosphor masks) with 1-tap curated patches, live-view `DRIFT` auto-mutation, per-stage intensity sliders, and seed randomization.
 
+### Analog Lab
+
+![Analog Lab showing VHS phase controls and the graded photo](docs/media/analog_lab.png)
+
+Hold **DISP** or press **A** in the simulator. Shape the film response, try a worn tape deck, or mix lens flare with fixed sensor defects. Link effects to motion, light or the shutter, then shoot a 24- or 36-frame roll. [Try six starting looks](docs/ANALOG_LAB.md).
+
 ### Live View vs. Final Captured Still
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
 
@@ -69,7 +75,7 @@ This project was developed with AI code assistance by a professional low-latency
 
 - **Architecture:** Modular `#![no_std]` Rust workspace (`gm1-hal`, `gm1-lut`, `gm1-ui-core`, `gm1-ui-theme`, `gm1-firmware`) with zero dynamic heap allocation, linked into the DMC-GM1 ARMv7-A firmware code cave (`440 KiB`) with static `.bss` / `LUT_ARENA` scratch buffers and explicit `DCCMVAC` + `DSB` + `ISB` DMA cache maintenance.
 - **Low Latency & High Framerate:** The 60 fps live-view target relies on decomposing 33³ LUTs into a hardware-ISP 1D shaper + 10³ residual (`ModeA_HybridIsp`, mean ΔE₀₀ < 1.5), while full-precision 33³ Q12 NEON tetrahedral interpolation (`ModeB_SoftwareNeon`), tile-cached ARMv7 NEON grain, dual-scale exponential IIR halation, and in-place glitch kernels run on capture. Commit-by-commit ARMv7-A instruction counts and latency estimates (profiled under Unicorn) are logged in [`notes/PERF_LOG.md`](notes/PERF_LOG.md).
-- **Correctness & Verification:** Enforced via a 6-layer CI gate (`./tools/ci.sh` + GitHub Actions): host color-science & 14 Playwright-style simulator E2E journeys, ARMv7-A Unicorn emulation + static RTOS stack-depth auditing, Miri UB checks, Lean 4 `bv_decide` proofs, a Z3 CEGIS superoptimizer + NEON caller-saved ABI register auditor, and Google `cargo-anneal` MIR verification across 24 production kernels.
+- **Correctness & Verification:** Enforced via a 6-layer CI gate (`./tools/ci.sh` + GitHub Actions): host color-science & 16 simulator tests, ARMv7-A Unicorn emulation + static RTOS stack-depth auditing, Miri UB checks, Lean 4 `bv_decide` proofs, a Z3 CEGIS superoptimizer + NEON caller-saved ABI register auditor, and Google `cargo-anneal` MIR verification across 24 production kernels.
 
 ## Quickstart (macOS)
 ```sh

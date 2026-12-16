@@ -631,7 +631,7 @@ const fn hash32(mut x: u32) -> u32 {
 }
 
 #[inline(always)]
-fn rgb_to_yuv_u8(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+pub(crate) fn rgb_to_yuv_u8(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     let r = r as i32;
     let g = g as i32;
     let b = b as i32;
@@ -642,7 +642,7 @@ fn rgb_to_yuv_u8(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
 }
 
 #[inline(always)]
-fn yuv_to_rgb_u8(y: u8, u: u8, v: u8) -> (u8, u8, u8) {
+pub(crate) fn yuv_to_rgb_u8(y: u8, u: u8, v: u8) -> (u8, u8, u8) {
     let y = y as i32;
     let u = u as i32 - 128;
     let v = v as i32 - 128;

@@ -1177,6 +1177,53 @@ impl ThemeColors {
         Ok(())
     }
 
+    fn render_lab<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        vm: &UiViewModel,
+        target: &mut D,
+    ) -> Result<(), D::Error> {
+        use gm1_lut::lab::{Lab, LABELS, PAGES};
+        let page = vm.lab_cursor / 10;
+        Self::draw_box(target, 360, 0, 360, 480, self.panel_bg, Some(self.border))?;
+        self.draw_header_pill(target, 370, 76, false, "BACK")?;
+        let mut heading = StackStr::<32>::new();
+        let _ = write!(heading, "{}  {}/{} >", PAGES[page], page + 1, PAGES.len());
+        Self::draw_text(target, 460, 26, self.accent_cyan, heading.as_str())?;
+        for (row, label) in LABELS[page].iter().enumerate() {
+            let i = page * 10 + row;
+            let y = 40 + 40 * row as i32;
+            let selected = i == vm.lab_cursor;
+            let v = vm.lab.get(i);
+            let color = if selected {
+                self.accent_amber
+            } else {
+                self.text_muted
+            };
+            if selected {
+                Self::draw_box(target, 366, y, 348, 38, self.bg_bar, Some(color))?;
+            }
+            Self::draw_text(target, 377, y + 24, color, label)?;
+            let mut value = StackStr::<18>::new();
+            if i == 52 && vm.lab.roll_length() != 0 {
+                let len = vm.lab.roll_length();
+                let _ = write!(value, "{:02} / {}", vm.roll_shot % len + 1, len);
+            } else if let Some(name) = Lab::choices(i).get(v as usize) {
+                let _ = write!(value, "{}", name);
+            } else {
+                let _ = write!(value, "{:02}", v);
+            }
+            Self::draw_text(target, 565, y + 24, color, value.as_str())?;
+        }
+        Self::draw_text(
+            target,
+            375,
+            466,
+            self.accent_cyan,
+            "-   DIAL / DISP PAGE   +   RESET",
+        )?;
+        Ok(())
+    }
+
     fn render_glitch_rack<D: DrawTarget<Color = Rgb888>>(
         &self,
         vm: &UiViewModel,
@@ -1205,6 +1252,7 @@ impl ThemeColors {
             self.panel_bg,
             "GLITCH RACK",
         )?;
+        self.draw_header_pill(target, 508, 70, false, "LAB")?;
         self.draw_header_pill(target, 584, 56, false, "CLR")?;
         self.draw_split_pill(target, vm.split_compare)?;
 
@@ -1493,6 +1541,7 @@ impl ThemeRenderer for MinimalHighContrastTheme {
             ActiveScreen::LutQuickMenu => colors.render_quick_menu(vm, target),
             ActiveScreen::LutEditorScreen => colors.render_lut_editor(vm, target),
             ActiveScreen::GlitchRackScreen => colors.render_glitch_rack(vm, target),
+            ActiveScreen::AnalogLab => colors.render_lab(vm, target),
         }
     }
 }

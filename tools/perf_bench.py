@@ -375,6 +375,31 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
             "ms_opt": lfx_mo,
         })
 
+    # Profile a warm, bounded frame. The fixed history pass makes linear
+    # extrapolation to 16 MP misleading, so report only this measured workload.
+    import zlib
+    load, save = struct.unpack_from("<2I", prof.payload, 21*4)
+    preview = struct.unpack_from("<I", prof.payload, 36*4)[0]
+    desc, frame, sector = 0x34000000, 0x34001000, CALLER_BASE + 0x200
+    prof.mu.mem_map(desc, 0x10000)
+    assert prof.profile_call(save, sector, 512)[0] == 512
+    cfg = bytearray(prof.mu.mem_read(sector, 512))
+    cfg[5] = 0
+    cfg[89] = 3  # VHS
+    cfg[421] = 5  # fixed pattern
+    cfg[425] = 0x80  # vignette
+    cfg[429] = 0x81  # echo
+    struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]))
+    prof.mu.mem_write(sector, bytes(cfg))
+    assert prof.profile_call(load, sector, 512)[0] == 0
+    prof.mu.mem_write(desc, struct.pack("<5I4sI", frame, len(fx_buf), fx_w, fx_h, fx_w*2, b"YUYV", 1))
+    for _ in range(2):
+        prof.mu.mem_write(frame, fx_buf)
+        rc, total, _ = prof.profile_call(preview, desc)
+        assert rc < 0x80000000 and rc & 512
+    slow, fast = estimate_ms(total)
+    metrics.append(dict(name="lab_tape_sensor_echo_64x32", insns=total, ms_cons=slow, ms_opt=fast,
+                        value=f"{total:,} insns for warm 64x32 preview"))
     return metrics
 
 

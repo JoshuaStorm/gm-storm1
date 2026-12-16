@@ -18,8 +18,8 @@ class TestArmStackBudget(unittest.TestCase):
         self.assertIsNotNone(bss)
         size, start = (int(value, 16) for value in bss.groups())
         self.assertEqual(start, 0x13000000)
-        # Reserve 128 KiB for temporal state and 64 KiB for integration.
-        self.assertGreaterEqual(1024 * 1024 - size, 192 * 1024)
+        # Two 64,800-byte histories are now linked. Preserve the 64 KiB integration reserve.
+        self.assertGreaterEqual(1024 * 1024 - size, 64 * 1024)
         report = audit_arm_stack.audit_elf(
             elf,
             max_callchain=8192,

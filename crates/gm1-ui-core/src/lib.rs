@@ -45,6 +45,7 @@ pub enum ActiveScreen {
     LutQuickMenu,
     LutEditorScreen,
     GlitchRackScreen,
+    AnalogLab,
 }
 
 /// Lumix L10-inspired dual Quick Menu layouts.
@@ -429,6 +430,8 @@ impl FixedName {
 /// Persisted Custom Mode (`C1`–`C5`) recipe assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CustomSlot {
+    pub roll_shot: u16,
+    pub lab: gm1_lut::lab::Lab,
     pub lut_index: u8,
     pub lut_b_index: u8,
     pub lut_name: FixedName,
@@ -439,6 +442,8 @@ pub struct CustomSlot {
 impl Default for CustomSlot {
     fn default() -> Self {
         Self {
+            roll_shot: 0,
+            lab: Default::default(),
             lut_index: 0,
             lut_b_index: 0,
             lut_name: FixedName::new("STANDARD"),
@@ -485,7 +490,12 @@ impl StormConfig {
         buf[7] = self.ui_palette as u8;
 
         let mut pos = 16usize;
-        for slot in &self.slots {
+        for (i, slot) in self.slots.iter().enumerate() {
+            let counter = if i == 4 { 506 } else { 8 + 2 * i };
+            buf[counter..counter + 2].copy_from_slice(&slot.roll_shot.to_le_bytes());
+            let tail = 416 + 18 * i;
+            buf[pos + 68..pos + 80].copy_from_slice(&slot.lab.0[..12]);
+            buf[tail..tail + 18].copy_from_slice(&slot.lab.0[12..]);
             buf[pos] = slot.lut_index;
             buf[pos + 1] = slot.lut_name.len;
             buf[pos + 2..pos + 2 + LUT_NAME_LEN].copy_from_slice(&slot.lut_name.bytes);
@@ -564,7 +574,13 @@ impl StormConfig {
 
         let mut slots = [CustomSlot::default(); CUSTOM_SLOT_COUNT];
         let mut pos = 16usize;
-        for slot in &mut slots {
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let counter = if i == 4 { 506 } else { 8 + 2 * i };
+            slot.roll_shot = u16::from_le_bytes([buf[counter], buf[counter + 1]]);
+            let tail = 416 + 18 * i;
+            slot.lab.0[..12].copy_from_slice(&buf[pos + 68..pos + 80]);
+            slot.lab.0[12..].copy_from_slice(&buf[tail..tail + 18]);
+            slot.lab.normalize();
             slot.lut_index = buf[pos];
             let len = buf[pos + 1].min(LUT_NAME_LEN as u8);
             let mut bytes = [0u8; LUT_NAME_LEN];
@@ -696,6 +712,8 @@ impl Default for FocusPoint {
 /// Pure, immutable frame snapshot passed to `gm1-ui-theme::ThemeRenderer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiViewModel {
+    pub roll_shot: u16,
+    pub lab: gm1_lut::lab::Lab,
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
     pub splash_frame: u8,
@@ -726,6 +744,7 @@ pub struct UiViewModel {
     pub capture_total_frames: u8,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
+    pub lab_cursor: usize,
     pub glitch_rack_tab: GlitchRackTab,
     pub glitch_rack_layer: GlitchLayer,
     pub catalog_count: usize,
@@ -761,6 +780,7 @@ pub struct UiController {
     pub capture_total_frames: u8,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
+    pub lab_cursor: usize,
     pub glitch_rack_tab: GlitchRackTab,
     pub glitch_rack_layer: GlitchLayer,
     pub catalog_count: usize,
@@ -782,6 +802,31 @@ impl Default for UiController {
 }
 
 impl UiController {
+    pub fn film_frame(&self, seed: u32) -> gm1_lut::lab::Frame {
+        gm1_lut::lab::Frame {
+            seed,
+            slot: self.config.active_slot,
+            shot: self.active_slot().roll_shot,
+        }
+    }
+    pub fn advance_roll(&mut self) -> bool {
+        let slot = self.active_slot_mut();
+        if slot.lab.roll_length() == 0 {
+            return false;
+        }
+        slot.roll_shot = slot.roll_shot.wrapping_add(1);
+        true
+    }
+    pub fn lab_inputs(&self, frame: u32, shutter: bool) -> gm1_lut::lab::Inputs {
+        gm1_lut::lab::Inputs {
+            frame,
+            shutter,
+            roll_tenths: self.roll_tenths_deg,
+            focus_dm: self.zone_focus.focus_dist_dm,
+            ev_thirds: self.exposure.ev_thirds,
+        }
+    }
+
     pub fn new(mapper: InputMapper) -> Self {
         let mut catalog_names = [FixedName::default(); MAX_CATALOG_LUTS];
         catalog_names[0] = FixedName::new("STANDARD");
@@ -804,6 +849,7 @@ impl UiController {
             capture_total_frames: 0,
             editor_tab: EditorTab::Grade,
             editor_field: LutEditorField::BaseLut,
+            lab_cursor: 0,
             glitch_rack_tab: GlitchRackTab::Digital,
             glitch_rack_layer: GlitchLayer::PixelSort,
             catalog_count: 1,
@@ -901,6 +947,10 @@ impl UiController {
             return UiSideEffect::None;
         }
 
+        if action == CameraAction::OpenLab {
+            self.active_screen = ActiveScreen::AnalogLab;
+            return UiSideEffect::None;
+        }
         match self.active_screen {
             ActiveScreen::StartupSplash => {
                 // Shutter half-press (or Confirm/Back) instantly dismisses the splash so it never blocks a shot.
@@ -916,6 +966,7 @@ impl UiController {
             ActiveScreen::LutQuickMenu => self.handle_quick_menu_action(action),
             ActiveScreen::LutEditorScreen => self.handle_editor_action(action),
             ActiveScreen::GlitchRackScreen => self.handle_glitch_rack_action(action),
+            ActiveScreen::AnalogLab => self.handle_lab(action),
         }
     }
 
@@ -1568,6 +1619,75 @@ impl UiController {
         UiSideEffect::LutParamsChanged
     }
 
+    fn handle_lab(&mut self, action: CameraAction) -> UiSideEffect {
+        use gm1_lut::lab::PAGES;
+        let n = PAGES.len() * 10;
+        let delta = match action {
+            CameraAction::Back
+            | CameraAction::OpenLutQuickMenu
+            | CameraAction::TouchAt {
+                x: 360..=450,
+                y: 0..=39,
+            } => {
+                self.active_screen = ActiveScreen::GlitchRackScreen;
+                return UiSideEffect::None;
+            }
+            CameraAction::ToggleQuickMenuMode
+            | CameraAction::TouchAt {
+                x: 451..,
+                y: 0..=39,
+            } => {
+                self.lab_cursor = (self.lab_cursor + 10) % n;
+                return UiSideEffect::None;
+            }
+            CameraAction::NavigateDown => {
+                self.lab_cursor = (self.lab_cursor + 1) % n;
+                return UiSideEffect::None;
+            }
+            CameraAction::NavigateUp => {
+                self.lab_cursor = (self.lab_cursor + n - 1) % n;
+                return UiSideEffect::None;
+            }
+            CameraAction::NavigateLeft => -1,
+            CameraAction::NavigateRight => 1,
+            CameraAction::DialDelta(d) => d,
+            CameraAction::Confirm => {
+                let i = self.lab_cursor;
+                self.active_slot_mut().lab.set(i, 0);
+                return Self::lab_edit_effect(i);
+            }
+            CameraAction::TouchAt {
+                x: 630..=719,
+                y: 440..=479,
+            } => {
+                self.active_slot_mut().lab = Default::default();
+                return UiSideEffect::LutParamsChanged;
+            }
+            CameraAction::TouchAt { x, y } if x >= 360 && (40..440).contains(&y) => {
+                self.lab_cursor = self.lab_cursor / 10 * 10 + (y as usize - 40) / 40;
+                if x < 540 {
+                    -1
+                } else {
+                    1
+                }
+            }
+            _ => return UiSideEffect::None,
+        };
+        let i = self.lab_cursor;
+        let lab = &mut self.active_slot_mut().lab;
+        lab.set(i, lab.get(i).saturating_add_signed(delta));
+        Self::lab_edit_effect(i)
+    }
+
+    // Spatial effects read the slot directly. Only film edits need a new ISP fit.
+    fn lab_edit_effect(i: usize) -> UiSideEffect {
+        if i < 10 {
+            UiSideEffect::LutParamsChanged
+        } else {
+            UiSideEffect::None
+        }
+    }
+
     fn handle_glitch_rack_action(&mut self, action: CameraAction) -> UiSideEffect {
         let layers = self.glitch_rack_tab.layers();
         let cur_pos = layers
@@ -1638,6 +1758,10 @@ impl UiController {
 
     fn handle_glitch_rack_touch(&mut self, x: u16, y: u16) -> UiSideEffect {
         if x < 360 {
+            return UiSideEffect::None;
+        }
+        if y < 36 && (506..584).contains(&x) {
+            self.active_screen = ActiveScreen::AnalogLab;
             return UiSideEffect::None;
         }
         // Header pills (y < 36): [CLR] 584..644, [A|B] 644..720
@@ -1787,6 +1911,9 @@ impl UiController {
             capture_total_frames: self.capture_total_frames,
             editor_tab: self.editor_tab,
             editor_field: self.editor_field,
+            roll_shot: slot.roll_shot,
+            lab: slot.lab,
+            lab_cursor: self.lab_cursor,
             glitch_rack_tab: self.glitch_rack_tab,
             glitch_rack_layer: self.glitch_rack_layer,
             catalog_count: self.catalog_count,
@@ -2002,7 +2129,11 @@ mod tests {
                     ui.handle_event(HardwareEvent::TouchPoint { x: 400, y: 80 });
                     ui.handle_event(HardwareEvent::TouchPoint { x: 560, y: 150 });
                     ui.handle_event(HardwareEvent::RearDial(1));
-                    ui.handle_event(HardwareEvent::TouchPoint { x: 540, y: 15 }); // [SEED]
+                    ui.handle_event(HardwareEvent::TouchPoint { x: 540, y: 15 }); // [LAB]
+                    assert_eq!(ui.active_screen, ActiveScreen::AnalogLab);
+                    ui.handle_event(HardwareEvent::RearDial(1));
+                    assert_eq!(ui.active_slot().lab.get(0), 1);
+                    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
                     ui.handle_event(HardwareEvent::TouchPoint { x: 600, y: 15 }); // [CLR]
                     ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
                 } else {
@@ -2023,4 +2154,20 @@ mod tests {
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Display)); // HUD Clean
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Display)); // HUD Full
     }
+}
+
+#[test]
+fn lab_slot_sector_roundtrip() {
+    let mut cfg = StormConfig::default();
+    for (i, slot) in cfg.slots.iter_mut().enumerate() {
+        for k in 0..60 {
+            slot.lab.set(k, ((i * 5 + k) % 16) as u8);
+        }
+    }
+    assert_eq!(StormConfig::decode(&cfg.encode()), Some(cfg));
+    assert!(StormConfig::decode(&StormConfig::default().encode())
+        .unwrap()
+        .slots
+        .iter()
+        .all(|s| s.lab == Default::default()));
 }

@@ -257,6 +257,8 @@ pub struct SimHarness {
     pub show_perf_overlay: bool,
     pub simulate_gm1_latency: bool,
     pub frame_count: usize,
+    shutter: bool,
+    history: Box<[gm1_lut::lab::History; 2]>,
     pub linear_raw: Option<LinearRawFrame>,
     source_rgb: Vec<u8>,
     base_lut_a: Vec<[u16; 3]>,
@@ -311,6 +313,8 @@ impl SimHarness {
             show_perf_overlay: false,
             simulate_gm1_latency: false,
             frame_count: 0,
+            shutter: false,
+            history: Box::default(),
             linear_raw,
             source_rgb: source_rgb.clone(),
             base_lut_a,
@@ -364,6 +368,7 @@ impl SimHarness {
             None
         };
         bake_working_lut(&self.base_lut_a, lut_b, &slot.params, &mut self.working_lut);
+        slot.lab.develop(&mut self.working_lut);
         self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
         self.ui
             .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
@@ -373,7 +378,9 @@ impl SimHarness {
     /// scaled to the active slot's estimated DMC-GM1 latency (`estimated_shot_ms`).
     pub fn trigger_shutter_capture(&mut self) {
         self.ui.start_capture_progress();
+        self.shutter = true;
         self.render_frame();
+        self.shutter = false;
     }
 
     pub fn select_secondary_lut(&mut self, index: usize) {
@@ -462,6 +469,9 @@ impl SimHarness {
 
     /// Simulates a full camera power-cycle, preserving only `VirtualSdCard`.
     pub fn reboot(&mut self) {
+        for h in self.history.iter_mut() {
+            h.reset();
+        }
         self.ui = UiController::default();
         self.stock_osd_suppressed = true;
         self.boot_from_sd();
@@ -469,6 +479,11 @@ impl SimHarness {
     }
 
     pub fn render_frame(&mut self) {
+        if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
+            self.frame.rgb.copy_from_slice(&self.source_rgb);
+            self.frame_count += 1;
+            return;
+        }
         let ev_thirds = self.ui.exposure.ev_thirds;
         let params = self.ui.active_slot().params;
         if let Some(ref raw_frame) = self.linear_raw {
@@ -521,12 +536,20 @@ impl SimHarness {
             );
         }
 
-        if params.glitch_rack.is_active() {
+        let mut lab = self.ui.active_slot().lab;
+        let mut rack = params.glitch_rack;
+        lab.modulate(
+            &mut rack,
+            &self.frame.rgb,
+            false,
+            self.ui.lab_inputs(self.frame_count as u32, self.shutter),
+        );
+        if rack.is_active() {
             apply_glitch_rack_rgb8(
                 &mut self.frame.rgb,
                 OSD_WIDTH as usize,
                 OSD_HEIGHT as usize,
-                params.glitch_rack,
+                rack,
             );
         }
 
@@ -550,6 +573,16 @@ impl SimHarness {
             );
         }
 
+        let applied = lab.process(
+            &mut self.frame.rgb,
+            (OSD_WIDTH as usize, OSD_HEIGHT as usize),
+            false,
+            self.ui.film_frame(self.frame_count as u32),
+            Some(&mut self.history[self.shutter as usize]),
+        );
+        if applied && self.shutter && self.ui.advance_roll() {
+            let _ = self.sd.write_file(CFG_PATH, &self.ui.config.encode());
+        }
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(
                 &mut self.frame.rgb,
@@ -1533,8 +1566,16 @@ impl SimHarness {
                 params.glitch_rack.seed as u32,
             );
         }
-        if params.glitch_rack.is_active() {
-            apply_glitch_rack_rgb8(&mut rgb, w, h, params.glitch_rack);
+        let mut lab = self.ui.active_slot().lab;
+        let mut rack = params.glitch_rack;
+        lab.modulate(
+            &mut rack,
+            &rgb,
+            false,
+            self.ui.lab_inputs(self.frame_count as u32, true),
+        );
+        if rack.is_active() {
+            apply_glitch_rack_rgb8(&mut rgb, w, h, rack);
         }
         if params.neural_look != gm1_lut::NeuralLookMode::Off {
             gm1_lut::apply_neural_look_rgb8(&mut rgb, w, h, params.neural_look);
@@ -1544,6 +1585,14 @@ impl SimHarness {
         if retro_mode != gm1_lut::RetroDitherMode::Off {
             gm1_lut::apply_retro_dither_rgb8(&mut rgb, w, h, retro_mode);
         }
+        let mut history = self.history[1].clone();
+        lab.process(
+            &mut rgb,
+            (w, h),
+            false,
+            self.ui.film_frame(self.frame_count as u32),
+            Some(&mut history),
+        );
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(
                 &mut rgb,
@@ -3498,6 +3547,38 @@ mod tests {
         // 5. Custom slot naming persists cleanly
         sim.set_custom_slot_name("TOKYO_GOLD");
         assert_eq!(sim.view_model().active_lut_name.as_str(), "TOKYO_GOLD");
+    }
+
+    #[test]
+    fn analog_lab_roll_reboot() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        sim.hold_button(PhysicalButton::Display);
+        assert_eq!(
+            sim.view_model().active_screen,
+            gm1_ui_core::ActiveScreen::AnalogLab
+        );
+        sim.rotate_dial(2);
+        for _ in 0..5 {
+            sim.press_button(PhysicalButton::Display);
+        }
+        sim.tap(650, 130);
+        assert_eq!(sim.view_model().lab.roll_length(), 24);
+        sim.tap(400, 465);
+        assert_eq!(sim.view_model().lab.roll_length(), 24);
+        sim.hold_button(PhysicalButton::Fn1);
+        sim.trigger_shutter_capture();
+        assert_eq!(sim.view_model().roll_shot, 0);
+        sim.hold_button(PhysicalButton::Fn1);
+        sim.render_frame();
+        assert_eq!(sim.view_model().roll_shot, 0);
+        sim.trigger_shutter_capture();
+        sim.reboot();
+        assert_eq!(sim.view_model().roll_shot, 1);
+        assert_eq!(sim.view_model().lab.get(0), 2);
+        assert_eq!(sim.view_model().lab.roll_length(), 24);
     }
 
     #[test]

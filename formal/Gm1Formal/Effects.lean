@@ -51,4 +51,34 @@ theorem feedback_decay (amount k channel : Nat) (ha : amount ≤ 100)
   have bound := Nat.mul_le_mul_left channel hg
   omega
 
+
+/-- The sector has five disjoint 80-byte slot records and five 18-byte extensions. -/
+theorem lab_sector (i : Nat) (hi : i < 5) :
+    16 + 80*i + 68 + 12 ≤ 416 ∧ 416 + 18*i + 18 ≤ 506 ∧
+    (if i = 4 then 506 else 8+2*i) + 2 ≤ 508 := by split <;> omega
+
+theorem temporal_mix (a b k : Nat) (ha : a ≤ 255) (hb : b ≤ 255) (hk : k ≤ 16) :
+    (a*(16-k) + b*k)/16 ≤ 255 := by
+  have x := Nat.mul_le_mul_right (16-k) ha
+  have y := Nat.mul_le_mul_right k hb
+  omega
+
+theorem grid_sample (x w : Nat) (hx : x < w) : x * 180 / w < 180 := by
+  apply (Nat.div_lt_iff_lt_mul (by omega : 0 < w)).mpr
+  rw [Nat.mul_comm 180 w]
+  omega
+
+theorem composite_signed (y c : Int) (hy : 0 ≤ y ∧ y ≤ 255)
+    (hc : -128 ≤ c ∧ c ≤ 128) : -32768 ≤ y + c ∧ y + c ≤ 32767 := by omega
+
+theorem packed_controls (lo hi : BitVec 8) (hl : lo < 16) (hh : hi < 16) :
+    let packed := lo ||| (hi <<< 4)
+    packed &&& 15 = lo ∧ packed >>> 4 = hi := by bv_decide
+
+theorem sector_separation (i j : Nat) (order : i < j) (bound : j < 5) :
+    16 + i*80 + 80 ≤ 16 + j*80 ∧
+    416 + i*18 + 18 ≤ 416 + j*18 ∧
+    (if i = 4 then 506 else 8+2*i) + 2 ≤ (if j = 4 then 506 else 8+2*j) := by
+  split <;> split <;> omega
+
 end Gm1Formal.Effects
