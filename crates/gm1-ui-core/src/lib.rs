@@ -3,6 +3,7 @@
 //! `#![no_std]` headless UI state machine, input remapper, and Lumix L10-inspired LUT editor model.
 
 pub mod input;
+pub mod studio;
 pub mod verified_ui_kernels;
 
 pub use input::{CameraAction, HardwareEvent, InputMapper, KeymapTable, PhysicalButton};
@@ -46,6 +47,7 @@ pub enum ActiveScreen {
     LutEditorScreen,
     GlitchRackScreen,
     AnalogLab,
+    Studio,
 }
 
 /// Lumix L10-inspired dual Quick Menu layouts.
@@ -715,6 +717,8 @@ impl Default for FocusPoint {
 /// Pure, immutable frame snapshot passed to `gm1-ui-theme::ThemeRenderer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiViewModel {
+    pub studio: studio::Studio,
+    pub studio_cursor: usize,
     pub roll_shot: u16,
     pub lab: gm1_lut::lab::Lab,
     pub shell_mode: ShellMode,
@@ -765,6 +769,8 @@ pub struct UiViewModel {
 
 /// Headless `#![no_std]` UI state machine.
 pub struct UiController {
+    pub tools: studio::Toolkit,
+    pub studio_cursor: usize,
     pub mapper: InputMapper,
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
@@ -855,6 +861,8 @@ impl UiController {
             editor_tab: EditorTab::Grade,
             editor_field: LutEditorField::BaseLut,
             preview_quality: Default::default(),
+            tools: Default::default(),
+            studio_cursor: 0,
             lab_cursor: 0,
             glitch_rack_tab: GlitchRackTab::Digital,
             glitch_rack_layer: GlitchLayer::PixelSort,
@@ -954,7 +962,11 @@ impl UiController {
         }
 
         if action == CameraAction::OpenLab {
-            self.active_screen = ActiveScreen::AnalogLab;
+            self.active_screen = if self.active_screen == ActiveScreen::AnalogLab {
+                ActiveScreen::Studio
+            } else {
+                ActiveScreen::AnalogLab
+            };
             return UiSideEffect::None;
         }
         match self.active_screen {
@@ -973,6 +985,7 @@ impl UiController {
             ActiveScreen::LutEditorScreen => self.handle_editor_action(action),
             ActiveScreen::GlitchRackScreen => self.handle_glitch_rack_action(action),
             ActiveScreen::AnalogLab => self.handle_lab(action),
+            ActiveScreen::Studio => self.handle_studio(action),
         }
     }
 
@@ -1633,6 +1646,13 @@ impl UiController {
         use gm1_lut::lab::PAGES;
         let n = PAGES.len() * 10;
         let delta = match action {
+            CameraAction::TouchAt {
+                x: 530..=629,
+                y: 440..=479,
+            } => {
+                self.active_screen = ActiveScreen::Studio;
+                return UiSideEffect::None;
+            }
             CameraAction::ToggleSplitCompare
             | CameraAction::TouchAt {
                 x: 360..=529,
@@ -1932,6 +1952,8 @@ impl UiController {
             roll_shot: slot.roll_shot,
             lab: slot.lab,
             preview_quality: self.preview_quality,
+            studio: *self.studio(),
+            studio_cursor: self.studio_cursor,
             lab_cursor: self.lab_cursor,
             glitch_rack_tab: self.glitch_rack_tab,
             glitch_rack_layer: self.glitch_rack_layer,

@@ -27,6 +27,7 @@ use gm1_ui_core::{
 use gm1_ui_theme::{MinimalHighContrastTheme, ThemeRenderer, OSD_HEIGHT, OSD_WIDTH};
 use image::{ImageBuffer, Rgb};
 
+pub const TOOLS_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN";
 pub const CFG_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN";
 pub const LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/";
 pub const CUSTOM_LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/CUSTOM/";
@@ -335,6 +336,13 @@ impl SimHarness {
         if !refs.is_empty() {
             self.ui.set_catalog(&refs);
         }
+        if let Some(tools) = self
+            .sd
+            .get_bytes(TOOLS_PATH)
+            .and_then(gm1_ui_core::studio::Toolkit::decode)
+        {
+            self.ui.tools = tools;
+        }
         if let Some(cfg_bytes) = self.sd.get_bytes(CFG_PATH) {
             if let Some(cfg) = StormConfig::decode(cfg_bytes) {
                 self.ui.load_config(cfg);
@@ -369,6 +377,7 @@ impl SimHarness {
         };
         bake_working_lut(&self.base_lut_a, lut_b, &slot.params, &mut self.working_lut);
         slot.lab.develop(&mut self.working_lut);
+        gm1_lut::darkroom::bake(&self.ui.studio().0, &mut self.working_lut);
         self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
         self.ui
             .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
@@ -390,7 +399,11 @@ impl SimHarness {
     }
 
     fn dispatch(&mut self, event: HardwareEvent) {
+        let before = self.ui.tools;
         let effect = self.ui.handle_event(event);
+        if before != self.ui.tools {
+            let _ = self.sd.write_file(TOOLS_PATH, &self.ui.tools.encode());
+        }
         match effect {
             UiSideEffect::None => {}
             UiSideEffect::SetStockOsdSuppressed(s) => self.set_stock_osd_suppressed(s),
@@ -488,6 +501,13 @@ impl SimHarness {
             );
         }
 
+        gm1_lut::local::apply(
+            &self.ui.studio().0,
+            &mut self.frame.rgb,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+            false,
+        );
         if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
             apply_grain_rgb8(
                 &mut self.frame.rgb,
@@ -602,6 +622,12 @@ impl SimHarness {
                 *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
             }
         }
+        let scope = self.ui.studio().exposure();
+        let sample_input = if gm1_ui_theme::scopes::active(scope) && scope[8] == 0 {
+            Some(self.frame.rgb.clone())
+        } else {
+            None
+        };
         self.pipeline
             .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
 
@@ -611,6 +637,13 @@ impl SimHarness {
             self.history[0].reset();
         }
 
+        if !self.shutter && gm1_ui_theme::scopes::active(scope) {
+            let image = sample_input.unwrap_or_else(|| self.frame.rgb.clone());
+            let _ = gm1_ui_theme::scopes::draw(&mut self.frame, scope, |x, y| {
+                let i = (720 * y + x) * 3;
+                image[i..i + 3].try_into().unwrap()
+            });
+        }
         // Live-view-only manual focus peaking overlay (never baked into saved stills)
         if self.ui.focus_peaking != gm1_ui_core::FocusPeakingMode::Off {
             gm1_ui_theme::apply_focus_peaking_rgb8(
@@ -1562,6 +1595,7 @@ impl SimHarness {
             px[1] = ((out[1] as u32 * 255 + 2048) >> 12).min(255) as u8;
             px[2] = ((out[2] as u32 * 255 + 2048) >> 12).min(255) as u8;
         }
+        gm1_lut::local::apply(&self.ui.studio().0, &mut rgb, w, h, false);
         if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
             apply_grain_rgb8(
                 &mut rgb,
@@ -2966,6 +3000,89 @@ mod tests {
         previews.sort();
         previews.dedup();
         assert_eq!(previews.len(), 3);
+    }
+
+    #[test]
+    fn exposure_studio_round_trip() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let original = sim.source_rgb.clone();
+        sim.hold_button(PhysicalButton::Display);
+        sim.tap(575, 459);
+        assert_eq!(sim.ui.active_screen, ActiveScreen::Studio);
+        let mut seen = Vec::new();
+        for mode in 1..=4 {
+            sim.tap(670, 55);
+            assert_eq!(sim.ui.studio().0[0], mode);
+            seen.push(
+                sim.frame.rgb[..720 * 3 * 400]
+                    .chunks_exact(720 * 3)
+                    .flat_map(|r| r[..330 * 3].iter().copied())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 4);
+        for i in 1..10 {
+            sim.tap(670, 55 + i * 40);
+        }
+        let tools = sim.ui.tools;
+        sim.reboot();
+        assert_eq!(sim.ui.tools, tools);
+        assert_eq!(sim.source_rgb, original);
+        std::fs::create_dir_all(e2e_out_dir()).unwrap();
+        sim.frame
+            .save_png(&e2e_out_dir().join("exposure.png"))
+            .unwrap();
+    }
+
+    #[test]
+    fn darkroom_rebakes_and_restores() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let original = sim.working_lut.clone();
+        sim.hold_button(PhysicalButton::Display);
+        sim.hold_button(PhysicalButton::Display);
+        sim.tap(540, 20);
+        sim.tap(650, 130);
+        assert_eq!(sim.ui.studio().0[12], 9);
+        assert_ne!(sim.working_lut, original);
+        let edited = sim.working_lut.clone();
+        sim.reboot();
+        assert_eq!(sim.working_lut, edited);
+        sim.hold_button(PhysicalButton::Display);
+        sim.hold_button(PhysicalButton::Display);
+        sim.tap(540, 20);
+        sim.tap(670, 455);
+        assert_eq!(sim.working_lut, original);
+    }
+
+    #[test]
+    fn local_touch_moves_the_mask_without_rebaking() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let grade = sim.working_lut.clone();
+        sim.hold_button(PhysicalButton::Display);
+        sim.hold_button(PhysicalButton::Display);
+        for _ in 0..9 {
+            sim.tap(570, 20);
+        }
+        sim.tap(660, 50);
+        sim.tap(96, 160);
+        let first = sim.frame.pixel_hash();
+        sim.tap(320, 300);
+        assert_ne!(sim.frame.pixel_hash(), first);
+        assert_eq!(sim.ui.studio().0[82..84], [6, 9]);
+        assert_eq!(sim.working_lut, grade);
+        sim.reboot();
+        assert_eq!(sim.ui.studio().0[90], 9);
     }
 
     fn e2e_out_dir() -> PathBuf {

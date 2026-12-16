@@ -147,6 +147,7 @@ pub struct DispatchTable {
     pub save_slot: unsafe extern "C" fn(Option<SlotIo>, u32, *mut u8, usize) -> u32,
     pub restore_slot: unsafe extern "C" fn(Option<ConfigIo>, *mut u8, usize) -> u32,
     pub preview_frame: unsafe extern "C" fn(*const CameraFrame) -> u32,
+    pub tools_io: unsafe extern "C" fn(Option<ConfigIo>, u32) -> u32,
 }
 
 #[no_mangle]
@@ -189,6 +190,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     save_slot: gm1_save_slot,
     restore_slot: gm1_restore_slot,
     preview_frame: gm1_preview_frame,
+    tools_io: gm1_tools_io,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -258,6 +260,10 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
     );
     slot.lab
         .develop(&mut rt.working_lut_33[..WORKING_LUT_ENTRIES]);
+    gm1_lut::darkroom::bake(
+        &rt.ui.studio().0,
+        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+    );
     rt.base_hybrid
         .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
     let recommend = rt
@@ -618,6 +624,7 @@ fn route_input(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
         ActiveScreen::StartupSplash => 3,
         ActiveScreen::GlitchRackScreen => 4,
         ActiveScreen::AnalogLab => 5,
+        ActiveScreen::Studio => 6,
     };
     let mut slot_bits = 0;
     let eff_bits: u32 = match eff {
@@ -1130,6 +1137,9 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         stages |= 1 << 2;
     }
 
+    if gm1_lut::local::apply(&rt.ui.studio().0, buf, width, height, true) {
+        stages |= 1 << 11;
+    }
     // 3. Retro hardware dithering (auto-detected from recipe name)
     let retro = if slot.lut_name.as_str() == "MAC_1984_1BIT" {
         RetroDitherMode::Mac1984Atkinson
