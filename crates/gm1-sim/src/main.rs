@@ -54,6 +54,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--grain-levels-showcase")
         .map(|w| PathBuf::from(&w[1]));
+    let grain_motion_frames = args
+        .windows(2)
+        .find(|w| w[0] == "--grain-motion-frames")
+        .map(|w| PathBuf::from(&w[1]));
     let live_vs_capture = args
         .windows(2)
         .find(|w| w[0] == "--live-vs-capture")
@@ -222,6 +226,13 @@ fn main() {
         sim.render_grain_modes_showcase(fullres.as_ref(), out_p)
             .expect("failed to render grain modes showcase");
         println!("Rendered grain modes showcase to {}", out_p.display());
+        return;
+    }
+
+    if let Some(ref out_dir) = grain_motion_frames {
+        sim.render_grain_motion_frames(out_dir, 12)
+            .expect("failed to render grain motion frames");
+        println!("Rendered 12 grain motion frames to {}", out_dir.display());
         return;
     }
 

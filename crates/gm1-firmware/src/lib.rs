@@ -1208,7 +1208,7 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
                 algo: params.grain_algo,
                 strength: params.grain_strength,
                 size: params.grain_size,
-                seed: shot_seed & 0xFF,
+                seed: gm1_lut::motion_seed(&rt.ui.studio().0, shot_seed),
             },
         );
         stages |= 1 << 5;

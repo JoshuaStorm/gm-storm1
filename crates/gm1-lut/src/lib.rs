@@ -38,7 +38,8 @@ pub use glitch::{
     GlitchConfig, GlitchLayer, GlitchMode, GlitchPatch, GlitchRack,
 };
 pub use grain::{
-    apply_grain_rgb8, apply_grain_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength,
+    apply_grain_rgb8, apply_grain_yuyv, motion_seed, GrainAlgorithm, GrainConfig, GrainSize,
+    GrainStrength,
 };
 pub use halation::{
     apply_halation_linear_rgb, apply_halation_linear_rgb_tuned, apply_halation_rgb8,
