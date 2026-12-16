@@ -80,13 +80,17 @@ pub enum GrainStrength {
     Off = 0,
     Weak = 1,
     Strong = 2,
+    Extra = 3,
 }
 
 impl GrainStrength {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Weak, Self::Strong, Self::Extra];
+
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::Weak,
             2 => Self::Strong,
+            3 => Self::Extra,
             _ => Self::Off,
         }
     }
@@ -96,6 +100,7 @@ impl GrainStrength {
             Self::Off => 0,
             Self::Weak => 11,
             Self::Strong => 22,
+            Self::Extra => 32,
         }
     }
 
@@ -104,6 +109,7 @@ impl GrainStrength {
             Self::Off => "OFF",
             Self::Weak => "WEAK",
             Self::Strong => "STRONG",
+            Self::Extra => "EXTRA",
         }
     }
 }
@@ -115,12 +121,16 @@ pub enum GrainSize {
     #[default]
     Small = 0,
     Large = 1,
+    Medium = 2,
 }
 
 impl GrainSize {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::Large,
+            2 => Self::Medium,
             _ => Self::Small,
         }
     }
@@ -128,6 +138,7 @@ impl GrainSize {
     pub fn label(self) -> &'static str {
         match self {
             Self::Small => "SMALL",
+            Self::Medium => "MEDIUM",
             Self::Large => "LARGE",
         }
     }
@@ -353,6 +364,51 @@ fn build_grain_tile_64x64_into(
                 sc.out[i] = ((v + s) >> 2).clamp(-127, 127) as i8;
             }
         }
+        (GrainAlgorithm::FastHashLuma, GrainSize::Medium) => {
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            for i in 0..4096 {
+                sc.out[i] =
+                    ((((sc.g0[i] as i32) * 3 + sc.b1[i] as i32) * 2) >> 2).clamp(-127, 127) as i8;
+            }
+        }
+        (
+            GrainAlgorithm::OrganicHalide
+            | GrainAlgorithm::HalideCoprime
+            | GrainAlgorithm::ColorDyeCloud,
+            GrainSize::Medium,
+        ) => {
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..4096 {
+                sc.out[i] =
+                    ((sc.b1[i] as i32 * 5 + sc.b2[i] as i32 * 3) >> 2).clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::BlueNoiseDither, GrainSize::Medium) => {
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..4096 {
+                let hp = sc.g0[i] as i32 - sc.b1[i] as i32;
+                let dog = sc.b1[i] as i32 - sc.b2[i] as i32;
+                sc.out[i] = ((hp * 3 + dog * 3) >> 2).clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::TabularTGrain, GrainSize::Medium) => {
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..4096 {
+                let hp = sc.g0[i] as i32 - sc.b1[i] as i32;
+                sc.out[i] = ((sc.b1[i] as i32 * 3 + hp * 2) >> 2).clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::PrintScanGrain, GrainSize::Medium) => {
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..4096 {
+                let v = sc.b2[i] as i32 * 2 + sc.b1[i] as i32;
+                sc.out[i] = (v >> 1).clamp(-127, 127) as i8;
+            }
+        }
     }
 }
 
@@ -409,6 +465,14 @@ fn build_coprime_tile_53x53_into(size: GrainSize, seed: u32, sc: &mut GrainTileS
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
+        GrainSize::Medium => {
+            blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_53x53_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..COPRIME_LEN {
+                let v = (sc.b1[i] as i32 * 5 + sc.b2[i] as i32 * 3) >> 2;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
         GrainSize::Large => {
             blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
             blur_53x53_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
@@ -440,10 +504,10 @@ fn build_dye_chroma_64x64_into(size: GrainSize, seed: u32, sc: &mut GrainTileScr
     blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
     blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
     for i in 0..4096 {
-        let v = if size == GrainSize::Large {
-            (sc.b2[i] as i32 * 5) >> 1
-        } else {
-            sc.b2[i] as i32 * 2
+        let v = match size {
+            GrainSize::Large => (sc.b2[i] as i32 * 5) >> 1,
+            GrainSize::Medium => (sc.b2[i] as i32 * 9) >> 2,
+            GrainSize::Small => sc.b2[i] as i32 * 2,
         };
         sc.out[i] = v.clamp(-127, 127) as i8;
     }
@@ -467,10 +531,10 @@ fn build_dye_chroma_53x53_into(size: GrainSize, seed: u32, sc: &mut GrainTileScr
     blur_53x53_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
     blur_53x53_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
     for i in 0..COPRIME_LEN {
-        let v = if size == GrainSize::Large {
-            (sc.b2[i] as i32 * 5) >> 1
-        } else {
-            sc.b2[i] as i32 * 2
+        let v = match size {
+            GrainSize::Large => (sc.b2[i] as i32 * 5) >> 1,
+            GrainSize::Medium => (sc.b2[i] as i32 * 9) >> 2,
+            GrainSize::Small => sc.b2[i] as i32 * 2,
         };
         sc.out[i] = v.clamp(-127, 127) as i8;
     }
@@ -1485,7 +1549,7 @@ mod tests {
             GrainAlgorithm::TabularTGrain,
             GrainAlgorithm::PrintScanGrain,
         ] {
-            for size in [GrainSize::Small, GrainSize::Large] {
+            for size in GrainSize::ALL {
                 let mut weak = base_yuyv.clone();
                 let mut strong = base_yuyv.clone();
                 apply_grain_yuyv(
@@ -1576,5 +1640,39 @@ mod tests {
         hashes.sort_unstable();
         hashes.dedup();
         assert_eq!(hashes.len(), 4, "new grain tiles must be visually distinct");
+
+        let mut medium_hashes = vec![];
+        for algo in GrainAlgorithm::ALL.into_iter().skip(1) {
+            let mut size_hashes = vec![];
+            for size in GrainSize::ALL {
+                let mut buf = vec![128u8; 64 * 32 * 2];
+                apply_grain_yuyv(
+                    &mut buf,
+                    64,
+                    32,
+                    GrainConfig {
+                        algo,
+                        strength: GrainStrength::Extra,
+                        size,
+                        seed: 42,
+                    },
+                );
+                assert!(buf.iter().step_by(2).any(|&y| y != 128));
+                if algo != GrainAlgorithm::ColorDyeCloud {
+                    assert!(buf.iter().skip(1).step_by(2).all(|&c| c == 128));
+                }
+                let h = buf
+                    .iter()
+                    .fold(0u64, |h, &v| h.wrapping_mul(131).wrapping_add(v as u64));
+                size_hashes.push(h);
+            }
+            size_hashes.sort_unstable();
+            size_hashes.dedup();
+            assert_eq!(size_hashes.len(), 3, "{algo:?} sizes should differ");
+            medium_hashes.push(size_hashes[1]);
+        }
+        medium_hashes.sort_unstable();
+        medium_hashes.dedup();
+        assert!(medium_hashes.len() > 1);
     }
 }
