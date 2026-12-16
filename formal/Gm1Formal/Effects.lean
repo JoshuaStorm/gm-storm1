@@ -104,6 +104,38 @@ theorem int_mul_bounds (a b A B : Int) (hA : 0 ≤ A) (hB : 0 ≤ B)
     exact hneg
   · exact Int.le_trans hle hbound
 
+/-- Twirl angle index (`0..32` before 5-bit table mask) can never exceed 32. -/
+theorem twirl_angle_bounded (r2 maxR amt : Nat) (hmax : 0 < maxR) (hr : r2 ≤ maxR) :
+    (r2 * min amt 100 * 32) / (maxR * 100) ≤ 32 := by
+  have hmin := Nat.min_le_right amt 100
+  have h1 : r2 * min amt 100 ≤ maxR * 100 :=
+    Nat.mul_le_mul hr hmin
+  have h2 : r2 * min amt 100 * 32 ≤ maxR * 100 * 32 :=
+    Nat.mul_le_mul_right 32 h1
+  have hd : 0 < maxR * 100 := Nat.mul_pos hmax (by decide)
+  rw [Nat.div_le_iff_le_mul hd]
+  have h2' : r2 * min amt 100 * 32 ≤ 32 * (maxR * 100) := by
+    simpa [Nat.mul_comm] using h2
+  omega
+
+/-- For GM1 image dimensions up to 8192×8192, the widened i64 twirl numerator always fits
+    below `2^63` (while the old i32 form could overflow on sensors above ~1.6k px). -/
+theorem twirl_i64_intermediate_safe (w h r2 : Nat)
+    (hw : w ≤ 8192) (hh : h ≤ 8192)
+    (hr : r2 ≤ (w / 2) * (w / 2) + (h / 2) * (h / 2)) :
+    r2 * min 100 100 * 32 < 2 ^ 63 := by
+  have hw2 : w / 2 ≤ 4096 := by omega
+  have hh2 : h / 2 ≤ 4096 := by omega
+  have hw_sq : (w / 2) * (w / 2) ≤ 4096 * 4096 := Nat.mul_le_mul hw2 hw2
+  have hh_sq : (h / 2) * (h / 2) ≤ 4096 * 4096 := Nat.mul_le_mul hh2 hh2
+  have hmax : r2 ≤ 4096 * 4096 + 4096 * 4096 := by omega
+  have h1 : r2 * 100 ≤ (4096 * 4096 + 4096 * 4096) * 100 :=
+    Nat.mul_le_mul_right 100 hmax
+  have h2 : r2 * 100 * 32 ≤ (4096 * 4096 + 4096 * 4096) * 100 * 32 :=
+    Nat.mul_le_mul_right 32 h1
+  have hconst : (4096 * 4096 + 4096 * 4096) * 100 * 32 < 2 ^ 63 := by decide
+  exact Nat.lt_of_le_of_lt h2 hconst
+
 theorem ediv_bounds (x lo hi d : Int) (hd : 0 < d)
     (hlo : lo * d ≤ x) (hhi : x ≤ hi * d) :
     lo ≤ x / d ∧ x / d ≤ hi := by

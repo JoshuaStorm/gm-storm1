@@ -51,6 +51,23 @@ class TestSuperoptAndNeonAbi(unittest.TestCase):
         self.assertTrue(res["vqdmulh_s16_safe"])
         self.assertTrue(res["black_white_clean"])
 
+    def test_grain_tile_geometry_and_scale_bounds(self) -> None:
+        geo = cegis_arm.verify_grain_tile_geometry()
+        self.assertTrue(geo["verified"])
+        self.assertEqual(geo["luma_joint_period"], 5622187)
+        scales = cegis_arm.verify_grain_scale_bounds()
+        self.assertTrue(scales["verified"])
+        self.assertEqual(scales["bell_max"], 4048)
+        self.assertEqual(scales["asym_max"], 4255)
+
+    def test_glitch_twirl_and_bake_opacity_bounds(self) -> None:
+        twirl = cegis_arm.verify_glitch_twirl_bounds()
+        self.assertTrue(twirl["verified"])
+        self.assertEqual(twirl["angle_max"], 32)
+        self.assertGreater(twirl["legacy_i32_overflow_witness"][2], 2**31 - 1)
+        bake = cegis_arm.verify_bake_opacity_bounds()
+        self.assertTrue(bake["verified"])
+
     def test_audit_neon_asm_abi(self) -> None:
         res = cegis_arm.audit_neon_asm_abi()
         self.assertTrue(res["verified"])

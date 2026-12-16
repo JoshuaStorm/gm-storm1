@@ -1,11 +1,11 @@
 {
   "crates/gm1-lut/src/pipeline.rs::tetrahedral_px0_to_d16_neon#1": {
     "sha256": "08c53b198e0117c5071ff55550afa86b5b364df4f7abdb368be9d8a5973e0ba9",
-    "category": "NEON register audit"
+    "category": "NEON lane semantics in Tetrahedron.lean + YuvRgb.lean"
   },
   "crates/gm1-lut/src/pipeline.rs::tetrahedral_px1_and_yuyv_neon#1": {
     "sha256": "84350b560cc1dfb7010590dcef55c712a0e880118d54b7343a49a776ee54623f",
-    "category": "NEON register audit"
+    "category": "NEON lane semantics in Tetrahedron.lean + YuvRgb.lean"
   },
   "crates/gm1-lut/src/pipeline.rs::apply_mode_b_yuyv#1": {
     "sha256": "36ae8a653f88ffd0586b4854462349c85270ff461588446a6e39598fcd4b3cea",
@@ -17,7 +17,7 @@
   },
   "crates/gm1-lut/src/pipeline.rs::bake_row_32_opacity_contrast_neon#1": {
     "sha256": "37771c7f748054529e241b0be74f94b98afdb4e7e3c9c5b817d3d3ad55c42fe3",
-    "category": "NEON register audit"
+    "category": "NEON lane bounds in Tetrahedron.lean"
   },
   "crates/gm1-lut/src/pipeline.rs::clamp_q12#1": {
     "sha256": "57af114a1101cff01500b6f5ae8d31aea3f887e75ad26476e946213ab51b2fb2",
@@ -45,26 +45,26 @@
   },
   "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_quad_bell_neon#1": {
     "sha256": "ee0c87ca3de3255d922f9c308f2a4959e7d3499559bf0f1c190ee974580c8319",
-    "category": "NEON register audit"
+    "category": "NEON lane semantics in GrainNeon.lean"
   },
   "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_quad_bell_neon#1": {
     "sha256": "a45a22ef28f45b5dc39d43eed28e8ddcad3f045886fb3ecfc03668fe099fa00c",
-    "category": "NEON register audit"
+    "category": "NEON lane semantics in GrainNeon.lean"
   },
   "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_quad_asym_neon#1": {
     "sha256": "608496ea90df6673bac0a9daa184a863a87cac8af2da26c222751de3e09c23aa",
-    "category": "NEON register audit"
+    "category": "NEON lane semantics in GrainNeon.lean"
   },
   "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_quad_asym_neon#1": {
     "sha256": "4281f36c963c61975685fa716ff6e2744d65fe39cfe845ae5e2a1f107dd5643c",
-    "category": "NEON register audit"
+    "category": "NEON lane semantics in GrainNeon.lean"
   },
   "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_8px_quad_dye_neon#1": {
     "sha256": "4051fdf9eb9cfa6d2259e6de36e4cdf7bfce4e83f3c10333403edb5a75839905",
-    "category": "NEON register audit"
+    "category": "NEON lane semantics in GrainNeon.lean"
   },
   "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_quad_dye_neon#1": {
     "sha256": "c4327feb92b6f1fa9ef4493cee48d2432e901b1428bd29784584d80b8183a4e5",
-    "category": "NEON register audit"
+    "category": "NEON lane semantics in GrainNeon.lean"
   }
 }

@@ -8,7 +8,7 @@ all `#![no_std]` firmware crates.
 
 - **Anneal MIR Profile v1 (`formal/anneal/{lut_v1,ui_v1,glitch_v1}/`):** 23 scalar targets
 - **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** 1 `unsafe` raw-pointer target (`SpecsV2` + `BehaviorV2`)
-- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 72 theorem declarations. The separate Lean build checks these proofs.
+- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 87 theorem declarations. The separate Lean build checks these proofs.
 - **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** 11 `.fpu neon` `asm!` blocks audited (0 ABI violations)
 - **Miri in CI** covers UI core and selected LUT tests.
 - **Unicorn ARMv7-A Bare-Metal Reachability:** 34437/45504 `gm1_*` instructions (75.7%), 169/183 `gm1_*` functions executed
@@ -78,7 +78,7 @@ all `#![no_std]` firmware crates.
 | Crate | `fn` | `unsafe fn` | `unsafe {}` | `asm!` | Anneal v1 | Anneal v2 |
 |---|---:|---:|---:|---:|---:|---:|
 | `gm1-hal` | 1 | 0 | 0 | 0 | 0 | 0 |
-| `gm1-lut` | 376 | 14 | 75 | 12 | 17 | 1 |
+| `gm1-lut` | 379 | 14 | 83 | 12 | 17 | 1 |
 | `gm1-ui-core` | 138 | 0 | 0 | 0 | 6 | 0 |
 | `gm1-ui-theme` | 44 | 0 | 0 | 0 | 0 | 0 |
 | `gm1-firmware` | 87 | 49 | 13 | 5 | 0 | 0 |
@@ -89,18 +89,18 @@ The Rust syntax inventory includes alternate platform branches and excludes test
 
 | File:Line | Function | Verification Status |
 |---|---|---|
-| `crates/gm1-lut/src/grain.rs:658` | `apply_grain_yuyv_8px_quad_bell_neon` | NEON register audit |
-| `crates/gm1-lut/src/grain.rs:705` | `apply_grain_yuyv_16px_quad_bell_neon` | NEON register audit |
-| `crates/gm1-lut/src/grain.rs:763` | `apply_grain_yuyv_8px_quad_asym_neon` | NEON register audit |
-| `crates/gm1-lut/src/grain.rs:816` | `apply_grain_yuyv_16px_quad_asym_neon` | NEON register audit |
-| `crates/gm1-lut/src/grain.rs:891` | `apply_grain_yuyv_8px_quad_dye_neon` | NEON register audit |
-| `crates/gm1-lut/src/grain.rs:971` | `apply_grain_yuyv_16px_quad_dye_neon` | NEON register audit |
-| `crates/gm1-lut/src/pipeline.rs:334` | `tetrahedral_px0_to_d16_neon` | NEON register audit |
-| `crates/gm1-lut/src/pipeline.rs:386` | `tetrahedral_px1_and_yuyv_neon` | NEON register audit |
-| `crates/gm1-lut/src/pipeline.rs:472` | `apply_mode_b_yuyv` | USAT instruction model in Tetrahedron.lean |
-| `crates/gm1-lut/src/pipeline.rs:753` | `sat12` | USAT instruction model in Tetrahedron.lean |
-| `crates/gm1-lut/src/pipeline.rs:1015` | `bake_row_32_opacity_contrast_neon` | NEON register audit |
-| `crates/gm1-lut/src/pipeline.rs:1154` | `clamp_q12` | USAT instruction model in Tetrahedron.lean |
+| `crates/gm1-lut/src/grain.rs:696` | `apply_grain_yuyv_8px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:743` | `apply_grain_yuyv_16px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:801` | `apply_grain_yuyv_8px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:854` | `apply_grain_yuyv_16px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:929` | `apply_grain_yuyv_8px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1009` | `apply_grain_yuyv_16px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/pipeline.rs:337` | `tetrahedral_px0_to_d16_neon` | NEON lane semantics in Tetrahedron.lean + YuvRgb.lean |
+| `crates/gm1-lut/src/pipeline.rs:389` | `tetrahedral_px1_and_yuyv_neon` | NEON lane semantics in Tetrahedron.lean + YuvRgb.lean |
+| `crates/gm1-lut/src/pipeline.rs:475` | `apply_mode_b_yuyv` | USAT instruction model in Tetrahedron.lean |
+| `crates/gm1-lut/src/pipeline.rs:756` | `sat12` | USAT instruction model in Tetrahedron.lean |
+| `crates/gm1-lut/src/pipeline.rs:1018` | `bake_row_32_opacity_contrast_neon` | NEON lane bounds in Tetrahedron.lean |
+| `crates/gm1-lut/src/pipeline.rs:1157` | `clamp_q12` | USAT instruction model in Tetrahedron.lean |
 | `crates/gm1-firmware/src/lib.rs:307` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn |
 | `crates/gm1-firmware/src/lib.rs:322` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn |
 | `crates/gm1-firmware/src/lib.rs:329` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn |

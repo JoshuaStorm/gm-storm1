@@ -222,16 +222,18 @@ const TET_OFFSETS_33: [(u16, u16); 8] = [
 /// network (`(f << 16) | byte_stride`): returns `(base_entry_idx, packed_byte_offsets, w_ab, w_c)`
 /// with **zero** table lookups, **zero** memory loads, and only 3 comparisons total.
 /// Proven in `formal/Gm1Formal/Tetrahedron.lean` (`packed_stride_sort_valid`).
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
 #[inline(always)]
 fn select_tetrahedron_33_packed(rgb: [u16; 3]) -> (usize, u32, u32, u32) {
     let base =
         ((rgb[2] >> 7) as usize) * 1089 + ((rgb[1] >> 7) as usize) * 33 + ((rgb[0] >> 7) as usize);
-    let mut a = (((rgb[0] & 0x7F) as u32) << 16) | 6; // R: stride 1 * 6 = 6 B
-    let mut b = (((rgb[1] & 0x7F) as u32) << 16) | 198; // G: stride 33 * 6 = 198 B
-    let mut c = (((rgb[2] & 0x7F) as u32) << 16) | 6534; // B: stride 1089 * 6 = 6534 B
+    // Strides are stored as 16-bit complements so equal weights break ties R > G > B,
+    // exactly matching the readable scalar 6-tetrahedra selector.
+    let mut a = (((rgb[0] & 0x7F) as u32) << 16) | (0xFFFF - 6); // R byte stride 6
+    let mut b = (((rgb[1] & 0x7F) as u32) << 16) | (0xFFFF - 198); // G byte stride 198
+    let mut c = (((rgb[2] & 0x7F) as u32) << 16) | (0xFFFF - 6534); // B byte stride 6534
 
-    // 3-step branchless descending sort (carries exact axis byte strides in bits [15:0])
+    // 3-step branchless descending sort (carries priority-complemented strides in [15:0])
     if a < b {
         core::mem::swap(&mut a, &mut b);
     }
@@ -242,8 +244,9 @@ fn select_tetrahedron_33_packed(rgb: [u16; 3]) -> (usize, u32, u32, u32) {
         core::mem::swap(&mut a, &mut b);
     }
 
-    let s1 = a & 0xFFFF;
-    let o2 = s1 + (b & 0xFFFF);
+    let s1 = (!a) & 0xFFFF;
+    let s2 = (!b) & 0xFFFF;
+    let o2 = s1 + s2;
     let off = s1 | (o2 << 16);
     let w_ab = (a >> 16) | (b & 0xFFFF_0000);
     let w_c = c >> 16;
@@ -2565,5 +2568,33 @@ mod tests {
         let ms_33 = estimate_shot_latency_ms(LutEngineMode::ModeC_DualPipeline, &p);
         assert_eq!(ms_a, 660); // 0 + 420 grain + 240 halation
         assert!(ms_a < ms_33 && ms_33 < ms_17);
+    }
+    #[test]
+    fn packed_tetrahedron_selector_matches_scalar_including_ties() {
+        let mut values: std::vec::Vec<u16> = std::vec::Vec::new();
+        for v in [0u16, 1, 2, 31, 32, 63, 64, 95, 96, 126, 127] {
+            values.push(v << 5);
+        }
+        for &fr in &values {
+            for &fg in &values {
+                for &fb in &values {
+                    let rgb = [fr | 0x1F, fg | 0x1F, fb | 0x1F];
+                    let (base, o1, o2, d1, d2, d3) = select_tetrahedron_33(rgb);
+                    let (pbase, off, w_ab, w_c) = select_tetrahedron_33_packed(rgb);
+                    assert_eq!(pbase, base);
+                    let p_o1 = (off & 0xFFFF) as usize / 6;
+                    let p_o2 = (off >> 16) as usize / 6;
+                    assert_eq!((p_o1, p_o2), (o1, o2), "tie ordering mismatch for {rgb:?}");
+                    let p_d1 = ((w_ab & 0xFFFF) as i32) << 5;
+                    let p_d2 = ((w_ab >> 16) as i32) << 5;
+                    let p_d3 = (w_c as i32) << 5;
+                    assert_eq!(
+                        (p_d1, p_d2, p_d3),
+                        (d1, d2, d3),
+                        "weights mismatch for {rgb:?}"
+                    );
+                }
+            }
+        }
     }
 }
