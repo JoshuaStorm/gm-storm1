@@ -930,6 +930,59 @@ pub(super) unsafe fn check_look_persistence() {
     }
 }
 
+#[cfg(test)]
+pub(super) unsafe fn check_shared_grade_parity() {
+    extern crate std;
+    use gm1_ui_core::studio::{Studio, Toolkit};
+    use std::vec;
+
+    let mut base = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+    generate_recipe_lut_33(FilmRecipe::Portra400, &mut base);
+    let rt = runtime_mut();
+    rt.ui = UiController::default();
+    rt.ui.config.active_slot = 0;
+    rt.ui.active_slot_mut().engine_mode = LutEngineMode::ModeB_SoftwareNeon;
+    rt.ui.active_slot_mut().params.opacity_pct = 85;
+    rt.ui.active_slot_mut().params.contrast = 12;
+    rt.ui.active_slot_mut().lab.set(0, 1);
+    rt.ui.tools.0[0] = Studio::default();
+    rt.ui.tools.0[0].0[Studio::TONE_CONTRAST] = 12;
+    rt.ui.tools.0[0].0[Studio::TONE_WARMTH] = 10;
+    rt.ui.tools.0[0].0[Studio::NEGATIVE] = 1;
+    rt.ui.tools.0[0].0[Studio::CAMERA_PROFILE] = 2;
+    rt.base_lut_33.copy_from_slice(&base);
+    rebake_active_slot(rt, false);
+    let expected = {
+        let slot = *rt.ui.active_slot();
+        let studio = *rt.ui.studio();
+        let mut out = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        gm1_lut::bake_grade_33(&base, None, &slot.params, &slot.lab, &studio.0, &mut out);
+        out
+    };
+    assert_eq!(
+        &rt.working_lut_33[..WORKING_LUT_ENTRIES],
+        expected.as_slice()
+    );
+    // The config/toolkit inputs must also reproduce the same look after encode/decode.
+    let decoded_cfg = StormConfig::decode(&rt.ui.config.encode()).unwrap();
+    let decoded_tools = Toolkit::decode(&rt.ui.tools.encode()).unwrap();
+    let mut decoded_out = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+    gm1_lut::bake_grade_33(
+        &base,
+        None,
+        &decoded_cfg.slots[0].params,
+        &decoded_cfg.slots[0].lab,
+        &decoded_tools.0[0].0,
+        &mut decoded_out,
+    );
+    assert_eq!(expected, decoded_out);
+    let mut hybrid = HybridIspLut::identity();
+    let fit = fit_hybrid_isp_into(&expected, &mut hybrid);
+    assert_eq!(rt.base_hybrid.shaper, hybrid.shaper);
+    assert_eq!(rt.base_hybrid.residual_10, hybrid.residual_10);
+    assert_eq!(rt.ui.auto_recommend_l1_17, fit.recommend_l1_17);
+}
+
 unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
     let rt = runtime_mut();
     let settings = rt.ui.studio().exposure();

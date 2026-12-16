@@ -83,7 +83,8 @@ use embedded_graphics_core::{
 };
 use gm1_hal::CacheControl;
 use gm1_lut::pipeline::{
-    apply_mode_b_yuyv, bake_working_lut, HybridIspLut, LutParams, RESIDUAL_SIZE, SHAPER_LEN,
+    apply_mode_b_yuyv, bake_grade_33, bake_working_lut, fit_hybrid_isp_into, HybridIspLut,
+    LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
 use gm1_lut::{
     adapt_cloned_neural_head, apply_date_stamp_yuyv, apply_glitch_rack_yuyv, apply_glitch_yuyv,
@@ -264,35 +265,20 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
         );
     }
     rt.cached_17 = false;
-    bake_working_lut(
+    let studio = *rt.ui.studio();
+    bake_grade_33(
         &rt.base_lut_33,
         None,
         &slot.params,
+        &slot.lab,
+        &studio.0,
         &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
     );
-    slot.lab
-        .develop(&mut rt.working_lut_33[..WORKING_LUT_ENTRIES]);
-    gm1_lut::chemistry::print(
-        &rt.ui.studio().0,
-        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+    let fit = fit_hybrid_isp_into(
+        &rt.working_lut_33[..WORKING_LUT_ENTRIES],
+        &mut rt.base_hybrid,
     );
-    gm1_lut::darkroom::bake(
-        &rt.ui.studio().0,
-        &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
-    );
-    let profile = rt.ui.studio().profile();
-    if profile != 0 {
-        for p in &mut rt.working_lut_33[..WORKING_LUT_ENTRIES] {
-            *p = gm1_lut::shooting::grade(*p, profile);
-        }
-    }
-    rt.base_hybrid
-        .solve_from_33_into(&rt.working_lut_33[..WORKING_LUT_ENTRIES]);
-    let recommend = rt
-        .base_hybrid
-        .measure_fit_error_vs_33(&rt.working_lut_33[..WORKING_LUT_ENTRIES])
-        .recommend_l1_17;
-    rt.ui.set_auto_recommend_l1_17(recommend);
+    rt.ui.set_auto_recommend_l1_17(fit.recommend_l1_17);
 }
 
 /// ARMv7-A hardware cache controller using `DCCMVAC` + `DSB` + `ISB`.
@@ -1284,6 +1270,9 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         rt.ui.studio_mut().expose();
         stages |= 1 << 13;
     }
+    if shutter {
+        rt.ui.finish_capture_progress();
+    }
     if stages != 0 {
         Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     }
@@ -1776,6 +1765,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grade_pipeline_arm_fixture() {
+        use gm1_ui_core::studio::{Studio, Toolkit};
+        const CUBE: &str =
+            "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        let mut base = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        gm1_lut::parse_any_lut_into_33("cube", CUBE, &mut base).unwrap();
+        let mut cfg = StormConfig::default();
+        cfg.slots[0].engine_mode = LutEngineMode::ModeB_SoftwareNeon;
+        cfg.slots[0].params.opacity_pct = 85;
+        cfg.slots[0].params.contrast = 12;
+        cfg.slots[0].lab.set(0, 1);
+        let mut tools = Toolkit::default();
+        tools.0[0].0[Studio::TONE_CONTRAST] = 12;
+        tools.0[0].0[Studio::TONE_WARMTH] = 10;
+        tools.0[0].0[Studio::NEGATIVE] = 1;
+        tools.0[0].0[Studio::CAMERA_PROFILE] = 2;
+        let mut working = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        gm1_lut::bake_grade_33(
+            &base,
+            None,
+            &cfg.slots[0].params,
+            &cfg.slots[0].lab,
+            &tools.0[0].0,
+            &mut working,
+        );
+        let mut input = vec![0u8; 96 * 48 * 2];
+        for y in 0..48usize {
+            for x in (0..96usize).step_by(2) {
+                let i = (y * 96 + x) * 2;
+                input[i] = ((x * 5 + y * 3) % 256) as u8;
+                input[i + 1] = (96 + x) as u8;
+                input[i + 2] = ((x * 7 + y * 11 + 40) % 256) as u8;
+                input[i + 3] = (160 - y) as u8;
+            }
+        }
+        let mut output = input.clone();
+        gm1_lut::pipeline::apply_mode_b_yuyv(&working, &mut output);
+        if let Some(path) = std::env::var_os("GM1_GRADE_FIXTURES") {
+            let mut file = Vec::new();
+            file.extend_from_slice(&(CUBE.len() as u32).to_le_bytes());
+            file.extend_from_slice(CUBE.as_bytes());
+            file.extend_from_slice(&cfg.encode());
+            file.extend_from_slice(&tools.encode());
+            file.extend_from_slice(&(input.len() as u32).to_le_bytes());
+            file.extend_from_slice(&input);
+            file.extend_from_slice(&output);
+            std::fs::write(path, file).unwrap();
+        }
+    }
+
+    #[test]
     fn test_all_c_abi_firmware_hooks_null_guards_and_screens_on_host() {
         {
             let _owner = RuntimeLease::acquire().unwrap();
@@ -2116,6 +2156,7 @@ mod tests {
         }
         unsafe { camera::check_slot_worker() };
         unsafe { camera::check_look_persistence() };
+        unsafe { camera::check_shared_grade_parity() };
         let hist_flags = unsafe { gm1_update_histogram_yuyv(still_yuyv.as_ptr(), 64, 48) };
         assert_ne!(hist_flags, 0xFFFF_FFFF);
         assert_eq!(

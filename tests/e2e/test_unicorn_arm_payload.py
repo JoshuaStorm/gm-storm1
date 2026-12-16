@@ -421,6 +421,73 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(bytes(self.mu.mem_read(data,len(source))), frozen)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
 
+    def test_grade_pipeline_arm_parity(self) -> None:
+        import os
+        import subprocess
+        import tempfile
+        from unicorn.arm_const import UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "grade_fixtures.bin"
+            subprocess.run(
+                ["cargo", "test", "-q", "-p", "gm1-firmware", "--lib", "grade_pipeline_arm_fixture"],
+                cwd=ROOT,
+                check=True,
+                env=dict(os.environ, GM1_GRADE_FIXTURES=str(path)),
+            )
+            blob = path.read_bytes()
+        off = 0
+        cube_len = struct.unpack_from("<I", blob, off)[0]
+        off += 4
+        cube = blob[off:off + cube_len]
+        off += cube_len
+        config = blob[off:off + 512]
+        off += 512
+        tools = blob[off:off + 512]
+        off += 512
+        input_len = struct.unpack_from("<I", blob, off)[0]
+        off += 4
+        source = blob[off:off + input_len]
+        expected = blob[off + input_len:off + 2 * input_len]
+        self.assertEqual(len(expected), input_len)
+
+        self.assertEqual(self._call(self.fn_entry), 0x53545231)
+        base = 0x34000000
+        self.mu.mem_map(base, 0x200000)
+        config_ptr, service, cube_ptr = base + 0x100, base + 0x1000, base + 0x2000
+        desc, data = base + 0x3000, base + 0x10000
+        self.mu.mem_write(service, bytes.fromhex("1eff2fe1"))
+
+        def service_hook(uc, address, size, unused):
+            write = uc.reg_read(UC_ARM_REG_R0)
+            name = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R1), 64)).split(b"\0")[0]
+            ptr, n = uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)
+            if write:
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                return
+            content = tools if name.endswith(b"STORM1_TOOLS.BIN") else config if name.endswith(b"STORM1_CFG.BIN") else b""
+            uc.mem_write(ptr, content[:n])
+            uc.reg_write(UC_ARM_REG_R0, len(content))
+
+        self.mu.hook_add(UC_HOOK_CODE, service_hook, begin=service, end=service)
+        tools_io = struct.unpack_from("<I", self.payload, 37 * 4)[0]
+        preview = struct.unpack_from("<I", self.payload, 36 * 4)[0]
+        self.mu.mem_write(config_ptr, config)
+        self.assertEqual(self._call(self.fn_load_config_bytes, config_ptr, 512), 0)
+        self.assertEqual(self._call(tools_io, service, 0), 0)
+        self.mu.mem_write(cube_ptr, cube)
+        self.assertEqual(self._call(self.fn_load_lut_file_bytes, cube_ptr, len(cube), 0), 0)
+        self.mu.mem_write(data, source + b"guard")
+        self.mu.mem_write(
+            desc,
+            struct.pack("<7I", data, input_len, 96, 48, 192, int.from_bytes(b"YUYV", "little"), 1),
+        )
+        rc = self._call(preview, desc)
+        self.assertNotEqual(rc, 0xFFFFFFFE)
+        self.assertNotEqual(rc, 0xFFFFFFFF)
+        self.assertEqual(bytes(self.mu.mem_read(data, input_len)), expected)
+        self.assertEqual(self.mu.mem_read(data + input_len, 5), b"guard")
+
     def test_camera_bound_look_transaction_v2(self) -> None:
         import zlib
 

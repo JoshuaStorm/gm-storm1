@@ -1350,6 +1350,45 @@ pub fn bake_working_lut(
     }
 }
 
+/// Applies the shared allocation-free camera grade stages to a 33³ working LUT:
+/// LUT parameters -> Analog Lab develop -> print chemistry -> darkroom -> camera profile.
+/// Firmware and simulator both call this so equivalent inputs produce identical entries.
+pub fn bake_grade_33(
+    base_a: &[[u16; 3]],
+    base_b: Option<&[[u16; 3]]>,
+    params: &LutParams,
+    lab: &crate::lab::Lab,
+    studio: &[u8; 180],
+    out_33: &mut [[u16; 3]],
+) {
+    if base_a.len() < WORKING_LUT_ENTRIES || out_33.len() < WORKING_LUT_ENTRIES {
+        return;
+    }
+    let out = &mut out_33[..WORKING_LUT_ENTRIES];
+    bake_working_lut(base_a, base_b, params, out);
+    lab.develop(out);
+    crate::chemistry::print(studio, out);
+    crate::darkroom::bake(studio, out);
+    let profile = studio[150];
+    if profile != 0 {
+        for p in out.iter_mut() {
+            *p = crate::shooting::grade(*p, profile);
+        }
+    }
+}
+
+/// Solves the shared `ModeA_HybridIsp` fit into an existing buffer and returns its metrics.
+pub fn fit_hybrid_isp_into(working_33: &[[u16; 3]], hybrid: &mut HybridIspLut) -> LutFitMetrics {
+    hybrid.solve_from_33_into(working_33);
+    hybrid.measure_fit_error_vs_33(working_33)
+}
+
+/// Converts a measured warm ARM instruction slope (instructions per pixel) to a rough
+/// 16 MP still latency using the same 220 MIPS assumption as `estimate_shot_latency_ms`.
+pub const fn measured_ipp_to_still_ms(ipp: u32) -> u32 {
+    (ipp as u64 * 15_833_216).div_ceil(220_000) as u32
+}
+
 /// High-level LUT execution controller supporting `ModeA`, `ModeB`, and `ModeC_DualPipeline`.
 /// Off-lattice fit error metrics comparing `ModeA_HybridIsp` (`1D + 10³`) against the exact
 /// `33³` working LUT across a deterministic `9³ = 729`-point probe grid.
@@ -1655,8 +1694,8 @@ pub struct LutPipeline {
 
 impl LutPipeline {
     pub fn from_working_33(mode: LutEngineMode, working_33: &[[u16; 3]]) -> Self {
-        let hybrid = HybridIspLut::solve_from_33(working_33);
-        let fit = hybrid.measure_fit_error_vs_33(working_33);
+        let mut hybrid = HybridIspLut::identity();
+        let fit = fit_hybrid_isp_into(working_33, &mut hybrid);
         Self { mode, hybrid, fit }
     }
 

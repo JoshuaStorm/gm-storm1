@@ -16,10 +16,10 @@ use embedded_graphics_core::{
 use gm1_hal::{OsdSuppression, StorageDriver};
 use gm1_lut::{
     apply_glitch_rack_rgb8, apply_grain_rgb8, apply_halation_rgb8, apply_light_leak_rgb8,
-    bake_working_lut, generate_recipe_lut_33, parse_any_lut_into_33, serialize_cube_33,
-    ColorChromeEffect, FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm, GrainConfig,
-    GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, LutPipeline, WORKING_LUT_ENTRIES,
-    WORKING_LUT_SIZE,
+    bake_grade_33, fit_hybrid_isp_into, generate_recipe_lut_33, parse_any_lut_into_33,
+    serialize_cube_33, ColorChromeEffect, FilmRecipe, GlitchLayer, GlitchRack, GrainAlgorithm,
+    GrainConfig, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12, LutPipeline,
+    WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
     HardwareEvent, PhysicalButton, StormConfig, UiController, UiSideEffect, UiViewModel,
@@ -377,22 +377,22 @@ impl SimHarness {
 
     fn rebake_lut(&mut self) {
         let slot = *self.ui.active_slot();
+        let studio = *self.ui.studio();
         let lut_b = if slot.params.dual_blend_pct > 0 {
             Some(self.base_lut_b.as_slice())
         } else {
             None
         };
-        bake_working_lut(&self.base_lut_a, lut_b, &slot.params, &mut self.working_lut);
-        slot.lab.develop(&mut self.working_lut);
-        gm1_lut::chemistry::print(&self.ui.studio().0, &mut self.working_lut);
-        gm1_lut::darkroom::bake(&self.ui.studio().0, &mut self.working_lut);
-        let profile = self.ui.studio().profile();
-        if profile != 0 {
-            for p in &mut self.working_lut {
-                *p = gm1_lut::shooting::grade(*p, profile);
-            }
-        }
-        self.pipeline = LutPipeline::from_working_33(slot.engine_mode, &self.working_lut);
+        bake_grade_33(
+            &self.base_lut_a,
+            lut_b,
+            &slot.params,
+            &slot.lab,
+            &studio.0,
+            &mut self.working_lut,
+        );
+        self.pipeline.mode = slot.engine_mode;
+        self.pipeline.fit = fit_hybrid_isp_into(&self.working_lut, &mut self.pipeline.hybrid);
         self.ui
             .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
     }
@@ -3285,6 +3285,54 @@ mod tests {
 
     fn e2e_out_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/e2e_screenshots")
+    }
+
+    #[test]
+    fn shared_grade_stages_match_reference_on_non_identity_lut() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let names = sim.sd.list_cube_names();
+        let idx = names.iter().position(|n| n == "PORTRA_400").unwrap_or(1);
+        sim.ui.active_slot_mut().lut_index = idx as u8;
+        sim.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new(&names[idx]);
+        sim.ui.sync_shooting();
+        sim.reload_active_lut();
+        {
+            let slot = sim.ui.active_slot_mut();
+            slot.params.opacity_pct = 85;
+            slot.params.contrast = 12;
+            slot.lab.set(0, 1);
+        }
+        {
+            let studio = sim.ui.studio_mut();
+            studio.0[gm1_ui_core::studio::Studio::TONE_CONTRAST] = 12;
+            studio.0[gm1_ui_core::studio::Studio::NEGATIVE] = 1;
+            studio.0[gm1_ui_core::studio::Studio::CAMERA_PROFILE] = 2;
+        }
+        sim.rebake_lut();
+        let slot = *sim.ui.active_slot();
+        let mut reference = sim.base_lut_a.clone();
+        gm1_lut::bake_working_lut(&sim.base_lut_a, None, &slot.params, &mut reference);
+        slot.lab.develop(&mut reference);
+        gm1_lut::chemistry::print(&sim.ui.studio().0, &mut reference);
+        gm1_lut::darkroom::bake(&sim.ui.studio().0, &mut reference);
+        let profile = sim.ui.studio().profile();
+        if profile != 0 {
+            for p in &mut reference {
+                *p = gm1_lut::shooting::grade(*p, profile);
+            }
+        }
+        let mut identity = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        gm1_lut::Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut identity).unwrap();
+        assert_ne!(reference, identity);
+        assert_eq!(sim.working_lut, reference);
+        let mut hybrid = gm1_lut::HybridIspLut::identity();
+        let fit = gm1_lut::fit_hybrid_isp_into(&reference, &mut hybrid);
+        assert_eq!(sim.pipeline.hybrid.shaper, hybrid.shaper);
+        assert_eq!(sim.pipeline.hybrid.residual_10, hybrid.residual_10);
+        assert_eq!(sim.pipeline.fit, fit);
     }
 
     #[test]

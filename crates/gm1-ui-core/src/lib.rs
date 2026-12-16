@@ -776,9 +776,9 @@ pub struct UiViewModel {
     /// Estimated 16 MP post-shot processing latency in milliseconds on DMC-GM1 hardware.
     pub estimated_shot_ms: u32,
     /// Remaining frames of post-shot `"SAVING STILL..."` progress overlay (`0` = idle).
-    pub capture_busy_frames: u8,
+    pub capture_busy_frames: u16,
     /// Total frames of the active post-shot save progress overlay.
-    pub capture_total_frames: u8,
+    pub capture_total_frames: u16,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
     pub preview_quality: gm1_lut::lab::Quality,
@@ -817,8 +817,8 @@ pub struct UiController {
     pub config: StormConfig,
     /// Whether the active LUT's off-lattice probe recommends `ModeB17_L1Cache` over `ModeA`.
     pub auto_recommend_l1_17: bool,
-    pub capture_busy_frames: u8,
-    pub capture_total_frames: u8,
+    pub capture_busy_frames: u16,
+    pub capture_total_frames: u16,
     pub editor_tab: EditorTab,
     pub editor_field: LutEditorField,
     pub preview_quality: gm1_lut::lab::Quality,
@@ -1083,16 +1083,19 @@ impl UiController {
     /// Returns the expected 16 MP post-shot processing latency (ms) for the active slot.
     pub fn estimated_shot_ms(&self) -> u32 {
         let slot = self.active_slot();
+        let studio = self.studio().0;
         u32::from(estimate_shot_latency_ms(
             self.resolved_engine_mode(),
             &slot.params,
         )) + slot.lab.projected_still_ms()
+            + gm1_lut::local::estimated_still_ms(&studio)
+            + gm1_lut::signal::estimated_still_ms(&studio)
     }
 
     /// Starts the realistic post-shot `"SAVING STILL..."` progress overlay at 30 fps.
     pub fn start_capture_progress(&mut self) {
         let ms = self.estimated_shot_ms();
-        let frames = ((ms * 30).div_ceil(1000)).clamp(4, 240) as u8;
+        let frames = ((u64::from(ms) * 30).div_ceil(1000)).clamp(4, u64::from(u16::MAX)) as u16;
         self.capture_total_frames = frames;
         self.capture_busy_frames = frames;
         self.status_toast = FixedName::new("SAVING STILL...");
@@ -1103,12 +1106,22 @@ impl UiController {
         if self.capture_busy_frames > 0 {
             self.capture_busy_frames -= 1;
             if self.capture_busy_frames == 0 {
+                self.capture_total_frames = 0;
                 self.status_toast = FixedName::new("STILL SAVED");
                 return false;
             }
             return true;
         }
         false
+    }
+
+    /// Dismisses the progress overlay immediately when capture processing completes.
+    pub fn finish_capture_progress(&mut self) {
+        if self.capture_busy_frames > 0 || self.capture_total_frames > 0 {
+            self.capture_busy_frames = 0;
+            self.capture_total_frames = 0;
+            self.status_toast = FixedName::new("STILL SAVED");
+        }
     }
 
     fn handle_live_view_action(&mut self, action: CameraAction) -> UiSideEffect {
@@ -2133,6 +2146,39 @@ mod tests {
         let eff2 = ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Fn1));
         assert_eq!(eff2, UiSideEffect::SetStockOsdSuppressed(true));
         assert_eq!(ui.shell_mode, ShellMode::CustomShellActive);
+    }
+
+    #[test]
+    fn capture_progress_uses_measured_studio_costs_and_completion() {
+        let mut ui = UiController::default();
+        ui.active_slot_mut().engine_mode = LutEngineMode::ModeB17_L1Cache;
+        let base_ms = ui.estimated_shot_ms();
+        assert_eq!(base_ms, 13280);
+        ui.start_capture_progress();
+        assert!(
+            ui.capture_total_frames > 240,
+            "17^3 estimate must exceed old 240 cap"
+        );
+        assert_eq!(ui.capture_busy_frames, ui.capture_total_frames);
+        assert!(ui.tick_capture_progress());
+        assert_eq!(ui.capture_busy_frames, ui.capture_total_frames - 1);
+        ui.finish_capture_progress();
+        assert_eq!((ui.capture_busy_frames, ui.capture_total_frames), (0, 0));
+        assert_eq!(ui.status_toast.as_str(), "STILL SAVED");
+
+        ui.studio_mut().0[80] = 12;
+        let local_ms = ui.estimated_shot_ms();
+        assert!(local_ms > base_ms + 30_000);
+        ui.studio_mut().0[136] = 1;
+        let feedback_ms = ui.estimated_shot_ms();
+        assert!(feedback_ms > local_ms + 25_000);
+        ui.start_capture_progress();
+        let expected =
+            ((u64::from(feedback_ms) * 30).div_ceil(1000)).min(u64::from(u16::MAX)) as u16;
+        assert_eq!(ui.capture_total_frames, expected);
+        assert!(ui.capture_total_frames > 1000);
+        ui.finish_capture_progress();
+        assert!(!ui.tick_capture_progress());
     }
 
     #[test]

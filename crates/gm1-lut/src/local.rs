@@ -84,11 +84,28 @@ impl Local<'_> {
         out
     }
 }
+/// `true` when any local adjustment or mask control would run the spatial pass.
+pub fn active(settings: &[u8; 180]) -> bool {
+    let v = core::array::from_fn::<_, 20, _>(|i| i32::from(settings[80 + i].min(15)));
+    !([0, 10, 11, 15, 17].iter().all(|&i| v[i] == 8)
+        && [12, 13, 14, 18, 19].iter().all(|&i| v[i] == 0))
+}
+
+/// Measured warm ARM slope (instructions/pixel) for the full graduated local pass.
+pub const MEASURED_STILL_IPP: u32 = 555;
+
+/// Rough 16 MP still latency estimate for the measured local pass.
+pub fn estimated_still_ms(settings: &[u8; 180]) -> u32 {
+    if active(settings) {
+        crate::pipeline::measured_ipp_to_still_ms(MEASURED_STILL_IPP)
+    } else {
+        0
+    }
+}
+
 pub fn apply(settings: &[u8; 180], data: &mut [u8], w: usize, h: usize, packed: bool) -> bool {
     let v = core::array::from_fn(|i| i32::from(settings[80 + i].min(15)));
-    if [0, 10, 11, 15, 17].iter().all(|&i| v[i] == 8)
-        && [12, 13, 14, 18, 19].iter().all(|&i| v[i] == 0)
-    {
+    if !active(settings) {
         return false;
     }
     if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) || packed && !w.is_multiple_of(2) {

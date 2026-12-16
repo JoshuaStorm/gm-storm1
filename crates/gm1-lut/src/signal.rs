@@ -105,6 +105,35 @@ fn osc(phase: i32, shape: u8) -> i32 {
         _ => 127 - 2 * (128 - t).abs(),
     }
 }
+const ACTIVE_SETTINGS: [usize; 19] = [
+    110, 112, 114, 115, 116, 117, 118, 119, 120, 126, 127, 128, 132, 135, 136, 137, 138, 139, 142,
+];
+
+/// `true` when the bounded feedback/emulsion pass has any active control.
+pub fn active(settings: &[u8; 180]) -> bool {
+    ACTIVE_SETTINGS.iter().any(|&i| settings[i] != 0)
+}
+
+/// Estimated 16 MP latency from measured warm ARM slopes (instructions/pixel).
+pub fn estimated_still_ms(settings: &[u8; 180]) -> u32 {
+    if !active(settings) {
+        return 0;
+    }
+    let chemistry = settings[110..120].iter().any(|&v| v != 0);
+    let ipp = if chemistry {
+        1076 // grain-only emulsion + history update
+    } else if settings[142] != 0 {
+        565 // reaction-diffusion
+    } else if settings[136..=138].iter().any(|&v| v != 0) {
+        423 // channel delay taps
+    } else if settings[139] != 0 {
+        409 // motion sort
+    } else {
+        423
+    };
+    crate::pipeline::measured_ipp_to_still_ms(ipp)
+}
+
 impl Feedback {
     pub fn reset(&mut self) {
         self.count = 0;
@@ -118,13 +147,7 @@ impl Feedback {
         input: Input,
     ) -> bool {
         let (w, h) = size;
-        if [
-            110, 112, 114, 115, 116, 117, 118, 119, 120, 126, 127, 128, 132, 135, 136, 137, 138,
-            139, 142,
-        ]
-        .iter()
-        .all(|&i| settings[i] == 0)
-        {
+        if !active(settings) {
             self.reset();
             return false;
         }

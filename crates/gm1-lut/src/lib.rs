@@ -50,8 +50,9 @@ pub use neural::{
     load_custom_neural_model, Int8AffineNet, NeuralLookMode, NEURAL_MODEL_BYTES,
 };
 pub use pipeline::{
-    apply_mode_b17_yuyv, bake_working_lut, downsample_33_to_17, estimate_shot_latency_ms,
-    generate_filmic_demo_lut_33, ColorChromeEffect, HybridIspLut, LutFitMetrics, LutParams,
+    apply_mode_b17_yuyv, bake_grade_33, bake_working_lut, downsample_33_to_17,
+    estimate_shot_latency_ms, fit_hybrid_isp_into, generate_filmic_demo_lut_33,
+    measured_ipp_to_still_ms, ColorChromeEffect, HybridIspLut, LutFitMetrics, LutParams,
     LutPipeline, Q12_MAX, Q12_ONE, SHAPER_LEN,
 };
 pub use recipes::{generate_recipe_lut_33, FilmRecipe};
