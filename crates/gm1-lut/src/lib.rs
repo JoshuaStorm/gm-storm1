@@ -41,7 +41,9 @@ pub use grain::{
     apply_grain_rgb8, apply_grain_yuyv, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength,
 };
 pub use halation::{
-    apply_halation_linear_rgb, apply_halation_rgb8, apply_halation_yuyv, HalationMode,
+    apply_halation_linear_rgb, apply_halation_linear_rgb_tuned, apply_halation_rgb8,
+    apply_halation_rgb8_tuned, apply_halation_yuyv, apply_halation_yuyv_tuned, HalationMode,
+    HalationTuning,
 };
 pub use light_leak::{apply_light_leak_rgb8, apply_light_leak_yuyv, LightLeakMode};
 #[cfg(feature = "neural-look")]

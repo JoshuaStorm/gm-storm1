@@ -88,7 +88,23 @@ impl LinearRawFrame {
         halation: gm1_lut::HalationMode,
         out_rgb: &mut [u8],
     ) {
-        if halation == gm1_lut::HalationMode::Off {
+        self.develop_to_srgb8_with_halation_tuned(
+            ev_thirds,
+            halation,
+            gm1_lut::HalationTuning::default(),
+            out_rgb,
+        );
+    }
+
+    /// Linear RAW development with per-slot Studio halation tuning.
+    pub fn develop_to_srgb8_with_halation_tuned(
+        &self,
+        ev_thirds: i8,
+        halation: gm1_lut::HalationMode,
+        tuning: gm1_lut::HalationTuning,
+        out_rgb: &mut [u8],
+    ) {
+        if halation == gm1_lut::HalationMode::Off || tuning.gain == 0 {
             self.develop_to_srgb8(ev_thirds, out_rgb);
             return;
         }
@@ -103,11 +119,12 @@ impl LinearRawFrame {
             lin_flat.push(px[1] * gain);
             lin_flat.push(px[2] * gain);
         }
-        gm1_lut::apply_halation_linear_rgb(
+        gm1_lut::apply_halation_linear_rgb_tuned(
             &mut lin_flat,
             self.width as usize,
             self.height as usize,
             halation,
+            tuning,
         );
         let scale = (OETF_LUT_LEN - 1) as f32 / OETF_MAX_LINEAR;
         let max_idx = (OETF_LUT_LEN - 1) as f32;

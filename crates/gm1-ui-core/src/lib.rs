@@ -1661,7 +1661,8 @@ impl UiController {
             }
             LutEditorField::Halation => {
                 let p = &mut self.active_slot_mut().params;
-                let next = ((p.halation as i32 + d).rem_euclid(7)) as u8;
+                let next =
+                    ((p.halation as i32 + d).rem_euclid(HalationMode::ALL.len() as i32)) as u8;
                 p.halation = HalationMode::from_u8(next);
             }
             LutEditorField::LightLeak => {

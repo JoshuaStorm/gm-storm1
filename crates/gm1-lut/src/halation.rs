@@ -10,6 +10,104 @@
 //!   tone-mapping in `gm1-sim`, where true specular highlights (`> 1.0` linear) naturally drive
 //!   authentic red-orange emulsion scatter while diffuse white surfaces remain clean.
 
+/// Per-slot halation tuning stored in Studio bytes `174..179`.
+/// Neutral is `8` for every control so legacy/zero sectors and existing presets remain silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HalationTuning {
+    pub gain: u8,
+    pub spread: u8,
+    pub threshold: u8,
+    pub tint: u8,
+    pub streak: u8,
+}
+
+impl Default for HalationTuning {
+    fn default() -> Self {
+        Self {
+            gain: 8,
+            spread: 8,
+            threshold: 8,
+            tint: 8,
+            streak: 8,
+        }
+    }
+}
+
+impl HalationTuning {
+    pub fn from_studio(settings: &[u8; 180]) -> Self {
+        Self {
+            gain: settings[174].min(15),
+            spread: settings[175].min(15),
+            threshold: settings[176].min(15),
+            tint: settings[177].min(15),
+            streak: settings[178].min(15),
+        }
+    }
+
+    fn gain_q8(self) -> u32 {
+        u32::from(self.gain.min(15)) * 32
+    }
+
+    fn threshold_offset(self) -> i32 {
+        (i32::from(self.threshold.min(15)) - 8) * 4
+    }
+
+    fn linear_threshold_offset(self) -> f32 {
+        (self.threshold.min(15) as f32 - 8.0) * 0.015
+    }
+
+    fn spread_offset(self) -> i32 {
+        i32::from(self.spread.min(15)) - 8
+    }
+
+    fn streak_offset(self) -> i32 {
+        i32::from(self.streak.min(15)) - 8
+    }
+
+    fn tint_offset(self) -> i32 {
+        i32::from(self.tint.min(15)) - 8
+    }
+
+    fn tint_q8(self, mode: HalationMode) -> ([u32; 3], [u32; 3]) {
+        let (mut inner, mut outer) = mode.rgb_tint_q8();
+        let off = self.tint_offset();
+        for tint in [&mut inner, &mut outer] {
+            tint[1] = (tint[1] as i32 + off * 8).clamp(0, 256) as u32;
+            tint[2] = (tint[2] as i32 + off * 10).clamp(0, 256) as u32;
+        }
+        (inner, outer)
+    }
+
+    fn tint_linear(self, mode: HalationMode) -> ([f32; 3], [f32; 3]) {
+        let (mut inner, mut outer) = mode.rgb_tint_lin();
+        let off = self.tint_offset() as f32;
+        for tint in [&mut inner, &mut outer] {
+            tint[1] = (tint[1] + off * 0.025).clamp(0.0, 1.15);
+            tint[2] = (tint[2] + off * 0.035).clamp(0.0, 1.15);
+        }
+        (inner, outer)
+    }
+
+    fn gains_u8(self, mode: HalationMode) -> (u8, u16, u16) {
+        let (threshold, inner, outer) = mode.params_u8();
+        let threshold = (i32::from(threshold) + self.threshold_offset()).clamp(120, 248) as u8;
+        let q8 = self.gain_q8();
+        let inner = ((u32::from(inner) * q8) >> 8).min(u32::from(u16::MAX)) as u16;
+        let outer = ((u32::from(outer) * q8) >> 8).min(u32::from(u16::MAX)) as u16;
+        (threshold, inner, outer)
+    }
+
+    fn gains_linear(self, mode: HalationMode) -> (f32, f32, f32) {
+        let (threshold, inner, outer) = mode.params_linear();
+        let gain = self.gain_q8() as f32 / 256.0;
+        (
+            (threshold + self.linear_threshold_offset()).clamp(0.12, 0.95),
+            inner * gain,
+            outer * gain,
+        )
+    }
+}
+
 /// Selectable analog highlight-optics preset (remjet-free halation, Black Pro-Mist, Anamorphic flares).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -28,10 +126,16 @@ pub enum HalationMode {
     AnamBlue = 5,
     /// Vintage Kowa / Panavision warm golden-amber horizontal anamorphic streak flares.
     AnamGold = 6,
+    /// Cool cyan-blue fine halation for slide/Ektachrome-inspired anti-halation looks.
+    EktachromeBlue = 7,
+    /// Vertical silver-blue cinema anamorphic streak flare.
+    AnamVertical = 8,
+    /// Deep red-pink infrared-style bloom around highlights.
+    Infrared = 9,
 }
 
 impl HalationMode {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Off,
         Self::Subtle,
         Self::Cine800T,
@@ -39,6 +143,9 @@ impl HalationMode {
         Self::ProMist,
         Self::AnamBlue,
         Self::AnamGold,
+        Self::EktachromeBlue,
+        Self::AnamVertical,
+        Self::Infrared,
     ];
 
     pub const fn from_u8(v: u8) -> Self {
@@ -49,6 +156,9 @@ impl HalationMode {
             4 => Self::ProMist,
             5 => Self::AnamBlue,
             6 => Self::AnamGold,
+            7 => Self::EktachromeBlue,
+            8 => Self::AnamVertical,
+            9 => Self::Infrared,
             _ => Self::Off,
         }
     }
@@ -62,12 +172,20 @@ impl HalationMode {
             Self::ProMist => "PRO-MIST",
             Self::AnamBlue => "ANAM BLUE",
             Self::AnamGold => "ANAM GOLD",
+            Self::EktachromeBlue => "EKTACHROME",
+            Self::AnamVertical => "ANAM VERT",
+            Self::Infrared => "INFRARED",
         }
     }
 
     #[inline(always)]
-    const fn is_anamorphic(self) -> bool {
+    const fn is_anamorphic_h(self) -> bool {
         matches!(self, Self::AnamBlue | Self::AnamGold)
+    }
+
+    #[inline(always)]
+    const fn is_anamorphic_v(self) -> bool {
+        matches!(self, Self::AnamVertical)
     }
 
     /// `(threshold_u8, inner_gain_q8, outer_gain_q8)` for 8-bit YUYV / RGB888 highlight optics.
@@ -80,6 +198,9 @@ impl HalationMode {
             Self::ProMist => (176, 150, 148),
             Self::AnamBlue => (212, 250, 210),
             Self::AnamGold => (212, 250, 210),
+            Self::EktachromeBlue => (204, 178, 146),
+            Self::AnamVertical => (212, 250, 210),
+            Self::Infrared => (192, 222, 184),
         }
     }
 
@@ -93,6 +214,9 @@ impl HalationMode {
             Self::ProMist => (0.32, 0.72, 0.68),
             Self::AnamBlue => (0.55, 1.65, 1.45),
             Self::AnamGold => (0.55, 1.65, 1.45),
+            Self::EktachromeBlue => (0.46, 0.75, 0.60),
+            Self::AnamVertical => (0.55, 1.65, 1.45),
+            Self::Infrared => (0.38, 1.30, 0.95),
         }
     }
 
@@ -103,6 +227,9 @@ impl HalationMode {
             Self::ProMist => ([252, 246, 236], [240, 230, 214]),
             Self::AnamBlue => ([88, 196, 256], [24, 118, 256]),
             Self::AnamGold => ([256, 206, 98], [248, 134, 28]),
+            Self::EktachromeBlue => ([176, 220, 256], [72, 154, 256]),
+            Self::AnamVertical => ([190, 224, 256], [108, 172, 256]),
+            Self::Infrared => ([256, 176, 154], [256, 76, 88]),
             _ => ([256, 108, 18], [256, 36, 0]),
         }
     }
@@ -114,6 +241,9 @@ impl HalationMode {
             Self::ProMist => ([0.98, 0.94, 0.88], [0.92, 0.86, 0.78]),
             Self::AnamBlue => ([0.26, 0.74, 1.05], [0.06, 0.42, 1.00]),
             Self::AnamGold => ([1.05, 0.72, 0.22], [1.00, 0.46, 0.06]),
+            Self::EktachromeBlue => ([0.68, 0.86, 1.05], [0.28, 0.60, 1.00]),
+            Self::AnamVertical => ([0.74, 0.88, 1.05], [0.42, 0.68, 1.00]),
+            Self::Infrared => ([1.05, 0.68, 0.58], [1.00, 0.30, 0.34]),
             _ => ([1.00, 0.24, 0.02], [1.00, 0.06, 0.00]),
         }
     }
@@ -237,27 +367,99 @@ fn iir_exp_horiz_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
     }
 }
 
+/// 1D vertical forward + backward exponential IIR filter for vertical anamorphic streaks.
+fn iir_exp_vert_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
+    for x in 0..FIELD_W {
+        let mut acc = buf[x] as i32;
+        for y in 0..FIELD_H {
+            let idx = y * FIELD_W + x;
+            let v = buf[idx] as i32;
+            acc += (v - acc) >> shift;
+            buf[idx] = acc.clamp(0, 65280) as u16;
+        }
+        acc = buf[(FIELD_H - 1) * FIELD_W + x] as i32;
+        for y in (0..FIELD_H).rev() {
+            let idx = y * FIELD_W + x;
+            let v = buf[idx] as i32;
+            acc += (v - acc) >> shift;
+            buf[idx] = acc.clamp(0, 65280) as u16;
+        }
+    }
+}
+
 /// Runs the dual-scale exponential IIR scatter on `field` (assumes `field.inner` holds raw Q8 mask).
-fn solve_dual_scale_field(field: &mut HalationField, mode: HalationMode) {
+fn solve_dual_scale_field(field: &mut HalationField, mode: HalationMode, tuning: HalationTuning) {
     field.outer.copy_from_slice(&field.inner);
-    if mode.is_anamorphic() {
-        // Sharp horizontal anamorphic streak core + wide cinema streak tail (minimal vertical spread)
-        iir_exp_horiz_q8(&mut field.inner, 3);
-        iir_exp_horiz_q8(&mut field.inner, 3);
-        iir_exp_horiz_q8(&mut field.outer, 4);
-        iir_exp_horiz_q8(&mut field.outer, 4);
-        iir_exp_horiz_q8(&mut field.outer, 4);
+    let spread = tuning.spread_offset();
+    let streak = tuning.streak_offset();
+    if mode.is_anamorphic_v() {
+        let inner_runs = (2 + spread / 4 + streak / 4).clamp(1, 4);
+        let outer_runs = (3 + spread / 4 + streak / 4).clamp(1, 6);
+        for _ in 0..inner_runs {
+            iir_exp_vert_q8(&mut field.inner, 3);
+        }
+        for _ in 0..outer_runs {
+            iir_exp_vert_q8(&mut field.outer, 4);
+        }
+    } else if mode.is_anamorphic_h() {
+        if spread == 0 && streak == 0 {
+            // Default streaks preserve the established two/three-pass profile.
+            iir_exp_horiz_q8(&mut field.inner, 3);
+            iir_exp_horiz_q8(&mut field.inner, 3);
+            iir_exp_horiz_q8(&mut field.outer, 4);
+            iir_exp_horiz_q8(&mut field.outer, 4);
+            iir_exp_horiz_q8(&mut field.outer, 4);
+        } else {
+            let inner_runs = (2 + spread / 4 + streak / 4).clamp(1, 4);
+            let outer_runs = (3 + spread / 4 + streak / 4).clamp(1, 6);
+            for _ in 0..inner_runs {
+                iir_exp_horiz_q8(&mut field.inner, 3);
+            }
+            for _ in 0..outer_runs {
+                iir_exp_horiz_q8(&mut field.outer, 4);
+            }
+        }
     } else if mode == HalationMode::ProMist {
-        // Creamy, broad Black Pro-Mist optical highlight diffusion
-        iir_exp_2d_q8(&mut field.inner, 1);
-        iir_exp_2d_q8(&mut field.outer, 3);
-        iir_exp_2d_q8(&mut field.outer, 3);
-    } else {
+        if spread == 0 {
+            iir_exp_2d_q8(&mut field.inner, 1);
+            iir_exp_2d_q8(&mut field.outer, 3);
+            iir_exp_2d_q8(&mut field.outer, 3);
+        } else {
+            let outer_runs = if spread < -4 {
+                1
+            } else if spread > 4 {
+                4
+            } else {
+                2
+            };
+            iir_exp_2d_q8(&mut field.inner, 1);
+            for _ in 0..outer_runs {
+                iir_exp_2d_q8(&mut field.outer, 3);
+            }
+        }
+    } else if spread == 0 {
         // Tight fiery-orange inner scatter (1 pass, shift=1 -> sharp exponential peak)
         iir_exp_2d_q8(&mut field.inner, 1);
         // Wide deep-red outer skirt (2 passes, shift=2 -> smooth long-tail remjet scatter)
         iir_exp_2d_q8(&mut field.outer, 2);
         iir_exp_2d_q8(&mut field.outer, 2);
+    } else {
+        let inner_runs = if spread >= 5 { 2 } else { 1 };
+        let outer_runs = if spread <= -5 {
+            1
+        } else if spread <= 0 {
+            2
+        } else if spread <= 4 {
+            3
+        } else {
+            4
+        };
+        for _ in 0..inner_runs {
+            iir_exp_2d_q8(&mut field.inner, 1);
+        }
+        for _ in 0..outer_runs {
+            iir_exp_2d_q8(&mut field.outer, if spread >= 5 { 3 } else { 2 });
+        }
     }
 }
 
@@ -266,9 +468,10 @@ fn apply_halation_yuyv_with_field(
     width: usize,
     height: usize,
     mode: HalationMode,
+    tuning: HalationTuning,
     field: &mut HalationField,
 ) {
-    let (thresh, inner_gain, outer_gain) = mode.params_u8();
+    let (thresh, inner_gain, outer_gain) = tuning.gains_u8(mode);
     if width < 2 || height < 2 || yuyv.len() < width * height * 2 {
         return;
     }
@@ -296,10 +499,10 @@ fn apply_halation_yuyv_with_field(
     }
 
     // 2. Solve dual-scale exponential IIR scatter
-    solve_dual_scale_field(field, mode);
+    solve_dual_scale_field(field, mode, tuning);
 
     // 3. Bilinearly upsample and screen-blend optical bloom/flare into YUYV macropixels
-    let (tin, tout) = mode.rgb_tint_q8();
+    let (tin, tout) = tuning.tint_q8(mode);
     let step_x_q8 = ((FIELD_W - 1) << 8) / width.max(1);
     let step_y_q8 = ((FIELD_H - 1) << 8) / height.max(1);
     for sy in 0..height {
@@ -336,7 +539,18 @@ fn apply_halation_yuyv_with_field(
 /// Applies dual-scale exponential IIR halation in-place to a YUYV buffer (`ModeB` / `ModeC` still
 /// capture and ARMv7-A live view). Zero heap allocation; uses `.bss` scratch on ARMv7-A.
 pub fn apply_halation_yuyv(yuyv: &mut [u8], width: usize, height: usize, mode: HalationMode) {
-    if mode == HalationMode::Off {
+    apply_halation_yuyv_tuned(yuyv, width, height, mode, HalationTuning::default());
+}
+
+/// Tuned YUYV halation entry point using the five Studio halation controls.
+pub fn apply_halation_yuyv_tuned(
+    yuyv: &mut [u8],
+    width: usize,
+    height: usize,
+    mode: HalationMode,
+    tuning: HalationTuning,
+) {
+    if mode == HalationMode::Off || tuning.gain == 0 {
         return;
     }
     #[cfg(all(target_arch = "arm", target_os = "none"))]
@@ -346,22 +560,38 @@ pub fn apply_halation_yuyv(yuyv: &mut [u8], width: usize, height: usize, mode: H
         };
         // SAFETY: tightly packed integer arrays, initialized by this stage.
         let field = unsafe { lease.view::<HalationField>() };
-        apply_halation_yuyv_with_field(yuyv, width, height, mode, field);
+        apply_halation_yuyv_with_field(yuyv, width, height, mode, tuning, field);
     }
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     {
         let mut field = HalationField::zeroed();
-        apply_halation_yuyv_with_field(yuyv, width, height, mode, &mut field);
+        apply_halation_yuyv_with_field(yuyv, width, height, mode, tuning, &mut field);
     }
 }
 
 /// Applies dual-scale exponential IIR halation in-place to an RGB888 buffer (for `gm1-sim`
 /// JPEG/PNG live preview and export).
 pub fn apply_halation_rgb8(rgb: &mut [u8], width: usize, height: usize, mode: HalationMode) {
-    if mode == HalationMode::Off || width < 2 || height < 2 || rgb.len() < width * height * 3 {
+    apply_halation_rgb8_tuned(rgb, width, height, mode, HalationTuning::default());
+}
+
+/// Tuned RGB888 halation entry point using the five Studio halation controls.
+pub fn apply_halation_rgb8_tuned(
+    rgb: &mut [u8],
+    width: usize,
+    height: usize,
+    mode: HalationMode,
+    tuning: HalationTuning,
+) {
+    if mode == HalationMode::Off
+        || tuning.gain == 0
+        || width < 2
+        || height < 2
+        || rgb.len() < width * height * 3
+    {
         return;
     }
-    let (thresh, inner_gain, outer_gain) = mode.params_u8();
+    let (thresh, inner_gain, outer_gain) = tuning.gains_u8(mode);
     let span = (255u32 - thresh as u32).max(1);
     let mut field = HalationField::zeroed();
     let row_bytes = width * 3;
@@ -387,9 +617,9 @@ pub fn apply_halation_rgb8(rgb: &mut [u8], width: usize, height: usize, mode: Ha
         }
     }
 
-    solve_dual_scale_field(&mut field, mode);
+    solve_dual_scale_field(&mut field, mode, tuning);
 
-    let (tin, tout) = mode.rgb_tint_q8();
+    let (tin, tout) = tuning.tint_q8(mode);
     let step_x_q8 = ((FIELD_W - 1) << 8) / width.max(1);
     let step_y_q8 = ((FIELD_H - 1) << 8) / height.max(1);
     for sy in 0..height {
@@ -423,10 +653,26 @@ pub fn apply_halation_linear_rgb(
     height: usize,
     mode: HalationMode,
 ) {
-    if mode == HalationMode::Off || width < 2 || height < 2 || lin_rgb.len() < width * height * 3 {
+    apply_halation_linear_rgb_tuned(lin_rgb, width, height, mode, HalationTuning::default());
+}
+
+/// Tuned linear-light RAW halation entry point using the five Studio halation controls.
+pub fn apply_halation_linear_rgb_tuned(
+    lin_rgb: &mut [f32],
+    width: usize,
+    height: usize,
+    mode: HalationMode,
+    tuning: HalationTuning,
+) {
+    if mode == HalationMode::Off
+        || tuning.gain == 0
+        || width < 2
+        || height < 2
+        || lin_rgb.len() < width * height * 3
+    {
         return;
     }
-    let (thresh, inner_gain, outer_gain) = mode.params_linear();
+    let (thresh, inner_gain, outer_gain) = tuning.gains_linear(mode);
     let mut field = HalationField::zeroed();
     let row_len = width * 3;
 
@@ -448,9 +694,9 @@ pub fn apply_halation_linear_rgb(
         }
     }
 
-    solve_dual_scale_field(&mut field, mode);
+    solve_dual_scale_field(&mut field, mode, tuning);
 
-    let (tin, tout) = mode.rgb_tint_lin();
+    let (tin, tout) = tuning.tint_linear(mode);
     let step_x_q8 = ((FIELD_W - 1) << 8) / width.max(1);
     let step_y_q8 = ((FIELD_H - 1) << 8) / height.max(1);
     let inv_scale = 1.0 / 21_000.0;
@@ -547,5 +793,136 @@ mod tests {
         assert!(lin[ring] > 0.15);
         assert!(lin[ring] > lin[ring + 1]);
         assert!(lin[ring + 1] > lin[ring + 2]);
+    }
+
+    #[test]
+    fn halation_tuning_and_new_modes_are_bounded_and_distinct() {
+        let (w, h) = (64usize, 48usize);
+        let mut base_rgb = vec![18u8; w * h * 3];
+        for y in 18..30 {
+            for x in 26..38 {
+                let p = (y * w + x) * 3;
+                base_rgb[p..p + 3].copy_from_slice(&[255, 255, 255]);
+            }
+        }
+        let mut yuyv = vec![128u8; w * h * 2];
+        for y in 0..h {
+            for x in 0..w {
+                yuyv[(y * w + x) * 2] = if (18..30).contains(&y) && (26..38).contains(&x) {
+                    255
+                } else {
+                    18
+                };
+            }
+        }
+        let mut signatures = vec![];
+        for mode in HalationMode::ALL {
+            let mut rgb = base_rgb.clone();
+            apply_halation_rgb8_tuned(&mut rgb, w, h, mode, HalationTuning::default());
+            let mut yb = yuyv.clone();
+            apply_halation_yuyv_tuned(&mut yb, w, h, mode, HalationTuning::default());
+            let mut lin = vec![0.04f32; w * h * 3];
+            for y in 18..30 {
+                for x in 26..38 {
+                    let p = (y * w + x) * 3;
+                    lin[p..p + 3].copy_from_slice(&[2.4, 2.4, 2.4]);
+                }
+            }
+            apply_halation_linear_rgb_tuned(&mut lin, w, h, mode, HalationTuning::default());
+            assert!(lin.iter().all(|v| v.is_finite()));
+            if mode != HalationMode::Off {
+                signatures.push((mode, rgb, yb));
+            }
+        }
+        assert_eq!(signatures.len(), 9);
+        for i in 0..signatures.len() {
+            for j in i + 1..signatures.len() {
+                assert!(
+                    signatures[i].1 != signatures[j].1 || signatures[i].2 != signatures[j].2,
+                    "{:?} and {:?} should differ",
+                    signatures[i].0,
+                    signatures[j].0
+                );
+            }
+        }
+        let mut strong = base_rgb.clone();
+        let mut wide = base_rgb.clone();
+        let mut cool = base_rgb.clone();
+        apply_halation_rgb8_tuned(
+            &mut strong,
+            w,
+            h,
+            HalationMode::Cine800T,
+            HalationTuning {
+                gain: 15,
+                spread: 15,
+                threshold: 4,
+                tint: 10,
+                streak: 8,
+            },
+        );
+        apply_halation_rgb8_tuned(
+            &mut wide,
+            w,
+            h,
+            HalationMode::Cine800T,
+            HalationTuning {
+                gain: 15,
+                spread: 15,
+                threshold: 4,
+                tint: 10,
+                streak: 8,
+            },
+        );
+        apply_halation_rgb8_tuned(
+            &mut cool,
+            w,
+            h,
+            HalationMode::Cine800T,
+            HalationTuning {
+                gain: 15,
+                spread: 2,
+                threshold: 11,
+                tint: 2,
+                streak: 8,
+            },
+        );
+        assert_eq!(strong, wide);
+        assert_ne!(strong, cool);
+        let mut tight = base_rgb.clone();
+        apply_halation_rgb8_tuned(
+            &mut tight,
+            w,
+            h,
+            HalationMode::Cine800T,
+            HalationTuning {
+                spread: 1,
+                ..HalationTuning::default()
+            },
+        );
+        let mut broad = base_rgb.clone();
+        apply_halation_rgb8_tuned(
+            &mut broad,
+            w,
+            h,
+            HalationMode::Cine800T,
+            HalationTuning {
+                spread: 15,
+                ..HalationTuning::default()
+            },
+        );
+        assert_ne!(tight, broad);
+        let mut off_gain = base_rgb.clone();
+        apply_halation_rgb8_tuned(
+            &mut off_gain,
+            w,
+            h,
+            HalationMode::Cine800T,
+            HalationTuning {
+                gain: 0,
+                ..HalationTuning::default()
+            },
+        );
+        assert_eq!(off_gain, base_rgb);
     }
 }

@@ -45,6 +45,10 @@ In-camera Color Chrome Effect, organic film-door light leaks, and a 1990s quartz
 
 Remjet-free highlight halation, neutral Black Pro-Mist highlight diffusion, and horizontal cinema anamorphic streak flares (blue and vintage gold).
 
+![Halation Tuning and New Modes](docs/media/halation_tuning_showcase.png)
+
+Adds a dedicated Studio `HALATION` page with gain, spread, threshold, tint/remjet and streak tuning, plus Ektachrome blue, vertical anamorphic and infrared-style halation modes.
+
 ### Modular Glitch Rack
 ![Circuit-Bend and Datamosh Glitch Showcase](docs/media/glitch_showcase.png)
 
@@ -75,7 +79,7 @@ Live preview while framing, paired with full-precision grading and grain on capt
 
 ## Simulator Features
 - **In-Camera Film Grading & Color Clone:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in recipes, point-and-shoot **`[CLN]` Color Clone**, dual-LUT A/B blending, Color Chrome Effect, and 5 custom slots (`C1`–`C5`) with live post-shot latency readout.
-- **Analog Film & Optical Effects:** 7 film grain textures (including fine T-Grain and coarse Print/Scan grain), 7 highlight-optics presets (remjet-free halation, Black Pro-Mist diffusion, blue/gold anamorphic flares), 4 film-door light leaks, a 1990s quartz-date LED stamp, and an optional spatial Neural Look engine (with drop-in SD `.nn` models).
+- **Analog Film & Optical Effects:** 7 film grain textures (including fine T-Grain and coarse Print/Scan grain), 10 highlight-optics presets with per-slot halation tuning (remjet-free halation, Black Pro-Mist diffusion, blue/gold/vertical anamorphic flares, Ektachrome blue and infrared), 4 film-door light leaks, a 1990s quartz-date LED stamp, and an optional spatial Neural Look engine (with drop-in SD `.nn` models).
 - **18-Stage Modular Glitch Rack:** Stackable digital circuit-bend, CRT, and analog video-synth stages across `[DIGITAL]` and `[ANALOG]` tabs with 9 curated patches and live-view `DRIFT`.
 - **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, live histogram, battery/shots readout, electronic horizon level, edge-detect Focus Peaking, live Hyperfocal DOF bar (`20mm` default), touch AF reticle, highlight zebras, `[A|B]` split compare, and `Fn1`-hold fallback to stock Panasonic menus.
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD recipe export.

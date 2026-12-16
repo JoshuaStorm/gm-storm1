@@ -1128,11 +1128,12 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
         self.assertEqual(self._call(self.fn_apply_mode_b17, MOCK_YUYV_ADDR, nbytes), 0)
 
-        # 2. Analog Film Halation (Cine800T = 2)
-        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
-        self.assertEqual(self._call(self.fn_apply_halation, MOCK_YUYV_ADDR, w, h, 2), 0)
-        hal_out = bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes))
-        self.assertNotEqual(hal_out, bytes(seed_buf))
+        # 2. Analog Film Halation (all modes, including tuned/new presets)
+        for hal_mode in range(1, 10):
+            self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
+            self.assertEqual(self._call(self.fn_apply_halation, MOCK_YUYV_ADDR, w, h, hal_mode), 0)
+            hal_out = bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes))
+            self.assertNotEqual(hal_out, bytes(seed_buf), f"halation mode {hal_mode}")
 
         # 3. Analog Light Leak (DualEdge = 3, seed = 42)
         self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
