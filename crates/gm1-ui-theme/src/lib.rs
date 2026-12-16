@@ -411,6 +411,8 @@ impl ThemeColors {
                 GrainAlgorithm::BlueNoiseDither => " G:BLUE",
                 GrainAlgorithm::HalideCoprime => " G:HALIDE+",
                 GrainAlgorithm::ColorDyeCloud => " G:DYE",
+                GrainAlgorithm::TabularTGrain => " G:T-GRAIN",
+                GrainAlgorithm::PrintScanGrain => " G:PRINT",
                 GrainAlgorithm::Off => "",
             }
         } else {

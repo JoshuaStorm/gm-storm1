@@ -85,7 +85,7 @@ impl FilmRecipe {
                 GrainSize::Small,
             ),
             Self::AcrosMono => (
-                GrainAlgorithm::FastHashLuma,
+                GrainAlgorithm::TabularTGrain,
                 GrainStrength::Weak,
                 GrainSize::Small,
             ),
@@ -120,12 +120,12 @@ impl FilmRecipe {
                 GrainSize::Small,
             ),
             Self::TriX400 => (
-                GrainAlgorithm::HalideCoprime,
+                GrainAlgorithm::PrintScanGrain,
                 GrainStrength::Strong,
                 GrainSize::Large,
             ),
             Self::IlfordHp5 => (
-                GrainAlgorithm::HalideCoprime,
+                GrainAlgorithm::PrintScanGrain,
                 GrainStrength::Weak,
                 GrainSize::Large,
             ),

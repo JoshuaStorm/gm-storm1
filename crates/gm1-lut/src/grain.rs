@@ -25,9 +25,26 @@ pub enum GrainAlgorithm {
     /// True 3-layer color negative emulsion: coprime silver-halide luma + softer, weakly
     /// correlated chroma (`U`/`V`) dye clouds; Kodak Portra 400 / Fuji Pro 400H accuracy.
     ColorDyeCloud = 5,
+    /// Crisp tabular T-grain: high-frequency micro-crystal structure with restrained midtone
+    /// clumping; Fuji Acros / modern Kodak T-Max style.
+    TabularTGrain = 6,
+    /// Coarse print/scan grain: heavier clumped texture with nonlinear density bite;
+    /// darkroom print and high-ISO scan character.
+    PrintScanGrain = 7,
 }
 
 impl GrainAlgorithm {
+    pub const ALL: [Self; 8] = [
+        Self::Off,
+        Self::FastHashLuma,
+        Self::OrganicHalide,
+        Self::BlueNoiseDither,
+        Self::HalideCoprime,
+        Self::ColorDyeCloud,
+        Self::TabularTGrain,
+        Self::PrintScanGrain,
+    ];
+
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::FastHashLuma,
@@ -35,6 +52,8 @@ impl GrainAlgorithm {
             3 => Self::BlueNoiseDither,
             4 => Self::HalideCoprime,
             5 => Self::ColorDyeCloud,
+            6 => Self::TabularTGrain,
+            7 => Self::PrintScanGrain,
             _ => Self::Off,
         }
     }
@@ -47,6 +66,8 @@ impl GrainAlgorithm {
             Self::BlueNoiseDither => "BLUE",
             Self::HalideCoprime => "HALIDE+",
             Self::ColorDyeCloud => "DYECLOUD",
+            Self::TabularTGrain => "T-GRAIN",
+            Self::PrintScanGrain => "PRINT",
         }
     }
 }
@@ -276,6 +297,60 @@ fn build_grain_tile_64x64_into(
             for i in 0..4096 {
                 let dog = (sc.b1[i] as i32 - sc.b2[i] as i32) * 7;
                 sc.out[i] = (dog >> 1).clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::TabularTGrain, GrainSize::Small) => {
+            // Crisp T-grain: Gaussian core plus edge-sharpened high-pass bite.
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            for i in 0..4096 {
+                let g = sc.g0[i] as i32;
+                let hp = g - sc.b1[i] as i32;
+                sc.out[i] = ((g * 2 + hp * 3) >> 2).clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::TabularTGrain, GrainSize::Large) => {
+            // Fine tabular clusters: keep crisp edges while softening the clump core.
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..4096 {
+                let band = sc.b1[i] as i32 - sc.b2[i] as i32;
+                sc.out[i] = ((sc.b1[i] as i32 + band * 3) >> 1).clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::PrintScanGrain, GrainSize::Small) => {
+            // Darkroom print/scan grain: clumped mid-frequency texture with density bite.
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..4096 {
+                let clump = sc.b2[i] as i32;
+                let edge = clump - sc.b1[i] as i32;
+                let bite = if clump > 10 {
+                    10
+                } else if clump < -10 {
+                    -10
+                } else {
+                    0
+                };
+                sc.out[i] = ((clump * 2 + edge * 2 + bite) >> 1).clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::PrintScanGrain, GrainSize::Large) => {
+            // Coarse scanner/print grain: 3-pass diffuse clump with compressed extremes.
+            blur_64x64_pass(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_64x64_pass(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_64x64_pass(&sc.b2, &mut sc.tmp, &mut sc.g0);
+            for i in 0..4096 {
+                let coarse = sc.g0[i] as i32;
+                let mid = sc.b2[i] as i32;
+                let v = mid * 2 + coarse;
+                let s = if v > 24 {
+                    12
+                } else if v < -24 {
+                    -12
+                } else {
+                    0
+                };
+                sc.out[i] = ((v + s) >> 2).clamp(-127, 127) as i8;
             }
         }
     }
@@ -1380,6 +1455,8 @@ mod tests {
             GrainAlgorithm::OrganicHalide,
             GrainAlgorithm::HalideCoprime,
             GrainAlgorithm::ColorDyeCloud,
+            GrainAlgorithm::TabularTGrain,
+            GrainAlgorithm::PrintScanGrain,
         ] {
             let mut white_yuyv = vec![255u8; 64 * 16 * 2];
             apply_grain_yuyv(
@@ -1405,6 +1482,8 @@ mod tests {
             GrainAlgorithm::BlueNoiseDither,
             GrainAlgorithm::HalideCoprime,
             GrainAlgorithm::ColorDyeCloud,
+            GrainAlgorithm::TabularTGrain,
+            GrainAlgorithm::PrintScanGrain,
         ] {
             for size in [GrainSize::Small, GrainSize::Large] {
                 let mut weak = base_yuyv.clone();
@@ -1463,5 +1542,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn tabular_and_print_grain_are_distinct_and_deterministic() {
+        let mut hashes = vec![];
+        for algo in [
+            GrainAlgorithm::FastHashLuma,
+            GrainAlgorithm::OrganicHalide,
+            GrainAlgorithm::TabularTGrain,
+            GrainAlgorithm::PrintScanGrain,
+        ] {
+            let mut a = vec![128u8; 64 * 32 * 2];
+            let mut b = a.clone();
+            let cfg = GrainConfig {
+                algo,
+                strength: GrainStrength::Strong,
+                size: GrainSize::Large,
+                seed: 42,
+            };
+            apply_grain_yuyv(&mut a, 64, 32, cfg);
+            apply_grain_yuyv(&mut b, 64, 32, cfg);
+            assert_eq!(a, b, "deterministic for {algo:?}");
+            assert_ne!(a, vec![128u8; 64 * 32 * 2]);
+            let mut rgb = vec![128u8; 64 * 32 * 3];
+            apply_grain_rgb8(&mut rgb, 64, 32, cfg);
+            assert!(rgb.chunks_exact(3).all(|p| p[0] == p[1] && p[1] == p[2]));
+            let h = a
+                .iter()
+                .fold(0u64, |h, &v| h.wrapping_mul(131).wrapping_add(v as u64));
+            hashes.push(h);
+        }
+        hashes.sort_unstable();
+        hashes.dedup();
+        assert_eq!(hashes.len(), 4, "new grain tiles must be visually distinct");
     }
 }

@@ -253,7 +253,7 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(self._call(fn, 0, 0, 80, 15), 1)
         self.assertEqual(self._call(touch, 200, 400), 1)
         self.assertEqual(self._call(jpeg, data, 3), 1)
-        for algo in range(1, 6):
+        for algo in range(1, 8):
             src = bytes([128])*1024
             self.mu.mem_write(data, src + b"guard")
             self.assertEqual(self._call(grain, data, 32, 16, 0x11010200 | algo), 0)

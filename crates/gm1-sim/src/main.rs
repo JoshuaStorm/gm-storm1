@@ -46,6 +46,10 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--grain-showcase")
         .map(|w| PathBuf::from(&w[1]));
+    let grain_profiles_showcase = args
+        .windows(2)
+        .find(|w| w[0] == "--grain-profiles-showcase")
+        .map(|w| PathBuf::from(&w[1]));
     let live_vs_capture = args
         .windows(2)
         .find(|w| w[0] == "--live-vs-capture")
@@ -206,6 +210,17 @@ fn main() {
         sim.render_grain_modes_showcase(fullres.as_ref(), out_p)
             .expect("failed to render grain modes showcase");
         println!("Rendered grain modes showcase to {}", out_p.display());
+        return;
+    }
+
+    if let Some(ref out_p) = grain_profiles_showcase {
+        let fullres = img_path
+            .as_ref()
+            .filter(|p| is_raw_extension(p))
+            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+        sim.render_grain_profiles_showcase(fullres.as_ref(), out_p)
+            .expect("failed to render grain profiles showcase");
+        println!("Rendered grain profiles showcase to {}", out_p.display());
         return;
     }
 
