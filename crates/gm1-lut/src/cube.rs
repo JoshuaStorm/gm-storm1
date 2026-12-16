@@ -460,13 +460,27 @@ pub fn parse_any_lut_into_33<'a>(
     input: &str,
     dst: &'a mut [[u16; 3]],
 ) -> Result<Lut3DQ12<'a>, LutError> {
-    if ext.eq_ignore_ascii_case("vlt") {
-        parse_vlt_into_33(input, dst)
+    let data = dst
+        .get_mut(..WORKING_LUT_ENTRIES)
+        .ok_or(LutError::BufferTooSmall)?;
+    let mut lease = crate::scratch::Lease::acquire().ok_or(LutError::ArenaExhausted)?;
+    // SAFETY: padding-free u16 triples. All successful decoders initialize
+    // every entry before publication, including in-place expansion.
+    let stage = unsafe { lease.view::<[[u16; 3]; WORKING_LUT_ENTRIES]>() };
+    let parsed = if ext.eq_ignore_ascii_case("vlt") {
+        parse_vlt_into_33(input, stage)
     } else if ext.eq_ignore_ascii_case("3dl") {
-        parse_3dl_into_33(input, dst)
+        parse_3dl_into_33(input, stage)
     } else {
-        parse_cube_into_33(input, dst)
-    }
+        parse_cube_into_33(input, stage)
+    }?;
+    data.copy_from_slice(parsed.data);
+    Ok(Lut3DQ12 {
+        size: parsed.size,
+        domain_min: parsed.domain_min,
+        domain_max: parsed.domain_max,
+        data,
+    })
 }
 
 /// Serializes a `33³` Q12 LUT back to standard Adobe `.cube` ASCII format.
@@ -524,10 +538,13 @@ mod tests {
                 input[i] = byte;
                 let text = core::str::from_utf8(&input).unwrap();
                 for ext in ["cube", "vlt", "3dl"] {
+                    let before = guarded.clone();
                     if let Ok(lut) =
                         parse_any_lut_into_33(ext, text, &mut guarded[1..=WORKING_LUT_ENTRIES])
                     {
                         assert!(lut.data.iter().flatten().all(|&x| x <= Q12_ONE));
+                    } else {
+                        assert!(guarded == before);
                     }
                     assert_eq!(guarded[0], [0xbeef; 3]);
                     assert_eq!(guarded[WORKING_LUT_ENTRIES + 1], [0xbeef; 3]);

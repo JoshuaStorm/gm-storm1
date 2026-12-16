@@ -4,6 +4,8 @@ mod film;
 mod modulation;
 pub use modulation::Inputs;
 mod optics;
+mod preview;
+pub use preview::Quality;
 mod tape;
 mod temporal;
 pub use temporal::{Frame, History};
@@ -165,6 +167,37 @@ impl Lab {
         }
     }
 
+    fn point_optics(self) -> bool {
+        (30..50).all(|i| matches!(i, 34 | 43) || self.get(i) == 0)
+    }
+
+    /// Rough 16 MP estimate from the warm ARM matrix at 220 MIPS.
+    /// One shared packed conversion, plus representative costs per stage.
+    pub fn projected_still_ms(self) -> u32 {
+        let optics = self.0[15..25].iter().any(|&v| v != 0);
+        let tape = self.get(10) != 0;
+        let history = self.get(50) != 0;
+        let film = self.get(0) == 7 || self.0[26..].iter().any(|&v| v != 0);
+        if !optics && !tape && !history && !film {
+            return 0;
+        }
+        let optical_cost = if !optics {
+            0
+        } else if !self.point_optics() {
+            780
+        } else if self.get(43) > 0 {
+            77
+        } else {
+            19
+        };
+        let ipp = 70
+            + optical_cost
+            + 465 * u32::from(tape)
+            + 140 * u32::from(history)
+            + 140 * u32::from(film);
+        ipp * 72
+    }
+
     /// Effects that continue evolving without a UI event.
     pub fn animated(self) -> bool {
         self.get(0) == 7
@@ -191,7 +224,24 @@ impl Lab {
         size: (usize, usize),
         yuyv: bool,
         frame: Frame,
+        history: Option<&mut History>,
+    ) -> bool {
+        let Some(mut lease) = crate::scratch::Lease::acquire() else {
+            return false;
+        };
+        // SAFETY: padding-free integer rows. Inputs are initialized before use.
+        let line = unsafe { lease.view::<Rows>() };
+        self.render(data, size, yuyv, frame, history, line)
+    }
+
+    fn render(
+        self,
+        data: &mut [u8],
+        size: (usize, usize),
+        yuyv: bool,
+        frame: Frame,
         mut history: Option<&mut History>,
+        line: &mut Rows,
     ) -> bool {
         let (w, h) = size;
         let seed = frame.seed;
@@ -216,19 +266,20 @@ impl Lab {
         if data.len() < stride * h {
             return false;
         }
-        let Some(mut lease) = crate::scratch::Lease::acquire() else {
-            return false;
-        };
-        // SAFETY: integer-only row, completely replaced before each read.
-        let line = unsafe { lease.view::<Rows>() };
         let ready = temporal
             && history
                 .as_mut()
                 .is_some_and(|prev| prev.prepare(w, h, self.get(50), frame.slot));
-        if temporal && !optics {
+        let point = optics && self.point_optics();
+        if point && self.get(43) != 0 {
+            for (x, dx) in line.smear[..w].iter_mut().enumerate() {
+                *dx = (x * 180 / w) as u8;
+            }
+        }
+        if temporal && (!optics || point) && matches!(self.get(50), 4 | 6 | 8) {
             optics::overview(data, w, h, yuyv, &mut line.grid);
         }
-        let hot = if optics {
+        let hot = if optics && !point {
             let shift = noise(3, 9, seed) * self.get(48) as i32 / 256;
             let offset = (shift.unsigned_abs() as usize).min(h - 1) * stride;
             if shift > 0 {
@@ -256,7 +307,9 @@ impl Lab {
                     p.copy_from_slice(b);
                 }
             }
-            if optics {
+            if point {
+                line.point(self, w, h, y);
+            } else if optics {
                 line.optics(self, (w, h), y, seed, hot);
             }
             let row = &mut line.rgb[..w];

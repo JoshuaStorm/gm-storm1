@@ -9,6 +9,8 @@ DCCMVAC drain overhead).
 from __future__ import annotations
 
 import argparse
+import ctypes
+import tempfile
 from datetime import datetime
 from pathlib import Path
 import struct
@@ -63,8 +65,17 @@ def estimate_ms(insns: int, dccmvac_lines: int = 0) -> tuple[float, float]:
     return ms_cons, ms_opt
 
 
+def native_counter():
+    """Compile a temporary A32 block counter. No guest code is modified."""
+    with tempfile.TemporaryDirectory() as tmp:
+        lib = Path(tmp) / "blocks.so"
+        source = Path(__file__).with_name("count_blocks.c")
+        subprocess.run(["cc", "-shared", "-fPIC", "-O2", str(source), "-o", str(lib)], check=True)
+        return ctypes.CDLL(str(lib))
+
+
 class ArmProfiler:
-    def __init__(self, payload_path: Path = PAYLOAD_BIN) -> None:
+    def __init__(self, payload_path: Path = PAYLOAD_BIN, *, native_counter=None) -> None:
         if not payload_path.is_file():
             raise FileNotFoundError(f"Missing {payload_path}; build gm1-payload first")
         self.payload = payload_path.read_bytes()
@@ -107,7 +118,18 @@ class ArmProfiler:
             # All code in gm1-payload.bin is 32-bit ARM mode (4 bytes/insn).
             self._insns += size // 4
 
-        self.mu.hook_add(UC_HOOK_BLOCK, hook_block)
+        self.native = None
+        if native_counter is None:
+            self.mu.hook_add(UC_HOOK_BLOCK, hook_block)
+        else:
+            from unicorn.unicorn_py3.unicorn import uclib
+            self.native = ctypes.c_uint64()
+            hook = ctypes.c_size_t()
+            self.counter_library = native_counter
+            status = uclib.uc_hook_add(self.mu._uch, ctypes.byref(hook), UC_HOOK_BLOCK,
+                                       native_counter.count_blocks, ctypes.byref(self.native), 1, 0)
+            if status:
+                raise RuntimeError(f"Unicorn block hook failed: {status}")
 
     def profile_call(
         self,
@@ -120,6 +142,8 @@ class ArmProfiler:
         count_dccmvac: bool = False,
     ) -> tuple[int, int, int]:
         self._insns = 0
+        if self.native is not None:
+            self.native.value = 0
         self._dccmvac = 0
         code_hook = None
         if count_dccmvac:
@@ -141,11 +165,11 @@ class ArmProfiler:
         if code_hook is not None:
             self.mu.hook_del(code_hook)
         ret = int(self.mu.reg_read(UC_ARM_REG_R0))
-        return ret, self._insns, self._dccmvac
+        return ret, self.native.value if self.native is not None else self._insns, self._dccmvac
 
 
 def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
-    prof = ArmProfiler(payload_path)
+    prof = ArmProfiler(payload_path, native_counter=native_counter())
     metrics: list[dict] = []
 
     metrics.append({
@@ -314,15 +338,20 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
 
     # 8. New Creative FX & 17^3 L1-Cache LUT hooks (per-pixel throughput extrapolated to 720x480)
     prof.mu.mem_write(MOCK_YUYV_ADDR, tile)
+    rc, cold_17, _ = prof.profile_call(prof.fn_apply_mode_b17, MOCK_YUYV_ADDR, tile_bytes)
+    assert rc == 0
+    prof.mu.mem_write(MOCK_YUYV_ADDR, tile)
     rc, insns_17, _ = prof.profile_call(prof.fn_apply_mode_b17, MOCK_YUYV_ADDR, tile_bytes)
     assert rc == 0
-    # Differential against 2x tile removes fixed 33^3 -> 17^3 downsample overhead
+    # Compare two warm calls. Only the first call builds the table.
     tile2_px = 2048
     tile2 = bytes([(i * 37) & 0xFF for i in range(tile2_px * 2)])
     prof.mu.mem_write(MOCK_YUYV_ADDR, tile2)
     rc2, insns_17_2, _ = prof.profile_call(prof.fn_apply_mode_b17, MOCK_YUYV_ADDR, tile2_px * 2)
     assert rc2 == 0
-    ipp_17 = max(1.0, (insns_17_2 - insns_17) / (tile2_px - tile_px))
+    if not (cold_17 > insns_17 and insns_17_2 > insns_17):
+        raise ValueError("unexpected 17³ cache or tile scaling")
+    ipp_17 = (insns_17_2 - insns_17) / (tile2_px - tile_px)
     live_17 = int(ipp_17 * GM1_OSD_PIXELS)
     still_17 = int(ipp_17 * GM1_STILL_16MP_PIXELS)
     l17_mc, l17_mo = estimate_ms(live_17, (GM1_OSD_PIXELS * 2) // 32)
