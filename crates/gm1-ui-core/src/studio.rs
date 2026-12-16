@@ -12,6 +12,8 @@ pub const PAGES: &[&str] = &[
     "HUE",
     "SAT + LIGHT",
     "SELECTIVE",
+    "MASK",
+    "LOCAL",
 ];
 pub const LABELS: &[[&str; 10]] = &[
     [
@@ -110,6 +112,30 @@ pub const LABELS: &[[&str; 10]] = &[
         "Isolation",
         "Skin protect",
     ],
+    [
+        "Grad ND",
+        "From",
+        "Center X",
+        "Center Y",
+        "Radius",
+        "Luma key",
+        "Luma width",
+        "Color key",
+        "Color width",
+        "Invert",
+    ],
+    [
+        "Dodge / burn",
+        "Clarity",
+        "Dehaze",
+        "Diffuse",
+        "Cool shadows",
+        "Saturation",
+        "Detail size",
+        "Exposure",
+        "Soften",
+        "Sharpen",
+    ],
 ];
 pub const SCOPES: &[&str] = &["Off", "False color", "Zones", "Waveform", "RGB parade"];
 pub const GUIDES: &[&str] = &["Off", "65:24", "1:1", "6:7", "4:5", "16:9", "2.39:1"];
@@ -124,6 +150,9 @@ impl Default for Studio {
                 *v = 8;
             }
         }
+        s.0[82] = 8;
+        s.0[83] = 8;
+        s.0[84] = 5;
         s.0[4] = 8;
         s.0[5] = 8;
         s
@@ -136,6 +165,8 @@ impl Studio {
             3 => &["Off", "On"],
             8 => &["Input", "Grade"],
             9 => GUIDES,
+            81 => &["Top", "Bottom", "Left", "Right"],
+            89 => &["Off", "On"],
             _ => &[],
         }
     }
@@ -229,6 +260,12 @@ impl UiController {
                 *cursor = (*cursor + 1) % n;
                 return UiSideEffect::None;
             }
+            TouchAt { x, y } if x < 360 && (80..100).contains(cursor) => {
+                let v = &mut self.studio_mut().0;
+                v[82] = (x / 48).min(15) as u8;
+                v[83] = (y / 32).min(15) as u8;
+                return UiSideEffect::None;
+            }
             TouchAt { x, y } if x >= 360 && (40..440).contains(&y) => {
                 *cursor = *cursor / 10 * 10 + (y as usize - 40) / 40;
                 if x < 540 {
@@ -256,7 +293,7 @@ impl UiController {
         } else {
             v.saturating_add_signed(delta).min(Studio::max(i))
         };
-        if i < 10 {
+        if !(10..80).contains(&i) {
             UiSideEffect::None
         } else {
             UiSideEffect::LutParamsChanged

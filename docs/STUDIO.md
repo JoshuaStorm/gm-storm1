@@ -21,3 +21,11 @@ Tone sets the black and white points, shoulder compression, shadow lift, contras
 The final three color pages interpolate hue, saturation and lightness adjustments across eight bands. For selective replacement, choose Key hue and Key width, then choose Replace hue and raise Replace mix. Hue positions run around the color wheel from red at 0 through cyan at 8. Isolation desaturates colors outside the key. Skin protect reduces selective edits for warm hues. This is a hue heuristic and does not detect people.
 
 The working LUT incorporates these edits before the ISP fit. A baked export already contains the grade. Restore the original source with the Studio settings to keep it editable.
+
+## Local adjustments
+
+On MASK, turn Grad ND below zero to darken one edge and choose its direction with From. Set Luma key and Color key, then raise the corresponding widths to limit the treatment. With both widths active, a pixel must match both. Invert flips the combined selection. A width of zero bypasses that key.
+
+On LOCAL, turn Dodge / burn up to brighten or down to darken. Tap the visible picture on either local page to position the center. The Center X and Y controls cover the whole image, including the portion behind the drawer. Radius sets the feathered area. Exposure applies throughout the key. Try negative Clarity to soften contrast, Diffuse for neighboring highlights and Cool shadows for color separation. Detail size sets the sampling distance for clarity, softening and sharpening.
+
+Local effects use an overview of the current image, so they stay separate from exported color LUTs. The camera adapter reports bit 11 when the local pass runs. Measure the processing time on a camera before enabling it continuously.

@@ -1137,6 +1137,9 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
         stages |= 1 << 2;
     }
 
+    if gm1_lut::local::apply(&rt.ui.studio().0, buf, width, height, true) {
+        stages |= 1 << 11;
+    }
     // 3. Retro hardware dithering (auto-detected from recipe name)
     let retro = if slot.lut_name.as_str() == "MAC_1984_1BIT" {
         RetroDitherMode::Mac1984Atkinson

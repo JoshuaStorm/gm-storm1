@@ -163,6 +163,21 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(self._call(jpeg, data, 4), 0)
             self.assertEqual(bytes(self.mu.mem_read(data, 4)), bytes([255, 128, 255, 128]))
             self.assertEqual(self.mu.mem_read(data+4, 5), b"guard")
+        shaper = (b'# 1D channel ramps\nTITLE "RGB"\nDOMAIN_MIN 0 0 0\n'
+                  b'DOMAIN_MAX 1 1 1\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n')
+        self.mu.mem_write(data, shaper)
+        self.assertEqual(self._call(load, data, len(shaper), 0), 0)
+        for bad in (b"\xff" * 16, b"LUT_1D_SIZE 4097\n", b"LUT_3D_SIZE 0\n",
+                    b"LUT_1D_SIZE 3 extra\n", b"LUT_3D_SIZE 8 extra\n",
+                    b"DOMAIN_MIN 0 1 2\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n",
+                    b"DOMAIN_MAX nan 1 1\nLUT_3D_SIZE 2\n", b"LUT_3D_SIZE abc\n",
+                    b"LUT_1D_SIZE 2\n0 0 0\n1.0 1.0 extra\n", shaper + b"0 0 0\n",
+                    b"LUT_1D_SIZE 2\n0.0 0.0 0.0\n"):
+            self.mu.mem_write(data, bad)
+            self.assertEqual(self._call(load, data, len(bad), 0), 1)
+            self.mu.mem_write(data, bytes([35, 128, 180, 128]))
+            self.assertEqual(self._call(jpeg, data, 4), 0)
+            self.assertEqual(bytes(self.mu.mem_read(data, 4)), bytes([35, 128, 180, 128]))
         model = b"GMN1" + bytes(1880)
         self.mu.mem_write(data, model)
         self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)-1), 1)
@@ -290,6 +305,9 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(self._call(tools, service, 1), 0)
             self.assertEqual(path.read_bytes(), sector)
             sector[13:48] = bytes(35)
+            sector[48] = 0x23  # horizontal gradient
+            sector[53] = 0x42  # radial exposure and clarity
+            sector[54] = 0x45  # dehaze and diffusion
             struct.pack_into("<I", sector, 508, zlib.crc32(sector[:508]))
             path.write_bytes(sector)
             self.assertEqual(self._call(tools, service, 0), 0)
@@ -367,7 +385,8 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.mem_write(data, source)
         stages = self._call(capture, desc)
         self.assertEqual(stages & 0x24, 0x24)
-        self.assertLess(stages, 512)
+        self.assertEqual(stages & 2048, 2048)
+        self.assertLess(stages & ~2048, 512)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
 
     def test_entry_returns_magic(self) -> None:

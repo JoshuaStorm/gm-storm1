@@ -501,6 +501,13 @@ impl SimHarness {
             );
         }
 
+        gm1_lut::local::apply(
+            &self.ui.studio().0,
+            &mut self.frame.rgb,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+            false,
+        );
         if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
             apply_grain_rgb8(
                 &mut self.frame.rgb,
@@ -1588,6 +1595,7 @@ impl SimHarness {
             px[1] = ((out[1] as u32 * 255 + 2048) >> 12).min(255) as u8;
             px[2] = ((out[2] as u32 * 255 + 2048) >> 12).min(255) as u8;
         }
+        gm1_lut::local::apply(&self.ui.studio().0, &mut rgb, w, h, false);
         if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
             apply_grain_rgb8(
                 &mut rgb,
@@ -3052,6 +3060,29 @@ mod tests {
         sim.tap(540, 20);
         sim.tap(670, 455);
         assert_eq!(sim.working_lut, original);
+    }
+
+    #[test]
+    fn local_touch_moves_the_mask_without_rebaking() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        let grade = sim.working_lut.clone();
+        sim.hold_button(PhysicalButton::Display);
+        sim.hold_button(PhysicalButton::Display);
+        for _ in 0..9 {
+            sim.tap(570, 20);
+        }
+        sim.tap(660, 50);
+        sim.tap(96, 160);
+        let first = sim.frame.pixel_hash();
+        sim.tap(320, 300);
+        assert_ne!(sim.frame.pixel_hash(), first);
+        assert_eq!(sim.ui.studio().0[82..84], [6, 9]);
+        assert_eq!(sim.working_lut, grade);
+        sim.reboot();
+        assert_eq!(sim.ui.studio().0[90], 9);
     }
 
     fn e2e_out_dir() -> PathBuf {
