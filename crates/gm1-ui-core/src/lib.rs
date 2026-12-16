@@ -120,13 +120,15 @@ pub enum GlitchRackTab {
     #[default]
     Digital = 0,
     Analog = 1,
+    Warp = 2,
 }
 
 impl GlitchRackTab {
     pub const fn toggle(self) -> Self {
         match self {
             Self::Digital => Self::Analog,
-            Self::Analog => Self::Digital,
+            Self::Analog => Self::Warp,
+            Self::Warp => Self::Digital,
         }
     }
 
@@ -134,6 +136,7 @@ impl GlitchRackTab {
         match self {
             Self::Digital => &GlitchLayer::DIGITAL_TAB,
             Self::Analog => &GlitchLayer::ANALOG_TAB,
+            Self::Warp => &GlitchLayer::WARP_TAB,
         }
     }
 
@@ -141,6 +144,7 @@ impl GlitchRackTab {
         match self {
             Self::Digital => 36,
             Self::Analog => 28,
+            Self::Warp => 48,
         }
     }
 }
@@ -526,7 +530,20 @@ impl StormConfig {
             let mask_le = (mask_u32 as u16).to_le_bytes();
             buf[p + 15] = mask_le[0];
             buf[p + 16] = mask_le[1];
-            buf[p + 17..p + 29].copy_from_slice(&slot.params.glitch_rack.amounts[..12]);
+            // 22 layer amounts fit in 14 bytes at 5 bits per 5%-step code. Older
+            // sectors keep their byte-per-layer encoding; bit 6 marks this packed form.
+            let mut packed = [0u8; 14];
+            let mut bit = 0usize;
+            for amount in &slot.params.glitch_rack.amounts {
+                let code = u32::from(*amount).min(100) / 5;
+                for b in 0..5 {
+                    if (code >> b) & 1 != 0 {
+                        packed[(bit + b) / 8] |= 1 << ((bit + b) % 8);
+                    }
+                }
+                bit += 5;
+            }
+            buf[p + 17..p + 29].copy_from_slice(&packed[..12]);
             let seed_le = slot.params.glitch_rack.seed.to_le_bytes();
             buf[p + 29] = seed_le[0];
             buf[p + 30] = seed_le[1];
@@ -537,13 +554,13 @@ impl StormConfig {
             };
             buf[p + 32] = slot.params.neural_look as u8;
             buf[p + 33] = slot.params.date_stamp as u8;
-            buf[p + 34] = slot.params.glitch_rack.amounts[12];
-            buf[p + 35] = slot.params.glitch_rack.amounts[13];
+            buf[p + 34] = packed[12];
+            buf[p + 35] = packed[13];
             buf[p + 36] = slot.params.halation as u8;
-            // The high bit distinguishes intentional zero amounts from legacy
-            // absent groups. Earlier readers mask off unused layer bits.
-            buf[p + 37] = (mask_u32 >> 16) as u8 | 0x80;
-            buf[p + 38..p + 42].copy_from_slice(&slot.params.glitch_rack.amounts[14..18]);
+            // Bit 7 distinguishes explicit zero amounts from legacy absent groups;
+            // bit 6 selects the packed 5-bit amount layout.
+            buf[p + 37] = ((mask_u32 >> 16) & 0x3f) as u8 | 0xC0;
+            buf[p + 38..p + 42].fill(0);
             pos += 80;
         }
 
@@ -593,20 +610,38 @@ impl StormConfig {
             slot.lut_name = FixedName { bytes, len };
             let p = pos + 2 + LUT_NAME_LEN;
             let explicit = buf[p + 37] & 0x80 != 0;
-            let mut amounts = [55u8; 18];
-            let raw_amounts = &buf[p + 17..p + 29];
-            if explicit || raw_amounts.iter().any(|&v| v != 0) {
-                for (dst, &src) in amounts.iter_mut().zip(raw_amounts.iter()) {
-                    *dst = src.min(100);
+            let packed_amounts = explicit && (buf[p + 37] & 0x40) != 0;
+            let mut amounts = [55u8; 22];
+            if packed_amounts {
+                let mut bytes = [0u8; 14];
+                bytes[..12].copy_from_slice(&buf[p + 17..p + 29]);
+                bytes[12..].copy_from_slice(&buf[p + 34..p + 36]);
+                let mut bit = 0usize;
+                for dst in &mut amounts {
+                    let mut code = 0u32;
+                    for b in 0..5 {
+                        if (bytes[(bit + b) / 8] >> ((bit + b) % 8)) & 1 != 0 {
+                            code |= 1 << b;
+                        }
+                    }
+                    *dst = (code.min(20) * 5) as u8;
+                    bit += 5;
                 }
-            }
-            if explicit || buf[p + 34] != 0 || buf[p + 35] != 0 {
-                amounts[12] = buf[p + 34].min(100);
-                amounts[13] = buf[p + 35].min(100);
-            }
-            if explicit || buf[p + 38..p + 42].iter().any(|&v| v != 0) {
-                for (dst, &src) in amounts[14..18].iter_mut().zip(buf[p + 38..p + 42].iter()) {
-                    *dst = src.min(100);
+            } else {
+                let raw_amounts = &buf[p + 17..p + 29];
+                if explicit || raw_amounts.iter().any(|&v| v != 0) {
+                    for (dst, &src) in amounts[..12].iter_mut().zip(raw_amounts.iter()) {
+                        *dst = src.min(100);
+                    }
+                }
+                if explicit || buf[p + 34] != 0 || buf[p + 35] != 0 {
+                    amounts[12] = buf[p + 34].min(100);
+                    amounts[13] = buf[p + 35].min(100);
+                }
+                if explicit || buf[p + 38..p + 42].iter().any(|&v| v != 0) {
+                    for (dst, &src) in amounts[14..18].iter_mut().zip(buf[p + 38..p + 42].iter()) {
+                        *dst = src.min(100);
+                    }
                 }
             }
             let stored_seed = u16::from_le_bytes([buf[p + 29], buf[p + 30]]);
@@ -621,7 +656,7 @@ impl StormConfig {
                 buf[p + 14] & 0x03
             };
             let mask_lo = u16::from_le_bytes([buf[p + 15], buf[p + 16]]) as u32;
-            let mask_hi = (buf[p + 37] as u32) << 16;
+            let mask_hi = ((buf[p + 37] & 0x3f) as u32) << 16;
             let mut params = LutParams {
                 opacity_pct: buf[p],
                 contrast: buf[p + 1] as i8,
@@ -1894,12 +1929,14 @@ impl UiController {
             self.status_toast = FixedName::new(next.label());
             return UiSideEffect::LutParamsChanged;
         }
-        // Two-tab bar (y in 64..94): [DIGITAL] left (< 540) | [ANALOG] right (>= 540)
+        // Three-tab bar (y in 64..94): DIGITAL < 478 | ANALOG < 642 | WARP >= 642
         if y < 94 {
-            let next_tab = if x < 540 {
+            let next_tab = if x < 478 {
                 GlitchRackTab::Digital
-            } else {
+            } else if x < 642 {
                 GlitchRackTab::Analog
+            } else {
+                GlitchRackTab::Warp
             };
             if self.glitch_rack_tab != next_tab {
                 self.glitch_rack_tab = next_tab;
@@ -2295,6 +2332,36 @@ mod tests {
 }
 
 #[test]
+fn warp_layers_roundtrip_and_old_sectors_default_new_amounts() {
+    let mut cfg = StormConfig::default();
+    cfg.slots[0]
+        .params
+        .glitch_rack
+        .set_layer(GlitchLayer::LensWarp, true, 85);
+    cfg.slots[0]
+        .params
+        .glitch_rack
+        .set_layer(GlitchLayer::Twirl, true, 40);
+    let sector = cfg.encode();
+    let decoded = StormConfig::decode(&sector).unwrap();
+    assert_eq!(
+        decoded.slots[0].params.glitch_rack,
+        cfg.slots[0].params.glitch_rack
+    );
+    assert_eq!(decoded.slots[0].params.glitch_rack.amounts.len(), 22);
+    // Legacy layout (explicit bit cleared) still yields default amounts when bytes are zero.
+    let mut old = sector;
+    old[42 + 37] = 0;
+    old[42 + 17..42 + 29].fill(0);
+    old[42 + 34..42 + 36].fill(0);
+    old[42 + 38..42 + 42].fill(0);
+    let crc = crc32_ieee(&old[..508]);
+    old[508..].copy_from_slice(&crc.to_le_bytes());
+    let legacy = StormConfig::decode(&old).unwrap();
+    assert_eq!(legacy.slots[0].params.glitch_rack.amounts, [55; 22]);
+}
+
+#[test]
 fn lab_slot_sector_roundtrip() {
     let mut cfg = StormConfig::default();
     for (i, slot) in cfg.slots.iter_mut().enumerate() {
@@ -2321,5 +2388,5 @@ fn explicit_zero_rack_values_survive_reboot() {
     let crc = crc32_ieee(&sector[..508]);
     sector[508..].copy_from_slice(&crc.to_le_bytes());
     let legacy = StormConfig::decode(&sector).unwrap();
-    assert_eq!(legacy.slots[0].params.glitch_rack.amounts, [55; 18]);
+    assert_eq!(legacy.slots[0].params.glitch_rack.amounts, [55; 22]);
 }
