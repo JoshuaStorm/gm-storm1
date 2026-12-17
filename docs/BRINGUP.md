@@ -59,6 +59,8 @@ Run `python3 tools/bringup/gm1_bringup.py measure run.json`. Compare presented f
 
 Add a nonempty string `setup_id` to each run identifying the same body, lens, card, scene, exposure, timing and color reference conditions. Leave the grade and firmware details in `setup` and `firmware_sha256`. Run `python3 tools/bringup/gm1_bringup.py compare stock.json candidate.json` for candidate-minus-stock deltas. This requires at least 30 seconds of presentations and 30 non-overlapping shot intervals per log. A shorter diagnostic run can still use `measure`. Review raw traces and evidence separately. A matching label cannot establish that the setups were physically identical.
 
+For serialized pipelines only, optionally add `completed_us` with one triple of absolute timestamps per shot, in order of processing completion, JPEG completion and card completion. Use the same monotonic clock as the shutter and ready times. The report separates shutter-to-processing, JPEG, card and remaining intervals. Leave this field out if these steps overlap or the card flush finishes after the next shutter becomes available.
+
 ### RAW re-development feasibility
 
 For an offline desktop trial, use a fresh destination and an existing RAW.

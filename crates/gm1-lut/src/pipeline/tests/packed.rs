@@ -21,6 +21,36 @@ fn unpack(hybrid: &HybridIspLut) -> Vec<[u16; 3]> {
         .collect()
 }
 
+/// Candidate for a host-side packer. All 9³ knots coincide with 33³
+/// vertices. Jointly round RGB at these knots to minimize perceptual error.
+/// Validation samples (including the ColorChecker) never enter the fit.
+fn joint_fit(lut: &[[u16; 3]]) -> Vec<[u16; 3]> {
+    let mut result = Vec::with_capacity(729);
+    for i in 0..729 {
+        let index = ((i / 81 * 4 * 33 + i / 9 % 9 * 4) * 33) + i % 9 * 4;
+        let target = lut[index];
+        let lab = srgb_to_lab(target.map(|v| f64::from(v) / 4096.));
+        let mut best = (f64::INFINITY, [0; 3]);
+        for mask in 0..8 {
+            let candidate = core::array::from_fn(|c| {
+                let scaled = u32::from(target[c]) * 63;
+                let code = if mask & (1 << c) == 0 {
+                    scaled / 4096
+                } else {
+                    scaled.div_ceil(4096)
+                };
+                ((code * 4096 + 31) / 63) as u16
+            });
+            let delta = delta_e_2000(lab, srgb_to_lab(candidate.map(|v| f64::from(v) / 4096.)));
+            if delta < best.0 {
+                best = (delta, candidate);
+            }
+        }
+        result.push(best.1);
+    }
+    result
+}
+
 #[test]
 fn packed_identity_preserves_channel_order_and_range() {
     let mut lut = vec![[0; 3]; WORKING_LUT_ENTRIES];
@@ -39,20 +69,23 @@ fn packed_identity_preserves_channel_order_and_range() {
 fn report(name: &str, lut: &[[u16; 3]]) {
     let hybrid = HybridIspLut::solve_from_33(lut);
     let packed = unpack(&hybrid);
+    let joint = joint_fit(lut);
     let output_dir = std::env::var_os("GM1_ISP_STRIPS");
     let mut strips = Vec::new();
     let neutral: Vec<_> = (0..=255).map(|v| [v; 3]).collect();
-    let saturated: Vec<_> = (0..=255)
-        .step_by(5)
-        .flat_map(|v| {
-            [
-                [255, v, 0],
-                [255, 0, v],
-                [v, 255, 0],
-                [0, 255, v],
-                [v, 0, 255],
-                [0, v, 255],
-            ]
+    // Six contiguous ramps around the hue wheel make discontinuities visible.
+    let saturated: Vec<_> = (0..6)
+        .flat_map(|edge| {
+            (0..=255).step_by(5).map(move |v| {
+                [
+                    [255, v, 0],
+                    [255 - v, 255, 0],
+                    [0, 255, v],
+                    [0, 255 - v, 255],
+                    [v, 0, 255],
+                    [255, 0, 255 - v],
+                ][edge]
+            })
         })
         .collect();
     for (scene, samples) in [
@@ -63,8 +96,8 @@ fn report(name: &str, lut: &[[u16; 3]]) {
         ("highlights", &neutral[224..]),
         ("saturated", &saturated),
     ] {
-        let mut rows = [Vec::new(), Vec::new(), Vec::new()];
-        let mut errors = [Vec::new(), Vec::new(), Vec::new()];
+        let mut rows: [Vec<u8>; 4] = core::array::from_fn(|_| Vec::new());
+        let mut errors: [Vec<_>; 4] = core::array::from_fn(|_| Vec::new());
         for &pixel in samples {
             let q = pixel.map(u8_to_q12);
             let normalized = |v: u16| f64::from(v) / 4096.;
@@ -73,18 +106,20 @@ fn report(name: &str, lut: &[[u16; 3]]) {
                 tetrahedral_sample_f64(lut, 33, input),
                 hybrid.eval_q12(q).map(normalized),
                 tetrahedral_sample_f64(&packed, 9, input),
+                tetrahedral_sample_f64(&joint, 9, input),
             ];
             if output_dir.is_some() {
                 for (row, color) in rows.iter_mut().zip(stages) {
                     row.extend(color.map(|v| (v * 255.).round() as u8));
                 }
             }
-            let [reference, fit, output] = stages.map(srgb_to_lab);
-            for (group, (a, b)) in
-                errors
-                    .iter_mut()
-                    .zip([(reference, fit), (fit, output), (reference, output)])
-            {
+            let [reference, fit, output, candidate] = stages.map(srgb_to_lab);
+            for (group, (a, b)) in errors.iter_mut().zip([
+                (reference, fit),
+                (fit, output),
+                (reference, output),
+                (reference, candidate),
+            ]) {
                 let delta = delta_e_2000(a, b);
                 assert!(delta.is_finite());
                 group.push((delta, pixel));
@@ -101,7 +136,7 @@ fn report(name: &str, lut: &[[u16; 3]]) {
                 strips.extend(scaled.repeat(24));
             }
         }
-        for (stage, mut values) in ["fit", "packing", "total"].into_iter().zip(errors) {
+        for (stage, mut values) in ["fit", "packing", "total", "joint"].into_iter().zip(errors) {
             values.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mean = values.iter().map(|v| v.0).sum::<f64>() / values.len() as f64;
             let p95 = values[(95 * values.len()).div_ceil(100) - 1].0;
@@ -109,6 +144,12 @@ fn report(name: &str, lut: &[[u16; 3]]) {
             // Current built-ins top out at 0.677 mean and 2.559 peak on the chart.
             if scene == "chart" && stage == "total" && name != "CUSTOM" {
                 assert!(mean < 0.8 && worst < 3.0, "{name}: mean={mean} max={worst}");
+            }
+            if scene == "chart" && stage == "joint" && name != "CUSTOM" {
+                assert!(
+                    mean < 0.65 && worst < 2.1,
+                    "{name}: mean={mean} max={worst}"
+                );
             }
             std::println!("{name},{scene},{stage},{mean:.4},{p95:.4},{worst:.4},{r},{g},{b}");
         }
