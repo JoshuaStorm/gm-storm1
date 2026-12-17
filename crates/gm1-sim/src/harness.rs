@@ -367,6 +367,7 @@ pub struct SimHarness {
     pub last_capture: Option<CapturedPhoto>,
     pub last_brackets: Vec<Vec<u8>>,
     pub clone_references: Vec<Vec<u8>>,
+    pub reactive: gm1_lut::glitch_fx::reactive::ReactiveState,
     feedback: Box<[gm1_lut::signal::Feedback; 2]>,
     pub linear_raw: Option<LinearRawFrame>,
     fullres_source: Option<FullResSource>,
@@ -473,6 +474,7 @@ impl SimHarness {
             last_capture: None,
             last_brackets: Vec::new(),
             clone_references: Vec::new(),
+            reactive: gm1_lut::glitch_fx::reactive::ReactiveState::default(),
             feedback: Box::default(),
             linear_raw,
             fullres_source,
@@ -1145,6 +1147,16 @@ impl SimHarness {
         self.dispatch(HardwareEvent::TouchPoint { x, y });
     }
 
+    /// Feeds a new clean scene frame into the simulator and advances scene-reactive modulation
+    /// state once. Repeated UI redraws (`wait_frames`) never advance or decay `self.reactive`.
+    pub fn advance_scene_frame(&mut self, next_rgb: Vec<u8>) {
+        let decay = self.ui.ext().reactive.decay;
+        self.reactive
+            .observe_rgb8(&next_rgb, OSD_WIDTH as usize, OSD_HEIGHT as usize, decay);
+        self.source_rgb = next_rgb;
+        self.render_frame();
+    }
+
     pub fn wait_frames(&mut self, n: usize) {
         for _ in 0..n {
             self.render_frame();
@@ -1159,6 +1171,7 @@ impl SimHarness {
         for h in self.history.iter_mut() {
             h.reset();
         }
+        self.reactive.reset();
         self.sheet.count = 0;
         self.last_capture = None;
         self.last_brackets.clear();
@@ -1298,6 +1311,26 @@ impl SimHarness {
         let extreme = ext.extreme_rack();
         if extreme.is_active() {
             extreme.apply_rgb8_with_seed(rgb, width, height, seed);
+        }
+        if ext.reactive.is_active() {
+            let mut latched = self.reactive;
+            if !latched.has_prev {
+                latched.observe_rgb8(rgb, width, height, ext.reactive.decay);
+            }
+            let telemetry = gm1_lut::glitch_fx::reactive::OptionalTelemetry {
+                audio_envelope: self.ui.audio_level,
+                focus_dm: self.ui.zone_focus.focus_dist_dm,
+                aperture_f10: self.ui.exposure.aperture_tenths,
+            };
+            gm1_lut::glitch_fx::reactive::apply_reactive_rgb8(
+                rgb,
+                width,
+                height,
+                ext.reactive,
+                &latched,
+                telemetry,
+                seed,
+            );
         }
 
         // 8. Analog Lab (separate preview [0] and shutter [1] histories)
@@ -6557,5 +6590,62 @@ mod tests {
                 assert_eq!(c.width % 2, 0, "cropped width must stay even-aligned");
             }
         }
+    }
+
+    #[test]
+    fn e2e_scene_reactive_neon_fever_seismic_and_ui_redraw_invariance() {
+        use gm1_lut::glitch_fx::reactive::{ReactiveConfig, ReactivePatch};
+
+        let make_street = |sign_x: usize| -> Vec<u8> {
+            let mut buf = vec![14u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
+            for y in 60..200usize {
+                for x in sign_x..(sign_x + 160).min(OSD_WIDTH as usize) {
+                    let i = (y * OSD_WIDTH as usize + x) * 3;
+                    buf[i] = 250;
+                    buf[i + 1] = 24;
+                    buf[i + 2] = 230;
+                }
+            }
+            buf
+        };
+
+        let frame_a = make_street(100);
+        let frame_b = make_street(240); // panned past the neon sign
+
+        // Replay the exact same timed pan sequence with 1 UI redraw vs 12 UI redraws:
+        // shutter capture must be bit-identical!
+        let run_seq = |extra_redraws: usize, patch: ReactivePatch| -> (u64, u8) {
+            let mut sim = SimHarness::new(frame_a.clone(), VirtualSdCard::with_default_luts());
+            sim.ui.ext_mut().reactive = ReactiveConfig {
+                patch,
+                intensity: 85,
+                decay: 8,
+            };
+            sim.advance_scene_frame(frame_a.clone());
+            sim.wait_frames(extra_redraws);
+            sim.advance_scene_frame(frame_b.clone());
+            sim.wait_frames(extra_redraws);
+            let peak_mot = sim.reactive.motion_energy;
+            sim.shot_counter = 33;
+            assert!(sim.trigger_shutter_capture());
+            (sim.last_capture.as_ref().unwrap().pixel_hash(), peak_mot)
+        };
+
+        let (h_neon_1, _) = run_seq(1, ReactivePatch::NeonFever);
+        let (h_neon_12, _) = run_seq(12, ReactivePatch::NeonFever);
+        assert_eq!(
+            h_neon_1, h_neon_12,
+            "NEON FEVER shutter capture must be invariant to extra UI redraws"
+        );
+
+        let (h_seismic_1, peak_1) = run_seq(1, ReactivePatch::Seismic);
+        let (h_seismic_12, peak_12) = run_seq(12, ReactivePatch::Seismic);
+        assert_eq!(peak_1, peak_12);
+        assert!(peak_1 > 10, "panning must excite SEISMIC motion energy");
+        assert_eq!(
+            h_seismic_1, h_seismic_12,
+            "SEISMIC shutter capture must be invariant to extra UI redraws"
+        );
+        assert_ne!(h_neon_1, h_seismic_1);
     }
 }
