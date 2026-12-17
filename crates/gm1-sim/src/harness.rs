@@ -249,6 +249,52 @@ pub fn load_photo_rgb(path: &Path) -> Result<Vec<u8>, String> {
     Ok(resized.to_rgb8().into_raw())
 }
 
+/// Optional native full-resolution source backing clean primary shutter captures.
+#[derive(Clone)]
+pub enum FullResSource {
+    Rgb {
+        width: usize,
+        height: usize,
+        rgb: Vec<u8>,
+    },
+    LinearRaw(Box<LinearRawFrame>),
+}
+
+/// Clean full-resolution primary photograph saved by `SimHarness::trigger_shutter_capture`,
+/// guaranteed free of OSD overlays, scopes, focus peaking, zebra, loupe, and preview scaling.
+#[derive(Clone)]
+pub struct CapturedPhoto {
+    pub width: usize,
+    pub height: usize,
+    pub rgb: Vec<u8>,
+    pub shot_seed: u32,
+    pub metadata: [u8; gm1_ui_core::shooting::META_BYTES],
+    pub has_sidecar: bool,
+}
+
+impl CapturedPhoto {
+    /// Deterministic FNV-1a 64-bit hash over the clean full-resolution RGB888 image.
+    pub fn pixel_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in &self.rgb {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    /// Saves the clean full-resolution photograph as a PNG independently of brackets/metadata.
+    pub fn save_png(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let img: ImageBuffer<Rgb<u8>, _> =
+            ImageBuffer::from_raw(self.width as u32, self.height as u32, self.rgb.clone())
+                .ok_or_else(|| "invalid captured photo dimensions".to_string())?;
+        img.save(path).map_err(|e| e.to_string())
+    }
+}
+
 /// Deterministic Playwright-style simulator harness combining `gm1-lut`, `gm1-ui-core`,
 /// `gm1-ui-theme`, linear RAW development, and `VirtualSdCard`.
 pub struct SimHarness {
@@ -260,12 +306,16 @@ pub struct SimHarness {
     pub show_perf_overlay: bool,
     pub simulate_gm1_latency: bool,
     pub frame_count: usize,
+    pub preview_counter: u32,
+    pub shot_counter: u32,
     shutter: bool,
     history: Box<[gm1_lut::lab::History; 2]>,
     sheet: Box<gm1_lut::shooting::Sheet>,
+    pub last_capture: Option<CapturedPhoto>,
     pub last_brackets: Vec<Vec<u8>>,
     feedback: Box<[gm1_lut::signal::Feedback; 2]>,
     pub linear_raw: Option<LinearRawFrame>,
+    fullres_source: Option<FullResSource>,
     source_rgb: Vec<u8>,
     base_lut_a: Vec<[u16; 3]>,
     base_lut_b: Vec<[u16; 3]>,
@@ -287,7 +337,7 @@ impl OsdSuppression for SimHarness {
 
 impl SimHarness {
     pub fn new(source_rgb: Vec<u8>, sd: VirtualSdCard) -> Self {
-        Self::new_inner(source_rgb, None, sd)
+        Self::new_inner(source_rgb, None, None, sd)
     }
 
     /// Creates a simulator harness backed by a true linear-light RAW frame (`LinearRawFrame`)
@@ -295,12 +345,54 @@ impl SimHarness {
     pub fn new_with_raw(linear_raw: LinearRawFrame, sd: VirtualSdCard) -> Self {
         let mut base_rgb = vec![0u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
         linear_raw.develop_to_srgb8(0, &mut base_rgb);
-        Self::new_inner(base_rgb, Some(linear_raw), sd)
+        Self::new_inner(base_rgb, Some(linear_raw), None, sd)
+    }
+
+    /// Creates a simulator harness with a native full-resolution RGB888 source for clean
+    /// shutter captures while driving the `720×480` live preview from a box-downsampled copy.
+    pub fn new_with_fullres_rgb(
+        width: usize,
+        height: usize,
+        rgb: Vec<u8>,
+        sd: VirtualSdCard,
+    ) -> Self {
+        assert_eq!(rgb.len(), width * height * 3);
+        let preview = crate::scenes::downsample_rgb8(
+            &rgb,
+            width,
+            height,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+        );
+        Self::new_inner(
+            preview,
+            None,
+            Some(FullResSource::Rgb { width, height, rgb }),
+            sd,
+        )
+    }
+
+    /// Creates a simulator harness with both a `720×480` linear RAW preview and a native
+    /// full-resolution linear RAW capture source.
+    pub fn new_with_fullres_raw(
+        preview_raw: LinearRawFrame,
+        fullres_raw: LinearRawFrame,
+        sd: VirtualSdCard,
+    ) -> Self {
+        let mut base_rgb = vec![0u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
+        preview_raw.develop_to_srgb8(0, &mut base_rgb);
+        Self::new_inner(
+            base_rgb,
+            Some(preview_raw),
+            Some(FullResSource::LinearRaw(Box::new(fullres_raw))),
+            sd,
+        )
     }
 
     fn new_inner(
         source_rgb: Vec<u8>,
         linear_raw: Option<LinearRawFrame>,
+        fullres_source: Option<FullResSource>,
         sd: VirtualSdCard,
     ) -> Self {
         let mut base_lut_a = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
@@ -319,12 +411,16 @@ impl SimHarness {
             show_perf_overlay: false,
             simulate_gm1_latency: false,
             frame_count: 0,
+            preview_counter: 0,
+            shot_counter: 0,
             shutter: false,
             history: Box::default(),
             sheet: Box::default(),
+            last_capture: None,
             last_brackets: Vec::new(),
             feedback: Box::default(),
             linear_raw,
+            fullres_source,
             source_rgb: source_rgb.clone(),
             base_lut_a,
             base_lut_b,
@@ -377,7 +473,7 @@ impl SimHarness {
         self.rebake_lut();
     }
 
-    fn rebake_lut(&mut self) {
+    pub fn rebake_lut(&mut self) {
         let slot = *self.ui.active_slot();
         let studio = *self.ui.studio();
         let lut_b = if slot.params.dual_blend_pct > 0 {
@@ -399,8 +495,10 @@ impl SimHarness {
             .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
     }
 
-    /// Triggers a simulated shutter capture with realistic post-shot processing progress bar
-    /// scaled to the active slot's estimated DMC-GM1 latency (`estimated_shot_ms`).
+    /// Triggers a simulated shutter capture: renders a clean full-resolution primary
+    /// photograph (free of overlays, scopes, and preview scaling), records optional
+    /// brackets and `GM1S` metadata using the shutter-only seed (`shot_counter`),
+    /// updates roll state, and refreshes the live-view progress bar.
     pub fn trigger_shutter_capture(&mut self) -> bool {
         if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
             return false;
@@ -411,9 +509,12 @@ impl SimHarness {
         }
         self.last_brackets.clear();
         let v = self.ui.studio().0;
-        if v[159] != 0 {
-            let mut meta = [0; gm1_ui_core::shooting::META_BYTES];
-            self.ui.metadata(self.frame_count as u32, &mut meta);
+        let shot_seed = self.shot_counter;
+        self.shot_counter = self.shot_counter.wrapping_add(1);
+        let mut meta = [0u8; gm1_ui_core::shooting::META_BYTES];
+        self.ui.metadata(shot_seed, &mut meta);
+        let has_sidecar = v[gm1_ui_core::studio::Studio::SIDECAR] != 0;
+        if has_sidecar {
             let _ = self.sd.write_file(
                 &format!("/PRIVATE/LUMIX/LUTS/SHOT_{}.BIN", self.frame_count),
                 &meta,
@@ -438,6 +539,90 @@ impl SimHarness {
                 self.last_brackets.push(image);
             }
         }
+
+        // Render the clean full-resolution primary photograph independently of OSD/scopes.
+        let ev_thirds = self.ui.exposure.ev_thirds;
+        let params = self.ui.active_slot().params;
+        let (cap_w, cap_h, mut cap_rgb, has_linear_halation) = match &self.fullres_source {
+            Some(FullResSource::LinearRaw(raw)) => {
+                let w = raw.width as usize;
+                let h = raw.height as usize;
+                let mut buf = vec![0u8; w * h * 3];
+                raw.develop_to_srgb8_with_halation_tuned(
+                    ev_thirds,
+                    params.halation,
+                    gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+                    &mut buf,
+                );
+                (w, h, buf, true)
+            }
+            Some(FullResSource::Rgb { width, height, rgb }) => {
+                let mut buf = rgb.clone();
+                if ev_thirds != 0 {
+                    let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);
+                    for px in &mut buf {
+                        *px = ((*px as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
+                    }
+                }
+                (*width, *height, buf, false)
+            }
+            None => {
+                let w = OSD_WIDTH as usize;
+                let h = OSD_HEIGHT as usize;
+                let mut buf = vec![0u8; w * h * 3];
+                if let Some(ref raw_frame) = self.linear_raw {
+                    raw_frame.develop_to_srgb8_with_halation_tuned(
+                        ev_thirds,
+                        params.halation,
+                        gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+                        &mut buf,
+                    );
+                    (w, h, buf, true)
+                } else {
+                    if ev_thirds == 0 {
+                        buf.copy_from_slice(&self.source_rgb);
+                    } else {
+                        let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);
+                        for (dst, &src) in buf.iter_mut().zip(self.source_rgb.iter()) {
+                            *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
+                        }
+                    }
+                    (w, h, buf, false)
+                }
+            }
+        };
+
+        let applied = self.run_stage_pipeline_rgb(
+            &mut cap_rgb,
+            cap_w,
+            cap_h,
+            params,
+            shot_seed,
+            true,
+            has_linear_halation,
+            true,
+        );
+        if self.ui.studio().limit() > 0 {
+            self.sheet.record(
+                self.ui.config.active_slot,
+                self.ui.studio().generation(),
+                cap_w,
+                cap_h,
+                |i| cap_rgb[i * 3..i * 3 + 3].try_into().unwrap(),
+            );
+        }
+        if applied && self.ui.advance_roll() {
+            let _ = self.sd.write_file(CFG_PATH, &self.ui.config.encode());
+        }
+        self.last_capture = Some(CapturedPhoto {
+            width: cap_w,
+            height: cap_h,
+            rgb: cap_rgb,
+            shot_seed,
+            metadata: meta,
+            has_sidecar,
+        });
+
         self.ui.start_capture_progress();
         self.shutter = true;
         self.render_frame();
@@ -447,6 +632,145 @@ impl SimHarness {
             let _ = self.sd.write_file(TOOLS_PATH, &self.ui.tools.encode());
         }
         true
+    }
+
+    /// Saves the clean full-resolution primary photograph from the most recent shutter
+    /// capture independently of optional brackets and metadata.
+    pub fn export_primary_photo(&self, path: &Path) -> Result<(), String> {
+        let capture = self
+            .last_capture
+            .as_ref()
+            .ok_or_else(|| "no shutter capture available".to_string())?;
+        capture.save_png(path)
+    }
+
+    /// Exports the most recent clean primary photograph cropped to `ratio` (`4:3`, `3:2`, `1:1`)
+    /// without altering the preserved source RAW or full-resolution capture buffer.
+    pub fn export_primary_photo_cropped(
+        &self,
+        path: &Path,
+        ratio: gm1_lut::lens::AspectRatio,
+    ) -> Result<gm1_lut::lens::CropRect, String> {
+        let capture = self
+            .last_capture
+            .as_ref()
+            .ok_or_else(|| "no shutter capture available".to_string())?;
+        let rect = ratio.crop_rect(capture.width, capture.height);
+        let mut cropped = vec![0u8; rect.width * rect.height * 3];
+        if !gm1_lut::lens::crop_rgb8_into(&capture.rgb, capture.width, rect, &mut cropped) {
+            return Err("crop rectangle out of bounds".into());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let img: ImageBuffer<Rgb<u8>, _> =
+            ImageBuffer::from_raw(rect.width as u32, rect.height as u32, cropped)
+                .ok_or_else(|| "invalid cropped photo dimensions".to_string())?;
+        img.save(path).map_err(|e| e.to_string())?;
+        Ok(rect)
+    }
+
+    /// Renders a clean `720×480` graded preview without OSD, scopes, focus peaking,
+    /// zebra, loupe, or split-compare overlays using the exact aligned stage order.
+    pub fn render_clean_preview_rgb(&mut self) -> Vec<u8> {
+        let w = OSD_WIDTH as usize;
+        let h = OSD_HEIGHT as usize;
+        let mut rgb = vec![0u8; w * h * 3];
+        if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
+            rgb.copy_from_slice(&self.source_rgb);
+            return rgb;
+        }
+        let ev_thirds = self.ui.exposure.ev_thirds;
+        let params = self.ui.active_slot().params;
+        let has_linear_halation = if let Some(ref raw_frame) = self.linear_raw {
+            raw_frame.develop_to_srgb8_with_halation_tuned(
+                ev_thirds,
+                params.halation,
+                gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+                &mut rgb,
+            );
+            true
+        } else {
+            if ev_thirds == 0 {
+                rgb.copy_from_slice(&self.source_rgb);
+            } else {
+                let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);
+                for (dst, &src) in rgb.iter_mut().zip(self.source_rgb.iter()) {
+                    *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
+                }
+            }
+            false
+        };
+        if self.ui.preview_quality == gm1_lut::lab::Quality::Live {
+            if !has_linear_halation && params.halation != HalationMode::Off {
+                gm1_lut::apply_halation_rgb8_tuned(
+                    &mut rgb,
+                    w,
+                    h,
+                    params.halation,
+                    gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+                );
+            }
+            self.pipeline
+                .process_live_preview_rgb8(&self.working_lut, &mut rgb);
+            return rgb;
+        }
+        let seed = self.frame_count as u32;
+        self.run_stage_pipeline_rgb(
+            &mut rgb,
+            w,
+            h,
+            params,
+            seed,
+            false,
+            has_linear_halation,
+            false,
+        );
+        rgb
+    }
+
+    /// Compares a clean `720×480` preview against the downsampled primary capture from
+    /// the last shutter press, documenting expected differences (resolution scaling,
+    /// hybrid ISP preview fit vs exact 33³ LUT, or active temporal effects).
+    pub fn compare_preview_and_last_capture(
+        &mut self,
+    ) -> Result<crate::scenes::ImageComparisonReport, String> {
+        let capture = self
+            .last_capture
+            .as_ref()
+            .ok_or_else(|| "no shutter capture available".to_string())?
+            .clone();
+        let clean_preview = self.render_clean_preview_rgb();
+        let downsampled = crate::scenes::downsample_rgb8(
+            &capture.rgb,
+            capture.width,
+            capture.height,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+        );
+        let mut notes = Vec::new();
+        if capture.width != OSD_WIDTH as usize || capture.height != OSD_HEIGHT as usize {
+            notes.push(format!(
+                "capture {}x{} box-downsampled to {}x{} for comparison",
+                capture.width, capture.height, OSD_WIDTH, OSD_HEIGHT
+            ));
+        }
+        if self.ui.preview_quality == gm1_lut::lab::Quality::Live {
+            notes.push("preview_quality=Live skips spatial/lab effects shown in capture".into());
+        }
+        if self.ui.active_slot().engine_mode == gm1_lut::LutEngineMode::AutoHybrid {
+            notes.push(
+                "preview uses ModeA hybrid ISP fit; full-res capture uses exact 33^3 Q12 LUT"
+                    .into(),
+            );
+        }
+        Ok(crate::scenes::compare_rgb8(
+            &clean_preview,
+            &downsampled,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+            notes,
+        ))
     }
 
     /// Save only the current exposure's outputs. Session files use a fresh directory.
@@ -571,130 +895,251 @@ impl SimHarness {
             h.reset();
         }
         self.sheet.count = 0;
+        self.last_capture = None;
         self.last_brackets.clear();
+        self.preview_counter = 0;
+        self.shot_counter = 0;
         self.ui = UiController::default();
         self.stock_osd_suppressed = true;
         self.boot_from_sd();
         self.render_frame();
     }
 
-    fn render_effects(&mut self, params: gm1_lut::LutParams) {
-        if self.linear_raw.is_none() && params.halation != HalationMode::Off {
+    /// Executes the full photographic stage pipeline in the exact order of firmware
+    /// `process_frame`: modulate -> halation -> 3D LUT -> local -> retro -> neural ->
+    /// grain -> light leak -> glitch rack -> analog lab -> signal feedback -> date stamp.
+    #[allow(clippy::too_many_arguments)]
+    fn run_stage_pipeline_rgb(
+        &mut self,
+        rgb: &mut [u8],
+        width: usize,
+        height: usize,
+        params: gm1_lut::LutParams,
+        seed: u32,
+        shutter: bool,
+        already_has_linear_halation: bool,
+        use_exact_working_lut: bool,
+    ) -> bool {
+        let mut lab = self.ui.active_slot().lab;
+        let mut rack = params.glitch_rack;
+        lab.modulate(&mut rack, rgb, false, self.ui.lab_inputs(seed, shutter));
+
+        // 1. Analog highlight halation (before 3D LUT, matching firmware process_frame)
+        if !already_has_linear_halation && params.halation != HalationMode::Off {
             gm1_lut::apply_halation_rgb8_tuned(
-                &mut self.frame.rgb,
-                OSD_WIDTH as usize,
-                OSD_HEIGHT as usize,
+                rgb,
+                width,
+                height,
                 params.halation,
                 gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
             );
         }
 
-        gm1_lut::local::apply(
-            &self.ui.studio().0,
-            &mut self.frame.rgb,
-            OSD_WIDTH as usize,
-            OSD_HEIGHT as usize,
-            false,
-        );
+        // 2. 3D LUT
+        if use_exact_working_lut {
+            for px in rgb.as_chunks_mut::<3>().0 {
+                let q = [
+                    ((px[0] as u16) << 4) | ((px[0] as u16) >> 4),
+                    ((px[1] as u16) << 4) | ((px[1] as u16) >> 4),
+                    ((px[2] as u16) << 4) | ((px[2] as u16) >> 4),
+                ];
+                let out = gm1_lut::pipeline::tetrahedral_sample_q12(
+                    &self.working_lut,
+                    WORKING_LUT_SIZE,
+                    q,
+                );
+                px[0] = ((out[0] as u32 * 255 + 2048) >> 12).min(255) as u8;
+                px[1] = ((out[1] as u32 * 255 + 2048) >> 12).min(255) as u8;
+                px[2] = ((out[2] as u32 * 255 + 2048) >> 12).min(255) as u8;
+            }
+        } else {
+            self.pipeline
+                .process_live_preview_rgb8(&self.working_lut, rgb);
+        }
+
+        // 2b. Studio local masks & adjustments
+        gm1_lut::local::apply(&self.ui.studio().0, rgb, width, height, false);
+
+        // 3. Retro hardware dithering
+        let retro_mode =
+            gm1_lut::RetroDitherMode::from_recipe_name(self.ui.active_slot().lut_name.as_str());
+        if retro_mode != gm1_lut::RetroDitherMode::Off {
+            gm1_lut::apply_retro_dither_rgb8(rgb, width, height, retro_mode);
+        }
+
+        // 4. Isolated spatial Neural Look
+        if params.neural_look != gm1_lut::NeuralLookMode::Off {
+            gm1_lut::apply_neural_look_rgb8(rgb, width, height, params.neural_look);
+        }
+
+        // 5. Film grain
         if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
             apply_grain_rgb8(
-                &mut self.frame.rgb,
-                OSD_WIDTH as usize,
-                OSD_HEIGHT as usize,
+                rgb,
+                width,
+                height,
                 GrainConfig {
                     algo: params.grain_algo,
                     strength: params.grain_strength,
                     size: params.grain_size,
-                    seed: gm1_lut::motion_seed(&self.ui.studio().0, self.frame_count as u32),
+                    seed: gm1_lut::motion_seed(&self.ui.studio().0, seed),
                 },
             );
         }
 
+        // 6. Analog light leak
         if params.light_leak != LightLeakMode::Off {
-            apply_light_leak_rgb8(
-                &mut self.frame.rgb,
-                OSD_WIDTH as usize,
-                OSD_HEIGHT as usize,
-                params.light_leak,
-                params.glitch_rack.seed as u32,
-            );
+            apply_light_leak_rgb8(rgb, width, height, params.light_leak, seed);
         }
 
-        let mut lab = self.ui.active_slot().lab;
-        let mut rack = params.glitch_rack;
-        lab.modulate(
-            &mut rack,
-            &self.frame.rgb,
-            false,
-            self.ui.lab_inputs(self.frame_count as u32, self.shutter),
-        );
+        // 7. 14-stage modular Glitch Rack
         if rack.is_active() {
-            apply_glitch_rack_rgb8(
-                &mut self.frame.rgb,
-                OSD_WIDTH as usize,
-                OSD_HEIGHT as usize,
-                rack,
-            );
+            apply_glitch_rack_rgb8(rgb, width, height, rack);
         }
 
-        if params.neural_look != gm1_lut::NeuralLookMode::Off {
-            gm1_lut::apply_neural_look_rgb8(
-                &mut self.frame.rgb,
-                OSD_WIDTH as usize,
-                OSD_HEIGHT as usize,
-                params.neural_look,
-            );
-        }
-
-        let retro_mode =
-            gm1_lut::RetroDitherMode::from_recipe_name(self.ui.active_slot().lut_name.as_str());
-        if retro_mode != gm1_lut::RetroDitherMode::Off {
-            gm1_lut::apply_retro_dither_rgb8(
-                &mut self.frame.rgb,
-                OSD_WIDTH as usize,
-                OSD_HEIGHT as usize,
-                retro_mode,
-            );
-        }
-
-        let applied = if !self.shutter && self.ui.preview_quality == gm1_lut::lab::Quality::Enhanced
-        {
+        // 8. Analog Lab (separate preview [0] and shutter [1] histories)
+        let applied = if !shutter && self.ui.preview_quality == gm1_lut::lab::Quality::Enhanced {
             lab.enhanced(
-                &mut self.frame.rgb,
-                (OSD_WIDTH as usize, OSD_HEIGHT as usize),
+                rgb,
+                (width, height),
                 false,
-                self.ui.film_frame(self.frame_count as u32),
+                self.ui.film_frame(seed),
                 &mut self.history[0],
             )
         } else {
             lab.process(
-                &mut self.frame.rgb,
-                (OSD_WIDTH as usize, OSD_HEIGHT as usize),
+                rgb,
+                (width, height),
                 false,
-                self.ui.film_frame(self.frame_count as u32),
-                Some(&mut self.history[self.shutter as usize]),
+                self.ui.film_frame(seed),
+                Some(&mut self.history[shutter as usize]),
             )
         };
-        self.feedback[self.shutter as usize].apply(
+
+        // 9. Signal feedback (separate preview [0] and shutter [1] histories)
+        self.feedback[shutter as usize].apply(
             &self.ui.studio().0,
-            &mut self.frame.rgb,
-            (OSD_WIDTH as usize, OSD_HEIGHT as usize),
+            rgb,
+            (width, height),
             false,
-            self.ui.signal_input(self.frame_count as u32),
+            self.ui.signal_input(seed),
         );
-        if applied && self.shutter && self.ui.advance_roll() {
-            let _ = self.sd.write_file(CFG_PATH, &self.ui.config.encode());
-        }
+
+        // 10. Retro 90s quartz date stamp
         if params.date_stamp != gm1_lut::DateStampMode::Off {
             gm1_lut::apply_date_stamp_rgb8(
-                &mut self.frame.rgb,
-                OSD_WIDTH as usize,
-                OSD_HEIGHT as usize,
+                rgb,
+                width,
+                height,
+                params.date_stamp,
+                gm1_lut::StampDate::default(),
+            );
+        }
+        applied
+    }
+
+    /// Processes a packed YUYV (4:2:2) buffer through the exact firmware `process_frame`
+    /// stage order for RGB-vs-YUYV parity comparisons.
+    pub fn process_yuyv_reference(
+        &mut self,
+        yuyv: &mut [u8],
+        width: usize,
+        height: usize,
+        seed: u32,
+        shutter: bool,
+    ) {
+        let mut lab = self.ui.active_slot().lab;
+        let params = self.ui.active_slot().params;
+        let mut rack = params.glitch_rack;
+        lab.modulate(&mut rack, yuyv, true, self.ui.lab_inputs(seed, shutter));
+
+        if params.halation != HalationMode::Off {
+            gm1_lut::apply_halation_yuyv_tuned(
+                yuyv,
+                width,
+                height,
+                params.halation,
+                gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+            );
+        }
+        gm1_lut::pipeline::apply_mode_b_yuyv(&self.working_lut, yuyv);
+        gm1_lut::local::apply(&self.ui.studio().0, yuyv, width, height, true);
+
+        let retro_mode =
+            gm1_lut::RetroDitherMode::from_recipe_name(self.ui.active_slot().lut_name.as_str());
+        if retro_mode != gm1_lut::RetroDitherMode::Off {
+            gm1_lut::apply_retro_dither_yuyv(yuyv, width, height, retro_mode);
+        }
+        if params.neural_look != gm1_lut::NeuralLookMode::Off {
+            gm1_lut::apply_neural_look_yuyv(yuyv, width, height, params.neural_look);
+        }
+        if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
+            gm1_lut::apply_grain_yuyv(
+                yuyv,
+                width,
+                height,
+                GrainConfig {
+                    algo: params.grain_algo,
+                    strength: params.grain_strength,
+                    size: params.grain_size,
+                    seed: gm1_lut::motion_seed(&self.ui.studio().0, seed),
+                },
+            );
+        }
+        if params.light_leak != LightLeakMode::Off {
+            gm1_lut::apply_light_leak_yuyv(yuyv, width, height, params.light_leak, seed);
+        }
+        if rack.is_active() {
+            gm1_lut::apply_glitch_rack_yuyv(yuyv, width, height, rack);
+        }
+        let mut hist = gm1_lut::lab::History::default();
+        lab.process(
+            yuyv,
+            (width, height),
+            true,
+            self.ui.film_frame(seed),
+            Some(&mut hist),
+        );
+        let mut fb = gm1_lut::signal::Feedback::default();
+        fb.apply(
+            &self.ui.studio().0,
+            yuyv,
+            (width, height),
+            true,
+            self.ui.signal_input(seed),
+        );
+        if params.date_stamp != gm1_lut::DateStampMode::Off {
+            gm1_lut::apply_date_stamp_yuyv(
+                yuyv,
+                width,
+                height,
                 params.date_stamp,
                 gm1_lut::StampDate::default(),
             );
         }
     }
+
+    #[cfg(test)]
+    fn render_effects(&mut self, params: gm1_lut::LutParams) {
+        let mut rgb = std::mem::take(&mut self.frame.rgb);
+        let seed = if self.shutter {
+            self.shot_counter
+        } else {
+            self.preview_counter
+        };
+        let _ = self.run_stage_pipeline_rgb(
+            &mut rgb,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+            params,
+            seed,
+            self.shutter,
+            self.linear_raw.is_some(),
+            false,
+        );
+        self.frame.rgb = rgb;
+    }
+
     pub fn render_frame(&mut self) {
         if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
             self.frame.rgb.copy_from_slice(&self.source_rgb);
@@ -703,36 +1148,74 @@ impl SimHarness {
         }
         let ev_thirds = self.ui.exposure.ev_thirds;
         let params = self.ui.active_slot().params;
-        if let Some(ref raw_frame) = self.linear_raw {
-            raw_frame.develop_to_srgb8_with_halation_tuned(
-                ev_thirds,
-                params.halation,
-                gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
-                &mut self.frame.rgb,
-            );
-        } else if ev_thirds == 0 {
-            self.frame.rgb.copy_from_slice(&self.source_rgb);
-        } else {
-            let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);
-            for (dst, &src) in self.frame.rgb.iter_mut().zip(self.source_rgb.iter()) {
-                *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
-            }
-        }
         let scope = self.ui.studio().exposure();
         let browser = self.ui.studio().browser();
-        let sample_input = if browser || (gm1_ui_theme::scopes::active(scope) && scope[8] == 0) {
-            Some(self.frame.rgb.clone())
-        } else {
-            None
-        };
-        self.pipeline
-            .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
+        let mut sample_input = None;
 
-        if self.shutter || self.ui.preview_quality != gm1_lut::lab::Quality::Live {
-            self.render_effects(params);
+        if self.shutter {
+            if let Some(ref capture) = self.last_capture {
+                let preview = crate::scenes::downsample_rgb8(
+                    &capture.rgb,
+                    capture.width,
+                    capture.height,
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                );
+                self.frame.rgb.copy_from_slice(&preview);
+            }
         } else {
-            self.history[0].reset();
-            self.feedback[0].reset();
+            let has_linear_halation = if let Some(ref raw_frame) = self.linear_raw {
+                raw_frame.develop_to_srgb8_with_halation_tuned(
+                    ev_thirds,
+                    params.halation,
+                    gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+                    &mut self.frame.rgb,
+                );
+                true
+            } else {
+                if ev_thirds == 0 {
+                    self.frame.rgb.copy_from_slice(&self.source_rgb);
+                } else {
+                    let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);
+                    for (dst, &src) in self.frame.rgb.iter_mut().zip(self.source_rgb.iter()) {
+                        *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
+                    }
+                }
+                false
+            };
+            if browser || (gm1_ui_theme::scopes::active(scope) && scope[8] == 0) {
+                sample_input = Some(self.frame.rgb.clone());
+            }
+            if self.ui.preview_quality != gm1_lut::lab::Quality::Live {
+                let preview_seed = self.frame_count as u32;
+                self.preview_counter = preview_seed.wrapping_add(1);
+                let mut rgb = std::mem::take(&mut self.frame.rgb);
+                self.run_stage_pipeline_rgb(
+                    &mut rgb,
+                    OSD_WIDTH as usize,
+                    OSD_HEIGHT as usize,
+                    params,
+                    preview_seed,
+                    false,
+                    has_linear_halation,
+                    false,
+                );
+                self.frame.rgb = rgb;
+            } else {
+                if !has_linear_halation && params.halation != HalationMode::Off {
+                    gm1_lut::apply_halation_rgb8_tuned(
+                        &mut self.frame.rgb,
+                        OSD_WIDTH as usize,
+                        OSD_HEIGHT as usize,
+                        params.halation,
+                        gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+                    );
+                }
+                self.pipeline
+                    .process_live_preview_rgb8(&self.working_lut, &mut self.frame.rgb);
+                self.history[0].reset();
+                self.feedback[0].reset();
+            }
         }
 
         if !self.shutter && gm1_ui_theme::scopes::active(scope) {
@@ -747,16 +1230,6 @@ impl SimHarness {
                 let i = (720 * y + x) * 3;
                 image[i..i + 3].try_into().unwrap()
             });
-        }
-        if self.shutter && self.ui.studio().limit() > 0 {
-            let photo = &self.frame.rgb;
-            self.sheet.record(
-                self.ui.config.active_slot,
-                self.ui.studio().generation(),
-                720,
-                480,
-                |i| photo[i * 3..i * 3 + 3].try_into().unwrap(),
-            );
         }
         // Live-view-only manual focus peaking overlay (never baked into saved stills)
         if self.ui.focus_peaking != gm1_ui_core::FocusPeakingMode::Off {
@@ -953,7 +1426,8 @@ impl SimHarness {
         (lv_o, lv_c, st_o, st_c)
     }
 
-    /// Replaces the live-view source photo from a RAW (`.ARW`/`.RW2`/`.DNG`) or JPEG/PNG file.
+    /// Replaces the live-view source photo from a RAW (`.ARW`/`.RW2`/`.DNG`) or JPEG/PNG file,
+    /// preserving native full-resolution pixels for clean primary shutter captures.
     pub fn set_source_photo(&mut self, path: &Path) -> Result<(), String> {
         if is_raw_extension(path) {
             let lin = decode_raw_to_linear(path)?;
@@ -961,8 +1435,24 @@ impl SimHarness {
             lin.develop_to_srgb8(0, &mut base_rgb);
             self.source_rgb = base_rgb;
             self.linear_raw = Some(lin);
+            self.fullres_source = None;
         } else {
-            self.source_rgb = load_photo_rgb(path)?;
+            let img = image::open(path).map_err(|e| e.to_string())?;
+            let full = img.to_rgb8();
+            let (fw, fh) = (full.width() as usize, full.height() as usize);
+            let full_rgb = full.into_raw();
+            self.source_rgb = crate::scenes::downsample_rgb8(
+                &full_rgb,
+                fw,
+                fh,
+                OSD_WIDTH as usize,
+                OSD_HEIGHT as usize,
+            );
+            self.fullres_source = Some(FullResSource::Rgb {
+                width: fw,
+                height: fh,
+                rgb: full_rgb,
+            });
             self.linear_raw = None;
         }
         self.render_frame();

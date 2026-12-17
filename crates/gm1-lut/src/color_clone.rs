@@ -26,6 +26,72 @@ impl OklabStats {
             high_ab: [0.0, 0.0],
         }
     }
+
+    /// Merges multiple reference `OklabStats` snapshots into a single multi-photo
+    /// palette fingerprint within the same `CLONE LOOK` workflow (zero heap).
+    pub fn merge(refs: &[Self]) -> Self {
+        if refs.is_empty() {
+            return Self::neutral_baseline();
+        }
+        let inv = 1.0 / refs.len() as f32;
+        let mut mean = [0.0f32; 3];
+        let mut std = [0.0f32; 3];
+        let mut shadow_ab = [0.0f32; 2];
+        let mut high_ab = [0.0f32; 2];
+        for r in refs {
+            for c in 0..3 {
+                mean[c] += r.mean[c] * inv;
+                std[c] += r.std[c] * inv;
+            }
+            for c in 0..2 {
+                shadow_ab[c] += r.shadow_ab[c] * inv;
+                high_ab[c] += r.high_ab[c] * inv;
+            }
+        }
+        Self {
+            mean,
+            std,
+            shadow_ab,
+            high_ab,
+        }
+    }
+
+    /// Perceptual Oklab distance between two color fingerprints (used to evaluate match quality).
+    pub fn distance(self, other: Self) -> f32 {
+        let dl = self.mean[0] - other.mean[0];
+        let da = self.mean[1] - other.mean[1];
+        let db = self.mean[2] - other.mean[2];
+        let ds0 = self.shadow_ab[0] - other.shadow_ab[0];
+        let ds1 = self.shadow_ab[1] - other.shadow_ab[1];
+        let dh0 = self.high_ab[0] - other.high_ab[0];
+        let dh1 = self.high_ab[1] - other.high_ab[1];
+        libm::sqrtf(
+            dl * dl
+                + (da * da + db * db) * 2.0
+                + (ds0 * ds0 + ds1 * ds1 + dh0 * dh0 + dh1 * dh1) * 0.5,
+        )
+    }
+}
+
+/// Optional tonal and split-tone refinement weights for `CLONE LOOK`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CloneRefinement {
+    /// Overall transfer blend (`0.0..=1.0`, default `0.92`).
+    pub strength: f32,
+    /// Split-tone shadow/highlight separation weight (`0.0..=1.0`, default `0.55`).
+    pub split_tone_weight: f32,
+    /// Soft highlight shoulder protection (`0.0..=1.0`, default `0.25`).
+    pub highlight_rolloff: f32,
+}
+
+impl Default for CloneRefinement {
+    fn default() -> Self {
+        Self {
+            strength: 0.92,
+            split_tone_weight: 0.55,
+            highlight_rolloff: 0.25,
+        }
+    }
 }
 
 #[inline]
@@ -203,6 +269,64 @@ pub fn synthesize_color_clone_lut33_into(
     }
 }
 
+/// Synthesizes a `33³` Q12 LUT in-place with configurable tonal/split-tone refinement
+/// and highlight shoulder protection (zero heap allocation).
+pub fn synthesize_color_clone_refined_into(
+    src_stats: OklabStats,
+    ref_stats: OklabStats,
+    refine: CloneRefinement,
+    out_lut_33: &mut [[u16; 3]],
+) {
+    if out_lut_33.len() < WORKING_LUT_ENTRIES {
+        return;
+    }
+    let scale_l = (ref_stats.std[0] / src_stats.std[0].max(0.02)).clamp(0.65, 1.55);
+    let scale_a = (ref_stats.std[1] / src_stats.std[1].max(0.01)).clamp(0.55, 1.85);
+    let scale_b = (ref_stats.std[2] / src_stats.std[2].max(0.01)).clamp(0.55, 1.85);
+    let mix = refine.strength.clamp(0.0, 1.0);
+    let split_w = refine.split_tone_weight.clamp(0.0, 1.0);
+    let rolloff = refine.highlight_rolloff.clamp(0.0, 1.0);
+
+    let mut idx = 0usize;
+    for bi in 0..33 {
+        let bf = bi as f32 * (1.0 / 32.0);
+        for gi in 0..33 {
+            let gf = gi as f32 * (1.0 / 32.0);
+            for ri in 0..33 {
+                let rf = ri as f32 * (1.0 / 32.0);
+                let lab = srgb_to_oklab(rf, gf, bf);
+                let mut nl =
+                    ((lab[0] - src_stats.mean[0]) * scale_l + ref_stats.mean[0]).clamp(0.0, 1.0);
+                if nl > 0.80 && rolloff > 0.0 {
+                    let excess = nl - 0.80;
+                    let compressed = 0.80 + 0.20 * (excess / (excess + 0.20 * (1.0 + rolloff)));
+                    nl = nl * (1.0 - rolloff) + compressed * rolloff;
+                }
+                let hi_w = ((nl - 0.30) * (1.0 / 0.45)).clamp(0.0, 1.0);
+                let sh_w = 1.0 - hi_w;
+                let split_a = sh_w * (ref_stats.shadow_ab[0] - src_stats.shadow_ab[0])
+                    + hi_w * (ref_stats.high_ab[0] - src_stats.high_ab[0]);
+                let split_b = sh_w * (ref_stats.shadow_ab[1] - src_stats.shadow_ab[1])
+                    + hi_w * (ref_stats.high_ab[1] - src_stats.high_ab[1]);
+                let na =
+                    (lab[1] - src_stats.mean[1]) * scale_a + ref_stats.mean[1] + split_w * split_a;
+                let nb =
+                    (lab[2] - src_stats.mean[2]) * scale_b + ref_stats.mean[2] + split_w * split_b;
+                let out = oklab_to_srgb(nl, na, nb);
+                let mr = (mix * out[0] + (1.0 - mix) * rf).clamp(0.0, 1.0);
+                let mg = (mix * out[1] + (1.0 - mix) * gf).clamp(0.0, 1.0);
+                let mb = (mix * out[2] + (1.0 - mix) * bf).clamp(0.0, 1.0);
+                out_lut_33[idx] = [
+                    (mr * 4095.0 + 0.5) as u16,
+                    (mg * 4095.0 + 0.5) as u16,
+                    (mb * 4095.0 + 0.5) as u16,
+                ];
+                idx += 1;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -230,5 +354,59 @@ mod tests {
         // Mid-gray (index 16,16,16) should no longer be pure neutral
         let mid = lut[(16 * 33 + 16) * 33 + 16];
         assert!(mid[0] != mid[1] || mid[1] != mid[2]);
+    }
+
+    #[test]
+    fn refined_clone_and_multi_photo_merge_reduce_oklab_distance() {
+        let mut src_rgb = vec![0u8; 64 * 32 * 3];
+        let mut ref_a = vec![0u8; 64 * 32 * 3];
+        let mut ref_b = vec![0u8; 64 * 32 * 3];
+        for (i, ((sp, ap), bp)) in src_rgb
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(ref_a.as_chunks_mut::<3>().0.iter_mut())
+            .zip(ref_b.as_chunks_mut::<3>().0.iter_mut())
+            .enumerate()
+        {
+            let v = ((i * 7) % 220 + 20) as u8;
+            *sp = [v, v, v];
+            *ap = [
+                v.saturating_add(30),
+                v.saturating_add(10),
+                v.saturating_sub(25),
+            ];
+            *bp = [
+                v.saturating_add(20),
+                v.saturating_add(5),
+                v.saturating_sub(15),
+            ];
+        }
+        let src_s = extract_oklab_stats_rgb8(&src_rgb);
+        let ref_s = OklabStats::merge(&[
+            extract_oklab_stats_rgb8(&ref_a),
+            extract_oklab_stats_rgb8(&ref_b),
+        ]);
+        let dist_before = src_s.distance(ref_s);
+
+        let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        synthesize_color_clone_refined_into(src_s, ref_s, CloneRefinement::default(), &mut lut);
+        let mut graded = src_rgb.clone();
+        for px in graded.as_chunks_mut::<3>().0 {
+            let q = [
+                ((px[0] as u16) << 4) | ((px[0] as u16) >> 4),
+                ((px[1] as u16) << 4) | ((px[1] as u16) >> 4),
+                ((px[2] as u16) << 4) | ((px[2] as u16) >> 4),
+            ];
+            let o = crate::pipeline::tetrahedral_sample_q12(&lut, crate::WORKING_LUT_SIZE, q);
+            px[0] = ((o[0] as u32 * 255 + 2048) >> 12).min(255) as u8;
+            px[1] = ((o[1] as u32 * 255 + 2048) >> 12).min(255) as u8;
+            px[2] = ((o[2] as u32 * 255 + 2048) >> 12).min(255) as u8;
+        }
+        let dist_after = extract_oklab_stats_rgb8(&graded).distance(ref_s);
+        assert!(
+            dist_after < dist_before,
+            "cloned look must converge toward reference ({dist_after:.4} vs {dist_before:.4})"
+        );
     }
 }

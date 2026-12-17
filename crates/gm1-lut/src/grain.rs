@@ -74,7 +74,9 @@ impl GrainAlgorithm {
     }
 }
 
-/// Fuji-style grain strength (`Off`, `Weak`, `Strong`).
+/// Fuji-style grain strength (`Off`, `Trace`, `Fine`, `Weak`, `Strong`, `Extra`).
+/// Preserves legacy serialized IDs (`0=Off, 1=Weak, 2=Strong, 3=Extra`) and adds
+/// subtle `Trace = 4` and `Fine = 5` levels below `Weak`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum GrainStrength {
@@ -83,16 +85,37 @@ pub enum GrainStrength {
     Weak = 1,
     Strong = 2,
     Extra = 3,
+    Trace = 4,
+    Fine = 5,
 }
 
 impl GrainStrength {
-    pub const ALL: [Self; 4] = [Self::Off, Self::Weak, Self::Strong, Self::Extra];
+    pub const ALL: [Self; 6] = [
+        Self::Off,
+        Self::Weak,
+        Self::Strong,
+        Self::Extra,
+        Self::Trace,
+        Self::Fine,
+    ];
+
+    /// Strength levels ordered monotonically from lightest to heaviest.
+    pub const ORDERED: [Self; 6] = [
+        Self::Off,
+        Self::Trace,
+        Self::Fine,
+        Self::Weak,
+        Self::Strong,
+        Self::Extra,
+    ];
 
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::Weak,
             2 => Self::Strong,
             3 => Self::Extra,
+            4 => Self::Trace,
+            5 => Self::Fine,
             _ => Self::Off,
         }
     }
@@ -100,6 +123,8 @@ impl GrainStrength {
     pub fn amplitude(self) -> i32 {
         match self {
             Self::Off => 0,
+            Self::Trace => 4,
+            Self::Fine => 7,
             Self::Weak => 11,
             Self::Strong => 22,
             Self::Extra => 32,
@@ -109,6 +134,8 @@ impl GrainStrength {
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "OFF",
+            Self::Trace => "TRACE",
+            Self::Fine => "FINE",
             Self::Weak => "WEAK",
             Self::Strong => "STRONG",
             Self::Extra => "EXTRA",
