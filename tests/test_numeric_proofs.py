@@ -25,6 +25,16 @@ class NumericProofs(unittest.TestCase):
         result = solver.check()
         self.assertEqual(result, z3.unsat, str(solver.model()) if result == z3.sat else solver.reason_unknown())
 
+    def test_lut17_weight_scaling_and_indices(self):
+        a, b, c, accum = z3.Ints("a b c accum")
+        self.prove([0 <= c, c <= b, b <= a, a <= 255],
+                   z3.And(256 - a >= 0, a - b >= 0, b - c >= 0,
+                          (256 - a) + (a - b) + (b - c) + c == 256))
+        self.prove([0 <= accum, accum <= 256 * 4096],
+                   (accum + 128) / 256 == (16 * accum + 2048) / 4096)
+        self.prove([z3.And(0 <= q, q <= 4095) for q in (a, b, c)],
+                   (a / 256 * 17 + b / 256) * 17 + c / 256 + 307 < 4913)
+
     def test_dct_intermediate_bounds(self):
         # Triangle inequality bounds every partial sum in each eight-term dot product.
         basis = table("DCT8_Q8")

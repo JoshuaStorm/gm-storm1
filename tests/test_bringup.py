@@ -74,7 +74,13 @@ class TestPortableBringup(unittest.TestCase):
             self.assertEqual(result["frame_interval_ms"]["p95"], 30)
             self.assertEqual(result["shutter_to_ready_ms"]["median"], 150)
             self.assertEqual(result["delta_e_76"]["mean"], 5)
-            for key, value in [("presented_us", [1,1]), ("shots_us", [[2,1]]),
+            path.write_text(json.dumps(dict(run, completed_us=[[5020, 75020, 98020], [215000, 350000, 398000]])))
+            phases = gm1_bringup.evidence.measurements(path)["serial_phases_ms"]
+            self.assertEqual(phases["shutter_to_processed"]["median"], 10.0)
+            self.assertEqual(phases["jpeg"]["p95"], 135.0)
+            self.assertEqual(phases["remaining"]["max"], 2.0)
+            for key, value in [("completed_us", []), ("completed_us", [[30, 25, 50]]*2),
+                               ("completed_us", [[30, 40, 100021]]*2), ("presented_us", [1,1]), ("shots_us", [[2,1]]),
                                ("patches_lab", []), ("model", "DMC-GM1S")]:
                 path.write_text(json.dumps(dict(run, **{key:value})))
                 with self.assertRaises(ValueError):

@@ -52,6 +52,21 @@ def measurements(path: Path) -> dict:
         raise ValueError("Invalid shutter/ready timestamps")
     if any(b > c for (_, b), (c, _) in zip(shots, shots[1:])):
         raise ValueError("Overlapping or unordered shutter/ready intervals")
+    phases = {}
+    if "completed_us" in run:
+        checkpoints = run["completed_us"]
+        if not isinstance(checkpoints, list) or len(checkpoints) != len(shots):
+            raise ValueError("Expected one processing, JPEG and card completion triple per shot")
+        timings = [[], [], [], []]
+        for (start, ready), row in zip(shots, checkpoints):
+            if not isinstance(row, list) or len(row) != 3 or not all(map(timestamp, row)):
+                raise ValueError("Invalid completion timestamps")
+            edges = [start, *row, ready]
+            if edges != sorted(edges):
+                raise ValueError("Overlapping or out-of-order shot phases")
+            for values, a, b in zip(timings, edges, edges[1:]):
+                values.append((b - a) / 1000)
+        phases = dict(zip(("shutter_to_processed", "jpeg", "card", "remaining"), map(stats, timings)))
     patches = run["patches_lab"]
     if len(patches) != 24:
         raise ValueError("Expected all 24 chart patches")
@@ -68,6 +83,7 @@ def measurements(path: Path) -> dict:
         "presented_fps": (len(frames) - 1) * 1e6 / (frames[-1] - frames[0]),
         "frame_interval_ms": stats([(b-a)/1000 for a, b in zip(frames, frames[1:])]),
         "shutter_to_ready_ms": stats([(b-a)/1000 for a, b in shots]),
+        "serial_phases_ms": phases,
         "delta_e_76": dict(stats(errors), mean=statistics.mean(errors), per_patch=errors),
     }
 
@@ -90,6 +106,10 @@ def compare_runs(stock: Path, candidate: Path) -> dict:
     return {
         "stock": before,
         "candidate": after,
+        "p95_serial_phase_delta_ms": {
+            name: after["serial_phases_ms"][name]["p95"] - before["serial_phases_ms"][name]["p95"]
+            for name in sorted(before["serial_phases_ms"].keys() & after["serial_phases_ms"].keys())
+        },
         "candidate_minus_stock": {
             "presented_fps": after["presented_fps"] - before["presented_fps"],
             "p95_frame_ms": after["frame_interval_ms"]["p95"] - before["frame_interval_ms"]["p95"],
