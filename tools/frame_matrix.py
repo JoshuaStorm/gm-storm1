@@ -33,7 +33,7 @@ def studio_max(i: int) -> int:
 
 
 def studio_default(i: int) -> int:
-    if i in (4, 5, 82, 83):
+    if i in (4, 5, 82, 83) or 174 <= i <= 178:
         return 8
     if i == 84:
         return 5
@@ -155,7 +155,7 @@ def measure(name, size, scene, counter, payload):
     return row
 
 
-def _workflow_profiler(payload, counter, *, label, studio, lab_settings, engine, width, height):
+def _workflow_profiler(payload, counter, *, label, studio, lab_settings, engine, width, height, slot_bytes=None):
     p = ArmProfiler(payload, native_counter=counter)
     load, save = struct.unpack_from("<2I", p.payload, 84)
     tools_io = struct.unpack_from("<I", p.payload, 37 * 4)[0]
@@ -188,6 +188,8 @@ def _workflow_profiler(payload, counter, *, label, studio, lab_settings, engine,
     cfg = bytearray(p.mu.mem_read(sector, 512))
     cfg[5] = 0
     cfg[52] = engine
+    for offset, value in (slot_bytes or {}).items():
+        cfg[offset] = value
     for i, value in lab_settings.items():
         index = 84 + i // 2 if i < 24 else 416 + i // 2 - 12
         cfg[index] |= value << (4 * (i % 2))

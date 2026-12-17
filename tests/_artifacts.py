@@ -1,14 +1,4 @@
-"""Detect whether the gitignored, locally-provisioned firmware research artifacts exist.
-
-The hardware-facing suites (``test_patcher``, ``test_bringup``, ``test_symbols`` and the
-stock-firmware trampoline E2E tests) exercise the
-Panasonic v2 container packager and the Ghidra symbol manifest. Those depend on the private
-``vendor/`` research tree, the stock ``firmware/`` image, the decoded component dump and the
-compiled ``panasonic-aes5`` tool, none of which are committed. On a fresh checkout (e.g. a CI
-runner) they are absent, so those suites must skip with a clear reason instead of erroring on a
-missing file. ``tools/ci.sh`` and the GitHub workflow both run the full discovery, so a skipped
-suite is visible in the run output rather than silently omitted.
-"""
+"""Private inputs for local integration runs. Public CI runs portable fixtures."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,25 +7,30 @@ ROOT = Path(__file__).resolve().parents[1]
 
 #: Paths ``tools/patcher/build_fw.py`` and ``tools/bringup/gm1_bringup.py`` read at runtime.
 REQUIRED_PATHS = (
-    ROOT / "vendor" / "lumix-firmware-research",
+    ROOT / "vendor/lumix-firmware-research/tools/lumix_lut_components.py",
+    ROOT / "vendor/lumix-firmware-research/recipes/gm1-v11-luts.json",
     ROOT / "firmware" / "official-gm1-v11" / "GM1__V11.bin",
-    ROOT / "build" / "gm1-v11-decoded",
+    *(ROOT / "build/gm1-v11-decoded" / f"{name}.decoded.bin"
+      for name in ("00_program", "01_guires", "02_program2", "03_armcode")),
     ROOT / "build" / "gm1_v11_symbols.json",
     ROOT / "build" / "panasonic-aes5",
 )
 
-SKIP_REASON = (
-    "requires local firmware research artifacts "
-    "(vendor/lumix-firmware-research, firmware/official-gm1-v11, "
-    "build/panasonic-aes5 and build/gm1_v11_symbols.json)"
-)
+
+def missing_artifacts() -> list[str]:
+    return [str(path.relative_to(ROOT)) for path in REQUIRED_PATHS if not path.is_file()]
 
 
 def firmware_artifacts_available() -> bool:
-    """True only when every local-only artifact the hardware suites need is present."""
-    return all(path.exists() for path in REQUIRED_PATHS)
+    return not missing_artifacts()
 
 
-def missing_artifacts() -> list[str]:
-    """Human-readable list of the required artifacts that are absent (for diagnostics)."""
-    return [str(path.relative_to(ROOT)) for path in REQUIRED_PATHS if not path.exists()]
+SKIP_REASON = "missing local inputs " + ", ".join(missing_artifacts())
+
+if __name__ == "__main__":
+    missing = missing_artifacts()
+    probe = Path("vendor/lumix-firmware-research/tools/run_gm1_usb_probe.sh")
+    if not (ROOT / probe).is_file():
+        missing.append(str(probe))
+    if missing:
+        raise SystemExit("Local qualification requires " + ", ".join(missing))

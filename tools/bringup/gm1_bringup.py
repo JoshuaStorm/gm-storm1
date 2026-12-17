@@ -271,6 +271,9 @@ def main() -> int:
     verify.add_argument("secondary", type=Path)
     measure = sub.add_parser("measure", help="Summarize a physical measurement log")
     measure.add_argument("run", type=Path)
+    compare = sub.add_parser("compare", help="Compare matched stock and candidate logs offline")
+    compare.add_argument("stock", type=Path)
+    compare.add_argument("candidate", type=Path)
 
     p_stage = sub.add_parser("stage-sd", help="Verify & stage GM1__V11.bin to camera-formatted SD")
     p_stage.add_argument("sd_root", type=Path)
@@ -297,6 +300,9 @@ def main() -> int:
             ]
             print(json.dumps({"official_sha256": OFFICIAL_SHA256, "components": reports,
                               "physical_restore_verified": False}, indent=2))
+            return 0
+        if args.cmd == "compare":
+            print(json.dumps(evidence.compare_runs(args.stock, args.candidate), indent=2))
             return 0
         if args.cmd == "measure":
             print(json.dumps(evidence.measurements(args.run), indent=2))

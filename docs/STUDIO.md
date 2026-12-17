@@ -59,3 +59,19 @@ Assign live-view shortcuts to Q.Menu, dial push or Playback. The fallback hold a
 Keep the source synchronized and unchanged while processing bracket variants. Call word 39 before releasing the source, once per configured zero-based index. Pass separate readable source and writable destination CameraFrame descriptors. The function returns the byte count. Each invocation renders only the specified profile and does not consume a shot. The adapter owns output storage and encoding. Call the primary capture once. A return of `0xfffffffc` means manual advance or a new roll is required. Stage bit 13 means the Studio roll count changed. Persist word 37 after such a capture or an Advance. Save the main configuration too when resetting an Analog Lab roll.
 
 Word 40 copies the last enabled 1,044-byte pre-exposure snapshot into caller storage. Read it before another capture. It contains GM1S, little-endian seed, slot, audio level, ISO, shutter denominator, signed EV thirds, version, both 512-byte sectors and an outer CRC32. The external LUT source, frame history and image data must be kept separately for replay. Word 41 maps the selected distance to a supplied six-entry u16 lens table for 1, 1.5, 2, 3, 5 metres and infinity. A missing entry is 65535. Reject invalid and busy responses before using any position. This lookup never issues motor commands.
+
+### Save acknowledgement
+
+Word 42, `gm1_capture_to_sink(frame, id, sink)`, is an opt-in alternative to word 33 for adapters that can confirm a primary write synchronously. Keep IDs nonzero and strictly increasing per boot. Render any bracket variants from the original source before processing the primary. Keep an unmodified source for retries.
+
+The sink receives the ID, read-only graded YUYV pointer, byte count and a nullable CPU pointer to the 1,044-byte metadata snapshot. Copy metadata before return. Synchronize any DMA, retain no pointers, and finish before returning. The runtime lease stays held throughout the callback. Other runtime calls can return busy. Verify callback stack, watchdog, task and DMA constraints before any physical integration.
+
+| Sink response | Payload outcome |
+| --- | --- |
+| 0 or unexpected | Primary failed. Return `0xfffffffd`, preserve both roll counts and seed, clear pending metadata and reset shutter temporal history. Restore original pixels before a retry. |
+| 1 | Primary saved. Bit 14 is set and roll and sheet changes commit once. |
+| 2 | Primary saved with an optional failure. Bits 14 and 15 are set. Retry only the missing optional output. |
+
+Check errors before flags. Invalid input, missing sink or stale ID returns `0xffffffff`. Busy and roll lock retain their existing codes. Stock fallback returns zero. None of these paths invokes the sink. After success, persist the sectors indicated by bits 10 and 13. Word 33 keeps its existing immediate roll behavior.
+
+The payload cannot determine whether an interrupted external write landed. The adapter must reconcile ambiguous outcomes against durable file identities before retrying, including after reboot. IDs are held in RAM. This interface alone provides no power-loss recovery.

@@ -406,7 +406,7 @@ EXPECTED_ARM_EXPORTS = frozenset({
     "gm1_apply_light_leak_yuyv", "gm1_apply_mode_b17_yuyv",
     "gm1_apply_neural_look_yuyv", "gm1_apply_retro_dither_yuyv",
     "gm1_audio_level", "gm1_benchmark_slider_rebake", "gm1_bracket",
-    "gm1_capture_frame", "gm1_clean_dcache_range", "gm1_clone_look_from_yuyv",
+    "gm1_capture_frame", "gm1_capture_to_sink", "gm1_clean_dcache_range", "gm1_clone_look_from_yuyv",
     "gm1_cold_start", "gm1_config_io", "gm1_hook_pre_jpeg_yuv",
     "gm1_hook_touch_hitbox", "gm1_live_frame", "gm1_load_config_bytes",
     "gm1_load_lut_file_bytes", "gm1_load_neural_model_bytes",

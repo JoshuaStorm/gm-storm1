@@ -1,7 +1,6 @@
 """End-to-end tests for `tools/patcher/build_fw.py` packaging and checksum verification."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import struct
 import sys
@@ -16,15 +15,23 @@ import build_fw  # type: ignore  # noqa: E402
 from _artifacts import SKIP_REASON, firmware_artifacts_available  # noqa: E402
 
 
+class TestSyntheticCave(unittest.TestCase):
+    def test_exact_fit_and_invalid_ranges(self) -> None:
+        symbols = {"code_caves": {"armcode_03": [{"aligned_start": "0x04", "aligned_bytes": 8}]}}
+        inject = build_fw.inject_payload_into_armcode
+        self.assertEqual(inject(b"head" + bytes(8), b"12345678", symbols),
+                         (b"head12345678", 4, 8))
+        for source, payload, reason in [
+            (bytes(16), bytes(9), "exceeds code cave"),
+            (bytes(11), bytes(8), "exceeds 03_armcode"),
+            (bytes(11) + b"x", bytes(8), "not zero-filled"),
+        ]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                inject(source, payload, symbols)
+
+
 @unittest.skipUnless(firmware_artifacts_available(), SKIP_REASON)
 class TestFirmwarePatcher(unittest.TestCase):
-    def test_rejects_oversized_payload(self) -> None:
-        symbols = json.loads((ROOT / "build" / "gm1_v11_symbols.json").read_text())
-        armcode = bytes(0x340000)
-        too_big = bytes(500 * 1024)
-        with self.assertRaises(ValueError):
-            build_fw.inject_payload_into_armcode(armcode, too_big, symbols)
-
     def test_build_fw_emits_verified_container(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gm1-patcher-test-") as td:
             out_dir = Path(td)

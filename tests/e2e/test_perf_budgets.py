@@ -11,6 +11,15 @@ import perf_bench  # type: ignore  # noqa: E402
 
 
 class TestArmPerfBudgets(unittest.TestCase):
+    def test_shutter_scatter_is_active(self):
+        import recipe_bench
+        counter = perf_bench.native_counter()
+        bypass = recipe_bench.capture("isp", 184, 124, counter)
+        halo = recipe_bench.capture("halo", 184, 124, counter)
+        self.assertNotEqual(halo["warm_sha256"], bypass["warm_sha256"])
+        self.assertEqual(halo["cold_sha256"], halo["warm_sha256"])
+        self.assertLess(halo["warm"], 12_000_000)
+
     def test_native_counter_matches_python(self):
         results = []
         for counter in (None, perf_bench.native_counter()):

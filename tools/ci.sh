@@ -4,6 +4,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+case "${1:-}" in
+    --require-firmware) python3 tests/_artifacts.py ;;
+    "") ;;
+    *) echo "Usage: $0 [--require-firmware]" >&2; exit 2 ;;
+esac
+
 echo "==> [1/6] Rust formatting check"
 cargo fmt --all -- --check
 
@@ -12,6 +18,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 echo "==> [3/6] Rust unit & integration tests (host)"
 cargo test --workspace
+# Python LUT and staging tests invoke this standalone executable.
+cargo build -p gm1-sim --release
 
 echo "==> [4/6] ARMv7-A bare-metal release cross-build & flat binary extraction"
 cargo build -p gm1-firmware --target armv7a-none-eabi --release --bin gm1-payload

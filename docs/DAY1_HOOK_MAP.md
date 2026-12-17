@@ -6,7 +6,7 @@ These are static findings and emulator observations. Stock hardware callback con
 
 | Region | MN103 Address | ARMv7-A Address | Size | Source / Verification |
 | --- | --- | --- | --- | --- |
-| `CODE_CAVE` (`03_armcode.decoded.bin`) | — | `0x002d2000` | `440 KiB` (`0x6e000`) | Ghidra + `build_fw.py` (`~210 KiB` used, 36-word `GM1_DISPATCH` at `+0x00`) |
+| `CODE_CAVE` (`03_armcode.decoded.bin`) | — | `0x002d2000` | `440 KiB` (`0x6e000`) | Ghidra + `build_fw.py` (see `build/firmware-report.json` for usage and `GM1_DISPATCH` at `+0x00`) |
 | `pool10` / `LUT_ARENA` | `0x13000000` | `0x33000000` | `2 MiB` (`1 MiB` used) | Verified by stock `FUN_0000823a` (`(addr & 0x0fffffff) + 0x30000000`) |
 | `movie_pool1` | `0x13200000` | `0x33200000` | `84 MiB` | Upstream `gm1-v11-luts.json` |
 | ISP LUT Hardware Banks | `0x80880000` (Bank A) / `0x808a0000` (Bank B) | — | `9×9×9` 6-bit | Upstream `gm1_lut_*.S` |
@@ -50,6 +50,8 @@ Default packages install no hooks. The opt-in patcher redirects only the touch h
 | 34 | On effect 4 submit the zero-based slot in bits 5–7, an SD service and 431,256 bytes of aligned caller scratch before further edits. The snapshot includes the baked cube, editable source, configuration and bound Studio sector. |
 | 35 | At mount, before UI edits, restore the active configuration, paired source and bound Studio sector through the read service with 215,634 bytes of scratch. A missing or mismatched set returns 1 without changing the runtime. Version 1 sidecars retain the legacy configuration-only binding and use word 37 for Studio settings. |
 | 36 | Grade a disposable CPU-owned YUYV preview copy using the word 33 descriptor. Drop it on contention. Never pass the stock front plane or active producer buffer. See [Analog Lab](ANALOG_LAB.md). |
+| 37–41 | Studio persistence, audio, brackets, metadata and snap focus. See the [Studio adapter contract](STUDIO.md#capture-adapter). |
+| 42 | Optional synchronous [save acknowledgement](STUDIO.md#save-acknowledgement) in place of word 33. Do not call both for one exposure. |
 
 The worker must reserve its scratch separately from the arena, live frame, capture and display buffers. The SD driver receives synchronous operations. Begin (0) creates a private transaction for the slot path. Append (1) writes cube chunks of up to 512 bytes. Stage config (2) stores the configuration, stage source (5) stores the Q12 file and stage tools (6) stores the Studio sector. Commit (3) publishes all four together and abort (4) discards them. Return exact byte counts on transfers and zero on successful control operations. Keep every previous file recoverable until commit succeeds. The driver is responsible for recovery after power loss. No real camera driver has been verified.
 
