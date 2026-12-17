@@ -28,6 +28,7 @@ use gm1_ui_theme::{MinimalHighContrastTheme, ThemeRenderer, OSD_HEIGHT, OSD_WIDT
 use image::{ImageBuffer, Rgb};
 
 pub const TOOLS_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN";
+pub const EXT_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_EXT.BIN";
 pub const CFG_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN";
 pub const LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/";
 pub const CUSTOM_LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/CUSTOM/";
@@ -485,6 +486,15 @@ impl SimHarness {
         {
             self.ui.tools = tools;
         }
+        if let Some(ext) = self
+            .sd
+            .get_bytes(EXT_PATH)
+            .and_then(gm1_ui_core::ext::ExtToolkit::decode)
+        {
+            self.ui.ext = ext;
+        } else {
+            self.ui.ext = gm1_ui_core::ext::ExtToolkit::default();
+        }
         if let Some(cfg_bytes) = self.sd.get_bytes(CFG_PATH) {
             if let Some(cfg) = StormConfig::decode(cfg_bytes) {
                 self.ui.load_config(cfg);
@@ -873,9 +883,13 @@ impl SimHarness {
 
     fn dispatch(&mut self, event: HardwareEvent) {
         let before = self.ui.tools;
+        let before_ext = self.ui.ext;
         let effect = self.ui.handle_event(event);
         if before != self.ui.tools {
             let _ = self.sd.write_file(TOOLS_PATH, &self.ui.tools.encode());
+        }
+        if before_ext != self.ui.ext {
+            let _ = self.sd.write_file(EXT_PATH, &self.ui.ext.encode());
         }
         match effect {
             UiSideEffect::None => {}
@@ -908,6 +922,10 @@ impl SimHarness {
                 let _ = self.sd.write_file(&custom_path, cube_text.as_bytes());
                 let cfg_bytes = self.ui.config.encode();
                 let _ = self.sd.write_file(CFG_PATH, &cfg_bytes);
+                let _ = self.sd.write_file(TOOLS_PATH, &self.ui.tools.encode());
+                if !self.ui.ext.is_neutral() || self.sd.get_bytes(EXT_PATH).is_some() {
+                    let _ = self.sd.write_file(EXT_PATH, &self.ui.ext.encode());
+                }
             }
             UiSideEffect::CloneLookRequested => {
                 self.handle_clone_look_shortcut("CLONED_LOOK");
@@ -5940,5 +5958,95 @@ mod tests {
         assert_eq!(reloaded.light_leak, gm1_lut::LightLeakMode::DualEdge);
         assert_eq!(reloaded.date_stamp, gm1_lut::DateStampMode::Quartz90s);
         assert_eq!(reloaded.glitch_rack, saved_rack);
+    }
+
+    #[test]
+    fn ext_storage_preserves_legacy_print_negative_and_handles_missing_corrupt_future() {
+        use gm1_lut::diffusion::{DiffusionGrade, DiffusionProfile};
+        use gm1_lut::film_stock::{FilmDevConfig, FilmStock};
+        use gm1_lut::grain_textures::GrainTexture;
+        use gm1_ui_core::ext::{ExtToolkit, STORM_EXT_BYTES};
+        use gm1_ui_core::studio::Studio;
+
+        let scene = generate_test_scene_rgb();
+
+        // 1. Legacy card with Studio::NEGATIVE = 1 (PRINT Warm) and NO STORM1_EXT.BIN.
+        let mut legacy_sd = VirtualSdCard::with_default_luts();
+        let mut tools = gm1_ui_core::studio::Toolkit::default();
+        tools.0[0].0[Studio::NEGATIVE] = 1; // PRINT Warm
+        legacy_sd.write_file(TOOLS_PATH, &tools.encode()).unwrap();
+        legacy_sd
+            .write_file(CFG_PATH, &StormConfig::default().encode())
+            .unwrap();
+        assert!(legacy_sd.get_bytes(EXT_PATH).is_none());
+
+        let mut legacy_sim = SimHarness::new(scene.clone(), legacy_sd);
+        assert_eq!(legacy_sim.ui.studio().0[Studio::NEGATIVE], 1);
+        assert_eq!(legacy_sim.ui.ext().film_stock, FilmStock::Off);
+        assert!(legacy_sim.ui.ext().is_neutral());
+        // Confirm FilmDevConfig::from_studio_and_exposure never misinterprets Studio byte 100.
+        assert!(
+            FilmDevConfig::from_studio_and_exposure(&legacy_sim.ui.studio().0, 0, 400).is_neutral()
+        );
+        assert!(legacy_sim.trigger_shutter_capture());
+        let print_warm_hash = legacy_sim.last_capture.as_ref().unwrap().pixel_hash();
+
+        // Compare against neutral PRINT Off baseline to prove PRINT Warm is active.
+        let mut neutral_sim = SimHarness::new(scene.clone(), VirtualSdCard::with_default_luts());
+        assert!(neutral_sim.trigger_shutter_capture());
+        let neutral_hash = neutral_sim.last_capture.as_ref().unwrap().pixel_hash();
+        assert_ne!(
+            print_warm_hash, neutral_hash,
+            "legacy PRINT Negative=1 (Warm) must visibly render"
+        );
+
+        // 2. Corrupt STORM1_EXT.BIN must fall back to neutral defaults without altering PRINT Warm.
+        let mut corrupt = ExtToolkit::default().encode();
+        corrupt[20] ^= 0xFF;
+        legacy_sim.sd.write_file(EXT_PATH, &corrupt).unwrap();
+        legacy_sim.reboot();
+        assert_eq!(legacy_sim.ui.studio().0[Studio::NEGATIVE], 1);
+        assert!(legacy_sim.ui.ext().is_neutral());
+        assert!(legacy_sim.trigger_shutter_capture());
+        assert_eq!(
+            legacy_sim.last_capture.as_ref().unwrap().pixel_hash(),
+            print_warm_hash,
+            "corrupt STORM1_EXT.BIN must preserve legacy PRINT rendering bit-for-bit"
+        );
+
+        // 3. Future-version STORM1_EXT.BIN (v2) must be rejected safely without mutating legacy sectors.
+        let mut future = ExtToolkit::default().encode();
+        future[4] = 2;
+        let crc = gm1_ui_core::crc32_ieee(&future[..STORM_EXT_BYTES - 4]);
+        future[STORM_EXT_BYTES - 4..].copy_from_slice(&crc.to_le_bytes());
+        legacy_sim.sd.write_file(EXT_PATH, &future).unwrap();
+        legacy_sim.reboot();
+        assert_eq!(legacy_sim.ui.studio().0[Studio::NEGATIVE], 1);
+        assert!(legacy_sim.ui.ext().is_neutral());
+
+        // 4. Valid STORM1_EXT.BIN persists across reboot alongside PRINT Warm without collision.
+        let mut ext = ExtToolkit::default();
+        ext.0[0].grain_texture = GrainTexture::Silk;
+        ext.0[0].grain_texture_strength = GrainStrength::Fine;
+        ext.0[0].diffusion_profile = DiffusionProfile::AmberEdge;
+        ext.0[0].diffusion_grade = DiffusionGrade::Grade1_16;
+        ext.0[0].film_stock = FilmStock::Portra400;
+        legacy_sim.sd.write_file(EXT_PATH, &ext.encode()).unwrap();
+        legacy_sim.reboot();
+        assert_eq!(legacy_sim.ui.studio().0[Studio::NEGATIVE], 1);
+        assert_eq!(legacy_sim.ui.ext().grain_texture, GrainTexture::Silk);
+        assert_eq!(
+            legacy_sim.ui.ext().grain_texture_strength,
+            GrainStrength::Fine
+        );
+        assert_eq!(
+            legacy_sim.ui.ext().diffusion_profile,
+            DiffusionProfile::AmberEdge
+        );
+        assert_eq!(
+            legacy_sim.ui.ext().diffusion_grade,
+            DiffusionGrade::Grade1_16
+        );
+        assert_eq!(legacy_sim.ui.ext().film_stock, FilmStock::Portra400);
     }
 }
