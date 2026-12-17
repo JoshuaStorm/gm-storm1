@@ -540,9 +540,11 @@ fn main() {
             sim.render_frame();
         }
         if window.is_key_pressed(Key::L, KeyRepeat::No) {
-            let cur = sim.framebuffer().rgb.clone();
-            sim.clone_look_from_rgb(&cur, "CLONED_LOOK");
-            println!("COLOR CLONE synthesized 33^3 LUT -> 0ms hardware ISP!");
+            let res = sim.handle_clone_look_shortcut("CLONED_LOOK");
+            println!(
+                "COLOR CLONE synthesized 33^3 LUT ({} ref(s), hash {:016x}) -> 0ms hardware ISP!",
+                res.target_count, res.lut_hash
+            );
         }
         if window.is_key_pressed(Key::C, KeyRepeat::No) {
             save_photo(&mut sim, std::path::Path::new("build/shots"));
