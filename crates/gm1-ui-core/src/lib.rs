@@ -1660,9 +1660,12 @@ impl UiController {
             }
             LutEditorField::GrainStrength => {
                 let p = &mut self.active_slot_mut().params;
-                let next =
-                    (p.grain_strength as i32 + d).rem_euclid(GrainStrength::ALL.len() as i32) as u8;
-                p.grain_strength = GrainStrength::from_u8(next);
+                let cur = GrainStrength::ORDERED
+                    .iter()
+                    .position(|&s| s == p.grain_strength)
+                    .unwrap_or(0) as i32;
+                let next = (cur + d).rem_euclid(GrainStrength::ORDERED.len() as i32) as usize;
+                p.grain_strength = GrainStrength::ORDERED[next];
             }
             LutEditorField::GrainSize => {
                 let p = &mut self.active_slot_mut().params;

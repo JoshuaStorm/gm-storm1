@@ -262,7 +262,7 @@ pub enum FullResSource {
 
 /// Clean full-resolution primary photograph saved by `SimHarness::trigger_shutter_capture`,
 /// guaranteed free of OSD overlays, scopes, focus peaking, zebra, loupe, and preview scaling.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct CapturedPhoto {
     pub width: usize,
     pub height: usize,
@@ -297,6 +297,42 @@ impl CapturedPhoto {
 
 /// Deterministic Playwright-style simulator harness combining `gm1-lut`, `gm1-ui-core`,
 /// `gm1-ui-theme`, linear RAW development, and `VirtualSdCard`.
+/// Target reference source for the unified `CLONE LOOK` action.
+/// Always distinct from the camera's ungraded `source_rgb` input.
+#[derive(Debug, Clone, Copy)]
+pub enum CloneLookTarget<'a> {
+    /// Clean graded preview RGB rendered before HUD, zebra, loupe, menus, or split compare.
+    CleanPreview,
+    /// A single imported reference photograph (RGB8).
+    ImportedRgb(&'a [u8]),
+    /// Multiple reference photographs merged into one Oklab palette fingerprint.
+    MultiPhoto(&'a [&'a [u8]]),
+}
+
+/// Deterministic summary returned by the unified `CLONE LOOK` action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneLookResult {
+    pub slot_name: String,
+    pub lut_hash: u64,
+    pub target_count: usize,
+}
+
+fn hash_lut33(lut: &[[u16; 3]]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &[r, g, b] in lut {
+        for byte in r
+            .to_le_bytes()
+            .into_iter()
+            .chain(g.to_le_bytes())
+            .chain(b.to_le_bytes())
+        {
+            h ^= u64::from(byte);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
 pub struct SimHarness {
     pub ui: UiController,
     pub sd: VirtualSdCard,
@@ -313,6 +349,7 @@ pub struct SimHarness {
     sheet: Box<gm1_lut::shooting::Sheet>,
     pub last_capture: Option<CapturedPhoto>,
     pub last_brackets: Vec<Vec<u8>>,
+    pub clone_references: Vec<Vec<u8>>,
     feedback: Box<[gm1_lut::signal::Feedback; 2]>,
     pub linear_raw: Option<LinearRawFrame>,
     fullres_source: Option<FullResSource>,
@@ -418,6 +455,7 @@ impl SimHarness {
             sheet: Box::default(),
             last_capture: None,
             last_brackets: Vec::new(),
+            clone_references: Vec::new(),
             feedback: Box::default(),
             linear_raw,
             fullres_source,
@@ -872,20 +910,67 @@ impl SimHarness {
                 let _ = self.sd.write_file(CFG_PATH, &cfg_bytes);
             }
             UiSideEffect::CloneLookRequested => {
-                let ref_rgb = self.source_rgb.clone();
-                self.clone_look_from_rgb(&ref_rgb, "CLONED_LOOK");
+                self.handle_clone_look_shortcut("CLONED_LOOK");
             }
         }
         self.render_frame();
     }
 
-    /// Live `COLOR CLONE`: extracts Oklab color statistics from `ref_rgb`, synthesizes a
+    /// Stages a single imported reference photograph for the `CLONE LOOK` shortcut.
+    pub fn set_clone_reference_rgb(&mut self, rgb: Vec<u8>) {
+        self.clone_references.clear();
+        self.clone_references.push(rgb);
+    }
+
+    /// Adds a reference photograph for multi-photo `CLONE LOOK` refinement.
+    pub fn push_clone_reference_rgb(&mut self, rgb: Vec<u8>) {
+        self.clone_references.push(rgb);
+    }
+
+    /// Clears staged reference photos so `CLONE LOOK` samples the clean graded preview.
+    pub fn clear_clone_references(&mut self) {
+        self.clone_references.clear();
+    }
+
+    /// Unified `CLONE LOOK` shortcut handler shared by the GUI `L` key, UI button side-effect,
+    /// and headless tests. Never reads the displayed HUD framebuffer.
+    pub fn handle_clone_look_shortcut(&mut self, slot_label: &str) -> CloneLookResult {
+        match self.clone_references.len() {
+            0 => self.clone_look(CloneLookTarget::CleanPreview, slot_label),
+            1 => {
+                let ref_rgb = self.clone_references[0].clone();
+                self.clone_look(CloneLookTarget::ImportedRgb(&ref_rgb), slot_label)
+            }
+            _ => {
+                let refs = self.clone_references.clone();
+                let slices: Vec<&[u8]> = refs.iter().map(Vec::as_slice).collect();
+                self.clone_look(CloneLookTarget::MultiPhoto(&slices), slot_label)
+            }
+        }
+    }
+
+    /// Unified `COLOR CLONE` action: compares the ungraded camera `source_rgb` against a clean
+    /// `target` (clean preview, imported photo, or multi-photo reference set), synthesizes a
     /// `33³` Q12 LUT, solves it into the `0 ms` hardware ISP, adapts the `Cloned` spatial
     /// neural head, and activates it in the current custom slot.
-    pub fn clone_look_from_rgb(&mut self, ref_rgb: &[u8], slot_label: &str) {
+    pub fn clone_look(&mut self, target: CloneLookTarget<'_>, slot_label: &str) -> CloneLookResult {
         let src_stats = gm1_lut::extract_oklab_stats_rgb8(&self.source_rgb);
-        let ref_stats = gm1_lut::extract_oklab_stats_rgb8(ref_rgb);
+        let (ref_stats, target_count) = match target {
+            CloneLookTarget::CleanPreview => {
+                let clean = self.render_clean_preview_rgb();
+                (gm1_lut::extract_oklab_stats_rgb8(&clean), 1)
+            }
+            CloneLookTarget::ImportedRgb(rgb) => (gm1_lut::extract_oklab_stats_rgb8(rgb), 1),
+            CloneLookTarget::MultiPhoto(refs) => {
+                let stats: Vec<gm1_lut::OklabStats> = refs
+                    .iter()
+                    .map(|rgb| gm1_lut::extract_oklab_stats_rgb8(rgb))
+                    .collect();
+                (gm1_lut::OklabStats::merge(&stats), refs.len())
+            }
+        };
         gm1_lut::synthesize_color_clone_lut33_into(src_stats, ref_stats, &mut self.base_lut_a);
+        let lut_hash = hash_lut33(&self.base_lut_a);
         let name = gm1_ui_core::FixedName::new(slot_label);
         let lut = Lut3DQ12 {
             size: WORKING_LUT_SIZE,
@@ -903,6 +988,16 @@ impl SimHarness {
         gm1_lut::adapt_cloned_neural_head(ref_stats);
         self.ui.status_toast = gm1_ui_core::FixedName::new("CLONED -> 0ms ISP");
         self.render_frame();
+        CloneLookResult {
+            slot_name: name.as_str().to_string(),
+            lut_hash,
+            target_count,
+        }
+    }
+
+    /// Convenience wrapper cloning from a single imported RGB8 reference frame.
+    pub fn clone_look_from_rgb(&mut self, ref_rgb: &[u8], slot_label: &str) {
+        let _ = self.clone_look(CloneLookTarget::ImportedRgb(ref_rgb), slot_label);
     }
 
     pub fn press_button(&mut self, btn: PhysicalButton) {
@@ -5013,18 +5108,182 @@ mod tests {
 
     #[test]
     fn e2e_journey_5_fuji_film_grain_algorithms_and_persistence() {
-        let mut sim = SimHarness::new(
-            generate_test_scene_rgb(),
-            VirtualSdCard::with_default_luts(),
-        );
+        let scene = generate_test_scene_rgb();
+        let mut sim = SimHarness::new(scene.clone(), VirtualSdCard::with_default_luts());
         let hash_clean = sim.framebuffer().pixel_hash();
 
-        // Open LUT Editor -> switch to FX & HUD tab (GrainAlgo is row 0) -> OrganicHalide + Strong + Large
+        // 1. Verify legacy serialized IDs (0=Off, 1=Weak, 2=Strong, 3=Extra, 4=Trace, 5=Fine)
+        //    round-trip through STORM1_CFG.BIN without renumbering.
+        let legacy_cases = [
+            (0u8, GrainStrength::Off),
+            (1u8, GrainStrength::Weak),
+            (2u8, GrainStrength::Strong),
+            (3u8, GrainStrength::Extra),
+            (4u8, GrainStrength::Trace),
+            (5u8, GrainStrength::Fine),
+        ];
+        for (raw_id, expected) in legacy_cases {
+            let mut cfg = StormConfig::default();
+            cfg.slots[0].params.grain_algo = GrainAlgorithm::OrganicHalide;
+            cfg.slots[0].params.grain_strength = expected;
+            let bytes = cfg.encode();
+            // Byte offset for slot 0: pos(16) + 2 + LUT_NAME_LEN + 13; low nibble is strength ID.
+            assert_eq!(
+                bytes[16 + 2 + gm1_ui_core::LUT_NAME_LEN + 13] & 0x0F,
+                raw_id,
+                "checkpoint=legacy_id_wire_format expected raw_id={raw_id} for {expected:?}"
+            );
+            let decoded = StormConfig::decode(&bytes).expect("decode legacy STORM1_CFG.BIN");
+            assert_eq!(
+                decoded.slots[0].params.grain_strength, expected,
+                "checkpoint=legacy_id_decode raw_id={raw_id}"
+            );
+        }
+
+        // 2. Capture grain-off control shot via the real simulator save path.
+        let out_dir = std::env::temp_dir().join(format!(
+            "gm1_journey5_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        sim.shot_counter = 42;
+        let saved_off = sim.save_shot(&out_dir, 1).expect("save grain-off control");
+        let off_mem = sim
+            .last_capture
+            .clone()
+            .expect("in-memory grain-off capture");
+        let off_disk = image::open(saved_off.directory.join("primary.png"))
+            .expect("decode grain-off primary.png")
+            .to_rgb8();
+        assert_eq!(
+            off_disk.as_raw().as_slice(),
+            off_mem.rgb.as_slice(),
+            "checkpoint=grain_off_disk_parity seed=42"
+        );
+
+        // 3. Open LUT Editor -> FX & HUD tab -> select OrganicHalide -> test GrainStrength dial
+        //    in both directions through Off -> Trace -> Fine -> Weak -> Strong -> Extra + wraparound.
         sim.press_button(PhysicalButton::DpadLeft);
-        sim.tap(620, 50); // Switch to FX & HUD tab
-        sim.rotate_dial(2); // Off -> FastHashLuma -> OrganicHalide
+        sim.tap(620, 50); // Switch to FX & HUD tab (GrainAlgo is row 0)
+        sim.rotate_dial(2); // Off -> FastHashLuma -> OrganicHalide (auto-enables Weak)
         sim.press_button(PhysicalButton::DpadDown); // GrainStrength
-        sim.rotate_dial(1); // Weak -> Strong
+        assert_eq!(
+            sim.view_model().lut_params.grain_strength,
+            GrainStrength::Weak,
+            "checkpoint=grain_algo_auto_weak"
+        );
+
+        // Step backward to Off, then walk forward through full monotonic order + wraparound.
+        sim.rotate_dial(-3); // Weak -> Fine -> Trace -> Off
+        assert_eq!(
+            sim.view_model().lut_params.grain_strength,
+            GrainStrength::Off,
+            "checkpoint=dial_reverse_to_off events=[DpadLeft,Tap(620,50),Dial(+2),DpadDown,Dial(-3)]"
+        );
+        let expected_fwd = [
+            GrainStrength::Trace,
+            GrainStrength::Fine,
+            GrainStrength::Weak,
+            GrainStrength::Strong,
+            GrainStrength::Extra,
+            GrainStrength::Off, // wraparound Extra -> Off
+        ];
+        for (step, expected) in expected_fwd.iter().enumerate() {
+            sim.rotate_dial(1);
+            assert_eq!(
+                sim.view_model().lut_params.grain_strength,
+                *expected,
+                "checkpoint=dial_forward step={} expected={expected:?}",
+                step + 1
+            );
+        }
+        // Reverse wraparound Off -> Extra -> Strong -> Weak -> Fine -> Trace -> Off
+        let expected_rev = [
+            GrainStrength::Extra,
+            GrainStrength::Strong,
+            GrainStrength::Weak,
+            GrainStrength::Fine,
+            GrainStrength::Trace,
+            GrainStrength::Off,
+        ];
+        for (step, expected) in expected_rev.iter().enumerate() {
+            sim.rotate_dial(-1);
+            assert_eq!(
+                sim.view_model().lut_params.grain_strength,
+                *expected,
+                "checkpoint=dial_reverse step={} expected={expected:?}",
+                step + 1
+            );
+        }
+
+        // Helper to measure mean absolute difference on a central 160x120 textured crop.
+        let crop_mad = |a: &[u8], b: &[u8]| -> f64 {
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            for y in 180..300 {
+                for x in 280..440 {
+                    let idx = (y * 720 + x) * 3;
+                    for c in 0..3 {
+                        sum += a[idx + c].abs_diff(b[idx + c]) as u64;
+                        count += 1;
+                    }
+                }
+            }
+            sum as f64 / count as f64
+        };
+
+        // 4. Exercise Trace and Fine through the real dial + shutter save path.
+        sim.rotate_dial(1); // Off -> Trace
+        assert_eq!(
+            sim.view_model().lut_params.grain_strength,
+            GrainStrength::Trace
+        );
+        sim.shot_counter = 42;
+        let saved_trace = sim.save_shot(&out_dir, 2).expect("save Trace shot");
+        let trace_disk = image::open(saved_trace.directory.join("primary.png"))
+            .expect("decode Trace primary.png")
+            .to_rgb8();
+        assert_eq!(
+            trace_disk.as_raw().as_slice(),
+            sim.last_capture.as_ref().unwrap().rgb.as_slice(),
+            "checkpoint=trace_disk_parity seed=42"
+        );
+        let mad_trace = crop_mad(off_disk.as_raw(), trace_disk.as_raw());
+        assert!(
+            mad_trace > 0.0,
+            "checkpoint=trace_crop_diff expected > 0, got {mad_trace}"
+        );
+
+        sim.rotate_dial(1); // Trace -> Fine
+        assert_eq!(
+            sim.view_model().lut_params.grain_strength,
+            GrainStrength::Fine
+        );
+        sim.shot_counter = 42;
+        let saved_fine = sim.save_shot(&out_dir, 3).expect("save Fine shot");
+        let fine_disk = image::open(saved_fine.directory.join("primary.png"))
+            .expect("decode Fine primary.png")
+            .to_rgb8();
+        assert_eq!(
+            fine_disk.as_raw().as_slice(),
+            sim.last_capture.as_ref().unwrap().rgb.as_slice(),
+            "checkpoint=fine_disk_parity seed=42"
+        );
+        let mad_fine = crop_mad(off_disk.as_raw(), fine_disk.as_raw());
+        assert!(
+            mad_fine > mad_trace,
+            "checkpoint=fine_gt_trace mad_fine={mad_fine:.3} mad_trace={mad_trace:.3}"
+        );
+
+        // 5. Dial to Strong + Large, save custom slot, return to Live View, capture primary.
+        sim.rotate_dial(2); // Fine -> Weak -> Strong
+        assert_eq!(
+            sim.view_model().lut_params.grain_strength,
+            GrainStrength::Strong
+        );
         sim.press_button(PhysicalButton::DpadDown); // GrainSize
         sim.rotate_dial(1); // Small -> Large
 
@@ -5036,12 +5295,67 @@ mod tests {
         let hash_grain = sim.framebuffer().pixel_hash();
         assert_ne!(hash_clean, hash_grain);
 
-        // Reboot and verify grain settings persisted in STORM1_CFG.BIN
+        sim.shot_counter = 42;
+        let saved_strong = sim.save_shot(&out_dir, 4).expect("save Strong shot");
+        let strong_mem = sim.last_capture.clone().expect("Strong in-memory capture");
+        let strong_disk = image::open(saved_strong.directory.join("primary.png"))
+            .expect("decode Strong primary.png")
+            .to_rgb8();
+        assert_eq!(
+            strong_disk.as_raw().as_slice(),
+            strong_mem.rgb.as_slice(),
+            "checkpoint=strong_disk_parity seed=42"
+        );
+        let mad_strong = crop_mad(off_disk.as_raw(), strong_disk.as_raw());
+        assert!(
+            mad_strong > mad_fine,
+            "checkpoint=strong_gt_fine mad_strong={mad_strong:.3} mad_fine={mad_fine:.3}"
+        );
+
+        // 6. Reboot and verify settings + bit-identical saved PNG with the same fixed seed.
         sim.reboot();
         let p = sim.view_model().lut_params;
         assert_eq!(p.grain_algo, GrainAlgorithm::OrganicHalide);
         assert_eq!(p.grain_strength, GrainStrength::Strong);
         assert_eq!(p.grain_size, gm1_lut::GrainSize::Large);
+
+        sim.shot_counter = 42;
+        let saved_reboot = sim.save_shot(&out_dir, 5).expect("save post-reboot shot");
+        let reboot_disk = image::open(saved_reboot.directory.join("primary.png"))
+            .expect("decode post-reboot primary.png")
+            .to_rgb8();
+        assert_eq!(
+            reboot_disk.as_raw(),
+            strong_disk.as_raw(),
+            "checkpoint=reboot_bit_exact_primary seed=42"
+        );
+
+        // 7. Repeat with HUD overlays enabled: HUD framebuffer must change, saved photo identical.
+        let hud_before = sim.framebuffer().pixel_hash();
+        sim.toggle_zebra();
+        sim.toggle_split_compare();
+        sim.toggle_perf_overlay();
+        sim.render_frame();
+        let hud_after = sim.framebuffer().pixel_hash();
+        assert_ne!(
+            hud_before, hud_after,
+            "checkpoint=overlays_change_hud_framebuffer"
+        );
+
+        sim.shot_counter = 42;
+        let saved_overlay = sim
+            .save_shot(&out_dir, 6)
+            .expect("save shot with overlays enabled");
+        let overlay_disk = image::open(saved_overlay.directory.join("primary.png"))
+            .expect("decode overlay primary.png")
+            .to_rgb8();
+        assert_eq!(
+            overlay_disk.as_raw(),
+            strong_disk.as_raw(),
+            "checkpoint=overlays_do_not_contaminate_saved_photo seed=42"
+        );
+
+        let _ = std::fs::remove_dir_all(&out_dir);
     }
 
     #[test]
