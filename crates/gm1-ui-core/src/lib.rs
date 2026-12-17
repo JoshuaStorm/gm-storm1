@@ -2199,7 +2199,7 @@ mod tests {
         let mut ui = UiController::default();
         let baseline = ui.estimated_shot_ms();
         ui.active_slot_mut().params.halation = HalationMode::Cine800T;
-        assert_eq!(ui.estimated_shot_ms(), baseline + 7650);
+        assert_eq!(ui.estimated_shot_ms(), baseline + 6550);
         ui.studio_mut().0[studio::Studio::HALATION_GAIN] = 0;
         assert_eq!(ui.estimated_shot_ms(), baseline);
     }
@@ -2209,7 +2209,7 @@ mod tests {
         let mut ui = UiController::default();
         ui.active_slot_mut().engine_mode = LutEngineMode::ModeB17_L1Cache;
         let base_ms = ui.estimated_shot_ms();
-        assert_eq!(base_ms, 12460);
+        assert_eq!(base_ms, 11160);
         ui.start_capture_progress();
         assert!(
             ui.capture_total_frames > 240,

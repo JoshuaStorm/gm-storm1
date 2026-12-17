@@ -35,7 +35,7 @@ class TestArmPerfBudgets(unittest.TestCase):
 
         self.assertLess(metrics["lab_tape_sensor_echo_64x32"]["insns"], 3_200_000)
         self.assertGreater(metrics["workflow_mode_b17_l1_est"]["insns"], 720 * 480)
-        self.assertLess(metrics["workflow_mode_b17_l1_est"]["insns"], 68_000_000)
+        self.assertLess(metrics["workflow_mode_b17_l1_est"]["insns"], 58_000_000)
 
         # Tightened post-optimization regression ceilings (ARMv7-A instruction counts)
         self.assertLess(metrics["workflow_1btn_iso_dial_tick"]["insns"], 10_000)
@@ -52,7 +52,7 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["grain_organic_halide_large"]["insns"], 1_650_000)
         self.assertLess(metrics["grain_halide_coprime_large"]["insns"], 1_900_000)
         self.assertLess(metrics["grain_color_dye_cloud_large"]["insns"], 3_750_000)
-        self.assertLess(metrics["fx_halation_cine800t"]["insns"], 90_000_000)
+        self.assertLess(metrics["fx_halation_cine800t"]["insns"], 82_000_000)
         self.assertLess(metrics["fx_light_leak_dual"]["insns"], 14_000_000)
         self.assertLess(metrics["fx_glitch_bent_cmos"]["insns"], 23_000_000)
 
