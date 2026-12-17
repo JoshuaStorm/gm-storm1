@@ -8,11 +8,15 @@ from unittest.mock import patch
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _artifacts import SKIP_REASON, firmware_artifacts_available  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "bringup"))
 import gm1_bringup  # type: ignore  # noqa: E402
 
 
+@unittest.skipUnless(firmware_artifacts_available(), SKIP_REASON)
 class TestGm1Bringup(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

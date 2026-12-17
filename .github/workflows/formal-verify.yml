@@ -35,7 +35,7 @@ jobs:
       - name: Format & Clippy lints
         run: |
           cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings -A clippy::chunks_exact_to_as_chunks
+          cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Rust unit, color-science & headless E2E tests
         run: cargo test --workspace
@@ -52,14 +52,7 @@ jobs:
       - name: Run Unicorn ARMv7-A emulation, perf budgets & host Python tests
         run: |
           python3 -m pip install --quiet unicorn z3-solver
-          python3 -m unittest -v \
-            tests/e2e/test_unicorn_arm_payload.py \
-            tests/e2e/test_perf_budgets.py \
-            tests/test_arm_stack.py \
-            tests/test_coverage_map.py \
-            tests/test_numeric_proofs.py \
-            tests/test_lut_pack.py \
-            tests/test_superopt.py
+          python3 -m unittest discover -s tests -v
 
       - name: Regenerate coverage for this revision
         run: python3 tools/coverage_report.py --write-docs
