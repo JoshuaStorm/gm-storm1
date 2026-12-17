@@ -27,6 +27,18 @@ These are static findings and emulator observations. Stock hardware callback con
 | **Screen Startup Dispatcher** (`startup screen %d`) | `0x00013bfe` | Thumb-2 (2B aligned) | Called by `FUN_000273ac`; dispatches screen init (`FUN_001a76ac`, `thunk_FUN_00015424`). | 10 B (`NOP` + `LDR.W PC`) |
 | **IPC Message Receiver** (`recv msg=0x%x`) | `0x00049224` | Thumb-2 (4B aligned) | Called by `FUN_0003702e`; receives MN103 ↔ ARM IPC command words. | 8 B (`LDR.W PC`) |
 
+## 2c. Video Recording Boundary (Task 15 — Passive Observer Only)
+
+Preview word 36 (`gm1_preview_frame`) and still capture word 33 (`gm1_capture_frame`) do **not** establish a movie callback. Stock firmware retains recording, encoding, audio, and file ownership.
+
+| Boundary property | Status | Evidence / Constraint |
+| --- | --- | --- |
+| Start / Stop / Cancel lifecycle | **Unknown on physical body** (offline contract defined) | Modeled via opt-in dispatch word 43 (`gm1_video_hook` events `1=START`, `3=STOP`, `4=ABORT`). No stock movie trampoline installed by default. |
+| Frame handoff format & stride | **Inferred** (`YUYV` 4:2:2 or `NV12` 4:2:0) | Adapter validates `owner == 1`, even `width >= 2`, `stride >= min_stride`, and `bytes >= min_bytes`; rejects unknown fourCCs (`INVALID`) without mutating pixels. |
+| Timestamps & audio sync | **Unknown on physical body** | Stock firmware owns encoder timestamps and audio track muxing; observer never delays or buffers frames. |
+| Buffer ownership & release | **Contract-enforced** | Borrowed read-only `CameraFrame` pointer is handed synchronously to stock `VideoFrameSink` at most once per valid frame and never retained after return. |
+| Still-shot isolation | **Verified offline (host + Unicorn)** | Uses dedicated `VIDEO_IN_USE` lock and `VideoStats` (`36 B`); never touches `RUNTIME_IN_USE`, `shot_counter`, roll counters, or settings sectors. |
+
 ## 2b. Inferred `03_armcode.decoded.bin` Runtime RAM Structs (Ghidra Literal-Pool Trace)
 
 | Symbol / Role | Literal Pool Site | Resolved RAM Address | Candidate Field Offsets (from `build/ghidra_armcode_decompiled.c`) |
@@ -52,6 +64,7 @@ Default packages install no hooks. The opt-in patcher redirects only the touch h
 | 36 | Grade a disposable CPU-owned YUYV preview copy using the word 33 descriptor. Drop it on contention. Never pass the stock front plane or active producer buffer. See [Analog Lab](ANALOG_LAB.md). |
 | 37–41 | Studio persistence, audio, brackets, metadata and snap focus. See the [Studio adapter contract](STUDIO.md#capture-adapter). |
 | 42 | Optional synchronous [save acknowledgement](STUDIO.md#save-acknowledgement) in place of word 33. Do not call both for one exposure. |
+| 43 | Opt-in passive video recording observer (`gm1_video_hook`). Observes `START`/`FRAME`/`STOP`/`ABORT` with bounded `VideoStats`, passes valid `YUYV`/`NV12` frames through unchanged to `VideoFrameSink` once without retaining pointers, and leaves still-shot state untouched. Keep disabled until physical recording qualification under [BRINGUP.md](BRINGUP.md). |
 
 The worker must reserve its scratch separately from the arena, live frame, capture and display buffers. The SD driver receives synchronous operations. Begin (0) creates a private transaction for the slot path. Append (1) writes cube chunks of up to 512 bytes. Stage config (2) stores the configuration, stage source (5) stores the Q12 file and stage tools (6) stores the Studio sector. Commit (3) publishes all four together and abort (4) discards them. Return exact byte counts on transfers and zero on successful control operations. Keep every previous file recoverable until commit succeeds. The driver is responsible for recovery after power loss. No real camera driver has been verified.
 

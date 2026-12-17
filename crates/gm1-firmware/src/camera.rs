@@ -1194,3 +1194,293 @@ pub unsafe extern "C" fn gm1_snap_position(table: *const u16, len: usize) -> u32
     }
     u32::from(position)
 }
+
+/// Bounded passive video observer statistics (`36` bytes, C-ABI safe).
+/// Stock firmware retains full ownership of recording, encoding, audio, and file I/O.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoStats {
+    /// `0` = Idle, `1` = Recording.
+    pub state: u32,
+    /// `0` = Disabled (direct passthrough), `1` = Enabled observer.
+    pub enabled: u32,
+    pub clip_count: u32,
+    pub abort_count: u32,
+    pub clip_frames: u32,
+    pub total_frames: u32,
+    pub rejected_frames: u32,
+    pub last_width: u32,
+    pub last_height: u32,
+}
+
+/// Stock encoder handoff callback receiving the unmodified borrowed `CameraFrame` descriptor.
+pub type VideoFrameSink = unsafe extern "C" fn(*const CameraFrame) -> u32;
+
+pub const VIDEO_EVENT_QUERY: u32 = 0;
+pub const VIDEO_EVENT_START: u32 = 1;
+pub const VIDEO_EVENT_FRAME: u32 = 2;
+pub const VIDEO_EVENT_STOP: u32 = 3;
+pub const VIDEO_EVENT_ABORT: u32 = 4;
+pub const VIDEO_EVENT_DISABLE: u32 = 5;
+pub const VIDEO_EVENT_ENABLE: u32 = 6;
+
+const VIDEO_FOURCC_NV12: u32 = u32::from_le_bytes(*b"NV12");
+static VIDEO_IN_USE: AtomicBool = AtomicBool::new(false);
+static mut VIDEO_STATE: VideoStats = VideoStats {
+    state: 0,
+    enabled: 0,
+    clip_count: 0,
+    abort_count: 0,
+    clip_frames: 0,
+    total_frames: 0,
+    rejected_frames: 0,
+    last_width: 0,
+    last_height: 0,
+};
+
+fn valid_video_frame(f: &CameraFrame) -> bool {
+    if f.owner != 1 || f.width < 2 || f.height < 2 || !f.width.is_multiple_of(2) {
+        return false;
+    }
+    let min_bytes = match f.format {
+        YUYV => {
+            let Some(min_stride) = f.width.checked_mul(2) else {
+                return false;
+            };
+            if f.stride < min_stride {
+                return false;
+            }
+            f.stride.checked_mul(f.height)
+        }
+        VIDEO_FOURCC_NV12 => {
+            if !f.height.is_multiple_of(2) || f.stride < f.width {
+                return false;
+            }
+            f.stride
+                .checked_mul(f.height)
+                .and_then(|y| y.checked_add(y / 2))
+        }
+        _ => return false,
+    };
+    let Some(min_bytes) = min_bytes else {
+        return false;
+    };
+    f.bytes >= min_bytes && external(f.data, f.bytes)
+}
+
+/// Opt-in passive video recording observer (dispatch word 43).
+///
+/// Observes recording lifecycle (`START`, `FRAME`, `STOP`, `ABORT`) with bounded counters and
+/// hands every valid frame through unchanged to `sink` exactly once without retaining the
+/// borrowed pointer or touching still-shot seeds, roll counters, or settings.
+///
+/// # Safety
+/// `frame` (when non-null) must point to a valid aligned `CameraFrame` descriptor.
+/// `out_stats` (when non-null) must point to writable external memory for `VideoStats`.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_video_hook(
+    event: u32,
+    frame: *const CameraFrame,
+    sink: Option<VideoFrameSink>,
+    out_stats: *mut VideoStats,
+) -> u32 {
+    if !out_stats.is_null()
+        && (!out_stats.is_aligned()
+            || !external(out_stats.cast(), core::mem::size_of::<VideoStats>()))
+    {
+        return INVALID;
+    }
+    let Some(_lease) = RuntimeLease::try_lock(&VIDEO_IN_USE) else {
+        return BUSY;
+    };
+    let st = &mut *core::ptr::addr_of_mut!(VIDEO_STATE);
+    let rc = match event {
+        VIDEO_EVENT_QUERY => 0,
+        VIDEO_EVENT_DISABLE => {
+            st.enabled = 0;
+            0
+        }
+        VIDEO_EVENT_ENABLE => {
+            st.enabled = 1;
+            0
+        }
+        VIDEO_EVENT_START => {
+            if st.state != 0 {
+                1
+            } else {
+                st.state = 1;
+                st.clip_frames = 0;
+                st.clip_count = st.clip_count.saturating_add(1);
+                0
+            }
+        }
+        VIDEO_EVENT_STOP => {
+            if st.state == 0 {
+                1
+            } else {
+                st.state = 0;
+                0
+            }
+        }
+        VIDEO_EVENT_ABORT => {
+            st.state = 0;
+            st.clip_frames = 0;
+            st.abort_count = st.abort_count.saturating_add(1);
+            0
+        }
+        VIDEO_EVENT_FRAME => {
+            if frame.is_null()
+                || !frame.is_aligned()
+                || !external(frame.cast(), core::mem::size_of::<CameraFrame>())
+            {
+                st.rejected_frames = st.rejected_frames.saturating_add(1);
+                INVALID
+            } else {
+                let desc = frame.read();
+                if !valid_video_frame(&desc) {
+                    st.rejected_frames = st.rejected_frames.saturating_add(1);
+                    INVALID
+                } else if st.enabled == 0 {
+                    // Disabled observer: hand through unchanged immediately without gating stock encoder.
+                    if let Some(cb) = sink {
+                        cb(frame)
+                    } else {
+                        0
+                    }
+                } else if st.state != 1 {
+                    st.rejected_frames = st.rejected_frames.saturating_add(1);
+                    1
+                } else {
+                    st.clip_frames = st.clip_frames.saturating_add(1);
+                    st.total_frames = st.total_frames.saturating_add(1);
+                    st.last_width = desc.width as u32;
+                    st.last_height = desc.height as u32;
+                    if let Some(cb) = sink {
+                        cb(frame)
+                    } else {
+                        0
+                    }
+                }
+            }
+        }
+        _ => INVALID,
+    };
+    if !out_stats.is_null() {
+        out_stats.write(*st);
+        Armv7CacheControl.clean_dcache_range(out_stats.cast(), core::mem::size_of::<VideoStats>());
+    }
+    rc
+}
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+    use core::sync::atomic::AtomicU32;
+
+    static SINK_CALLS: AtomicU32 = AtomicU32::new(0);
+    static LAST_PTR: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C" fn mock_sink(frame: *const CameraFrame) -> u32 {
+        SINK_CALLS.fetch_add(1, Ordering::Relaxed);
+        LAST_PTR.store((*frame).data as usize as u32, Ordering::Relaxed);
+        0
+    }
+
+    #[test]
+    fn video_hook_lifecycle_contention_passthrough_and_still_isolation() {
+        unsafe {
+            SINK_CALLS.store(0, Ordering::Relaxed);
+            // Reset static observer state for isolated host test.
+            *core::ptr::addr_of_mut!(VIDEO_STATE) = VideoStats::default();
+
+            let mut stats = VideoStats::default();
+            let mut raw = [0x5Au8; 64 * 48 * 2 + 64];
+            let orig = raw;
+            let frame = CameraFrame {
+                data: raw.as_mut_ptr().add(32),
+                bytes: 64 * 48 * 2,
+                width: 64,
+                height: 48,
+                stride: 64 * 2,
+                format: YUYV,
+                owner: 1,
+            };
+
+            // 1. Disabled observer hands valid frame straight through unchanged.
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_FRAME, &frame, Some(mock_sink), &mut stats),
+                0
+            );
+            assert_eq!(SINK_CALLS.load(Ordering::Relaxed), 1);
+            assert_eq!(raw, orig);
+
+            // 2. Enable observer -> frame before START is rejected without invoking sink.
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_ENABLE, core::ptr::null(), None, &mut stats),
+                0
+            );
+            assert_eq!(stats.enabled, 1);
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_FRAME, &frame, Some(mock_sink), &mut stats),
+                1
+            );
+            assert_eq!(SINK_CALLS.load(Ordering::Relaxed), 1);
+
+            // 3. START -> repeated START rejected -> 2 valid frames -> STOP -> repeated STOP rejected.
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_START, core::ptr::null(), None, &mut stats),
+                0
+            );
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_START, core::ptr::null(), None, &mut stats),
+                1
+            );
+            for _ in 0..2 {
+                assert_eq!(
+                    gm1_video_hook(VIDEO_EVENT_FRAME, &frame, Some(mock_sink), &mut stats),
+                    0
+                );
+            }
+            assert_eq!(stats.clip_frames, 2);
+            assert_eq!(stats.total_frames, 2);
+            assert_eq!(SINK_CALLS.load(Ordering::Relaxed), 3);
+            assert_eq!(raw, orig);
+
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_STOP, core::ptr::null(), None, &mut stats),
+                0
+            );
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_STOP, core::ptr::null(), None, &mut stats),
+                1
+            );
+
+            // 4. Restart -> ABORT resets active clip cleanly; invalid format rejected cleanly.
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_START, core::ptr::null(), None, &mut stats),
+                0
+            );
+            let mut bad = frame;
+            bad.format = u32::from_le_bytes(*b"RGBA");
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_FRAME, &bad, Some(mock_sink), &mut stats),
+                INVALID
+            );
+            assert_eq!(SINK_CALLS.load(Ordering::Relaxed), 3);
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_ABORT, core::ptr::null(), None, &mut stats),
+                0
+            );
+            assert_eq!(stats.state, 0);
+            assert_eq!(stats.abort_count, 1);
+
+            // 5. Contention returns BUSY without blocking.
+            VIDEO_IN_USE.store(true, Ordering::Release);
+            assert_eq!(
+                gm1_video_hook(VIDEO_EVENT_FRAME, &frame, Some(mock_sink), &mut stats),
+                BUSY
+            );
+            VIDEO_IN_USE.store(false, Ordering::Release);
+        }
+    }
+}
