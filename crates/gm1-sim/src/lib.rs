@@ -2,4 +2,5 @@
 
 pub mod harness;
 pub mod raw;
+pub mod recipe_bundle;
 pub mod scenes;
