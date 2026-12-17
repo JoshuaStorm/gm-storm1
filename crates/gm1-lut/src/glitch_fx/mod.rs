@@ -12,6 +12,7 @@ pub mod analog;
 pub mod digital;
 pub mod geometry;
 pub mod organic;
+pub mod reactive;
 pub mod synthesis;
 
 pub use analog::{apply_analog_rgb8, AnalogMode};

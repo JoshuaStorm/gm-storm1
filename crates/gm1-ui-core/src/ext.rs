@@ -7,6 +7,7 @@
 
 use gm1_lut::diffusion::{DiffusionGrade, DiffusionProfile};
 use gm1_lut::film_stock::{DevProcess, FilmDevConfig, FilmStock, PrintResponse};
+use gm1_lut::glitch_fx::reactive::{ReactiveConfig, ReactivePatch};
 use gm1_lut::glitch_fx::{ExtremeRack, RACK_SERIALIZED_BYTES};
 use gm1_lut::grain_textures::{GrainTexture, GrainTextureConfig};
 use gm1_lut::lens::{AspectRatio, LensConfig, LensProfile};
@@ -96,6 +97,8 @@ pub struct SlotExt {
     pub print_response: PrintResponse,
     /// Simulated yellow filter layer (`0..=15`).
     pub yellow_filter: u8,
+    /// Scene-reactive analog synthesis configuration (3 bytes in `STEX` v1 reserved tail).
+    pub reactive: ReactiveConfig,
 }
 
 impl Default for SlotExt {
@@ -123,6 +126,7 @@ impl Default for SlotExt {
             dev_process: DevProcess::StandardC41,
             print_response: PrintResponse::ScanNeutral,
             yellow_filter: 0,
+            reactive: ReactiveConfig::default(),
         }
     }
 }
@@ -233,6 +237,9 @@ impl SlotExt {
         dst[56] = self.dev_process as u8;
         dst[57] = self.print_response as u8;
         dst[58] = self.yellow_filter.min(15);
+        dst[59] = self.reactive.patch as u8;
+        dst[60] = self.reactive.intensity.min(100);
+        dst[61] = self.reactive.decay.min(15);
     }
 
     fn decode_from(src: &[u8]) -> Self {
@@ -272,6 +279,11 @@ impl SlotExt {
             dev_process: DevProcess::from_u8(src.get(56).copied().unwrap_or(0)),
             print_response: PrintResponse::from_u8(src.get(57).copied().unwrap_or(0)),
             yellow_filter: src.get(58).copied().unwrap_or(0).min(15),
+            reactive: ReactiveConfig {
+                patch: ReactivePatch::from_u8(src.get(59).copied().unwrap_or(0)),
+                intensity: src.get(60).copied().unwrap_or(0).min(100),
+                decay: src.get(61).copied().map(|v| v.min(15)).unwrap_or(8),
+            },
         }
     }
 }
