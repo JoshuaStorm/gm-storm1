@@ -81,3 +81,39 @@ The payload cannot determine whether an interrupted external write landed. The a
 Use `cargo run -p gm1-sim --release -- --image tests/testImage.jpeg --capture-dir build/shots` for a single capture. To continue from a particular result, add `--resume-shot build/shots/shot-ID` with the actual directory name. Choose the newest successful exposure for the current roll. Selecting an older one deliberately restores an earlier snapshot. Load the same LUT assets first. Recovery validates the primary, receipt and active LUTs and restores the settings sectors and next seed. Contact sheets and temporal buffers are session-only.
 
 An interrupted save may leave a hidden `.pending-ID` folder. These folders are never resumed. Check for a published `shot-ID` before retrying. If the directory flush warns after publication, check the photo and receipt again after reopening the volume.
+
+## Storage formats and migration
+
+GM-STORM1 keeps legacy settings untouched in their original 512-byte sectors and stores newer per-slot controls in a third 512-byte sector so older cards and PRINT recipes continue to render identically.
+
+| Artifact | Path / Magic | Size | Contents |
+| --- | --- | --- | --- |
+| Primary config | `/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN` (`STM1` v1) | 512 B | Header (`0..8`), roll counters (`8..16`, `506..508`), 5 × 80 B slots (`16..416`), 5 × 18 B Analog Lab tails (`416..506`), IEEE CRC32 (`508..512`). Preserved wire IDs for `GrainStrength` (`0=Off, 1=Weak, 2=Strong, 3=Extra, 4=Trace, 5=Fine`). |
+| Studio tools | `/PRIVATE/LUMIX/LUTS/STORM1_TOOLS.BIN` (`STTL` v1) | 512 B | Header (`0..8`), 5 × 90 B nibble-packed `Studio` banks (`8..458`, 180 nibbles per slot), reserved (`458..508`), IEEE CRC32 (`508..512`). Studio index `100` (`Studio::NEGATIVE`) remains PRINT Negative (`0=Off, 1=Warm, ...`). |
+| Extended settings | `/PRIVATE/LUMIX/LUTS/STORM1_EXT.BIN` (`STEX` v1) | 512 B | Header (`0..4` magic `STEX`, `4` version `1`, `5` flags, `6..8` slot record size `96` LE), 5 × 96 B `SlotExt` records (`8..488`), global reserved (`488..508`), IEEE CRC32 (`508..512`). |
+| Capture sidecar | `settings.bin` (`GM1S` v1) + optional `ext.bin` (`STEX` v1) | 1,044 B (+ 512 B) | `GM1S` keeps its fixed 1,044-byte ABI (`header + STM1 + STTL + CRC32`). Desktop saves also write optional `ext.bin` when extended settings are non-default. |
+| Recovery receipt | `resume.bin` (`SHOT1` / `SHOT2`) | 1,065 B / 1,577 B | `SHOT2` appends the 512-byte `STEX` sector before the outer CRC32. `SHOT1` receipts remain readable and restore neutral `ExtToolkit::default()`. |
+| Portable bundle | `*.gm1r` (`GM1R`) | Variable | Header, metadata strings, `STM1` + `STTL` sectors, embedded `.cube` assets, and outer CRC32. |
+
+### `SlotExt` layout (`96` bytes per slot in `STORM1_EXT.BIN`)
+
+| Offset | Field | Default | Notes |
+| --- | --- | --- | --- |
+| `0` | `grain_texture` | `0` (`Off`) | `GrainTexture` (`0=Off, 1..=8`) |
+| `1` | `grain_texture_strength` | `0` (`Off`) | `GrainStrength` legacy wire ID (`0..=5`) |
+| `2` | `grain_texture_size` | `0` (`Small`) | `GrainSize` (`0..=2`) |
+| `3` | `diffusion_profile` | `0` (`Off`) | `DiffusionProfile` (`0=Off, 1..=10`) |
+| `4` | `diffusion_grade` | `0` (`Off`) | `DiffusionGrade` (`0=Off, 1=1/16..5=Full`) |
+| `5` | `film_stock` | `0` (`Off`) | `FilmStock` (`0=Off, 1..=5`), separate from `Studio::NEGATIVE` |
+| `6..14` | `film_push_pull`, `crossover`, `paper_grade`, `cmy[3]`, `scan_gamma`, `bloom` | `0` | Signed/clamped `FilmDevConfig` parameters |
+| `14..16` | `lens_profile`, `lens_aperture_tenths` | `0`, `0` | `LensProfile` (`0=Off, 1..=6`); `0` = telemetry/default aperture |
+| `16` | `aspect_ratio` | `0` (`4:3`) | `AspectRatio` (`0=4:3, 1=3:2, 2=1:1`) |
+| `17..20` | `highlight_protect_mode`, `headroom_target`, `latched_ev_thirds` | `0`, `0`, `0` | `0=Off, 1=SuggestEV, 2=LatchShutter` |
+| `20..56` | `extreme_rack_bytes` | Neutral rack | Exact 36-byte `ExtremeRack::encode()` payload |
+| `56..96` | Reserved | `0` | Ignored by v1 readers for minor forward compatibility |
+
+### Defaults and migration rules
+
+- **Missing `STORM1_EXT.BIN`:** Boots cleanly with `ExtToolkit::default()` (all extended features `Off`/neutral). Existing `STM1` and `STTL` recipes—including PRINT `Studio::NEGATIVE = 1` (Warm)—render identically.
+- **Corrupt `STORM1_EXT.BIN`:** Truncated files, bad magic, invalid record size, or CRC32 mismatch are rejected without mutating valid `STM1`/`STTL` slots; boot falls back to neutral defaults.
+- **Future versions:** Unknown major versions (`version != 1`) are rejected cleanly to avoid misparsing breaking layouts. Nonzero trailing bytes in reserved v1 regions (`56..96` per slot, `488..508` global) with a valid CRC32 are ignored so minor extensions remain readable.

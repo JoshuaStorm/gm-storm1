@@ -2,6 +2,7 @@
 
 //! `#![no_std]` headless UI state machine, input remapper, and Lumix L10-inspired LUT editor model.
 
+pub mod ext;
 pub mod input;
 pub mod shooting;
 pub mod studio;
@@ -836,6 +837,7 @@ pub struct UiViewModel {
 pub struct UiController {
     pub audio_level: u8,
     pub tools: studio::Toolkit,
+    pub ext: ext::ExtToolkit,
     pub studio_cursor: u8,
     pub mapper: InputMapper,
     pub shell_mode: ShellMode,
@@ -935,6 +937,7 @@ impl UiController {
             preview_quality: Default::default(),
             audio_level: 0,
             tools: Default::default(),
+            ext: Default::default(),
             studio_cursor: 0,
             lab_cursor: 0,
             glitch_rack_tab: GlitchRackTab::Digital,
@@ -1006,6 +1009,16 @@ impl UiController {
     pub fn active_slot_mut(&mut self) -> &mut CustomSlot {
         let idx = (self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1);
         &mut self.config.slots[idx]
+    }
+
+    pub fn ext(&self) -> &ext::SlotExt {
+        let idx = (self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1);
+        &self.ext.0[idx]
+    }
+
+    pub fn ext_mut(&mut self) -> &mut ext::SlotExt {
+        let idx = (self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1);
+        &mut self.ext.0[idx]
     }
 
     /// Processes a raw hardware event through `InputMapper` and updates state.

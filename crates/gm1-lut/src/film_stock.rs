@@ -119,28 +119,11 @@ impl FilmDevConfig {
             && self.scan_gamma == 0
     }
 
-    /// Maps existing Studio Print bytes (`100..110`) plus live exposure/ISO into a
-    /// `FilmDevConfig` while preserving legacy defaults when untouched.
-    pub fn from_studio_and_exposure(v: &[u8; 180], ev_thirds: i8, iso_speed: u16) -> Self {
-        let stock = FilmStock::from_u8(v[100]);
-        if stock == FilmStock::Off {
-            return Self::default();
-        }
-        Self {
-            stock,
-            exposure_ev_thirds: ev_thirds.clamp(-9, 9),
-            iso_speed: iso_speed.clamp(50, 25600),
-            push_pull_stops: ((i32::from(v[102]) - 8) / 3).clamp(-2, 3) as i8,
-            crossover: v[106].min(15),
-            paper_grade: ((i32::from(v[101]) - 2).clamp(-2, 2)) as i8,
-            cmy_filtration: [
-                (i32::from(v[103]) - 8).clamp(-8, 8) as i8,
-                (i32::from(v[104]) - 8).clamp(-8, 8) as i8,
-                (i32::from(v[105]) - 8).clamp(-8, 8) as i8,
-            ],
-            scan_gamma: ((i32::from(v[108]) - 8) / 2).clamp(-4, 4) as i8,
-            bloom: v[109].min(15),
-        }
+    /// Legacy compatibility shim: Studio byte 100 (`Studio::NEGATIVE`) belongs exclusively to
+    /// PRINT Negative (`0=Off, 1=Warm, ...`) and must never activate a calibrated `FilmStock`.
+    /// Callers must construct `FilmDevConfig` from `SlotExt::film_dev_config` (`STORM1_EXT.BIN`).
+    pub fn from_studio_and_exposure(_v: &[u8; 180], _ev_thirds: i8, _iso_speed: u16) -> Self {
+        Self::default()
     }
 }
 

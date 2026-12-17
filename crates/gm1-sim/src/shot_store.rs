@@ -1,8 +1,13 @@
 //! Simulator capture transactions. A single directory rename publishes the
 //! primary and its post-exposure state together. Hidden staging dirs are inert.
-use crate::harness::{SimHarness, VirtualSdCard, CFG_PATH, LUT_DIR, TOOLS_PATH};
+use crate::harness::{SimHarness, VirtualSdCard, CFG_PATH, EXT_PATH, LUT_DIR, TOOLS_PATH};
 use gm1_hal::StorageDriver;
-use gm1_ui_core::{crc32_ieee, studio::Toolkit, StormConfig};
+use gm1_ui_core::{
+    crc32_ieee,
+    ext::{ExtToolkit, STORM_EXT_BYTES},
+    studio::Toolkit,
+    StormConfig,
+};
 use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
 use std::{
     fs,
@@ -36,11 +41,14 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// Magic, exposure ID, next seed, primary CRC, two sectors, LUT CRCs and receipt CRC.
+// SHOT1: Magic(5), exposure ID(16), next seed(4), primary CRC(4), two sectors(1024), LUT CRCs(8), receipt CRC(4).
+// SHOT2: Same layout with 512-byte STEX extension sector inserted before the receipt CRC.
 const CONFIG: usize = 5 + 16 + 4 + 4;
 const TOOLS: usize = CONFIG + gm1_ui_core::STORM_CFG_BYTES;
 const ASSETS: usize = TOOLS + gm1_ui_core::STORM_CFG_BYTES;
-const CHECKSUM: usize = ASSETS + 8;
+const CHECKSUM_V1: usize = ASSETS + 8;
+const EXT_OFFSET: usize = CHECKSUM_V1;
+const CHECKSUM_V2: usize = EXT_OFFSET + STORM_EXT_BYTES;
 
 fn assets(sd: &VirtualSdCard, cfg: &StormConfig) -> Result<[u8; 8], String> {
     let slot = &cfg.slots[cfg.active_slot as usize];
@@ -83,15 +91,18 @@ impl SimHarness {
         let lut_crc = assets(&self.sd, &self.ui.config)?;
         fs::create_dir(&temp).map_err(|e| e.to_string())?;
         let mut warnings = Vec::new();
+        let ext_bytes = self.ui.ext.encode();
+        let ext_non_default = !self.ui.ext.is_neutral();
         let result = self.capture_with(|photo, brackets, cfg, tools| {
             let primary = png(&photo.rgb, photo.width, photo.height)?;
-            let mut state = b"SHOT1".to_vec();
+            let mut state = b"SHOT2".to_vec();
             state.extend(id.to_le_bytes());
             state.extend(photo.shot_seed.wrapping_add(1).to_le_bytes());
             state.extend(crc32_ieee(&primary).to_le_bytes());
             state.extend(cfg.encode());
             state.extend(tools.encode());
             state.extend(lut_crc);
+            state.extend(ext_bytes);
             state.extend(crc32_ieee(&state).to_le_bytes());
             write(&temp.join("primary.png"), &primary).map_err(|e| e.to_string())?;
             write(&temp.join("resume.bin"), &state).map_err(|e| e.to_string())?;
@@ -106,6 +117,9 @@ impl SimHarness {
             };
             if photo.has_sidecar {
                 optional("settings.bin", Ok(photo.metadata.to_vec()));
+                if ext_non_default {
+                    optional("ext.bin", Ok(ext_bytes.to_vec()));
+                }
             }
             for (i, frame) in brackets.iter().enumerate() {
                 optional(&format!("look-{}.png", i + 1), png(frame, 720, 480));
@@ -132,10 +146,13 @@ impl SimHarness {
     /// the same virtual card assets as the original capture.
     pub fn resume_shot(&mut self, directory: &Path) -> Result<(), String> {
         let bytes = fs::read(directory.join("resume.bin")).map_err(|e| e.to_string())?;
-        if bytes.len() != CHECKSUM + 4
-            || !bytes.starts_with(b"SHOT1")
-            || crc32_ieee(&bytes[..CHECKSUM]).to_le_bytes() != bytes[CHECKSUM..]
-        {
+        let is_v1 = bytes.len() == CHECKSUM_V1 + 4
+            && bytes.starts_with(b"SHOT1")
+            && crc32_ieee(&bytes[..CHECKSUM_V1]).to_le_bytes() == bytes[CHECKSUM_V1..];
+        let is_v2 = bytes.len() == CHECKSUM_V2 + 4
+            && bytes.starts_with(b"SHOT2")
+            && crc32_ieee(&bytes[..CHECKSUM_V2]).to_le_bytes() == bytes[CHECKSUM_V2..];
+        if !is_v1 && !is_v2 {
             return Err("invalid shot receipt".into());
         }
         let id = u128::from_le_bytes(bytes[5..21].try_into().unwrap());
@@ -149,14 +166,24 @@ impl SimHarness {
         let config = &bytes[CONFIG..TOOLS];
         let tools = &bytes[TOOLS..ASSETS];
         let decoded = StormConfig::decode(config).ok_or("invalid configuration")?;
-        if assets(&self.sd, &decoded)? != bytes[ASSETS..CHECKSUM] {
+        if assets(&self.sd, &decoded)? != bytes[ASSETS..CHECKSUM_V1] {
             return Err("LUTs changed since exposure".into());
         }
         if Toolkit::decode(tools).is_none() {
             return Err("invalid shot sectors".into());
         }
+        let ext_bytes = if is_v2 {
+            let raw_ext = &bytes[EXT_OFFSET..CHECKSUM_V2];
+            if ExtToolkit::decode(raw_ext).is_none() {
+                return Err("invalid extension sector".into());
+            }
+            raw_ext.to_vec()
+        } else {
+            ExtToolkit::default().encode().to_vec()
+        };
         self.sd.write_file(CFG_PATH, config)?;
         self.sd.write_file(TOOLS_PATH, tools)?;
+        self.sd.write_file(EXT_PATH, &ext_bytes)?;
         self.reboot();
         self.shot_counter = u32::from_le_bytes(bytes[21..25].try_into().unwrap());
         Ok(())
