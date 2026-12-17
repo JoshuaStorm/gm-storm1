@@ -70,7 +70,12 @@ fn fixture(scene: usize, frame: usize) -> Vec<u8> {
 fn metrics(reference: &[u8], image: &[u8]) -> [f64; 6] {
     let n = image.len() as f64;
     let mut de = Vec::new();
-    for (a, b) in reference.chunks_exact(3).zip(image.chunks_exact(3)) {
+    for (a, b) in reference
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(image.as_chunks::<3>().0.iter())
+    {
         let lab = |p: &[u8]| srgb_to_lab([p[0], p[1], p[2]].map(|v| v as f64 / 255.));
         de.push(delta_e_2000(lab(a), lab(b)));
     }
@@ -123,7 +128,7 @@ fn photographic_fidelity() {
         let mut fixed = src.clone();
         let mut preview = src.clone();
         let mut reference = Vec::new();
-        for px in src.chunks_exact(3) {
+        for px in src.as_chunks::<3>().0 {
             let q = [px[0], px[1], px[2]].map(|c| u8_to_q12(c) as f64 / 4096.);
             reference.extend(tetrahedral_sample_f64(&lut, 33, q).map(|c| (c * 255.).round() as u8));
         }
@@ -135,7 +140,7 @@ fn photographic_fidelity() {
         assert!(a[2] < 1.5 && a[3] > 45. && a[4] > 0.999);
         assert!(b[0] < 2. && b[1] < 4. && b[2] < 7. && b[4] > 0.98 && b[5] < 0.1);
         if i < 2 {
-            for row in preview.chunks_exact(W * 3) {
+            for row in preview.as_chunks::<{ W * 3 }>().0 {
                 for x in 3..row.len() {
                     assert!(row[x] >= row[x - 3]);
                 }
@@ -153,7 +158,7 @@ fn packed_arm_reference() {
     for scene in 0..10 {
         let src = fixture(scene, 0);
         let mut packed = Vec::new();
-        for pair in src.chunks_exact(6) {
+        for pair in src.as_chunks::<6>().0 {
             let yuv = |p: &[u8]| rgb_q12_to_yuv8([p[0], p[1], p[2]].map(u8_to_q12));
             let (a, b) = (yuv(pair), yuv(&pair[3..]));
             packed.extend([a[0], a[1].midpoint(b[1]), b[0], a[2].midpoint(b[2])]);
@@ -161,7 +166,12 @@ fn packed_arm_reference() {
         file.extend_from_slice(&packed);
         let original = packed.clone();
         pipe.process_still_capture_yuyv(&lut, &mut packed);
-        for (a, b) in original.chunks_exact(4).zip(packed.chunks_exact(4)) {
+        for (a, b) in original
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(packed.as_chunks::<4>().0.iter())
+        {
             if a[1] == 128 && a[3] == 128 {
                 assert!(a[0].abs_diff(b[0]) <= 1 && a[2].abs_diff(b[2]) <= 1);
             }
@@ -192,7 +202,7 @@ fn moving_edge_and_grain_spectrum() {
             },
             Some(&mut history),
         );
-        for row in image.chunks_exact(W * 3) {
+        for row in image.as_chunks::<{ W * 3 }>().0 {
             assert!(row[..30 * 3].iter().all(|&x| x == 0));
             assert!(row[50 * 3..].iter().all(|&x| x == 255));
             if t > 0 {
@@ -213,11 +223,11 @@ fn moving_edge_and_grain_spectrum() {
         },
     );
     let mut bands = [0.; 3];
-    for row in img.chunks_exact(W * 3) {
+    for row in img.as_chunks::<{ W * 3 }>().0 {
         for k in 1..=W / 2 {
             let mut c = 0.;
             let mut s = 0.;
-            for (x, p) in row.chunks_exact(3).enumerate() {
+            for (x, p) in row.as_chunks::<3>().0.iter().enumerate() {
                 let phase = core::f64::consts::TAU * (k * x) as f64 / W as f64;
                 c += (p[0] as f64 - 128.) * phase.cos();
                 s += (p[0] as f64 - 128.) * phase.sin();

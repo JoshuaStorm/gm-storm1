@@ -40,12 +40,17 @@ fn read(data: &[u8], i: usize, packed: bool) -> [u8; 3] {
 }
 fn write(row: &[[u8; 3]], out: &mut [u8], packed: bool) {
     if packed {
-        for (p, b) in row.chunks_exact(2).zip(out.chunks_exact_mut(4)) {
+        for (p, b) in row
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(out.as_chunks_mut::<4>().0.iter_mut())
+        {
             let [(a, u, v), (d, s, t)] = [p[0], p[1]].map(|[r, g, b]| rgb_to_yuv_u8(r, g, b));
             b.copy_from_slice(&[a, u.midpoint(s), d, v.midpoint(t)]);
         }
     } else {
-        for (p, b) in row.iter().zip(out.chunks_exact_mut(3)) {
+        for (p, b) in row.iter().zip(out.as_chunks_mut::<3>().0.iter_mut()) {
             b.copy_from_slice(p)
         }
     }
@@ -83,7 +88,7 @@ const BASIS: [[i32; 8]; 4] = [
 ];
 fn frequency(row: &mut [[u8; 3]], band: usize, amount: i32) {
     let basis = BASIS[band.min(3)];
-    for block in row.chunks_exact_mut(8) {
+    for block in row.as_chunks_mut::<8>().0 {
         let dot = block.iter().zip(basis).map(|(&p, k)| y(p) * k).sum::<i32>();
         for (p, k) in block.iter_mut().zip(basis) {
             let delta = dot * k / 65536 * amount / 8;

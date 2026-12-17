@@ -134,7 +134,7 @@ pub fn apply_light_leak_rgb8(
         let ny = ((y * 255) / h_max) as u32;
         let row = &mut rgb[y * row_bytes..y * row_bytes + row_bytes];
         let mut nx_q16 = 0u32;
-        for px in row.chunks_exact_mut(3) {
+        for px in row.as_chunks_mut::<3>().0 {
             let nx = (nx_q16 >> 16).min(255);
             nx_q16 = nx_q16.wrapping_add(nx_step_q16);
             let (lr, lg, lb) = eval_leak_rgb(nx, ny, mode, seed);
@@ -171,7 +171,7 @@ pub fn apply_light_leak_yuyv(
         let ny = ((y * 255) / h_max) as u32;
         let row = &mut yuyv[y * row_bytes..y * row_bytes + row_bytes];
         let mut nx_q16 = 0u32;
-        for pair in row.chunks_exact_mut(4) {
+        for pair in row.as_chunks_mut::<4>().0 {
             let nx = (nx_q16 >> 16).min(255);
             nx_q16 = nx_q16.wrapping_add(nx_step_q16);
             let (lr, lg, lb) = eval_leak_rgb(nx, ny, mode, seed);

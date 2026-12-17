@@ -82,7 +82,7 @@ pub fn apply_focus_peaking_rgb8(
 pub fn apply_zebra_overlay_rgb8(rgb: &mut [u8], width: usize, height: usize, threshold: u8) {
     let row_bytes = width * 3;
     for (y, row) in rgb.chunks_exact_mut(row_bytes).take(height).enumerate() {
-        for (x, px) in row.chunks_exact_mut(3).enumerate() {
+        for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let luma = ((px[0] as u16 * 54 + px[1] as u16 * 183 + px[2] as u16 * 19) >> 8) as u8;
             if luma >= threshold && ((x + y) & 7) < 3 {
                 px[0] = 28;

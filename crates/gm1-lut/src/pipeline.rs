@@ -294,7 +294,7 @@ pub fn apply_mode_b_rgb8(lut_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
     if lut_33.len() < WORKING_LUT_ENTRIES {
         return;
     }
-    for chunk in pixels_rgb.chunks_exact_mut(3) {
+    for chunk in pixels_rgb.as_chunks_mut::<3>().0 {
         let q = [
             u8_to_q12(chunk[0]),
             u8_to_q12(chunk[1]),
@@ -498,7 +498,7 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
         return;
     }
 
-    for chunk in yuyv.chunks_exact_mut(4) {
+    for chunk in yuyv.as_chunks_mut::<4>().0 {
         let y0 = (chunk[0] as i32) << 4;
         let ui = (chunk[1] as i32) - 128;
         let y1 = (chunk[2] as i32) << 4;
@@ -692,7 +692,7 @@ impl HybridIspLut {
 
     /// Evaluates an RGB888 buffer in-place using `ModeA_HybridIsp`.
     pub fn apply_rgb8(&self, pixels_rgb: &mut [u8]) {
-        for chunk in pixels_rgb.chunks_exact_mut(3) {
+        for chunk in pixels_rgb.as_chunks_mut::<3>().0 {
             let q = [
                 u8_to_q12(chunk[0]),
                 u8_to_q12(chunk[1]),
@@ -1611,7 +1611,7 @@ pub fn apply_mode_b17_yuyv(lut_17: &[[u16; 3]], yuyv: &mut [u8]) {
     if lut_17.len() < L1_LUT_ENTRIES {
         return;
     }
-    for chunk in yuyv.chunks_exact_mut(4) {
+    for chunk in yuyv.as_chunks_mut::<4>().0 {
         let u = chunk[1] as i32 - 128;
         let v = chunk[3] as i32 - 128;
         let rv = (359 * v + 128) >> 8;
@@ -1739,7 +1739,7 @@ impl LutPipeline {
     pub fn process_still_capture_yuyv(&self, working_33: &[[u16; 3]], yuyv: &mut [u8]) {
         match self.resolved_mode() {
             LutEngineMode::ModeA_HybridIsp | LutEngineMode::AutoHybrid => {
-                for chunk in yuyv.chunks_exact_mut(4) {
+                for chunk in yuyv.as_chunks_mut::<4>().0 {
                     let y0 = chunk[0];
                     let u = chunk[1];
                     let y1 = chunk[2];
@@ -2003,8 +2003,8 @@ mod tests {
             let mut buf = [77u8; 14];
             apply_mode_b_yuyv(&lut, &mut buf[1..1 + n]);
             assert_eq!(buf[0], 77);
-            for p in buf[1..1 + n].chunks_exact(4) {
-                assert_eq!(p, [255, 128, 255, 128]);
+            for p in buf[1..1 + n].as_chunks::<4>().0 {
+                assert_eq!(p, &[255, 128, 255, 128]);
             }
             assert!(buf[1 + n / 4 * 4..].iter().all(|&b| b == 77));
         }

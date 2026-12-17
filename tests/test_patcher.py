@@ -11,9 +11,12 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "patcher"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_fw  # type: ignore  # noqa: E402
+from _artifacts import SKIP_REASON, firmware_artifacts_available  # noqa: E402
 
 
+@unittest.skipUnless(firmware_artifacts_available(), SKIP_REASON)
 class TestFirmwarePatcher(unittest.TestCase):
     def test_rejects_oversized_payload(self) -> None:
         symbols = json.loads((ROOT / "build" / "gm1_v11_symbols.json").read_text())

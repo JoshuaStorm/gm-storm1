@@ -527,7 +527,7 @@ mod tests {
             let mut rgb = vec![24u8; w * h * 3];
             apply_date_stamp_rgb8(&mut rgb, w, h, mode, dt);
             let mut hot_pixels = 0usize;
-            for px in rgb.chunks_exact(3) {
+            for px in rgb.as_chunks::<3>().0 {
                 if px[0] > 170 && px[0] > px[1] && px[1] > px[2] {
                     hot_pixels += 1;
                 }
@@ -541,7 +541,7 @@ mod tests {
 
             // YUYV path must brighten Y and warm V (red) in the bottom-right ROI
             let mut yuyv = vec![0u8; w * h * 2];
-            for px in yuyv.chunks_exact_mut(4) {
+            for px in yuyv.as_chunks_mut::<4>().0 {
                 px[0] = 32;
                 px[1] = 128;
                 px[2] = 32;
@@ -549,7 +549,9 @@ mod tests {
             }
             apply_date_stamp_yuyv(&mut yuyv, w, h, mode, dt);
             let warmed = yuyv
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[0] > 80 && p[3] > 145)
                 .count();
             assert!(

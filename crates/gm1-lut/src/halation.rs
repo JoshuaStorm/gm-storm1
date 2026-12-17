@@ -509,7 +509,7 @@ fn apply_halation_yuyv_with_field(
         let fy_q8 = sy * step_y_q8;
         let row = &mut yuyv[sy * row_bytes..sy * row_bytes + row_bytes];
         let mut fx_q8 = 0usize;
-        for pair in row.chunks_exact_mut(4) {
+        for pair in row.as_chunks_mut::<4>().0 {
             let h_in =
                 (sample_field_q8(&field.inner, fx_q8, fy_q8) as u32 * inner_gain as u32) >> 16;
             let h_out =
@@ -626,7 +626,7 @@ pub fn apply_halation_rgb8_tuned(
         let fy_q8 = sy * step_y_q8;
         let row = &mut rgb[sy * row_bytes..sy * row_bytes + row_bytes];
         let mut fx_q8 = 0usize;
-        for px in row.chunks_exact_mut(3) {
+        for px in row.as_chunks_mut::<3>().0 {
             let h_in =
                 (sample_field_q8(&field.inner, fx_q8, fy_q8) as u32 * inner_gain as u32) >> 16;
             let h_out =
@@ -704,7 +704,7 @@ pub fn apply_halation_linear_rgb_tuned(
         let fy_q8 = sy * step_y_q8;
         let row = &mut lin_rgb[sy * row_len..sy * row_len + row_len];
         let mut fx_q8 = 0usize;
-        for px in row.chunks_exact_mut(3) {
+        for px in row.as_chunks_mut::<3>().0 {
             let h_in = sample_field_q8(&field.inner, fx_q8, fy_q8) as f32 * inv_scale * inner_gain;
             let h_out = sample_field_q8(&field.outer, fx_q8, fy_q8) as f32 * inv_scale * outer_gain;
             if h_in + h_out > 1e-4 {

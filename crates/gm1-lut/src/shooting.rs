@@ -20,7 +20,7 @@ pub fn render(p: [u8; 3], profile: u8) -> [u8; 3] {
         .map(|q| ((u32::from(q) * 255 + 2048) / 4096) as u8)
 }
 pub fn packed(data: &mut [u8], profile: u8) {
-    for pair in data.chunks_exact_mut(4) {
+    for pair in data.as_chunks_mut::<4>().0 {
         let [(l, u, v), (r, s, t)] = [pair[0], pair[2]].map(|y| {
             let rgb = yuv_to_rgb_u8(y, pair[1], pair[3]).into();
             let [r, g, b] = render(rgb, profile);

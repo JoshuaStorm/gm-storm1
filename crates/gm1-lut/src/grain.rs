@@ -1274,7 +1274,7 @@ fn apply_luma_rows_arm<const ASYM: bool>(
             } else {
                 build_luma_scale_lut(amp)
             };
-            for pair in row[off..].chunks_exact_mut(4) {
+            for pair in row[off..].as_chunks_mut::<4>().0 {
                 let g0 = unsafe {
                     quad_avg(
                         *p0.add(tx0) as i32,
@@ -1411,7 +1411,7 @@ fn apply_dye_rows_arm(
         if off < row.len() {
             let scale_y = build_asymmetric_film_lut(amp_luma);
             let scale_c = build_asymmetric_film_lut(amp_chroma);
-            for pair in row[off..].chunks_exact_mut(4) {
+            for pair in row[off..].as_chunks_mut::<4>().0 {
                 let y0 = pair[0];
                 let y1 = pair[2];
                 let g0 = unsafe {
@@ -1494,7 +1494,7 @@ fn apply_grain_yuyv_host(
         let mut txu1 = 0usize;
         let mut txv0 = 0usize;
         let mut txv1 = 0usize;
-        for pair in row.chunks_exact_mut(4) {
+        for pair in row.as_chunks_mut::<4>().0 {
             let y0 = pair[0];
             let y1 = pair[2];
             let g0 = quad_avg(
@@ -1602,7 +1602,7 @@ pub fn apply_grain_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: GrainC
         let mut txu1 = 0usize;
         let mut txv0 = 0usize;
         let mut txv1 = 0usize;
-        for px in row.chunks_exact_mut(3) {
+        for px in row.as_chunks_mut::<3>().0 {
             let luma = ((px[0] as u16 * 54 + px[1] as u16 * 183 + px[2] as u16 * 19) >> 8) as u8;
             let g = quad_avg(
                 r0[tx0] as i32,
@@ -1849,7 +1849,9 @@ mod tests {
             },
         );
         let rb: std::vec::Vec<f64> = rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| p[0] as f64 - p[2] as f64)
             .collect();
         let mean = rb.iter().sum::<f64>() / rb.len() as f64;
@@ -1895,7 +1897,11 @@ mod tests {
             assert_ne!(a, vec![128u8; 64 * 32 * 2]);
             let mut rgb = vec![128u8; 64 * 32 * 3];
             apply_grain_rgb8(&mut rgb, 64, 32, cfg);
-            assert!(rgb.chunks_exact(3).all(|p| p[0] == p[1] && p[1] == p[2]));
+            assert!(rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .all(|p| p[0] == p[1] && p[1] == p[2]));
             let h = a
                 .iter()
                 .fold(0u64, |h, &v| h.wrapping_mul(131).wrapping_add(v as u64));

@@ -67,7 +67,11 @@ impl LinearRawFrame {
         let max_idx = (OETF_LUT_LEN - 1) as f32;
         let lut = &self.oetf_lut;
 
-        for (px, dst) in self.linear_srgb.iter().zip(out_rgb.chunks_exact_mut(3)) {
+        for (px, dst) in self
+            .linear_srgb
+            .iter()
+            .zip(out_rgb.as_chunks_mut::<3>().0.iter_mut())
+        {
             let ir = (px[0] * scale).clamp(0.0, max_idx) as usize;
             let ig = (px[1] * scale).clamp(0.0, max_idx) as usize;
             let ib = (px[2] * scale).clamp(0.0, max_idx) as usize;
@@ -129,7 +133,12 @@ impl LinearRawFrame {
         let scale = (OETF_LUT_LEN - 1) as f32 / OETF_MAX_LINEAR;
         let max_idx = (OETF_LUT_LEN - 1) as f32;
         let lut = &self.oetf_lut;
-        for (src, dst) in lin_flat.chunks_exact(3).zip(out_rgb.chunks_exact_mut(3)) {
+        for (src, dst) in lin_flat
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(out_rgb.as_chunks_mut::<3>().0.iter_mut())
+        {
             let ir = (src[0] * scale).clamp(0.0, max_idx) as usize;
             let ig = (src[1] * scale).clamp(0.0, max_idx) as usize;
             let ib = (src[2] * scale).clamp(0.0, max_idx) as usize;
