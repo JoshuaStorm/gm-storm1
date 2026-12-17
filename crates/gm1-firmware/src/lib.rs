@@ -153,10 +153,11 @@ pub struct DispatchTable {
     pub bracket: unsafe extern "C" fn(*const CameraFrame, *const CameraFrame, u32) -> u32,
     pub shot_metadata: unsafe extern "C" fn(*mut u8, usize) -> u32,
     pub snap_position: unsafe extern "C" fn(*const u16, usize) -> u32,
+    pub capture_to_sink: unsafe extern "C" fn(*const CameraFrame, u32, Option<CaptureSink>) -> u32,
 }
 
 #[cfg(target_pointer_width = "32")]
-const _: () = assert!(core::mem::size_of::<DispatchTable>() == 168);
+const _: () = assert!(core::mem::size_of::<DispatchTable>() == 172);
 
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".rodata.gm1_dispatch")]
@@ -203,6 +204,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     bracket: gm1_bracket,
     shot_metadata: gm1_shot_metadata,
     snap_position: gm1_snap_position,
+    capture_to_sink: gm1_capture_to_sink,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -224,6 +226,7 @@ struct FirmwareRuntime {
     sheet: gm1_lut::shooting::Sheet,
     metadata: [u8; gm1_ui_core::shooting::META_BYTES],
     has_metadata: bool,
+    last_saved_id: u32,
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -1105,9 +1108,15 @@ pub unsafe extern "C" fn gm1_process_still_frame_yuyv(
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
-    process_frame(yuyv_ptr, width, height, true)
+    process_frame(yuyv_ptr, width, height, true, None)
 }
-unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter: bool) -> u32 {
+unsafe fn process_frame(
+    yuyv_ptr: *mut u8,
+    width: usize,
+    height: usize,
+    shutter: bool,
+    sink: Option<(u32, CaptureSink)>,
+) -> u32 {
     if !valid_frame(yuyv_ptr, width, height) || width < 4 || height < 4 || !width.is_multiple_of(2)
     {
         return 0xFFFF_FFFF;
@@ -1115,6 +1124,9 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     let rt = runtime_mut();
     if rt.ui.shell_mode == ShellMode::StockFallbackMode {
         return 0;
+    }
+    if sink.is_some_and(|(id, _)| id <= rt.last_saved_id) {
+        return u32::MAX;
     }
     if shutter && rt.ui.studio().locked() {
         return gm1_ui_core::shooting::BLOCKED;
@@ -1254,15 +1266,42 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     }
     if applied {
         stages |= 1 << 9;
-        if shutter && rt.ui.advance_roll() {
-            stages |= 1 << 10;
-        }
     }
 
     // 8. 1990s Quartz-Date LED stamp with synced RTC timestamp
     if params.date_stamp != DateStampMode::Off {
         apply_date_stamp_yuyv(buf, width, height, params.date_stamp, rt.rtc_date);
         stages |= 1 << 8;
+    }
+
+    // Publish roll state and the contact sheet only after the primary is durable.
+    // The legacy path retains its original immediate consumption semantics.
+    if let Some((id, write)) = sink {
+        Armv7CacheControl.clean_dcache_range(buf.as_ptr(), len);
+        let snapshot = if rt.has_metadata {
+            rt.metadata.as_ptr()
+        } else {
+            core::ptr::null()
+        };
+        match write(id, buf.as_ptr(), len, snapshot) {
+            1 => {}
+            2 => stages |= OPTIONAL_FAILED,
+            _ => {
+                rt.shot_counter = shot_seed;
+                rt.has_metadata = false;
+                // Failed pixels must not feed back into the next exposure.
+                rt.history[1].reset();
+                rt.feedback[1].reset();
+                rt.ui.finish_capture_progress();
+                rt.ui.status_toast = gm1_ui_core::FixedName::new("SAVE FAILED");
+                return PRIMARY_FAILED;
+            }
+        }
+        rt.last_saved_id = id;
+        stages |= PRIMARY_SAVED;
+    }
+    if applied && shutter && rt.ui.advance_roll() {
+        stages |= 1 << 10;
     }
 
     if shutter && rt.ui.studio().limit() > 0 {
@@ -1282,7 +1321,10 @@ unsafe fn process_frame(yuyv_ptr: *mut u8, width: usize, height: usize, shutter:
     if shutter {
         rt.ui.finish_capture_progress();
     }
-    if stages != 0 {
+    if stages & OPTIONAL_FAILED != 0 {
+        rt.ui.status_toast = gm1_ui_core::FixedName::new("PARTIAL SAVE");
+    }
+    if stages != 0 && sink.is_none() {
         Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     }
     stages
@@ -1840,7 +1882,7 @@ mod tests {
     fn proof_layout_offsets_match_rust() {
         use core::mem::{offset_of, size_of};
         let p = size_of::<usize>();
-        assert_eq!(size_of::<DispatchTable>(), 42 * p);
+        assert_eq!(size_of::<DispatchTable>(), 43 * p);
         macro_rules! offsets {
             ($ty:ty, $($field:ident => $off:expr),* $(,)?) => {
                 $(assert_eq!(offset_of!($ty, $field), $off, stringify!($ty.$field));)*
@@ -1864,7 +1906,7 @@ mod tests {
             config_io => 32 * p, capture_frame => 33 * p, save_slot => 34 * p,
             restore_slot => 35 * p, preview_frame => 36 * p, tools_io => 37 * p,
             audio_level => 38 * p, bracket => 39 * p, shot_metadata => 40 * p,
-            snap_position => 41 * p,
+            snap_position => 41 * p, capture_to_sink => 42 * p,
         );
         assert_eq!(size_of::<CameraFrame>(), 5 * p + 8);
         offsets!(CameraFrame,

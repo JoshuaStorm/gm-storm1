@@ -628,9 +628,35 @@ class TestUnicornArmPayload(unittest.TestCase):
             )
             return src, size
 
-        src, size = frame(64, 32, 1)
-        stages = self._call(capture, desc)
-        self.assertNotIn(stages, (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
+        transactional = struct.unpack_from("<I", self.payload, 42 * 4)[0]
+        sink = base + 0x4000
+        self.mu.mem_write(sink, bytes.fromhex("1eff2fe1"))
+        snapshots = []
+        outcome = 0
+
+        def publish(uc, address, size, unused):
+            self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 8 if outcome == 1 else 7)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_R1), data)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_R2), 64 * 32 * 2)
+            snapshots.append(bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R3), 1044)))
+            uc.reg_write(UC_ARM_REG_R0, outcome)
+
+        self.mu.hook_add(UC_HOOK_CODE, publish, begin=sink, end=sink)
+        frame(64, 32, 1)
+        before = cfg_now(), tools_now()
+        self.assertEqual(self._call(transactional, desc, 7, 0), 0xFFFFFFFF)
+        self.assertEqual(self._call(transactional, desc, 7, sink), 0xFFFFFFFD)
+        self.assertEqual((cfg_now(), tools_now()), before)
+        self.assertEqual(self._call(metadata, meta_out, 1044), 0)
+        outcome = 2
+        frame(64, 32, 1)
+        stages = self._call(transactional, desc, 7, sink)
+        self.assertLess(stages, 1 << 16)
+        self.assertEqual(stages & 0xC000, 0xC000)
+        self.assertEqual(len(snapshots), 2)
+        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertEqual(self._call(transactional, desc, 7, sink), 0xFFFFFFFF)
+        self.assertEqual(len(snapshots), 2)
         self.assertTrue(stages & (1 << 10))
         self.assertTrue(stages & (1 << 13))
         self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 1)
@@ -645,7 +671,12 @@ class TestUnicornArmPayload(unittest.TestCase):
 
         reload_tools(lambda b: set_studio(b, 0, 172, 0))
         frame(64, 32, 3)
-        self.assertNotIn(self._call(capture, desc), (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
+        outcome = 1
+        self.assertEqual(self._call(transactional, desc, 7, sink), 0xFFFFFFFF)
+        saved = self._call(transactional, desc, 8, sink)
+        self.assertLess(saved, 1 << 16)
+        self.assertEqual(saved & 0xC000, 0x4000)
+        self.assertEqual(len(snapshots), 3)
         self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 2)
         self.assertEqual(used_and_lock()[:2], (2, 1))
 

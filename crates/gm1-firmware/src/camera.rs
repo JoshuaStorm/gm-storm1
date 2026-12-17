@@ -49,16 +49,45 @@ impl CameraFrame {
 /// exclusively, synchronized DMA caches, and stopped other users until return.
 #[no_mangle]
 pub unsafe extern "C" fn gm1_capture_frame(desc: *const CameraFrame) -> u32 {
-    grade_frame(desc, true)
+    grade_frame(desc, true, None)
 }
 /// Grade a disposable CPU-owned preview copy. Does not consume a shot.
 /// # Safety
 /// Same ownership and cache contract as gm1_capture_frame. Never pass the stock live plane.
 #[no_mangle]
 pub unsafe extern "C" fn gm1_preview_frame(desc: *const CameraFrame) -> u32 {
-    grade_frame(desc, false)
+    grade_frame(desc, false, None)
 }
-unsafe fn grade_frame(desc: *const CameraFrame, shutter: bool) -> u32 {
+
+/// Write the primary from the clean, graded frame. The last argument points
+/// to a META_BYTES snapshot, or null if the sidecar is disabled.
+pub type CaptureSink = unsafe extern "C" fn(u32, *const u8, usize, *const u8) -> u32;
+pub const PRIMARY_FAILED: u32 = 0xffff_fffd;
+pub const PRIMARY_SAVED: u32 = 1 << 14;
+pub const OPTIONAL_FAILED: u32 = 1 << 15;
+
+/// Synchronous alternative to word 33. IDs must strictly increase per boot.
+/// Return 1 from the sink on durable primary success, 2 if optional writes
+/// failed after primary success, and 0 on definite primary failure.
+/// # Safety
+/// Same input ownership as gm1_capture_frame. The sink must only read the
+/// borrowed buffers during this call, finish all DMA before returning and
+/// never reenter the payload. Restore ungraded pixels before retrying.
+#[no_mangle]
+pub unsafe extern "C" fn gm1_capture_to_sink(
+    desc: *const CameraFrame,
+    id: u32,
+    sink: Option<CaptureSink>,
+) -> u32 {
+    let Some(write) = sink else { return INVALID };
+    grade_frame(desc, true, Some((id, write)))
+}
+
+unsafe fn grade_frame(
+    desc: *const CameraFrame,
+    shutter: bool,
+    sink: Option<(u32, CaptureSink)>,
+) -> u32 {
     if desc.is_null() || !desc.is_aligned() {
         return INVALID;
     }
@@ -76,7 +105,7 @@ unsafe fn grade_frame(desc: *const CameraFrame, shutter: bool) -> u32 {
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
-    process_frame(f.data, f.width, f.height, shutter)
+    process_frame(f.data, f.width, f.height, shutter, sink)
 }
 
 #[repr(C)]
