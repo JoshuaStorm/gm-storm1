@@ -48,7 +48,7 @@ SEQUENCE controls sorting, a two-component reaction-diffusion field, and three o
 
 Open RECIPES and switch Browser on. The six tiles show the current scene through Sun, Chrome, Silver, Tungsten, Soft and Ink. Tap a tile to use its color transform on top of the active grade. The browser and brackets compare these transforms on the input image in isolation. The primary shutter result also includes your other edits.
 
-Choose two or three bracket renders and assign Look A, B and C. Off in a look position keeps the input colors. In the desktop simulator press C. Bracket PNGs and the optional settings sidecar are written to a fresh folder under `build/shots/`. They use the simulator's 720×480 source. The Seed and Variation controls choose a repeatable set of small changes to curves, color and saturation. Press SET on Randomize to apply it. The same seed and strength reproduce the same edits.
+Choose two or three bracket renders and assign Look A, B and C. Off in a look position keeps the input colors. In the desktop simulator press C. Each folder under `build/shots/` contains a clean primary PNG and a recovery receipt. The primary uses the input image dimensions or the 2160×1440 RAW development preset. Brackets use the 720×480 preview. A failed bracket or optional settings sidecar prints a warning and keeps the primary. The Seed and Variation controls choose a repeatable set of small changes to curves, color and saturation. Press SET on Randomize to apply it. The same seed and strength reproduce the same edits.
 
 SHOOTING lets you limit a roll to 6, 12, 24 or 36 exposures. Manual requires Advance after each exposure. Press SET on New roll to start over. Delay review holds the session contact sheet until the roll fills. Sheet shows small reference thumbnails from the current session. Only the current roll's thumbnails are kept in memory. Reboot preserves the counter and advance lock, and clears the thumbnails. The limit is separate from the film simulation's 24/36-frame chemistry cycle. Neither feature controls the camera's stock gallery.
 
@@ -75,3 +75,9 @@ The sink receives the ID, read-only graded YUYV pointer, byte count and a nullab
 Check errors before flags. Invalid input, missing sink or stale ID returns `0xffffffff`. Busy and roll lock retain their existing codes. Stock fallback returns zero. None of these paths invokes the sink. After success, persist the sectors indicated by bits 10 and 13. Word 33 keeps its existing immediate roll behavior.
 
 The payload cannot determine whether an interrupted external write landed. The adapter must reconcile ambiguous outcomes against durable file identities before retrying, including after reboot. IDs are held in RAM. This interface alone provides no power-loss recovery.
+
+## Recovering a desktop shoot
+
+Use `cargo run -p gm1-sim --release -- --image tests/testImage.jpeg --capture-dir build/shots` for a single capture. To continue from a particular result, add `--resume-shot build/shots/shot-ID` with the actual directory name. Choose the newest successful exposure for the current roll. Selecting an older one deliberately restores an earlier snapshot. Load the same LUT assets first. Recovery validates the primary, receipt and active LUTs and restores the settings sectors and next seed. Contact sheets and temporal buffers are session-only.
+
+An interrupted save may leave a hidden `.pending-ID` folder. These folders are never resumed. Check for a published `shot-ID` before retrying. If the directory flush warns after publication, check the photo and receipt again after reopening the volume.

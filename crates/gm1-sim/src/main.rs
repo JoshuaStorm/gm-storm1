@@ -9,8 +9,20 @@ use gm1_ui_core::PhysicalButton;
 use gm1_ui_theme::{OSD_HEIGHT, OSD_WIDTH};
 use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
+fn source_error(path: &std::path::Path, error: impl std::fmt::Display) -> ! {
+    eprintln!("Could not decode {} ({error})", path.display());
+    std::process::exit(1)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let option = |flag: &str| {
+        args.windows(2)
+            .find(|w| w[0] == flag)
+            .map(|w| PathBuf::from(&w[1]))
+    };
+    let capture_dir = option("--capture-dir");
+    let resume = option("--resume-shot");
     let headless = args.iter().any(|a| a == "--headless");
     let bench_raw = args.iter().any(|a| a == "--bench-raw");
     let sim_latency = args.iter().any(|a| a == "--sim-latency");
@@ -97,39 +109,38 @@ fn main() {
         .map(|w| PathBuf::from(&w[1]));
 
     let t_load = Instant::now();
-    let mut sim = match img_path {
-        Some(ref p) if is_raw_extension(p) => match decode_raw_to_linear(p) {
-            Ok(lin) => {
-                if bench_raw {
-                    println!(
-                        "RAW decode+demosaic ({}) took {:.2} ms",
-                        p.display(),
-                        t_load.elapsed().as_secs_f64() * 1000.0
-                    );
-                }
-                SimHarness::new_with_raw(lin, VirtualSdCard::with_default_luts())
-            }
-            Err(e) => {
-                eprintln!(
-                    "Failed to decode RAW {}: {e}; using synthetic test chart",
-                    p.display()
+    let mut sim = match img_path.as_deref() {
+        Some(path) if is_raw_extension(path) => {
+            let preview = decode_raw_to_linear(path).unwrap_or_else(|e| source_error(path, e));
+            if bench_raw {
+                println!(
+                    "Preview decode took {:.2} ms",
+                    t_load.elapsed().as_secs_f64() * 1000.0
                 );
-                SimHarness::new(
-                    generate_test_scene_rgb(),
-                    VirtualSdCard::with_default_luts(),
-                )
             }
-        },
-        Some(ref p) => {
-            let rgb = load_photo_rgb(p).unwrap_or_else(|e| {
-                eprintln!(
-                    "Failed to load {}: {e}; using synthetic test chart",
-                    p.display()
-                );
-                generate_test_scene_rgb()
-            });
-            SimHarness::new(rgb, VirtualSdCard::with_default_luts())
+            if !headless || capture_dir.is_some() {
+                let full = decode_raw_to_linear_sized(path, 2160, 1440)
+                    .unwrap_or_else(|e| source_error(path, e));
+                SimHarness::new_with_fullres_raw(preview, full, VirtualSdCard::with_default_luts())
+            } else {
+                SimHarness::new_with_raw(preview, VirtualSdCard::with_default_luts())
+            }
         }
+        Some(path) if !headless || capture_dir.is_some() => {
+            let image = image::open(path)
+                .unwrap_or_else(|e| source_error(path, e))
+                .to_rgb8();
+            SimHarness::new_with_fullres_rgb(
+                image.width() as usize,
+                image.height() as usize,
+                image.into_raw(),
+                VirtualSdCard::with_default_luts(),
+            )
+        }
+        Some(path) => SimHarness::new(
+            load_photo_rgb(path).unwrap_or_else(|e| source_error(path, e)),
+            VirtualSdCard::with_default_luts(),
+        ),
         None => SimHarness::new(
             generate_test_scene_rgb(),
             VirtualSdCard::with_default_luts(),
@@ -169,6 +180,19 @@ fn main() {
             Ok(name) => println!("Loaded LUT '{name}' from {}", lut_path.display()),
             Err(e) => eprintln!("Failed to load LUT {}: {e}", lut_path.display()),
         }
+    }
+
+    if let Some(path) = resume {
+        sim.resume_shot(&path).unwrap_or_else(|e| {
+            eprintln!("Cannot resume shot: {e}");
+            std::process::exit(1)
+        });
+    }
+    if let Some(path) = capture_dir {
+        if !save_photo(&mut sim, &path) {
+            std::process::exit(1);
+        }
+        return;
     }
 
     if let Some(ref sd_dir) = export_sd {
@@ -521,18 +545,7 @@ fn main() {
             println!("COLOR CLONE synthesized 33^3 LUT -> 0ms hardware ISP!");
         }
         if window.is_key_pressed(Key::C, KeyRepeat::No) {
-            let frame = sim.frame_count;
-            if !sim.trigger_shutter_capture() {
-                println!("Capture unavailable. Check the roll or stock mode.");
-                continue;
-            }
-            if let Err(err) = sim.export_bracket(std::path::Path::new("build/shots"), frame) {
-                eprintln!("Could not export shot: {err}");
-            }
-            println!(
-                "Shutter capture triggered (~{} ms estimated 16 MP save)",
-                sim.ui.estimated_shot_ms()
-            );
+            save_photo(&mut sim, std::path::Path::new("build/shots"));
         }
         if sim.ui.capture_busy_frames > 0 {
             sim.ui.tick_capture_progress();
@@ -582,5 +595,29 @@ fn main() {
         window
             .update_with_buffer(&argb, OSD_WIDTH as usize, OSD_HEIGHT as usize)
             .expect("window update failed");
+    }
+}
+
+fn save_photo(sim: &mut SimHarness, root: &std::path::Path) -> bool {
+    let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        eprintln!("Invalid system time");
+        return false;
+    };
+    match sim.save_shot(root, now.as_nanos()) {
+        Ok(saved) => {
+            println!(
+                "Saved {} (~{} ms estimated 16 MP processing)",
+                saved.directory.display(),
+                sim.ui.estimated_shot_ms()
+            );
+            for warning in saved.warnings {
+                eprintln!("Photo saved with warning: {warning}");
+            }
+            true
+        }
+        Err(e) => {
+            eprintln!("Shutter unavailable or save failed: {e}");
+            false
+        }
     }
 }

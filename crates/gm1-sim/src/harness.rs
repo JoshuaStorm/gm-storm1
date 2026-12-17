@@ -500,26 +500,33 @@ impl SimHarness {
     /// brackets and `GM1S` metadata using the shutter-only seed (`shot_counter`),
     /// updates roll state, and refreshes the live-view progress bar.
     pub fn trigger_shutter_capture(&mut self) -> bool {
+        self.capture_with(|_, _, _, _| Ok(())).is_ok()
+    }
+
+    /// Publish the rendered primary and next roll sectors together. Until the
+    /// sink accepts them the last exposure remains the only committed shot.
+    pub(crate) fn capture_with(
+        &mut self,
+        save: impl FnOnce(
+            &CapturedPhoto,
+            &[Vec<u8>],
+            &StormConfig,
+            &gm1_ui_core::studio::Toolkit,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
         if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
-            return false;
+            return Err("stock fallback".into());
         }
         if self.ui.studio().locked() {
             self.ui.status_toast = gm1_ui_core::FixedName::new("ADVANCE / NEW ROLL");
-            return false;
+            return Err("advance or start a new roll".into());
         }
-        self.last_brackets.clear();
+        let mut brackets = Vec::new();
         let v = self.ui.studio().0;
         let shot_seed = self.shot_counter;
-        self.shot_counter = self.shot_counter.wrapping_add(1);
         let mut meta = [0u8; gm1_ui_core::shooting::META_BYTES];
         self.ui.metadata(shot_seed, &mut meta);
         let has_sidecar = v[gm1_ui_core::studio::Studio::SIDECAR] != 0;
-        if has_sidecar {
-            let _ = self.sd.write_file(
-                &format!("/PRIVATE/LUMIX/LUTS/SHOT_{}.BIN", self.frame_count),
-                &meta,
-            );
-        }
         if v[152] != 0 {
             let mut source = self.source_rgb.clone();
             if let Some(raw) = &self.linear_raw {
@@ -536,7 +543,7 @@ impl SimHarness {
                     let rgb = gm1_lut::shooting::render([p[0], p[1], p[2]], profile);
                     p.copy_from_slice(&rgb);
                 }
-                self.last_brackets.push(image);
+                brackets.push(image);
             }
         }
 
@@ -602,36 +609,58 @@ impl SimHarness {
             has_linear_halation,
             true,
         );
-        if self.ui.studio().limit() > 0 {
-            self.sheet.record(
-                self.ui.config.active_slot,
-                self.ui.studio().generation(),
-                cap_w,
-                cap_h,
-                |i| cap_rgb[i * 3..i * 3 + 3].try_into().unwrap(),
-            );
-        }
-        if applied && self.ui.advance_roll() {
-            let _ = self.sd.write_file(CFG_PATH, &self.ui.config.encode());
-        }
-        self.last_capture = Some(CapturedPhoto {
+        let capture = CapturedPhoto {
             width: cap_w,
             height: cap_h,
             rgb: cap_rgb,
             shot_seed,
             metadata: meta,
             has_sidecar,
-        });
-
+        };
+        let previous = (self.ui.config, self.ui.tools);
+        let film_roll = applied && self.ui.advance_roll();
+        let studio_roll = self.ui.studio().limit() > 0;
+        if studio_roll {
+            self.ui.studio_mut().expose();
+        }
+        if let Err(error) = save(&capture, &brackets, &self.ui.config, &self.ui.tools) {
+            (self.ui.config, self.ui.tools) = previous;
+            self.history[1].reset();
+            self.feedback[1].reset();
+            self.ui.status_toast = gm1_ui_core::FixedName::new("SAVE FAILED");
+            return Err(error);
+        }
+        if studio_roll {
+            self.sheet.record(
+                self.ui.config.active_slot,
+                self.ui.studio().generation(),
+                cap_w,
+                cap_h,
+                |i| capture.rgb[i * 3..i * 3 + 3].try_into().unwrap(),
+            );
+            self.sd
+                .files
+                .insert(TOOLS_PATH.into(), self.ui.tools.encode().to_vec());
+        }
+        if film_roll {
+            self.sd
+                .files
+                .insert(CFG_PATH.into(), self.ui.config.encode().to_vec());
+        }
+        if has_sidecar {
+            self.sd.files.insert(
+                format!("{LUT_DIR}SHOT_{}.BIN", self.frame_count),
+                meta.to_vec(),
+            );
+        }
+        self.shot_counter = shot_seed.wrapping_add(1);
+        self.last_brackets = brackets;
+        self.last_capture = Some(capture);
         self.ui.start_capture_progress();
         self.shutter = true;
         self.render_frame();
         self.shutter = false;
-        if v[160] != 0 {
-            self.ui.studio_mut().expose();
-            let _ = self.sd.write_file(TOOLS_PATH, &self.ui.tools.encode());
-        }
-        true
+        Ok(())
     }
 
     /// Saves the clean full-resolution primary photograph from the most recent shutter
@@ -857,9 +886,21 @@ impl SimHarness {
         let src_stats = gm1_lut::extract_oklab_stats_rgb8(&self.source_rgb);
         let ref_stats = gm1_lut::extract_oklab_stats_rgb8(ref_rgb);
         gm1_lut::synthesize_color_clone_lut33_into(src_stats, ref_stats, &mut self.base_lut_a);
-        self.rebake_lut();
+        let name = gm1_ui_core::FixedName::new(slot_label);
+        let lut = Lut3DQ12 {
+            size: WORKING_LUT_SIZE,
+            domain_min: [0.; 3],
+            domain_max: [1.; 3],
+            data: &mut self.base_lut_a,
+        };
+        let mut text = String::new();
+        serialize_cube_33(&lut, name.as_str(), &mut text).expect("write to String");
+        self.sd.files.insert(
+            format!("{LUT_DIR}{}.cube", name.as_str()),
+            text.into_bytes(),
+        );
+        self.select_imported_lut(name.as_str());
         gm1_lut::adapt_cloned_neural_head(ref_stats);
-        self.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new(slot_label);
         self.ui.status_toast = gm1_ui_core::FixedName::new("CLONED -> 0ms ISP");
         self.render_frame();
     }
@@ -1637,16 +1678,20 @@ impl SimHarness {
             .write_file(&rel_path, normalized.as_bytes())
             .map_err(|e| e.to_string())?;
 
+        self.select_imported_lut(&stem);
+        self.render_frame();
+        Ok(stem)
+    }
+
+    fn select_imported_lut(&mut self, stem: &str) {
         let names = self.sd.list_cube_names();
         let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
         self.ui.set_catalog(&name_refs);
-        if let Some(idx) = names.iter().position(|n| n == &stem) {
+        if let Some(idx) = names.iter().position(|n| n == stem) {
             self.ui.active_slot_mut().lut_index = idx as u8;
-            self.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new(&stem);
+            self.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new(stem);
             self.reload_active_lut();
-            self.render_frame();
         }
-        Ok(stem)
     }
 
     /// Backwards-compatible alias for `import_lut_file`.
