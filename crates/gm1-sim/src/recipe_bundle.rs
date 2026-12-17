@@ -7,7 +7,6 @@ use crate::harness::{
     CapturedPhoto, SimHarness, VirtualSdCard, CFG_PATH, CUSTOM_LUT_DIR, LUT_DIR, TOOLS_PATH,
 };
 use gm1_hal::StorageDriver;
-use gm1_lut::{serialize_cube_33, Lut3DQ12, WORKING_LUT_SIZE};
 use gm1_ui_core::{crc32_ieee, StormConfig, STORM_CFG_BYTES};
 
 pub const RECIPE_BUNDLE_MAGIC: &[u8; 4] = b"GM1R";
@@ -66,20 +65,14 @@ impl PortableRecipe {
         favorite: bool,
     ) -> Result<Self, RecipeBundleError> {
         let slot_idx = sim.ui.config.active_slot;
-        let lut_filename = format!("CUSTOM_C{}.cube", slot_idx + 1);
-        let lut_cube_bytes =
-            if let Some(b) = sim.sd.get_bytes(&format!("{CUSTOM_LUT_DIR}{lut_filename}")) {
-                b.to_vec()
-            } else {
-                // Synthesize identity fallback if slot has not been explicitly saved yet
-                let mut buf = vec![[0u16; 3]; gm1_lut::WORKING_LUT_ENTRIES];
-                let lut = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut buf)
-                    .map_err(|_| RecipeBundleError::MissingAsset(lut_filename.clone()))?;
-                let mut text = String::new();
-                serialize_cube_33(&lut, name, &mut text)
-                    .map_err(|_| RecipeBundleError::Io("cube serialize failed".into()))?;
-                text.into_bytes()
-            };
+        // Keep the editable source, including CLONE LOOK, alongside its grade.
+        // A baked CUSTOM_C file would apply that grade twice on a new card.
+        let lut_filename = format!("{}.cube", sim.ui.active_slot().lut_name.as_str());
+        let lut_cube_bytes = sim
+            .sd
+            .get_bytes(&format!("{LUT_DIR}{lut_filename}"))
+            .ok_or_else(|| RecipeBundleError::MissingAsset(lut_filename.clone()))?
+            .to_vec();
         let (total_ms, _, _, _) = sim.estimate_gm1_hardware_ms();
         Ok(Self {
             format_version: RECIPE_BUNDLE_VERSION,

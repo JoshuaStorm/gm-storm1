@@ -71,6 +71,14 @@ cargo run -p gm1-sim --release --example redevelop -- tests/raw/_DSC2828.ARW bui
 cargo run -p gm1-sim --release --example redevelop -- tests/raw/_DSC2828.ARW build/develop/night.jpg CINESTILL_800T -1 1 cine recipe
 ```
 
-After the paths, supply a built-in LUT name, EV thirds, relative warmth, halation (`off`, `subtle`, `cine`) and grain (`off`, `recipe`). EV thirds and warmth each accept −12 through 12. Warmth trims red and blue after as-shot white balance. The example uses the existing 2160×1440 center crop and a fixed grain seed. It encodes before creating a new file and refuses overwrites. It omits EXIF, saved Studio settings and temporal effects. Keep these desktop exports off the camera card.
+After the paths, supply a built-in film name or a saved `.gm1r` file, EV thirds, relative warmth, halation (`off`, `subtle`, `cine`, `recipe`) and grain (`off`, `recipe`). EV thirds and warmth each accept −12 through 12. Warmth trims red and blue after as-shot white balance. Use `recipe recipe` to preserve both saved effects. Portable recipes carry their editable source LUT, including CLONE LOOK. Legacy exports without a matching source and dual-LUT recipes with an ambiguous secondary index cannot be reliably restored.
+
+The simulator renders the first shutter exposure in a fresh session from the 2160×1440 center crop. It preserves saved Studio edits. Previous frame history and EXIF are unavailable. Use a desktop volume supporting hard links. The program writes and syncs a staging file and creates the final JPEG exclusively. A cancelled process may leave a `.pending` file. Keep desktop exports off the camera card.
+
+| Portra 400, effects off | Saved CineStill 800T, 65% opacity with grain and halation |
+| --- | --- |
+| ![Warm and cool light on the synthetic test scene](raw-proof/day.jpg) | ![Same scene through the portable recipe](raw-proof/night.jpg) |
+
+Regenerate the synthetic examples with `GM1_PROOF_DIR="$PWD/docs/raw-proof" cargo test -p gm1-sim --example redevelop bundle_matches_clean_shutter`.
 
 Physical feasibility requires evidence for stock RAW reopening, accessible linear pixels, adjustment order, scratch ownership, JPEG naming, playback indexing and cancellation or low-space recovery. A 4592×3448 packed YUYV buffer alone uses 31,666,432 bytes. The payload arena cannot supply it. Identify a platform-owned path before considering any adapter.

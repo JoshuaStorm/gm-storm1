@@ -38,7 +38,9 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Rust unit, color-science & headless E2E tests
-        run: cargo test --workspace
+        run: |
+          cargo test --workspace
+          cargo test -p gm1-sim --example redevelop
 
       - name: Build gm1-sim CLI & ARMv7-A bare-metal payload (gm1-payload.bin)
         run: |
