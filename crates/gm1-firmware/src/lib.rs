@@ -1253,9 +1253,14 @@ unsafe fn process_frame(
         stages |= 1 << 6;
     }
 
-    // 7. 14-stage modular Glitch Rack
+    // 7. 14-stage modular Glitch Rack (legacy) + 6-stage ExtremeRack (packed YUYV)
     if params.glitch_rack.is_active() {
         apply_glitch_rack_yuyv(buf, width, height, params.glitch_rack);
+        stages |= 1 << 7;
+    }
+    let extreme = ext.extreme_rack();
+    if extreme.is_active() {
+        extreme.apply_yuyv_with_seed(buf, width, height, shot_seed);
         stages |= 1 << 7;
     }
 

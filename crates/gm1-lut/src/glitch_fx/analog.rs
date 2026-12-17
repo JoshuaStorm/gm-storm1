@@ -77,11 +77,11 @@ pub fn apply_analog_rgb8(
     if amt == 0 || width == 0 || height == 0 || width > 8192 || rgb.len() < width * height * 3 {
         return;
     }
-    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+    let Some(mut lease) = crate::scratch::Lease::acquire_lower() else {
         return;
     };
-    // SAFETY: RowCopy fits inside scratch::WORDS * 4.
-    let sc = unsafe { lease.view::<RowCopy>() };
+    // SAFETY: RowCopy fits inside scratch::HALF_BYTES.
+    let sc = unsafe { lease.view_lower::<RowCopy>() };
     let mix = i32::from(amt);
     let phase = (seed & 1023) as f32 * 0.05;
 
