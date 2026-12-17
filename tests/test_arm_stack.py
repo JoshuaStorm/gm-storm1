@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import unittest
@@ -8,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import audit_arm_stack  # noqa: E402
+import firmware_report  # noqa: E402
 
 
 class TestArmStackBudget(unittest.TestCase):
@@ -25,6 +27,12 @@ class TestArmStackBudget(unittest.TestCase):
             max_callchain=8192,
             max_frame=4096,
         )
+        resources = firmware_report.summarize(elf, report)
+        self.assertEqual(resources["bss_bytes"], size)
+        self.assertGreater(resources["scratch_in_bss_bytes"], 0)
+        self.assertGreaterEqual(resources["code_cave_free_bytes"], 0)
+        self.assertEqual(resources["dispatch_words"]["41"], "gm1_snap_position")
+        (ROOT / "build/firmware-report.json").write_text(json.dumps(resources, indent=2) + "\n")
         self.assertGreater(report["function_count"], 20)
         self.assertIn("gm1_apply_grain_yuyv", report["entries"])
         self.assertIn("gm1_benchmark_slider_rebake", report["entries"])

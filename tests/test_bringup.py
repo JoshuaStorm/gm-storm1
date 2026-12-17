@@ -34,6 +34,34 @@ class TestGm1Bringup(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gm1_bringup.verify_build(gm1_bringup.DIST_FW)
 
+    def test_preflight_passes_offline(self) -> None:
+        self.assertEqual(gm1_bringup.cmd_preflight(), 0)
+
+    def test_probe_and_backup_dry_run(self) -> None:
+        self.assertEqual(gm1_bringup.run_probe_steps(["inspect", "settings", "window"], dry_run=True), 0)
+        self.assertEqual(gm1_bringup.run_probe_steps(["program", "secondary"], dry_run=True), 0)
+
+    def test_stage_sd_copies_and_verifies_crc32(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-sd-test-") as td:
+            sd_root = Path(td)
+            rc = gm1_bringup.cmd_stage_sd(sd_root, gm1_bringup.DIST_FW, dry_run=False)
+            self.assertEqual(rc, 0)
+            self.assertTrue((sd_root / "GM1__V11.bin").is_file())
+            self.assertTrue((sd_root / "PRIVATE" / "LUMIX" / "LUTS" / "CUSTOM").is_dir())
+
+    def test_stage_sd_with_recipes_bundle(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-sd-recipes-") as td:
+            sd_root = Path(td)
+            rc = gm1_bringup.cmd_stage_sd(
+                sd_root, gm1_bringup.DIST_FW, dry_run=False, with_recipes=True
+            )
+            self.assertEqual(rc, 0)
+            cubes, cfg_ok = gm1_bringup.verify_staged_recipes(sd_root)
+            self.assertGreaterEqual(cubes, 13)
+            self.assertTrue(cfg_ok)
+
+
+class TestPortableBringup(unittest.TestCase):
     def test_physical_log_math_and_invalid_inputs(self) -> None:
         run = dict(model="DMC-GM1", setup="synthetic math fixture", firmware_sha256="a"*64,
                    presented_us=[0, 10000, 40000], shots_us=[[20, 100020], [200000, 400000]],
@@ -65,32 +93,6 @@ class TestGm1Bringup(unittest.TestCase):
                 run.return_value.stdout = json.dumps(dict(report, **{key:value}))
                 with self.assertRaises(ValueError):
                     gm1_bringup.evidence.verify_component(*args)
-
-    def test_preflight_passes_offline(self) -> None:
-        self.assertEqual(gm1_bringup.cmd_preflight(), 0)
-
-    def test_probe_and_backup_dry_run(self) -> None:
-        self.assertEqual(gm1_bringup.run_probe_steps(["inspect", "settings", "window"], dry_run=True), 0)
-        self.assertEqual(gm1_bringup.run_probe_steps(["program", "secondary"], dry_run=True), 0)
-
-    def test_stage_sd_copies_and_verifies_crc32(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gm1-sd-test-") as td:
-            sd_root = Path(td)
-            rc = gm1_bringup.cmd_stage_sd(sd_root, gm1_bringup.DIST_FW, dry_run=False)
-            self.assertEqual(rc, 0)
-            self.assertTrue((sd_root / "GM1__V11.bin").is_file())
-            self.assertTrue((sd_root / "PRIVATE" / "LUMIX" / "LUTS" / "CUSTOM").is_dir())
-
-    def test_stage_sd_with_recipes_bundle(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gm1-sd-recipes-") as td:
-            sd_root = Path(td)
-            rc = gm1_bringup.cmd_stage_sd(
-                sd_root, gm1_bringup.DIST_FW, dry_run=False, with_recipes=True
-            )
-            self.assertEqual(rc, 0)
-            cubes, cfg_ok = gm1_bringup.verify_staged_recipes(sd_root)
-            self.assertGreaterEqual(cubes, 13)
-            self.assertTrue(cfg_ok)
 
     def test_inspect_window_finds_osd_and_markers(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gm1-win-test-") as td:

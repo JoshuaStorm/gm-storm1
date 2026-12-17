@@ -27,9 +27,7 @@ from unicorn.arm_const import (
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "patcher"))
-sys.path.insert(0, str(ROOT / "tests"))
 import trampoline  # type: ignore  # noqa: E402
-from _artifacts import SKIP_REASON, firmware_artifacts_available  # noqa: E402
 
 ARMCODE_BIN = ROOT / "build" / "gm1-v11-decoded" / "03_armcode.decoded.bin"
 PAYLOAD_BIN = ROOT / "build" / "gm1-payload.bin"
@@ -43,7 +41,7 @@ CODE_CAVE_BASE = 0x002D2000
 SENTINEL_THUMB_LR = 0x0033FFF8 | 1  # Thumb return sentinel (end of code cave, outside payload)
 
 
-@unittest.skipUnless(firmware_artifacts_available(), SKIP_REASON)
+@unittest.skipUnless(ARMCODE_BIN.is_file(), f"requires local {ARMCODE_BIN.name}")
 class TestRealFirmwareTrampoline(unittest.TestCase):
     def setUp(self) -> None:
         self.assertTrue(ARMCODE_BIN.is_file(), f"Missing {ARMCODE_BIN}")

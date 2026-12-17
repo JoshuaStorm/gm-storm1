@@ -6,7 +6,7 @@ These are static findings and emulator observations. Stock hardware callback con
 
 | Region | MN103 Address | ARMv7-A Address | Size | Source / Verification |
 | --- | --- | --- | --- | --- |
-| `CODE_CAVE` (`03_armcode.decoded.bin`) | — | `0x002d2000` | `440 KiB` (`0x6e000`) | Ghidra + `build_fw.py` (`~210 KiB` used, 36-word `GM1_DISPATCH` at `+0x00`) |
+| `CODE_CAVE` (`03_armcode.decoded.bin`) | — | `0x002d2000` | `440 KiB` (`0x6e000`) | Ghidra + `build_fw.py` (see `build/firmware-report.json` for usage and `GM1_DISPATCH` at `+0x00`) |
 | `pool10` / `LUT_ARENA` | `0x13000000` | `0x33000000` | `2 MiB` (`1 MiB` used) | Verified by stock `FUN_0000823a` (`(addr & 0x0fffffff) + 0x30000000`) |
 | `movie_pool1` | `0x13200000` | `0x33200000` | `84 MiB` | Upstream `gm1-v11-luts.json` |
 | ISP LUT Hardware Banks | `0x80880000` (Bank A) / `0x808a0000` (Bank B) | — | `9×9×9` 6-bit | Upstream `gm1_lut_*.S` |

@@ -275,6 +275,64 @@ impl HalationField {
     }
 }
 
+/// Map source pixel centers to field cell centers. Keep the increment at Q16
+/// until sampling so even an 8192-pixel row accumulates < 0.063 cell error.
+#[derive(Clone, Copy)]
+struct FieldAxis(usize);
+
+impl FieldAxis {
+    fn new(cells: usize, pixels: usize) -> Self {
+        Self((cells * 65536 + pixels / 2) / pixels)
+    }
+
+    fn q8(self, first: usize, count: usize) -> usize {
+        ((first * self.0 + count * self.0 / 2 + 128) / 256).saturating_sub(128)
+    }
+}
+
+/// Integrate every source pixel. A modest peak contribution preserves small
+/// lights without letting a single hot pixel light up a whole field cell.
+fn extract_field(
+    field: &mut HalationField,
+    width: usize,
+    height: usize,
+    energy: impl Fn(usize) -> u16,
+) {
+    if (width, height) == (FIELD_W, FIELD_H) {
+        for (i, dst) in field.inner.iter_mut().enumerate() {
+            *dst = energy(i);
+        }
+        return;
+    }
+    for fy in 0..FIELD_H {
+        let y0 = fy * height / FIELD_H;
+        let y1 = ((fy + 1) * height / FIELD_H).max(y0 + 1);
+        for fx in 0..FIELD_W {
+            let x0 = fx * width / FIELD_W;
+            let x1 = ((fx + 1) * width / FIELD_W).max(x0 + 1);
+            let mut sum = 0u64;
+            let mut peak = 0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let v = energy(y * width + x);
+                    sum += u64::from(v);
+                    peak = peak.max(v);
+                }
+            }
+            let mean = (sum / ((x1 - x0) * (y1 - y0)) as u64) as u32;
+            field.inner[fy * FIELD_W + fx] = ((3 * mean + u32::from(peak)) / 4) as u16;
+        }
+    }
+}
+
+fn highlight_energy(y: u8, threshold: u8) -> u16 {
+    if y <= threshold {
+        return 0;
+    }
+    let norm = u32::from(y - threshold) * 255 / u32::from(255 - threshold);
+    ((norm * norm / 256) * 256) as u16
+}
+
 /// 2D forward + backward exponential IIR filter in-place over a `FIELD_W × FIELD_H` Q8 field.
 /// `shift` controls decay radius (`shift = 1` -> tight core, `shift = 3` -> wide skirt).
 /// Strictly O(1) per pixel, overflow-free (`u16` in `0..=65280`), zero divisions.
@@ -476,40 +534,23 @@ fn apply_halation_yuyv_with_field(
         return;
     }
 
-    // 1. Downsample highlight excess mask into `field.inner` (Q8: 0..=65280)
-    let span = (255u32 - thresh as u32).max(1);
     let row_bytes = width * 2;
-    for fy in 0..FIELD_H {
-        let sy = (fy * height) / FIELD_H;
-        let src_row = &yuyv[sy * row_bytes..sy * row_bytes + row_bytes];
-        let dst_row = fy * FIELD_W;
-        for fx in 0..FIELD_W {
-            let sx = (fx * width) / FIELD_W;
-            let y_val = src_row[sx * 2];
-            if y_val > thresh {
-                let ex = (y_val - thresh) as u32;
-                // Quadratic highlight knee so true speculars dominate over diffuse brights
-                let norm = (ex * 255) / span;
-                let quad = (norm * norm) >> 8;
-                field.inner[dst_row + fx] = ((quad << 8).min(65280)) as u16;
-            } else {
-                field.inner[dst_row + fx] = 0;
-            }
-        }
-    }
+    extract_field(field, width, height, |i| {
+        highlight_energy(yuyv[i * 2], thresh)
+    });
 
     // 2. Solve dual-scale exponential IIR scatter
     solve_dual_scale_field(field, mode, tuning);
 
     // 3. Bilinearly upsample and screen-blend optical bloom/flare into YUYV macropixels
     let (tin, tout) = tuning.tint_q8(mode);
-    let step_x_q8 = ((FIELD_W - 1) << 8) / width.max(1);
-    let step_y_q8 = ((FIELD_H - 1) << 8) / height.max(1);
+    let horizontal = FieldAxis::new(FIELD_W, width);
+    let vertical = FieldAxis::new(FIELD_H, height);
     for sy in 0..height {
-        let fy_q8 = sy * step_y_q8;
+        let fy_q8 = vertical.q8(sy, 1);
         let row = &mut yuyv[sy * row_bytes..sy * row_bytes + row_bytes];
-        let mut fx_q8 = 0usize;
-        for pair in row.as_chunks_mut::<4>().0 {
+        for (x, pair) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let fx_q8 = horizontal.q8(x * 2, 2);
             let h_in =
                 (sample_field_q8(&field.inner, fx_q8, fy_q8) as u32 * inner_gain as u32) >> 16;
             let h_out =
@@ -531,7 +572,6 @@ fn apply_halation_yuyv_with_field(
                 pair[1] = (pair[1] as i32 + du).clamp(0, 255) as u8;
                 pair[3] = (pair[3] as i32 + dv).clamp(0, 255) as u8;
             }
-            fx_q8 += step_x_q8 * 2;
         }
     }
 }
@@ -592,41 +632,24 @@ pub fn apply_halation_rgb8_tuned(
         return;
     }
     let (thresh, inner_gain, outer_gain) = tuning.gains_u8(mode);
-    let span = (255u32 - thresh as u32).max(1);
     let mut field = HalationField::zeroed();
     let row_bytes = width * 3;
-
-    for fy in 0..FIELD_H {
-        let sy = (fy * height) / FIELD_H;
-        let src_row = &rgb[sy * row_bytes..sy * row_bytes + row_bytes];
-        let dst_row = fy * FIELD_W;
-        for fx in 0..FIELD_W {
-            let sx = (fx * width) / FIELD_W;
-            let p = sx * 3;
-            // Weight red slightly higher than green/blue (warm tungsten lights trigger strongest)
-            let luma = ((src_row[p] as u32 * 90
-                + src_row[p + 1] as u32 * 136
-                + src_row[p + 2] as u32 * 30)
-                >> 8) as u8;
-            if luma > thresh {
-                let ex = (luma - thresh) as u32;
-                let norm = (ex * 255) / span;
-                let quad = (norm * norm) >> 8;
-                field.inner[dst_row + fx] = ((quad << 8).min(65280)) as u16;
-            }
-        }
-    }
+    extract_field(&mut field, width, height, |i| {
+        let p = i * 3;
+        let luma = (rgb[p] as u32 * 90 + rgb[p + 1] as u32 * 136 + rgb[p + 2] as u32 * 30) / 256;
+        highlight_energy(luma as u8, thresh)
+    });
 
     solve_dual_scale_field(&mut field, mode, tuning);
 
     let (tin, tout) = tuning.tint_q8(mode);
-    let step_x_q8 = ((FIELD_W - 1) << 8) / width.max(1);
-    let step_y_q8 = ((FIELD_H - 1) << 8) / height.max(1);
+    let horizontal = FieldAxis::new(FIELD_W, width);
+    let vertical = FieldAxis::new(FIELD_H, height);
     for sy in 0..height {
-        let fy_q8 = sy * step_y_q8;
+        let fy_q8 = vertical.q8(sy, 1);
         let row = &mut rgb[sy * row_bytes..sy * row_bytes + row_bytes];
-        let mut fx_q8 = 0usize;
-        for px in row.as_chunks_mut::<3>().0 {
+        for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let fx_q8 = horizontal.q8(x, 1);
             let h_in =
                 (sample_field_q8(&field.inner, fx_q8, fy_q8) as u32 * inner_gain as u32) >> 16;
             let h_out =
@@ -639,7 +662,6 @@ pub fn apply_halation_rgb8_tuned(
                 px[1] = screen_blend_u8(px[1], halo_g);
                 px[2] = screen_blend_u8(px[2], halo_b);
             }
-            fx_q8 += step_x_q8;
         }
     }
 }
@@ -676,35 +698,23 @@ pub fn apply_halation_linear_rgb_tuned(
     let mut field = HalationField::zeroed();
     let row_len = width * 3;
 
-    // Extract linear specular excess (clamped to 4.0 EV headroom -> Q8 u16)
-    for fy in 0..FIELD_H {
-        let sy = (fy * height) / FIELD_H;
-        let src_row = &lin_rgb[sy * row_len..sy * row_len + row_len];
-        let dst_row = fy * FIELD_W;
-        for fx in 0..FIELD_W {
-            let sx = (fx * width) / FIELD_W;
-            let p = sx * 3;
-            let y_lin = 0.35 * src_row[p] + 0.55 * src_row[p + 1] + 0.10 * src_row[p + 2];
-            if y_lin > thresh {
-                let ex = (y_lin - thresh).min(3.0);
-                // Soft shouldered excess so extreme +3 EV speculars bloom richly without blowing up
-                let energy = (ex * 21_000.0).min(65_280.0);
-                field.inner[dst_row + fx] = energy as u16;
-            }
-        }
-    }
+    extract_field(&mut field, width, height, |i| {
+        let p = i * 3;
+        let luma = 0.35 * lin_rgb[p] + 0.55 * lin_rgb[p + 1] + 0.10 * lin_rgb[p + 2];
+        ((luma - thresh).clamp(0.0, 3.0) * 21_000.0) as u16
+    });
 
     solve_dual_scale_field(&mut field, mode, tuning);
 
     let (tin, tout) = tuning.tint_linear(mode);
-    let step_x_q8 = ((FIELD_W - 1) << 8) / width.max(1);
-    let step_y_q8 = ((FIELD_H - 1) << 8) / height.max(1);
+    let horizontal = FieldAxis::new(FIELD_W, width);
+    let vertical = FieldAxis::new(FIELD_H, height);
     let inv_scale = 1.0 / 21_000.0;
     for sy in 0..height {
-        let fy_q8 = sy * step_y_q8;
+        let fy_q8 = vertical.q8(sy, 1);
         let row = &mut lin_rgb[sy * row_len..sy * row_len + row_len];
-        let mut fx_q8 = 0usize;
-        for px in row.as_chunks_mut::<3>().0 {
+        for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let fx_q8 = horizontal.q8(x, 1);
             let h_in = sample_field_q8(&field.inner, fx_q8, fy_q8) as f32 * inv_scale * inner_gain;
             let h_out = sample_field_q8(&field.outer, fx_q8, fy_q8) as f32 * inv_scale * outer_gain;
             if h_in + h_out > 1e-4 {
@@ -712,7 +722,6 @@ pub fn apply_halation_linear_rgb_tuned(
                 px[1] += h_in * tin[1] + h_out * tout[1];
                 px[2] += h_in * tin[2] + h_out * tout[2];
             }
-            fx_q8 += step_x_q8;
         }
     }
 }
@@ -723,6 +732,59 @@ mod tests {
     use std::vec;
 
     use super::*;
+
+    #[test]
+    fn field_centers_track_pixel_and_yuyv_pair_centers() {
+        for (cells, pixels) in [
+            (180, 720),
+            (120, 480),
+            (180, 4592),
+            (120, 3448),
+            (180, 8192),
+            (120, 61),
+        ] {
+            let axis = FieldAxis::new(cells, pixels);
+            for count in 1..=2 {
+                for first in 0..=pixels - count {
+                    let expected = (((2 * first + count) * cells * 128 + pixels / 2) / pixels)
+                        .saturating_sub(128);
+                    assert!(axis.q8(first, count).abs_diff(expected) <= 17);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_lights_survive_cell_boundaries_without_swamping_flat_areas() {
+        let mut field = HalationField::zeroed();
+        let (w, h) = (721, 481);
+        for (x, y) in [(0, 0), (359, 239), (360, 240), (361, 241), (720, 480)] {
+            extract_field(&mut field, w, h, |i| if i == y * w + x { 64000 } else { 0 });
+            let total: u32 = field.inner.iter().copied().map(u32::from).sum();
+            assert!((16_000..=20_000).contains(&total));
+        }
+        extract_field(&mut field, w, h, |_| 1000);
+        assert!(field.inner.iter().all(|&v| v == 1000));
+    }
+
+    #[test]
+    fn off_grid_specular_scatter_reaches_all_render_paths() {
+        let (w, h) = (720, 480);
+        let mut rgb = vec![0; w * h * 3];
+        let mut linear = vec![0.0; w * h * 3];
+        let mut packed = vec![0; w * h * 2];
+        let i = 243 * w + 363;
+        rgb[i * 3..i * 3 + 3].fill(255);
+        linear[i * 3..i * 3 + 3].fill(4.0);
+        packed[i * 2] = 255;
+        let mode = HalationMode::Strong;
+        apply_halation_rgb8(&mut rgb, w, h, mode);
+        apply_halation_linear_rgb(&mut linear, w, h, mode);
+        apply_halation_yuyv(&mut packed, w, h, mode);
+        assert!(rgb[(i - 1) * 3] > 0);
+        assert!(linear[(i - 1) * 3] > 0.0);
+        assert!(packed[(i - 1) * 2] > 0);
+    }
 
     #[test]
     fn test_halation_modes_bloom_red_orange_around_specular_and_preserve_off() {
