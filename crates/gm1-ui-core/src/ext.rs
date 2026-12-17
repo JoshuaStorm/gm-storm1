@@ -6,7 +6,7 @@
 //! `FilmStock` lives cleanly in `SlotExt::film_stock`.
 
 use gm1_lut::diffusion::{DiffusionGrade, DiffusionProfile};
-use gm1_lut::film_stock::{FilmDevConfig, FilmStock};
+use gm1_lut::film_stock::{DevProcess, FilmDevConfig, FilmStock, PrintResponse};
 use gm1_lut::glitch_fx::{ExtremeRack, RACK_SERIALIZED_BYTES};
 use gm1_lut::grain_textures::{GrainTexture, GrainTextureConfig};
 use gm1_lut::lens::{AspectRatio, LensConfig, LensProfile};
@@ -90,6 +90,12 @@ pub struct SlotExt {
     pub latched_ev_thirds: i8,
     /// Compact serialized `ExtremeRack` (`RACK_SERIALIZED_BYTES = 36` bytes).
     pub extreme_rack_bytes: [u8; RACK_SERIALIZED_BYTES],
+    /// Chemical development process (`StandardC41`, `BleachBypass`, `CrossProcessE6`, etc.).
+    pub dev_process: DevProcess,
+    /// Output print / scan tone-mapping response.
+    pub print_response: PrintResponse,
+    /// Simulated yellow filter layer (`0..=15`).
+    pub yellow_filter: u8,
 }
 
 impl Default for SlotExt {
@@ -114,6 +120,9 @@ impl Default for SlotExt {
             highlight_headroom_target: 0,
             latched_ev_thirds: 0,
             extreme_rack_bytes: ExtremeRack::default().encode(),
+            dev_process: DevProcess::StandardC41,
+            print_response: PrintResponse::ScanNeutral,
+            yellow_filter: 0,
         }
     }
 }
@@ -161,6 +170,13 @@ impl SlotExt {
         }
     }
 
+    /// Builds a `GrainTextureConfig` modulated by active Virtual Darkroom development settings.
+    pub fn grain_texture_config_with_dev(&self, seed: u32, iso_speed: u16) -> GrainTextureConfig {
+        let base = self.grain_texture_config(seed);
+        let dev = self.film_dev_config(0, iso_speed);
+        dev.modulate_grain_config(base)
+    }
+
     /// Builds a `FilmDevConfig` strictly from `SlotExt` (never reading `Studio::NEGATIVE`).
     pub fn film_dev_config(&self, ev_thirds: i8, iso_speed: u16) -> FilmDevConfig {
         if self.film_stock == FilmStock::Off {
@@ -180,6 +196,9 @@ impl SlotExt {
             ],
             scan_gamma: self.film_scan_gamma.clamp(-4, 4),
             bloom: self.film_bloom.min(15),
+            process: self.dev_process,
+            print_response: self.print_response,
+            yellow_filter: self.yellow_filter.min(15),
         }
     }
 
@@ -211,6 +230,9 @@ impl SlotExt {
         dst[18] = self.highlight_headroom_target.min(30);
         dst[19] = self.latched_ev_thirds.clamp(-9, 9) as u8;
         dst[20..EXT_SLOT_USED_BYTES].copy_from_slice(&self.extreme_rack_bytes);
+        dst[56] = self.dev_process as u8;
+        dst[57] = self.print_response as u8;
+        dst[58] = self.yellow_filter.min(15);
     }
 
     fn decode_from(src: &[u8]) -> Self {
@@ -247,6 +269,9 @@ impl SlotExt {
             highlight_headroom_target: src[18].min(30),
             latched_ev_thirds: (src[19] as i8).clamp(-9, 9),
             extreme_rack_bytes: rack,
+            dev_process: DevProcess::from_u8(src.get(56).copied().unwrap_or(0)),
+            print_response: PrintResponse::from_u8(src.get(57).copied().unwrap_or(0)),
+            yellow_filter: src.get(58).copied().unwrap_or(0).min(15),
         }
     }
 }
@@ -398,7 +423,7 @@ mod tests {
         );
         // Nonzero reserved trailing bytes inside v1 remain forward-compatible
         let mut minor_future = bytes;
-        minor_future[8 + EXT_SLOT_USED_BYTES] = 0x77;
+        minor_future[8 + 70] = 0x77;
         minor_future[490] = 0x99;
         let crc = crc32_ieee(&minor_future[..508]);
         minor_future[508..].copy_from_slice(&crc.to_le_bytes());

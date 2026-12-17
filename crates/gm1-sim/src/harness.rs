@@ -1259,13 +1259,16 @@ impl SimHarness {
             gm1_lut::apply_neural_look_rgb8(rgb, width, height, params.neural_look);
         }
 
-        // 5. Film grain (calibrated texture takes precedence over legacy grain; never double-applied)
+        // 5. Film grain (calibrated texture takes precedence over legacy grain; modulated by Virtual Darkroom dev)
         if ext.grain_texture_strength != GrainStrength::Off {
             gm1_lut::grain_textures::apply_grain_texture_rgb8(
                 rgb,
                 width,
                 height,
-                ext.grain_texture_config(gm1_lut::motion_seed(&self.ui.studio().0, seed)),
+                ext.grain_texture_config_with_dev(
+                    gm1_lut::motion_seed(&self.ui.studio().0, seed),
+                    self.ui.exposure.iso,
+                ),
             );
         } else if params.grain_algo != GrainAlgorithm::Off
             && params.grain_strength != GrainStrength::Off
@@ -1396,7 +1399,10 @@ impl SimHarness {
                 yuyv,
                 width,
                 height,
-                ext.grain_texture_config(gm1_lut::motion_seed(&self.ui.studio().0, seed)),
+                ext.grain_texture_config_with_dev(
+                    gm1_lut::motion_seed(&self.ui.studio().0, seed),
+                    self.ui.exposure.iso,
+                ),
             );
         } else if params.grain_algo != GrainAlgorithm::Off
             && params.grain_strength != GrainStrength::Off

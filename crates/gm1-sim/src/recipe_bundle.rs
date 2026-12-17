@@ -1262,4 +1262,96 @@ mod tests {
             .unwrap()
             .is_neutral());
     }
+
+    #[test]
+    fn e2e_virtual_darkroom_box_vs_push_bleach_bypass_and_fresh_card_replay() {
+        use gm1_lut::film_stock::{DevProcess, FilmStock, PrintResponse};
+        use gm1_lut::grain_textures::GrainTexture;
+
+        let scene = generate_scene_rgb(PhotoScene::Skin, 360, 240);
+
+        // 1. Box-speed exposure (0 EV, push=0) with Portra 400 + Silk Fine grain.
+        let mut box_sim = SimHarness::new_with_fullres_rgb(
+            360,
+            240,
+            scene.clone(),
+            VirtualSdCard::with_default_luts(),
+        );
+        box_sim.ui.exposure.ev_thirds = 0;
+        box_sim.ui.ext_mut().film_stock = FilmStock::Portra400;
+        box_sim.ui.ext_mut().film_push_pull = 0;
+        box_sim.ui.ext_mut().grain_texture = GrainTexture::Silk;
+        box_sim.ui.ext_mut().grain_texture_strength = GrainStrength::Fine;
+        box_sim.rebake_lut();
+        box_sim.shot_counter = 21;
+        assert!(box_sim.trigger_shutter_capture());
+        let box_cap = box_sim.last_capture.clone().unwrap();
+
+        // 2. Two-stop under (-6 thirds) + two-stop push (+2) with the EXACT SAME grain setting:
+        //    shadow texture, color separation, and highlight response must differ from box speed.
+        let mut push_sim = SimHarness::new_with_fullres_rgb(
+            360,
+            240,
+            scene.clone(),
+            VirtualSdCard::with_default_luts(),
+        );
+        push_sim.ui.exposure.ev_thirds = -6;
+        push_sim.ui.ext_mut().film_stock = FilmStock::Portra400;
+        push_sim.ui.ext_mut().film_push_pull = 2;
+        push_sim.ui.ext_mut().dev_process = DevProcess::HighTempPush;
+        push_sim.ui.ext_mut().print_response = PrintResponse::OpticalFiber;
+        push_sim.ui.ext_mut().yellow_filter = 4;
+        push_sim.ui.ext_mut().grain_texture = GrainTexture::Silk;
+        push_sim.ui.ext_mut().grain_texture_strength = GrainStrength::Fine;
+        push_sim.rebake_lut();
+        push_sim.shot_counter = 21;
+        assert!(push_sim.trigger_shutter_capture());
+        let push_cap = push_sim.last_capture.clone().unwrap();
+        assert_ne!(
+            box_cap.pixel_hash(),
+            push_cap.pixel_hash(),
+            "2-stop push must differ from box speed even at identical grain setting"
+        );
+
+        // 3. Bleach bypass and Cross-Process E-6 produce distinct chemical signatures.
+        let mut bleach_sim = SimHarness::new_with_fullres_rgb(
+            360,
+            240,
+            scene.clone(),
+            VirtualSdCard::with_default_luts(),
+        );
+        bleach_sim.ui.ext_mut().film_stock = FilmStock::Portra400;
+        bleach_sim.ui.ext_mut().dev_process = DevProcess::BleachBypass;
+        bleach_sim.rebake_lut();
+        bleach_sim.shot_counter = 21;
+        assert!(bleach_sim.trigger_shutter_capture());
+        let bleach_hash = bleach_sim.last_capture.as_ref().unwrap().pixel_hash();
+        assert_ne!(bleach_hash, box_cap.pixel_hash());
+        assert_ne!(bleach_hash, push_cap.pixel_hash());
+
+        // 4. Save the pushed fictional stock as a portable v2 recipe and reproduce bit-identically
+        //    on a fresh virtual card with the locked seed.
+        push_sim.shot_counter = 21;
+        let bundle = PortableRecipe::from_harness(
+            &push_sim,
+            "PORTRA_PUSH2_FIBER",
+            "Two-stop under + two-stop high-temp push on fiber print",
+            "VirtualDarkroom",
+            true,
+        )
+        .unwrap();
+        let bytes = bundle.encode();
+        let decoded = PortableRecipe::decode(&bytes).unwrap();
+        let mut fresh = SimHarness::new_with_fullres_rgb(360, 240, scene, VirtualSdCard::default());
+        decoded.apply_to_harness(&mut fresh).unwrap();
+        assert_eq!(fresh.ui.ext().dev_process, DevProcess::HighTempPush);
+        assert_eq!(fresh.ui.ext().print_response, PrintResponse::OpticalFiber);
+        assert_eq!(fresh.ui.ext().yellow_filter, 4);
+        assert!(fresh.trigger_shutter_capture());
+        assert_eq!(
+            fresh.last_capture.as_ref().unwrap().pixel_hash(),
+            push_cap.pixel_hash(),
+            "fresh card must reproduce pushed Virtual Darkroom stock bit-for-bit"
+        );
+    }
 }
