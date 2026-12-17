@@ -1,6 +1,7 @@
 """Detect whether the gitignored, locally-provisioned firmware research artifacts exist.
 
-The hardware-facing suites (``test_patcher``, ``test_bringup``, ``test_symbols``) exercise the
+The hardware-facing suites (``test_patcher``, ``test_bringup``, ``test_symbols`` and the
+stock-firmware trampoline E2E tests) exercise the
 Panasonic v2 container packager and the Ghidra symbol manifest. Those depend on the private
 ``vendor/`` research tree, the stock ``firmware/`` image, the decoded component dump and the
 compiled ``panasonic-aes5`` tool, none of which are committed. On a fresh checkout (e.g. a CI
