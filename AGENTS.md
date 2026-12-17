@@ -27,9 +27,25 @@ This enforces six layers:
    - `.git/hooks/pre-commit` runs `./tools/ci.sh` and appends one section per commit (one line per metric) to append-only `notes/PERF_LOG.md`.
    - **Rule for aggressive ARMv7/NEON optimizations:** Any new inline `asm!` or branchless bit-twiddling optimization MUST have a corresponding Lean 4 `bv_decide` proof (or Z3 CEGIS check), pass `cegis_arm.py`'s caller-saved NEON ABI audit, and show a measurable Unicorn `perf_bench.py` win with zero image-fidelity loss.
 
+## End-to-end testing
+- For shooting controls, extend a simulator journey through the same input action the photographer uses. Include a disabled or legacy case. For fixes, record the failing behavior before applying the fix.
+- For rendering changes, assert on the clean shutter image independently of the HUD. Decode the saved file when testing export. For persistent settings, save, reboot, reload and capture again with the same source and seed.
+- Compare deterministic outputs exactly. For different pixel formats or encoders, document the metric and tolerance. On visual failures, preserve the expected, actual and difference images with the scene, settings, seed and replay steps under `build/`.
+- Run `cargo test -p gm1-sim --lib e2e_journey_` for quick feedback. Keep the full pre-commit gate. Register required example tests explicitly in both `tools/ci.sh` and hosted CI with `cargo test -p gm1-sim --example <name>`. Verify the intended tests ran in the log.
+- Report skipped private suites. Use `./tools/ci.sh --require-firmware` for local firmware qualification with the required inputs. Distinguish simulator results, Unicorn measurements and physical-camera observations.
+
+## GitHub Issues
+- Open a GitHub issue for a newly discovered bug or feature gap in code already merged into `main` when the work will be deferred. Confirm the behavior on the latest `origin/main` by reproducing it or inspecting the affected code. This applies even if you first noticed it while working on a branch.
+- **Skip filing** if you are fixing the problem in the current task or if it exists only on an unmerged feature branch. If an immediate fix is later deferred and the problem is present on `main`, file it then.
+- Search existing issues first. Reuse a matching issue and link it in the relevant workbook or PR. Do not bulk-file older workbook entries.
+- Give new issues a specific title and explain **how you discovered the problem**. Identify the `main` commit and the test, user action or code path that revealed it. Include expected and observed behavior, impact, and reproduction steps or supporting evidence. For a feature gap, describe the blocked workflow and what would satisfy it. Keep private inputs out of public reports.
+- Link the issue in the dated notes and reference it in the eventual fix PR. If filing is blocked, record the evidence and the blocker in the handoff.
+
 ## Pull request media
 - Every PR must include images, a video, or GIFs demonstrating the added features or visible changes in the PR description. Only backend-only, testing-only, or combined backend and testing changes are exempt.
-- Use matched before/after images for subtle rendering changes and a clip or GIF for motion or interactions. Label simulator output and physical-camera captures clearly.
+- Prefer media from the passing journey. Show controls in a playable clip or GIF and photographic output in a clean saved image. Label direct algorithm demos, simulator output and physical-camera captures. The [comparison sheet example](crates/gm1-sim/examples/render_pr_media.rs) calls renderers directly and writes tracked images under `docs/media/`.
+- For subtle changes, show matched before/after crops. Hold the source, scale, seed and unrelated settings constant. Include the tested revision and a reproduction command or input sequence.
+- Use synthetic or publication-cleared inputs. Keep private captures, personal metadata, firmware and build directories out of public examples. Embed reviewer-accessible media in the PR description, verify it renders after pushing and refresh it when results change. Local paths, raw RGB streams and expiring CI artifacts alone are insufficient.
 
 ## Iterative Cleanup & Workflow Rules
 - **Commit after every phase/milestone** (or more often) only when `./tools/ci.sh` is green.
