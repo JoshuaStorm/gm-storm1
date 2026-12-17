@@ -1801,6 +1801,8 @@ pub fn generate_filmic_demo_lut_33(out: &mut [[u16; 3]]) {
 #[cfg(test)]
 mod tests {
     mod fidelity;
+    #[cfg(not(miri))]
+    mod packed;
     extern crate std;
     use std::string::String;
     use std::vec;

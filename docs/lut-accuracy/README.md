@@ -49,3 +49,17 @@ Empirical comparison of three LUT evaluation tiers on `2160×1440` linear Sony `
    - **Smooth film recipes** (`max_err <= 14 LSB` and `mean_err <= 2.0 LSB` — true for all 12 built-in film stocks and standard `.cube` LUTs) stay on **`ModeA` (`0 ms` CPU)**, keeping total post-shot latency at `~0.2–0.6 s` even with film grain and halation.
    - **Selective-hue / high-curvature LUTs** (such as Aerochrome) automatically promote to **`ModeB17_L1Cache` (`17³`, `29.5 KiB`)**, eliminating cloud banding at `0.11–0.49 LSB` mean error without paying `33³`'s L1-cache thrashing penalty.
 3. **Full Transparency in the Camera UI:** The LUT Editor displays the resolved engine (`AUTO (ISP)` vs `AUTO (17^3)`), allows manual override (`MODE A`, `17^3 L1-FAST`, `33^3 DUAL HQ`, `33^3 SW FULL`), and shows a live color-coded `SHOT ~X.Xs` post-shot latency badge in the header.
+
+## Packed 9³ reference
+
+Run from the repository root. Set `GM1_REFERENCE_CUBE` to the absolute path of a custom cube to add it to the built-ins and synthetic crossover import.
+
+```sh
+mkdir -p build/isp
+GM1_ISP_STRIPS="$PWD/build/isp" cargo test -p gm1-lut packed_recipe_report -- --nocapture > build/isp/run.log
+grep '^[A-Z_a-z0-9]*,' build/isp/run.log > build/isp/errors.csv
+```
+
+Each PPM shows six groups in order — ColorChecker, two skin patches, neutral ramp, shadows, highlights and saturated colors. Each group stacks 33³ reference, hybrid fit and decoded six-bit table from top to bottom. The CSV reports mean, nearest-rank p95 and peak ΔE₀₀ plus the worst input RGB. The fit and packing columns compare adjacent stages. Total compares the first and last stages directly.
+
+The model checks the byte checksum, assumes RGB triplets with red varying fastest, expands six-bit values to Q12 and uses floating-point tetrahedral interpolation. The packer samples the complete hybrid grade, so the decoder omits a second shaper pass. Color metrics assume sRGB. Actual channel order, transfer, quantization, shaper location and interpolation still need physical validation. The chart limits in the test guard current modeled performance only.
