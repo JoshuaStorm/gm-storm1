@@ -823,18 +823,18 @@ impl ThemeColors {
         let _ = write!(hdr, "LUT C{}", vm.active_slot + 1);
         Self::draw_text(target, 374, 26, self.accent_cyan, hdr.as_str())?;
 
-        // Live expected 16 MP post-shot latency badge (green < 1.0s, amber 1.0-3.0s, orange-red > 3.0s)
+        // 16 MP CPU processing targets: Street <250 ms, Film <1 s, Darkroom otherwise.
         let ms = vm.estimated_shot_ms;
-        let lat_color = if ms < 1000 {
+        let lat_color = if ms < 250 {
             self.af_lock_green
-        } else if ms <= 3000 {
+        } else if ms < 1000 {
             self.accent_amber
         } else {
             self.clip_red
         };
         let mut lat = StackStr::<12>::new();
-        if ms == 0 {
-            let _ = write!(lat, "0ms");
+        if ms < 1000 {
+            let _ = write!(lat, "{ms}ms");
         } else {
             let _ = write!(lat, "{}.{}s", ms / 1000, (ms % 1000) / 100);
         }

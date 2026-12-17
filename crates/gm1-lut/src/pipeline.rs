@@ -1640,13 +1640,14 @@ pub fn apply_mode_b17_yuyv(lut_17: &[[u16; 3]], yuyv: &mut [u8]) {
 }
 
 /// Estimates expected 16 MP post-shot processing latency (milliseconds) on DMC-GM1 hardware,
-/// LUT terms use 15,833,216 pixels and 220 million instructions/s. Other
-/// terms remain estimates. The lab surcharge is added separately by the UI.
+/// Rounded warm shutter costs from tools/recipe_bench.py --full, at an assumed
+/// 220 MIPS. Uses organic grain for the luma family and Cine800T for scatter.
+/// Leak, glitch and neural costs remain provisional. Excludes JPEG and SD I/O.
 pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &LutParams) -> u16 {
     let lut_ms: u16 = match resolved_mode {
         LutEngineMode::ModeA_HybridIsp => 0,
-        LutEngineMode::ModeB17_L1Cache => 13280,
-        LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => 6270,
+        LutEngineMode::ModeB17_L1Cache => 12460,
+        LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => 6560,
         LutEngineMode::AutoHybrid => 0,
     };
     let grain_ms: u16 = match (params.grain_algo, params.grain_strength) {
@@ -1658,19 +1659,13 @@ pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &Lut
             | GrainAlgorithm::TabularTGrain
             | GrainAlgorithm::PrintScanGrain,
             _,
-        ) => 200,
-        (GrainAlgorithm::HalideCoprime, _) => 290,
-        (GrainAlgorithm::ColorDyeCloud, _) => 420,
+        ) => 260,
+        (GrainAlgorithm::HalideCoprime, _) => 300,
+        (GrainAlgorithm::ColorDyeCloud, _) => 640,
     };
     let halation_ms: u16 = match params.halation {
         HalationMode::Off => 0,
-        HalationMode::AnamBlue | HalationMode::AnamGold | HalationMode::AnamVertical => 190,
-        HalationMode::Subtle
-        | HalationMode::Cine800T
-        | HalationMode::Strong
-        | HalationMode::ProMist
-        | HalationMode::EktachromeBlue
-        | HalationMode::Infrared => 240,
+        _ => 7650,
     };
     let leak_ms: u16 = match params.light_leak {
         LightLeakMode::Off => 0,
@@ -2568,7 +2563,7 @@ mod tests {
         let ms_a = estimate_shot_latency_ms(LutEngineMode::ModeA_HybridIsp, &p);
         let ms_17 = estimate_shot_latency_ms(LutEngineMode::ModeB17_L1Cache, &p);
         let ms_33 = estimate_shot_latency_ms(LutEngineMode::ModeC_DualPipeline, &p);
-        assert_eq!(ms_a, 660); // 0 + 420 grain + 240 halation
+        assert_eq!(ms_a, 8290); // 640 dye grain + 7650 scatter
         assert!(ms_a < ms_33 && ms_33 < ms_17);
     }
     #[test]
