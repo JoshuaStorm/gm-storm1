@@ -50,6 +50,8 @@ def measurements(path: Path) -> dict:
         raise ValueError("Non-monotonic presentation times")
     if any(not timestamp(a) or not timestamp(b) or b <= a for a, b in shots):
         raise ValueError("Invalid shutter/ready timestamps")
+    if any(b > c for (_, b), (c, _) in zip(shots, shots[1:])):
+        raise ValueError("Overlapping or unordered shutter/ready intervals")
     patches = run["patches_lab"]
     if len(patches) != 24:
         raise ValueError("Expected all 24 chart patches")
@@ -62,8 +64,36 @@ def measurements(path: Path) -> dict:
     return {
         "setup": run["setup"], "firmware_sha256": fw,
         "input_sha256": hashlib.sha256(raw).hexdigest(),
+        "duration_us": frames[-1] - frames[0], "setup_id": run.get("setup_id"),
         "presented_fps": (len(frames) - 1) * 1e6 / (frames[-1] - frames[0]),
         "frame_interval_ms": stats([(b-a)/1000 for a, b in zip(frames, frames[1:])]),
         "shutter_to_ready_ms": stats([(b-a)/1000 for a, b in shots]),
         "delta_e_76": dict(stats(errors), mean=statistics.mean(errors), per_patch=errors),
+    }
+
+
+def compare_runs(stock: Path, candidate: Path) -> dict:
+    """Compare matched measurements without treating user logs as device proof."""
+    reports = []
+    for path, role in [(stock, "stock"), (candidate, "candidate")]:
+        result = measurements(path)
+        if result["duration_us"] < 30_000_000 or result["shutter_to_ready_ms"]["count"] < 30:
+            raise ValueError(f"{role} requires 30 seconds of presentation and 30 shots")
+        if not isinstance(result["setup_id"], str) or not result["setup_id"].strip():
+            raise ValueError(f"{role} requires a matched setup_id")
+        reports.append(result)
+    before, after = reports
+    if before["setup_id"] != after["setup_id"]:
+        raise ValueError("Different setup_id values")
+    if before["input_sha256"] == after["input_sha256"]:
+        raise ValueError("Duplicate measurement logs")
+    return {
+        "stock": before,
+        "candidate": after,
+        "candidate_minus_stock": {
+            "presented_fps": after["presented_fps"] - before["presented_fps"],
+            "p95_frame_ms": after["frame_interval_ms"]["p95"] - before["frame_interval_ms"]["p95"],
+            "p95_ready_ms": after["shutter_to_ready_ms"]["p95"] - before["shutter_to_ready_ms"]["p95"],
+            "mean_delta_e_76": after["delta_e_76"]["mean"] - before["delta_e_76"]["mean"],
+        },
     }

@@ -80,6 +80,26 @@ class TestPortableBringup(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     gm1_bringup.evidence.measurements(path)
 
+    def test_matched_measurements(self):
+        run = dict(model="DMC-GM1", setup="synthetic stock", setup_id="same-body",
+                   firmware_sha256="a"*64, presented_us=list(range(0, 30_000_001, 20_000)),
+                   shots_us=[[i*200_000, i*200_000+120_000] for i in range(30)],
+                   patches_lab=[[[50, 0, 0], [50, 3, 4]]] * 24)
+        with tempfile.TemporaryDirectory() as td:
+            stock, candidate = Path(td)/"stock.json", Path(td)/"candidate.json"
+            stock.write_text(json.dumps(run))
+            compare = gm1_bringup.evidence.compare_runs
+            candidate.write_text(json.dumps(dict(run, setup="synthetic bypass",
+                shots_us=[[i*200_000, i*200_000+135_000] for i in range(30)])))
+            delta = compare(stock, candidate)["candidate_minus_stock"]
+            self.assertEqual(delta["p95_ready_ms"], 15)
+            self.assertEqual(delta["presented_fps"], 0)
+            for edit in [{}, dict(setup_id="other"), dict(presented_us=[0, 100]),
+                         dict(shots_us=run["shots_us"][:-1]), dict(shots_us=[[1, 2]]*30)]:
+                candidate.write_text(json.dumps(dict(run, **edit)))
+                with self.subTest(keys=list(edit)), self.assertRaises(ValueError):
+                    compare(stock, candidate)
+
     def test_packet_report_checks(self) -> None:
         report = dict(model="DMC-GM1", mode="resume", complete=True, errors=[],
                       program_file_base="0x40000000", verified_prefix_bytes=0x900000,

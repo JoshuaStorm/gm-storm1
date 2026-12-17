@@ -54,3 +54,21 @@ Save one JSON object per run with these fields.
 | patches_lab | 24 pairs of [reference Lab, measured Lab], each Lab a three-number array |
 
 Run `python3 tools/bringup/gm1_bringup.py measure run.json`. Compare presented fps, median and p95 frame intervals, shutter-to-ready times and per-patch ΔE76 across runs. The simulator's ΔE00 threshold uses a different metric. The tool summarizes supplied observations and cannot authenticate their physical origin.
+
+### Matched comparisons
+
+Add a nonempty string `setup_id` to each run identifying the same body, lens, card, scene, exposure, timing and color reference conditions. Leave the grade and firmware details in `setup` and `firmware_sha256`. Run `python3 tools/bringup/gm1_bringup.py compare stock.json candidate.json` for candidate-minus-stock deltas. This requires at least 30 seconds of presentations and 30 non-overlapping shot intervals per log. A shorter diagnostic run can still use `measure`. Review raw traces and evidence separately. A matching label cannot establish that the setups were physically identical.
+
+### RAW re-development feasibility
+
+For an offline desktop trial, use a fresh destination and an existing RAW.
+
+```sh
+mkdir -p build/develop
+cargo run -p gm1-sim --release --example redevelop -- tests/raw/_DSC2828.ARW build/develop/portrait.jpg PORTRA_400 0 0 off off
+cargo run -p gm1-sim --release --example redevelop -- tests/raw/_DSC2828.ARW build/develop/night.jpg CINESTILL_800T -1 1 cine recipe
+```
+
+After the paths, supply a built-in LUT name, EV thirds, relative warmth, halation (`off`, `subtle`, `cine`) and grain (`off`, `recipe`). EV thirds and warmth each accept −12 through 12. Warmth trims red and blue after as-shot white balance. The example uses the existing 2160×1440 center crop and a fixed grain seed. It encodes before creating a new file and refuses overwrites. It omits EXIF, saved Studio settings and temporal effects. Keep these desktop exports off the camera card.
+
+Physical feasibility requires evidence for stock RAW reopening, accessible linear pixels, adjustment order, scratch ownership, JPEG naming, playback indexing and cancellation or low-space recovery. A 4592×3448 packed YUYV buffer alone uses 31,666,432 bytes. The payload arena cannot supply it. Identify a platform-owned path before considering any adapter.
