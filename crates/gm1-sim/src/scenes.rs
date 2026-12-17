@@ -527,4 +527,61 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn phase22_and_23_film_sweep_metering_adaptive_and_aspect_crops() {
+        // Package 07: Exposure sweep on Skin scene with Portra 400
+        let skin = generate_scene_rgb(PhotoScene::Skin, 160, 120);
+        let mut lut = vec![[0u16; 3]; gm1_lut::WORKING_LUT_ENTRIES];
+        let cfg = gm1_lut::film_stock::FilmDevConfig {
+            stock: gm1_lut::film_stock::FilmStock::Portra400,
+            iso_speed: 400,
+            ..Default::default()
+        };
+        let p_lo = gm1_lut::film_stock::evaluate_exposure_point(cfg, -3, &skin, &mut lut);
+        let p_mid = gm1_lut::film_stock::evaluate_exposure_point(cfg, 0, &skin, &mut lut);
+        let p_hi = gm1_lut::film_stock::evaluate_exposure_point(cfg, 3, &skin, &mut lut);
+        assert!(p_lo.mean_luma < p_mid.mean_luma && p_mid.mean_luma < p_hi.mean_luma);
+
+        // Package 08: Adaptive recipe across Daylight, MixedLight, LowLight
+        let adapt_cfg = gm1_lut::metering::AdaptiveRecipeConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut st = gm1_lut::metering::AdaptiveState::default();
+        let day_ctx = gm1_lut::metering::SceneContext::from_rgb8(
+            &generate_scene_rgb(PhotoScene::Daylight, 160, 120),
+            200,
+        );
+        let low_ctx = gm1_lut::metering::SceneContext::from_rgb8(
+            &generate_scene_rgb(PhotoScene::LowLight, 160, 120),
+            3200,
+        );
+        let d_st = gm1_lut::metering::evaluate_adaptive_recipe(day_ctx, adapt_cfg, &mut st);
+        let l_st = gm1_lut::metering::evaluate_adaptive_recipe(low_ctx, adapt_cfg, &mut st);
+        assert!(l_st.shadow_lift >= d_st.shadow_lift);
+
+        // Package 09: Aspect ratio exports (4:3, 3:2, 1:1) preserve full-res source
+        let raw_full = generate_scene_linear_raw(PhotoScene::Daylight, 640, 480);
+        let raw_preview = generate_scene_linear_raw(PhotoScene::Daylight, 720, 480);
+        let mut sim = SimHarness::new_with_fullres_raw(
+            raw_preview,
+            raw_full,
+            VirtualSdCard::with_default_luts(),
+        );
+        assert!(sim.trigger_shutter_capture());
+        let orig_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
+        for ratio in gm1_lut::lens::AspectRatio::ALL {
+            let path = std::env::temp_dir()
+                .join(format!("gm1_p09_{}.png", ratio.label().replace(':', "x")));
+            let rect = sim.export_primary_photo_cropped(&path, ratio).unwrap();
+            let img = image::open(&path).unwrap().to_rgb8();
+            assert_eq!(
+                (img.width() as usize, img.height() as usize),
+                (rect.width, rect.height)
+            );
+            let _ = std::fs::remove_file(&path);
+        }
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), orig_hash);
+    }
 }

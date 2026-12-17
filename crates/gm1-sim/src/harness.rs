@@ -644,6 +644,32 @@ impl SimHarness {
         capture.save_png(path)
     }
 
+    /// Exports the most recent clean primary photograph cropped to `ratio` (`4:3`, `3:2`, `1:1`)
+    /// without altering the preserved source RAW or full-resolution capture buffer.
+    pub fn export_primary_photo_cropped(
+        &self,
+        path: &Path,
+        ratio: gm1_lut::lens::AspectRatio,
+    ) -> Result<gm1_lut::lens::CropRect, String> {
+        let capture = self
+            .last_capture
+            .as_ref()
+            .ok_or_else(|| "no shutter capture available".to_string())?;
+        let rect = ratio.crop_rect(capture.width, capture.height);
+        let mut cropped = vec![0u8; rect.width * rect.height * 3];
+        if !gm1_lut::lens::crop_rgb8_into(&capture.rgb, capture.width, rect, &mut cropped) {
+            return Err("crop rectangle out of bounds".into());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let img: ImageBuffer<Rgb<u8>, _> =
+            ImageBuffer::from_raw(rect.width as u32, rect.height as u32, cropped)
+                .ok_or_else(|| "invalid cropped photo dimensions".to_string())?;
+        img.save(path).map_err(|e| e.to_string())?;
+        Ok(rect)
+    }
+
     /// Renders a clean `720×480` graded preview without OSD, scopes, focus peaking,
     /// zebra, loupe, or split-compare overlays using the exact aligned stage order.
     pub fn render_clean_preview_rgb(&mut self) -> Vec<u8> {

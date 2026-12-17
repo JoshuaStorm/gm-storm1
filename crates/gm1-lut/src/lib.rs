@@ -7,12 +7,15 @@ pub mod color_clone;
 pub mod cube;
 pub mod darkroom;
 pub mod date_stamp;
+pub mod film_stock;
 pub mod glitch;
 pub mod grain;
 pub mod halation;
 pub mod lab;
+pub mod lens;
 pub mod light_leak;
 pub mod local;
+pub mod metering;
 #[cfg(feature = "neural-look")]
 pub mod neural;
 pub mod pipeline;
