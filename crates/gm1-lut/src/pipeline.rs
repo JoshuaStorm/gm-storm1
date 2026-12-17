@@ -186,22 +186,34 @@ fn select_tetrahedron_33(rgb: [u16; 3]) -> (usize, usize, usize, i32, i32, i32) 
     let fg = ((g & 0x7F) as i32) << 5;
     let fb = ((b & 0x7F) as i32) << 5;
 
-    let (o1, o2, d1, d2, d3) = if fr >= fg {
+    select_cell::<33>(base, fr, fg, fb)
+}
+
+/// Return the two intermediate vertices and descending fractions together.
+/// Keeping both in one decision tree prevents the offset and weight orders drifting.
+#[inline(always)]
+fn select_cell<const N: usize>(
+    base: usize,
+    fr: i32,
+    fg: i32,
+    fb: i32,
+) -> (usize, usize, usize, i32, i32, i32) {
+    let blue = N * N;
+    if fr >= fg {
         if fg >= fb {
-            (1usize, 34usize, fr, fg, fb)
+            (base, 1, 1 + N, fr, fg, fb)
         } else if fr >= fb {
-            (1, 1090, fr, fb, fg)
+            (base, 1, 1 + blue, fr, fb, fg)
         } else {
-            (1089, 1090, fb, fr, fg)
+            (base, blue, 1 + blue, fb, fr, fg)
         }
     } else if fb > fg {
-        (1089, 1122, fb, fg, fr)
+        (base, blue, N + blue, fb, fg, fr)
     } else if fb > fr {
-        (33, 1122, fg, fb, fr)
+        (base, N, N + blue, fg, fb, fr)
     } else {
-        (33, 34, fg, fr, fb)
-    };
-    (base, o1, o2, d1, d2, d3)
+        (base, N, 1 + N, fg, fr, fb)
+    }
 }
 
 /// Branchless 8-entry interior vertex offset table `(o1, o2)` (for host tests & verification
@@ -1470,140 +1482,35 @@ pub fn downsample_33_to_17(lut_33: &[[u16; 3]], out_17: &mut [[u16; 3]]) {
     }
 }
 
-/// Specialized branchless `17³` Q12 tetrahedral interpolation (`29.5 KiB` L1-cache table).
-#[inline(always)]
+/// The general sampler handles upper faces, including exact white.
 pub fn tetrahedral_sample_q12_17(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
-    const STRIDE_G: u16 = L1_LUT_SIZE as u16; // 17
-    const STRIDE_B: u16 = (L1_LUT_SIZE * L1_LUT_SIZE) as u16; // 289
-    const TET_OFFSETS_17: [[u16; 2]; 8] = [
-        [STRIDE_B, STRIDE_G + STRIDE_B],
-        [STRIDE_G, STRIDE_G + STRIDE_B],
-        [STRIDE_B, 1 + STRIDE_B],
-        [STRIDE_G, 1 + STRIDE_G],
-        [STRIDE_B, STRIDE_G + STRIDE_B],
-        [1, 1 + STRIDE_B],
-        [1, 1 + STRIDE_B],
-        [1, 1 + STRIDE_G],
-    ];
-
-    let sr = (rgb[0] as u32) << 4; // * 16 (since 17 - 1 == 16!)
-    let sg = (rgb[1] as u32) << 4;
-    let sb = (rgb[2] as u32) << 4;
-
-    let r0 = (sr >> 12) as usize;
-    let g0 = (sg >> 12) as usize;
-    let b0 = (sb >> 12) as usize;
-
-    let fr = (sr & 0xFFF) as i32;
-    let fg = (sg & 0xFFF) as i32;
-    let fb = (sb & 0xFFF) as i32;
-
-    let base = (b0 * L1_LUT_SIZE + g0) * L1_LUT_SIZE + r0;
-    let step_r = usize::from(r0 < 16);
-    let step_g = if g0 < 16 { L1_LUT_SIZE } else { 0 };
-    let step_b = if b0 < 16 {
-        L1_LUT_SIZE * L1_LUT_SIZE
-    } else {
-        0
-    };
-
-    // SAFETY: `r0, g0, b0 <= 16` and `step_*` is 0 on boundary faces, so all indices < 4913.
-    let c000 = unsafe { *data.get_unchecked(base) };
-    let c111 = unsafe { *data.get_unchecked(base + step_r + step_g + step_b) };
-
-    let key =
-        ((usize::from(fr >= fg)) << 2) | ((usize::from(fg >= fb)) << 1) | usize::from(fr >= fb);
-
-    let (off1, off2) = if r0 < 16 && g0 < 16 && b0 < 16 {
-        let pair = TET_OFFSETS_17[key];
-        (pair[0] as usize, pair[1] as usize)
-    } else {
-        match key {
-            7 => (step_r, step_r + step_g),
-            5 | 6 => (step_r, step_r + step_b),
-            3 => (step_g, step_r + step_g),
-            1 => (step_g, step_g + step_b),
-            2 => (step_b, step_r + step_b),
-            _ => (step_b, step_g + step_b),
-        }
-    };
-    let ca = unsafe { *data.get_unchecked(base + off1) };
-    let cb = unsafe { *data.get_unchecked(base + off2) };
-
-    let (w0, w1, w2, w3) = match key {
-        7 => (4096 - fr, fr - fg, fg - fb, fb),
-        5 | 6 => (4096 - fr, fr - fb, fb - fg, fg),
-        3 => (4096 - fg, fg - fr, fr - fb, fb),
-        1 => (4096 - fg, fg - fb, fb - fr, fr),
-        2 => (4096 - fb, fb - fr, fr - fg, fg),
-        _ => (4096 - fb, fb - fg, fg - fr, fr),
-    };
-
-    let mut out = [0u16; 3];
-    for c in 0..3 {
-        let sum = w0 * c000[c] as i32 + w1 * ca[c] as i32 + w2 * cb[c] as i32 + w3 * c111[c] as i32;
-        out[c] = ((sum + 2048) >> 12).clamp(0, Q12_MAX as i32) as u16;
-    }
-    out
+    tetrahedral_sample_q12(data, L1_LUT_SIZE, rgb)
 }
 
-/// Fast branchless interior `17³` Q12 tetrahedral sampler for `rgb[c] in 0..=4095`.
-/// Since `sr = rgb << 4`, `r0 = sr >> 12 <= 15` unconditionally, so `base + 1 + 17 + 289 < 4913`
-/// with zero boundary branches.
+/// Each 17³ cell spans 256 Q12 values. Dividing all four weights and the
+/// rounding bias by 16 is exact because every original weight is a multiple of 16.
 #[inline(always)]
-fn tetrahedral_sample_q12_17_interior(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
-    const STRIDE_G: u16 = L1_LUT_SIZE as u16; // 17
-    const STRIDE_B: u16 = (L1_LUT_SIZE * L1_LUT_SIZE) as u16; // 289
-    const TET_OFFSETS_17: [[u16; 2]; 8] = [
-        [STRIDE_B, STRIDE_G + STRIDE_B],
-        [STRIDE_G, STRIDE_G + STRIDE_B],
-        [STRIDE_B, 1 + STRIDE_B],
-        [STRIDE_G, 1 + STRIDE_G],
-        [STRIDE_B, STRIDE_G + STRIDE_B],
-        [1, 1 + STRIDE_B],
-        [1, 1 + STRIDE_B],
-        [1, 1 + STRIDE_G],
-    ];
-
-    let sr = ((rgb[0] & 0x0FFF) as u32) << 4;
-    let sg = ((rgb[1] & 0x0FFF) as u32) << 4;
-    let sb = ((rgb[2] & 0x0FFF) as u32) << 4;
-
-    let r0 = (sr >> 12) as usize;
-    let g0 = (sg >> 12) as usize;
-    let b0 = (sb >> 12) as usize;
-
-    let fr = (sr & 0xFFF) as i32;
-    let fg = (sg & 0xFFF) as i32;
-    let fb = (sb & 0xFFF) as i32;
-
-    let base = (b0 * L1_LUT_SIZE + g0) * L1_LUT_SIZE + r0;
-    let key =
-        ((usize::from(fr >= fg)) << 2) | ((usize::from(fg >= fb)) << 1) | usize::from(fr >= fb);
-    let pair = TET_OFFSETS_17[key];
-    // SAFETY: `r0, g0, b0 <= 15`, so `base + 1 + 17 + 289 <= 4912 < L1_LUT_ENTRIES`.
-    let c000 = unsafe { *data.get_unchecked(base) };
-    let ca = unsafe { *data.get_unchecked(base + pair[0] as usize) };
-    let cb = unsafe { *data.get_unchecked(base + pair[1] as usize) };
-    let c111 = unsafe { *data.get_unchecked(base + 1 + L1_LUT_SIZE + L1_LUT_SIZE * L1_LUT_SIZE) };
-
-    let (w0, w1, w2, w3) = match key {
-        7 => (4096 - fr, fr - fg, fg - fb, fb),
-        5 | 6 => (4096 - fr, fr - fb, fb - fg, fg),
-        3 => (4096 - fg, fg - fr, fr - fb, fb),
-        1 => (4096 - fg, fg - fb, fb - fr, fr),
-        2 => (4096 - fb, fb - fr, fr - fg, fg),
-        _ => (4096 - fb, fb - fg, fg - fr, fr),
+fn tetrahedral_sample_q12_17_interior(data: &[[u16; 3]], [r, g, b]: [u16; 3]) -> [u16; 3] {
+    let base = (usize::from(b) / 256 * 17 + usize::from(g) / 256) * 17 + usize::from(r) / 256;
+    let (_, a, b, x, y, z) = select_cell::<17>(
+        base,
+        i32::from(r % 256),
+        i32::from(g % 256),
+        i32::from(b % 256),
+    );
+    let cell = &data[base..base + 308];
+    let p = cell[0];
+    let q = cell[a];
+    let t = cell[b];
+    let u = cell[307];
+    let channel = |i: usize| {
+        let sum = (256 - x) * i32::from(p[i])
+            + (x - y) * i32::from(q[i])
+            + (y - z) * i32::from(t[i])
+            + z * i32::from(u[i]);
+        ((sum + 128) >> 8) as u16
     };
-
-    [
-        ((w0 * c000[0] as i32 + w1 * ca[0] as i32 + w2 * cb[0] as i32 + w3 * c111[0] as i32 + 2048)
-            >> 12) as u16,
-        ((w0 * c000[1] as i32 + w1 * ca[1] as i32 + w2 * cb[1] as i32 + w3 * c111[1] as i32 + 2048)
-            >> 12) as u16,
-        ((w0 * c000[2] as i32 + w1 * ca[2] as i32 + w2 * cb[2] as i32 + w3 * c111[2] as i32 + 2048)
-            >> 12) as u16,
-    ]
+    [channel(0), channel(1), channel(2)]
 }
 
 /// Applies an L1-cache-resident `17³` Q12 LUT in-place to a YUYV buffer (`ModeB17_L1Cache`).
@@ -1646,7 +1553,7 @@ pub fn apply_mode_b17_yuyv(lut_17: &[[u16; 3]], yuyv: &mut [u8]) {
 pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &LutParams) -> u16 {
     let lut_ms: u16 = match resolved_mode {
         LutEngineMode::ModeA_HybridIsp => 0,
-        LutEngineMode::ModeB17_L1Cache => 12460,
+        LutEngineMode::ModeB17_L1Cache => 11160,
         LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline => 6560,
         LutEngineMode::AutoHybrid => 0,
     };
@@ -1665,7 +1572,7 @@ pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &Lut
     };
     let halation_ms: u16 = match params.halation {
         HalationMode::Off => 0,
-        _ => 7650,
+        _ => 6550,
     };
     let leak_ms: u16 = match params.light_leak {
         LightLeakMode::Off => 0,
@@ -2491,6 +2398,33 @@ mod tests {
     }
 
     #[test]
+    fn lut17_all_orders_ties_and_boundaries_match_reference() {
+        // A nonlinear cube exposes swapped vertices even where identity cancels them.
+        let lut: std::vec::Vec<_> = (0..L1_LUT_ENTRIES)
+            .map(|i| [37, 271, 801].map(|k| ((i * k + i * i) % 4097) as u16))
+            .collect();
+        let values = [
+            0, 1, 16, 32, 64, 127, 192, 240, 255, 256, 257, 1493, 3840, 4095, 4096,
+        ];
+        for r in values {
+            for g in values {
+                for b in values {
+                    let rgb = [r, g, b];
+                    let reference = tetrahedral_sample_q12(&lut, 17, rgb);
+                    assert_eq!(tetrahedral_sample_q12_17(&lut, rgb), reference, "{rgb:?}");
+                    if r.max(g).max(b) < 4096 {
+                        assert_eq!(
+                            tetrahedral_sample_q12_17_interior(&lut, rgb),
+                            reference,
+                            "{rgb:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_auto_mode_detection_17cube_l1_and_latency_estimator() {
         // 1. Smooth film recipe (CineStill 800T) -> AutoHybrid resolves to 0ms ModeA_HybridIsp
         let mut cine_33 = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
@@ -2563,7 +2497,7 @@ mod tests {
         let ms_a = estimate_shot_latency_ms(LutEngineMode::ModeA_HybridIsp, &p);
         let ms_17 = estimate_shot_latency_ms(LutEngineMode::ModeB17_L1Cache, &p);
         let ms_33 = estimate_shot_latency_ms(LutEngineMode::ModeC_DualPipeline, &p);
-        assert_eq!(ms_a, 8290); // 640 dye grain + 7650 scatter
+        assert_eq!(ms_a, 7190); // 640 dye grain + 6550 scatter
         assert!(ms_a < ms_33 && ms_33 < ms_17);
     }
     #[test]

@@ -521,23 +521,54 @@ fn solve_dual_scale_field(field: &mut HalationField, mode: HalationMode, tuning:
     }
 }
 
+// Reuse the effect lease. Two expanded rows suffice even for a full-size still.
+// Pairs wider than the camera limit use the uncached reference path.
+const MAX_PAIRS: usize = 4096;
+#[repr(C)]
+struct ScatterScratch {
+    field: HalationField,
+    rows: [[[u16; 2]; MAX_PAIRS]; 2],
+    energy: [u16; 256],
+}
+
+fn expand_row(field: &HalationField, row: usize, horizontal: FieldAxis, dst: &mut [[u16; 2]]) {
+    for (x, pair) in dst.iter_mut().enumerate() {
+        let fx = horizontal.q8(x * 2, 2);
+        let left = (fx / 256).min(FIELD_W - 1);
+        let right = (left + 1).min(FIELD_W - 1);
+        let f = (fx % 256) as u32;
+        let blend = |plane: &[u16; FIELD_LEN]| {
+            let a = u32::from(plane[row * FIELD_W + left]);
+            let b = u32::from(plane[row * FIELD_W + right]);
+            ((a * (256 - f) + b * f) / 256) as u16
+        };
+        *pair = [blend(&field.inner), blend(&field.outer)];
+    }
+}
+
 fn apply_halation_yuyv_with_field(
     yuyv: &mut [u8],
     width: usize,
     height: usize,
     mode: HalationMode,
     tuning: HalationTuning,
-    field: &mut HalationField,
+    scratch: &mut ScatterScratch,
 ) {
+    let ScatterScratch {
+        field,
+        rows,
+        energy,
+    } = scratch;
     let (thresh, inner_gain, outer_gain) = tuning.gains_u8(mode);
     if width < 2 || height < 2 || yuyv.len() < width * height * 2 {
         return;
     }
 
     let row_bytes = width * 2;
-    extract_field(field, width, height, |i| {
-        highlight_energy(yuyv[i * 2], thresh)
-    });
+    for (i, e) in energy.iter_mut().enumerate() {
+        *e = highlight_energy(i as u8, thresh);
+    }
+    extract_field(field, width, height, |i| energy[yuyv[i * 2] as usize]);
 
     // 2. Solve dual-scale exponential IIR scatter
     solve_dual_scale_field(field, mode, tuning);
@@ -546,15 +577,39 @@ fn apply_halation_yuyv_with_field(
     let (tin, tout) = tuning.tint_q8(mode);
     let horizontal = FieldAxis::new(FIELD_W, width);
     let vertical = FieldAxis::new(FIELD_H, height);
+    let pairs = width / 2;
+    let mut cached = [usize::MAX; 2];
     for sy in 0..height {
         let fy_q8 = vertical.q8(sy, 1);
         let row = &mut yuyv[sy * row_bytes..sy * row_bytes + row_bytes];
+        let top = (fy_q8 / 256).min(FIELD_H - 1);
+        let bottom = (top + 1).min(FIELD_H - 1);
+        let use_cache = height > FIELD_H && pairs <= MAX_PAIRS;
+        if use_cache {
+            for y in [top, bottom] {
+                let slot = y % 2;
+                if cached[slot] != y {
+                    expand_row(field, y, horizontal, &mut rows[slot][..pairs]);
+                    cached[slot] = y;
+                }
+            }
+        }
         for (x, pair) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let fx_q8 = horizontal.q8(x * 2, 2);
-            let h_in =
-                (sample_field_q8(&field.inner, fx_q8, fy_q8) as u32 * inner_gain as u32) >> 16;
-            let h_out =
-                (sample_field_q8(&field.outer, fx_q8, fy_q8) as u32 * outer_gain as u32) >> 16;
+            let (inner, outer) = if use_cache {
+                let f = (fy_q8 % 256) as u32;
+                let a = rows[top % 2][x];
+                let b = rows[bottom % 2][x];
+                let mix = |i: usize| (u32::from(a[i]) * (256 - f) + u32::from(b[i]) * f) / 256;
+                (mix(0), mix(1))
+            } else {
+                let fx = horizontal.q8(x * 2, 2);
+                (
+                    u32::from(sample_field_q8(&field.inner, fx, fy_q8)),
+                    u32::from(sample_field_q8(&field.outer, fx, fy_q8)),
+                )
+            };
+            let h_in = (inner * u32::from(inner_gain)) >> 16;
+            let h_out = (outer * u32::from(outer_gain)) >> 16;
             let total = (h_in + h_out).min(255);
             if total > 0 {
                 let hr = ((h_in * tin[0] + h_out * tout[0]) >> 8).min(255) as i32;
@@ -599,12 +654,16 @@ pub fn apply_halation_yuyv_tuned(
             return;
         };
         // SAFETY: tightly packed integer arrays, initialized by this stage.
-        let field = unsafe { lease.view::<HalationField>() };
+        let field = unsafe { lease.view::<ScatterScratch>() };
         apply_halation_yuyv_with_field(yuyv, width, height, mode, tuning, field);
     }
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     {
-        let mut field = HalationField::zeroed();
+        let mut field = ScatterScratch {
+            field: HalationField::zeroed(),
+            rows: [[[0; 2]; MAX_PAIRS]; 2],
+            energy: [0; 256],
+        };
         apply_halation_yuyv_with_field(yuyv, width, height, mode, tuning, &mut field);
     }
 }
@@ -732,6 +791,54 @@ mod tests {
     use std::vec;
 
     use super::*;
+
+    #[test]
+    fn expanded_rows_match_reference_at_irregular_widths() {
+        let mut field = HalationField::zeroed();
+        for i in 0..FIELD_LEN {
+            field.inner[i] = (i * 739) as u16;
+            field.outer[i] = (i * 33 + 125) as u16;
+        }
+        for width in [182, 720, 4592, 8192] {
+            let axis = FieldAxis::new(FIELD_W, width);
+            let mut expanded = vec![[0; 2]; width / 2];
+            for y in [0, 59, 119] {
+                expand_row(&field, y, axis, &mut expanded);
+                for (i, pair) in expanded.iter().enumerate() {
+                    let fx = axis.q8(i * 2, 2);
+                    assert_eq!(
+                        *pair,
+                        [
+                            sample_field_q8(&field.inner, fx, 256 * y),
+                            sample_field_q8(&field.outer, fx, 256 * y)
+                        ]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn moving_pinlight_retains_energy_and_tracks_within_one_cell() {
+        // Move across adjacent 4px cell boundaries. Exclude the white core.
+        let (w, h) = (720, 480);
+        let mut totals = std::vec::Vec::new();
+        for x in 355..=365 {
+            let i = 242 * w + x;
+            let mut packed = vec![0u8; w * h * 2];
+            packed[i * 2] = 255;
+            apply_halation_yuyv(&mut packed, w, h, HalationMode::Strong);
+            packed[i * 2] = 0;
+            let (mut sum, mut moment) = (0usize, 0usize);
+            for (p, &v) in packed.iter().step_by(2).enumerate() {
+                sum += usize::from(v);
+                moment += (p % w) * usize::from(v);
+            }
+            assert!(sum > 0 && moment.abs_diff(sum * x) <= 4 * sum);
+            totals.push(sum);
+        }
+        assert!(totals.iter().max().unwrap() * 10 <= totals.iter().min().unwrap() * 11);
+    }
 
     #[test]
     fn field_centers_track_pixel_and_yuyv_pair_centers() {

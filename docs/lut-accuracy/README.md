@@ -60,6 +60,23 @@ GM1_ISP_STRIPS="$PWD/build/isp" cargo test -p gm1-lut packed_recipe_report -- --
 grep '^[A-Z_a-z0-9]*,' build/isp/run.log > build/isp/errors.csv
 ```
 
-Each PPM shows six groups in order — ColorChecker, two skin patches, neutral ramp, shadows, highlights and saturated colors. Each group stacks 33³ reference, hybrid fit and decoded six-bit table from top to bottom. The CSV reports mean, nearest-rank p95 and peak ΔE₀₀ plus the worst input RGB. The fit and packing columns compare adjacent stages. Total compares the first and last stages directly.
+Each PPM shows six groups in order — ColorChecker, two skin patches, neutral ramp, shadows, highlights and saturated colors. Each group stacks 33³ reference, hybrid fit, decoded six-bit table and an experimental joint fit from top to bottom. The CSV reports mean, nearest-rank p95 and peak ΔE₀₀ plus the worst input RGB. The fit and packing columns compare adjacent stages. Total compares the first and last stages directly.
 
 The model checks the byte checksum, assumes RGB triplets with red varying fastest, expands six-bit values to Q12 and uses floating-point tetrahedral interpolation. The packer samples the complete hybrid grade, so the decoder omits a second shaper pass. Color metrics assume sRGB. Actual channel order, transfer, quantization, shaper location and interpolation still need physical validation. The chart limits in the test guard current modeled performance only.
+
+### Joint rounding experiment
+
+![Velvia reference, fit, packed output and joint fit in six groups](packed-velvia.png)
+
+The fourth strip uses the exact 33³ vertices at the 9³ knots and selects the lowest ΔE₀₀ of the eight floor/ceiling RGB combinations at each knot. It uses no chart or scene training data. Under the assumed interpolation, the change reduces the Velvia neutral ramp peak from 3.33 to 1.55. The low-gray tint around input 33 diminishes. The saturated ramps still need validation against actual ISP clipping.
+
+| Samples | Mean across 15 built-ins, current | Mean, joint | Worst current | Worst joint |
+| --- | ---: | ---: | ---: | ---: |
+| ColorChecker | 0.498 | 0.420 | 2.558 | 1.853 |
+| Skin patches | 0.500 | 0.356 | 1.501 | 0.734 |
+| Neutral | 0.858 | 0.665 | 3.329 | 2.371 |
+| Shadows | 0.884 | 0.643 | 3.152 | 1.684 |
+| Highlights | 0.788 | 0.684 | 2.366 | 2.371 |
+| Saturated | 0.282 | 0.253 | 2.570 | 1.815 |
+
+Chart means improved on 13 of 15 recipes. The worst highlight increased slightly. Keep the experiment host-only pending paired camera patches and validation of hardware channel order and shaper behavior.
