@@ -2784,6 +2784,14 @@ const WARP_SIN_Q8: [i32; 32] = [
     -181, -213, -237, -251, -256, -251, -237, -213, -181, -142, -98, -50,
 ];
 
+/// Twirl angle index (`0..32` masked to 5-bit sine table) using widened 64-bit
+/// intermediates so large sensors cannot overflow `i32` during `r2 * amt * 32`.
+#[inline]
+fn twirl_angle_index(r2: i32, max_r: i32, amt: usize) -> usize {
+    let angle = (r2 as i64 * (amt as i64).min(100) * 32) / (max_r as i64 * 100);
+    (angle as i32 & 31) as usize
+}
+
 fn glitch_twirl_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     const B: usize = 16;
     if w < B || h < B {
@@ -2799,8 +2807,7 @@ fn glitch_twirl_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) 
             let bx_i = bx as i32 + 8 - cx;
             let by_i = by as i32 + 8 - cy;
             let r2 = (bx_i * bx_i + by_i * by_i).min(max_r);
-            let angle = (r2 * (amt as i32).min(100) * 32) / (max_r * 100);
-            let idx = (angle & 31) as usize;
+            let idx = twirl_angle_index(r2, max_r, amt);
             let (sn, cs) = (WARP_SIN_Q8[idx], WARP_SIN_Q8[(idx + 8) & 31]);
             for y in 0..B {
                 for x in 0..B {
@@ -2837,8 +2844,7 @@ fn glitch_twirl_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32)
             let bx_i = bx as i32 + 8 - cx;
             let by_i = by as i32 + 8 - cy;
             let r2 = (bx_i * bx_i + by_i * by_i).min(max_r);
-            let angle = (r2 * (amt as i32).min(100) * 32) / (max_r * 100);
-            let idx = (angle & 31) as usize;
+            let idx = twirl_angle_index(r2, max_r, amt);
             let (sn, cs) = (WARP_SIN_Q8[idx], WARP_SIN_Q8[(idx + 8) & 31]);
             for y in 0..B {
                 for pair in 0..B / 2 {
@@ -3144,5 +3150,20 @@ mod tests {
         assert_ne!(rack.seed, s0);
         rack.clear();
         assert!(!rack.is_active());
+    }
+
+    #[test]
+    fn twirl_angle_uses_widened_intermediates_and_stays_bounded() {
+        // Sensor-scale r2/max_r values overflow the old i32 r2*amt*32 expression.
+        let max_r = 1_600_000i32;
+        let idx = twirl_angle_index(max_r, max_r, 75);
+        assert_eq!(idx, 24); // 75 * 32 / 100 = 24
+        assert_eq!(twirl_angle_index(max_r, max_r, 100), 0); // 32 wraps to 0 in 5-bit table
+        assert_eq!(twirl_angle_index(0, max_r, 100), 0);
+        for r in (0..=max_r).step_by(97_123) {
+            for amt in [0usize, 1, 37, 75, 100, 255] {
+                assert!(twirl_angle_index(r, max_r, amt) < 32);
+            }
+        }
     }
 }

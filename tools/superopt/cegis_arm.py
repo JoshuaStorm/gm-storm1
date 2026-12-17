@@ -157,6 +157,111 @@ def verify_grain_asym_neon() -> dict:
     }
 
 
+def verify_grain_tile_geometry() -> dict:
+    """Verify four-coprime tile geometry, padded-row loads, and modular phase tables."""
+    import math
+
+    dims = (37, 47, 53, 61)
+    chroma = (41, 59, 43, 61)
+    for group in (dims, chroma):
+        for i, a in enumerate(group):
+            for b in group[i + 1 :]:
+                assert math.gcd(a, b) == 1, (a, b)
+    assert dims[0] * dims[1] * dims[2] * dims[3] == 5622187
+    assert dims[0] * dims[1] * dims[2] * dims[3] > 8192
+    # Z3 proof: for every tile coordinate the 16-byte NEON noise load remains inside
+    # the padded `dim + 16` row, and phase-table wrap remains in `0..dim`.
+    i = z3.BitVec("i", 32)
+    for dim, step in ((37, 16), (47, 16), (53, 16), (61, 16),
+                      (41, 8), (59, 8), (43, 8), (61, 8)):
+        s = z3.Solver()
+        s.add(z3.ULT(i, z3.BitVecVal(dim, 32)),
+              z3.Or(z3.UGE(i + 15, z3.BitVecVal(dim + 16, 32)),
+                    z3.UGE(z3.URem(i + step, z3.BitVecVal(dim, 32)),
+                           z3.BitVecVal(dim, 32))))
+        assert s.check() == z3.unsat, s.model()
+    return {
+        "kernel": "grain_four_coprime_tiles",
+        "luma_dims": dims,
+        "luma_joint_period": 5622187,
+        "chroma_dims": chroma,
+        "padded_loads_bounded": True,
+        "verified": True,
+    }
+
+
+def verify_grain_scale_bounds() -> dict:
+    """Z3 proof that bell/asym film scales fit u16 for amp <= 255 and vanish at Y=0/255."""
+    y = z3.BitVec("y", 8)
+    amp = z3.BitVec("amp", 16)
+    yi = z3.ZeroExt(24, y)
+    inv = z3.BitVecVal(255, 32) - yi
+    bell = z3.LShR(yi * (z3.BitVecVal(255, 32) - yi), 6)
+    asym = z3.LShR(bell * (z3.BitVecVal(64, 32) + z3.LShR(inv, 1)), 7)
+    a32 = z3.ZeroExt(16, amp)
+    bell_out = z3.LShR(a32 * bell, 4)
+    asym_out = z3.LShR(a32 * asym, 4)
+    s = z3.Solver()
+    s.add(z3.ULE(amp, z3.BitVecVal(255, 16)))
+    s.add(z3.Or(z3.UGT(bell_out, z3.BitVecVal(4048, 32)),
+                z3.UGT(asym_out, z3.BitVecVal(4255, 32))))
+    assert s.check() == z3.unsat, s.model()
+    s2 = z3.Solver()
+    s2.add(z3.Or(y == 0, y == 255))
+    s2.add(z3.Or(z3.LShR(z3.ZeroExt(16, amp) * bell, 4) != 0,
+                 z3.LShR(z3.ZeroExt(16, amp) * asym, 4) != 0))
+    assert s2.check() == z3.unsat, s2.model()
+    return {
+        "kernel": "grain_bell_asym_scales",
+        "bell_max": 4048,
+        "asym_max": 4255,
+        "black_white_clean": True,
+        "verified": True,
+    }
+
+
+def verify_glitch_twirl_bounds() -> dict:
+    """Z3 proof that the widened i64 twirl numerator stays bounded and the old i32 form
+    has an overflow witness at sensor scale."""
+    max_r = 1_600_000
+    s = z3.Solver()
+    r2, amt = z3.Ints("r2 amt")
+    s.add(r2 >= 0, r2 <= max_r, amt >= 0, amt <= 100)
+    num = r2 * amt * 32
+    den = max_r * 100
+    angle = num / den
+    s.add(z3.Or(num >= 2**63, angle > 32, angle < 0))
+    assert s.check() == z3.unsat, s.model()
+    # The legacy i32 expression overflows for r2=max_r, amt=100.
+    assert max_r * 100 * 32 > 2**31 - 1
+    return {
+        "kernel": "glitch_twirl",
+        "widened_i64_safe": True,
+        "angle_max": 32,
+        "legacy_i32_overflow_witness": [max_r, 100, max_r * 100 * 32],
+        "verified": True,
+    }
+
+
+def verify_bake_opacity_bounds() -> dict:
+    """Z3 proof that NEON opacity blend (`v*op + id*inv + 2048`) fits unsigned 32-bit."""
+    v, rid, op, inv = z3.BitVecs("v rid op inv", 16)
+    s = z3.Solver()
+    s.add(z3.ULE(v, 4096), z3.ULE(rid, 4096), z3.ULE(op, 4096), z3.ULE(inv, 4096))
+    total = (
+        z3.ZeroExt(32, v) * z3.ZeroExt(32, op)
+        + z3.ZeroExt(32, rid) * z3.ZeroExt(32, inv)
+        + z3.BitVecVal(2048, 48)
+    )
+    s.add(z3.UGE(total, z3.BitVecVal(2**32, 48)))
+    assert s.check() == z3.unsat, s.model()
+    return {
+        "kernel": "neon_bake_opacity",
+        "u32_safe": True,
+        "verified": True,
+    }
+
+
 def audit_neon_asm_abi(files=None) -> dict:
     """Audit all inline ARMv7-A NEON `asm!` blocks in `crates/gm1-lut/src/` to ensure:
     1. ZERO callee-saved NEON/VFP registers (`d8..d15`, `q4..q7`, `s16..s31`) are touched.
@@ -197,6 +302,10 @@ def main() -> int:
         cegis_tetrahedron_table(),
         verify_bt601_bounds(),
         verify_grain_asym_neon(),
+        verify_grain_tile_geometry(),
+        verify_grain_scale_bounds(),
+        verify_glitch_twirl_bounds(),
+        verify_bake_opacity_bounds(),
         audit_neon_asm_abi(),
     ]
     if not args.quiet:

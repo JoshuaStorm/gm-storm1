@@ -57,7 +57,7 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.fn_render_osd,
             self.fn_process_yuv,
             _fn_bench_rebake,
-            _fn_grain,
+            self.fn_grain,
             _fn_preview10,
             _fn_hook_touch,
             _fn_hook_jpeg,
@@ -259,6 +259,40 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(self._call(grain, data, 32, 16, 0x11010200 | algo), 0)
             self.assertNotEqual(self.mu.mem_read(data, len(src)), src)
             self.assertEqual(self.mu.mem_read(data+len(src), 5), b"guard")
+
+    def test_grain_all_modes_widths_and_color_guards(self) -> None:
+        data = MOCK_YUYV_ADDR
+        for algo in range(1, 8):
+            for size in range(3):
+                for strength in (1, 2, 3):
+                    for width in (10, 12, 18, 32, 34):
+                        height = 5
+                        n = width * height * 2
+                        src = bytes((i * 17 + algo * 13 + size * 7) % 256 for i in range(n))
+                        outputs = []
+                        for _ in range(2):
+                            self.mu.mem_write(data, src + b"guard")
+                            cfg = algo | (strength << 8) | (size << 16) | (0x42 << 24)
+                            self.assertEqual(
+                                self._call(self.fn_grain, data, width, height, cfg), 0
+                            )
+                            self.assertEqual(self.mu.mem_read(data + n, 5), b"guard")
+                            out = bytes(self.mu.mem_read(data, n))
+                            outputs.append(out)
+                        self.assertEqual(outputs[0], outputs[1])
+                        self.assertNotEqual(outputs[0], src)
+                        if algo != 5:  # non-DyeCloud modes preserve U/V bytes exactly
+                            self.assertEqual(outputs[0][1::2], src[1::2])
+
+                        # Specular white and pure black remain grain-free (weight == 0).
+                        for flat in (bytes([0]) * n, bytes([255]) * n):
+                            self.mu.mem_write(data, flat + b"guard")
+                            cfg = algo | (strength << 8) | (size << 16) | (0x42 << 24)
+                            self.assertEqual(
+                                self._call(self.fn_grain, data, width, height, cfg), 0
+                            )
+                            self.assertEqual(self.mu.mem_read(data, n), flat)
+                            self.assertEqual(self.mu.mem_read(data + n, 5), b"guard")
 
     def test_analog_lab_preview_capture_and_roll(self):
         import zlib

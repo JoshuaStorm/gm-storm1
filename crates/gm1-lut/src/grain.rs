@@ -3,7 +3,7 @@
 //!
 //! Uses true Central-Limit-Theorem Gaussian noise + isotropic separable `[1, 2, 1]` band-pass
 //! filtering over four pairwise-coprime seamless luma tiles (`37×37`, `47×47`, `53×53`, `61×61`,
-//! joint period `5,622,209 × 5,622,209` px) and dual coprime chroma dye tiles (`41/59` U,
+//! joint period `5,622,187 × 5,622,187` px) and dual coprime chroma dye tiles (`41/59` U,
 //! `43/61` V). Four-tile luma averaging suppresses periodic aliasing while variance-calibrated
 //! kernels avoid integer clipping and preserve Small < Medium < Large spatial grain scale.
 //! Authentic density curves peak in midtones / Zone III–V and taper cleanly to zero in specular
@@ -223,7 +223,7 @@ const TILE_PAD: usize = 16;
 /// Four pairwise-coprime luma tile dimensions. Combining four independent smoothed
 /// tiles shrinks the residual repeat correlation from `1.0` (single `64×64` tile) and
 /// `0.5` (old dual-coprime average) to `0.25`, while the joint period is the product
-/// `37 × 47 × 53 × 61 = 5,622,209` pixels in both axes — larger than any GM1 frame.
+/// `37 × 47 × 53 × 61 = 5,622,187` pixels in both axes — larger than any GM1 frame.
 const LUMA_DIMS: [usize; 4] = [37, 47, 53, 61];
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 const LUMA_STRIDES: [usize; 4] = [
@@ -621,6 +621,44 @@ fn add_delta_u8(val: u8, g: i32, scale_lut: &[u16; 256]) -> u8 {
     // SAFETY: `val` is `u8` (0..=255), always in bounds of `scale_lut: [u16; 256]`.
     let scale = unsafe { *scale_lut.get_unchecked(val as usize) } as i32;
     (val as i32 + ((g * scale) >> 11)).clamp(0, 255) as u8
+}
+
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
+const fn phase_table<const N: usize, const STEP: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    let mut i = 0usize;
+    while i < N {
+        out[i] = ((i + STEP) % N) as u8;
+        i += 1;
+    }
+    out
+}
+
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
+static PHASE16_37: [u8; 37] = phase_table::<37, 16>();
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
+static PHASE16_47: [u8; 47] = phase_table::<47, 16>();
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
+static PHASE16_53: [u8; 53] = phase_table::<53, 16>();
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
+static PHASE16_61: [u8; 61] = phase_table::<61, 16>();
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
+static PHASE8_41: [u8; 41] = phase_table::<41, 8>();
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
+static PHASE8_59: [u8; 59] = phase_table::<59, 8>();
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
+static PHASE8_43: [u8; 43] = phase_table::<43, 8>();
+#[cfg(any(all(target_arch = "arm", target_os = "none"), test))]
+static PHASE8_61: [u8; 61] = phase_table::<61, 8>();
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
+fn advance_phase16(a: &mut usize, b: &mut usize, c: &mut usize, d: &mut usize) {
+    // SAFETY: each coordinate is always in `0..DIM` after wrapping.
+    *a = unsafe { *PHASE16_37.get_unchecked(*a) } as usize;
+    *b = unsafe { *PHASE16_47.get_unchecked(*b) } as usize;
+    *c = unsafe { *PHASE16_53.get_unchecked(*c) } as usize;
+    *d = unsafe { *PHASE16_61.get_unchecked(*d) } as usize;
 }
 
 /// Advances a tile coordinate by `step`, wrapping once (dimensions are all > step).
@@ -1202,7 +1240,7 @@ fn apply_luma_rows_arm<const ASYM: bool>(
                 }
             }
             off += 32;
-            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 16);
+            advance_phase16(&mut tx0, &mut tx1, &mut tx2, &mut tx3);
         }
         let n16 = row.len() & !15;
         if off < n16 {
@@ -1340,11 +1378,11 @@ fn apply_dye_rows_arm(
                 );
             }
             off += 32;
-            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 16);
-            step_tx(&mut txu0, 8, CHROMA_U_DIMS[0]);
-            step_tx(&mut txu1, 8, CHROMA_U_DIMS[1]);
-            step_tx(&mut txv0, 8, CHROMA_V_DIMS[0]);
-            step_tx(&mut txv1, 8, CHROMA_V_DIMS[1]);
+            advance_phase16(&mut tx0, &mut tx1, &mut tx2, &mut tx3);
+            txu0 = unsafe { *PHASE8_41.get_unchecked(txu0) } as usize;
+            txu1 = unsafe { *PHASE8_59.get_unchecked(txu1) } as usize;
+            txv0 = unsafe { *PHASE8_43.get_unchecked(txv0) } as usize;
+            txv1 = unsafe { *PHASE8_61.get_unchecked(txv1) } as usize;
         }
         let n16 = row.len() & !15;
         if off < n16 {
@@ -1900,5 +1938,33 @@ mod tests {
         medium_hashes.sort_unstable();
         medium_hashes.dedup();
         assert!(medium_hashes.len() > 1);
+    }
+
+    #[test]
+    fn phase_transition_tables_match_modular_wrap_for_all_coordinates() {
+        for (i, &v) in PHASE16_37.iter().enumerate() {
+            assert_eq!(v as usize, (i + 16) % 37);
+        }
+        for (i, &v) in PHASE16_47.iter().enumerate() {
+            assert_eq!(v as usize, (i + 16) % 47);
+        }
+        for (i, &v) in PHASE16_53.iter().enumerate() {
+            assert_eq!(v as usize, (i + 16) % 53);
+        }
+        for (i, &v) in PHASE16_61.iter().enumerate() {
+            assert_eq!(v as usize, (i + 16) % 61);
+        }
+        for (i, &v) in PHASE8_61.iter().enumerate() {
+            assert_eq!(v as usize, (i + 8) % 61);
+        }
+        for (i, &v) in PHASE8_41.iter().enumerate() {
+            assert_eq!(v as usize, (i + 8) % 41);
+        }
+        for (i, &v) in PHASE8_59.iter().enumerate() {
+            assert_eq!(v as usize, (i + 8) % 59);
+        }
+        for (i, &v) in PHASE8_43.iter().enumerate() {
+            assert_eq!(v as usize, (i + 8) % 43);
+        }
     }
 }

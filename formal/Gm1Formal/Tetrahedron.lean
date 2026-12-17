@@ -219,15 +219,15 @@ theorem neon_bake_contrast_no_overflow (v c : BitVec 16)
     c.signExtend 32 = c.zeroExtend 32 := by
   bv_decide
 
-/-- Theorem 6: Packed-stride 3-comparison branchless sorting network (`(f <<< 16) ||| stride`)
-    always produces ordered weights `d1 ≥ d2 ≥ d3`, distinct axis strides whose sum is `1123`
-    (`6738` bytes), and interior offsets `o1 ∈ {1, 33, 1089}`, `o2 = o1 + s2 ≤ 1122`. -/
+/-- Theorem 6: Packed-stride 3-comparison branchless sorting network (`(f <<< 16) ||| ¬stride`)
+    sorts by weight with stable R > G > B tie priority and recovers ordered weights
+    `d1 ≥ d2 ≥ d3`, distinct axis strides summing to `1123` (`6738` bytes), and interior
+    offsets `o1 ∈ {1, 33, 1089}`, `o2 = o1 + s2 ≤ 1122`. -/
 theorem packed_stride_sort_valid (fr fg fb : BitVec 16)
     (hfr : fr ≤ 127#16) (hfg : fg ≤ 127#16) (hfb : fb ≤ 127#16) :
-    let a0 : BitVec 32 := (fr.zeroExtend 32 <<< 16) ||| 6#32
-    let b0 : BitVec 32 := (fg.zeroExtend 32 <<< 16) ||| 198#32
-    let c0 : BitVec 32 := (fb.zeroExtend 32 <<< 16) ||| 6534#32
-    -- 3-step branchless descending sort (scalar BitVecs so bv_decide bit-blasts directly)
+    let a0 : BitVec 32 := (fr.zeroExtend 32 <<< 16) ||| (0xFFFF#32 - 6#32)
+    let b0 : BitVec 32 := (fg.zeroExtend 32 <<< 16) ||| (0xFFFF#32 - 198#32)
+    let c0 : BitVec 32 := (fb.zeroExtend 32 <<< 16) ||| (0xFFFF#32 - 6534#32)
     let a1 := if BitVec.ult a0 b0 then b0 else a0
     let b1 := if BitVec.ult a0 b0 then a0 else b0
     let b2 := if BitVec.ult b1 c0 then c0 else b1
@@ -237,13 +237,54 @@ theorem packed_stride_sort_valid (fr fg fb : BitVec 16)
     let d1 := a3 >>> 16
     let d2 := b3 >>> 16
     let d3 := c2 >>> 16
-    let s1 := a3 &&& 0xFFFF#32
-    let s2 := b3 &&& 0xFFFF#32
-    let s3 := c2 &&& 0xFFFF#32
+    let s1 := (~~~a3) &&& 0xFFFF#32
+    let s2 := (~~~b3) &&& 0xFFFF#32
+    let s3 := (~~~c2) &&& 0xFFFF#32
     BitVec.ule d2 d1 ∧ BitVec.ule d3 d2 ∧
     s1 + s2 + s3 = 6738#32 ∧
     s1 ≤ 6534#32 ∧ s1 + s2 ≤ 6732#32 ∧
     ((s1 ||| ((s1+s2) <<< 16)) >>> 16) = s1+s2 := by
+  bv_decide
+
+/-- Theorem 7: The branchless packed-stride selector returns the exact same interior
+    vertex offsets (scaled to 6-byte `[u16; 3]` strides) and ordered weights as the
+    readable 6-way tetrahedron spec across ALL `fr, fg, fb ≤ 127`, including ties. -/
+theorem packed_stride_matches_spec (fr fg fb : BitVec 16)
+    (hfr : fr ≤ 127#16) (hfg : fg ≤ 127#16) (hfb : fb ≤ 127#16) :
+    let a0 : BitVec 32 := (fr.zeroExtend 32 <<< 16) ||| (0xFFFF#32 - 6#32)
+    let b0 : BitVec 32 := (fg.zeroExtend 32 <<< 16) ||| (0xFFFF#32 - 198#32)
+    let c0 : BitVec 32 := (fb.zeroExtend 32 <<< 16) ||| (0xFFFF#32 - 6534#32)
+    let a1 := if BitVec.ult a0 b0 then b0 else a0
+    let b1 := if BitVec.ult a0 b0 then a0 else b0
+    let b2 := if BitVec.ult b1 c0 then c0 else b1
+    let c2 := if BitVec.ult b1 c0 then b1 else c0
+    let a3 := if BitVec.ult a1 b2 then b2 else a1
+    let b3 := if BitVec.ult a1 b2 then a1 else b2
+    let s1 := (~~~a3) &&& 0xFFFF#32
+    let s2 := (~~~b3) &&& 0xFFFF#32
+    s1 = specO1 fr fg fb * 6#32 ∧
+    s1 + s2 = specO2 fr fg fb * 6#32 ∧
+    (a3 >>> 16).truncate 16 = specD1 fr fg fb ∧
+    (b3 >>> 16).truncate 16 = specD2 fr fg fb ∧
+    (c2 >>> 16).truncate 16 = specD3 fr fg fb := by
+  unfold specO1 specO2 specD1 specD2 specD3
+  bv_decide
+
+/-- Theorem 8: NEON opacity blend intermediates (`vmull.u16` + `vmlal.u16` + 2048)
+    fit unsigned 32-bit for all valid Q12 inputs, matching the scalar opacity formula. -/
+def vmullU16 (a b : BitVec 16) : BitVec 32 :=
+  a.zeroExtend 32 * b.zeroExtend 32
+
+def vmlalU16 (acc : BitVec 32) (a b : BitVec 16) : BitVec 32 :=
+  acc + vmullU16 a b
+
+theorem neon_bake_opacity_no_overflow (v rid op inv : BitVec 16)
+    (hv : v ≤ 4096#16) (hid : rid ≤ 4096#16)
+    (hop : op ≤ 4096#16) (hinv : inv ≤ 4096#16) :
+    vmlalU16 (vmullU16 v op) rid inv =
+      v.zeroExtend 32 * op.zeroExtend 32 + rid.zeroExtend 32 * inv.zeroExtend 32 ∧
+    vmlalU16 (vmullU16 v op) rid inv + 2048#32 ≤ 33556480#32 := by
+  unfold vmlalU16 vmullU16
   bv_decide
 
 end Gm1Formal.Tetrahedron
