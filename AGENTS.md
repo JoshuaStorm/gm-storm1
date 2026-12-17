@@ -27,6 +27,10 @@ This enforces six layers:
    - `.git/hooks/pre-commit` runs `./tools/ci.sh` and appends one section per commit (one line per metric) to append-only `notes/PERF_LOG.md`.
    - **Rule for aggressive ARMv7/NEON optimizations:** Any new inline `asm!` or branchless bit-twiddling optimization MUST have a corresponding Lean 4 `bv_decide` proof (or Z3 CEGIS check), pass `cegis_arm.py`'s caller-saved NEON ABI audit, and show a measurable Unicorn `perf_bench.py` win with zero image-fidelity loss.
 
+## Pull request media
+- Every PR must include images, a video, or GIFs demonstrating the added features or visible changes in the PR description. Only backend-only, testing-only, or combined backend and testing changes are exempt.
+- Use matched before/after images for subtle rendering changes and a clip or GIF for motion or interactions. Label simulator output and physical-camera captures clearly.
+
 ## Iterative Cleanup & Workflow Rules
 - **Commit after every phase/milestone** (or more often) only when `./tools/ci.sh` is green.
 - **Cleanup pass between phases:**
