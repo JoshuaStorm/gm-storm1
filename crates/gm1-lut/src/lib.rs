@@ -10,6 +10,7 @@ pub mod date_stamp;
 pub mod diffusion;
 pub mod film_stock;
 pub mod glitch;
+pub mod glitch_fx;
 pub mod grain;
 pub mod grain_textures;
 pub mod halation;
