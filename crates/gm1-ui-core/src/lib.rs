@@ -784,6 +784,7 @@ impl Default for FocusPoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiViewModel {
     pub studio: studio::Studio,
+    pub ext: ext::SlotExt,
     pub studio_cursor: usize,
     pub roll_shot: u16,
     pub lab: gm1_lut::lab::Lab,
@@ -2042,6 +2043,7 @@ impl UiController {
         let sec_idx =
             (slot.lut_b_index as usize).min(usize::from(self.catalog_count.saturating_sub(1)));
         UiViewModel {
+            ext: *self.ext(),
             shell_mode: self.shell_mode,
             active_screen: self.active_screen,
             splash_frame: self.splash_frame,

@@ -234,11 +234,11 @@ pub const LABELS: &[[&str; 10]] = &[
         "Threshold",
         "Tint",
         "Streak",
-        "",
-        "",
-        "",
-        "",
-        "",
+        "Grain seed",
+        "Grain tex",
+        "Tex str",
+        "Diffusion",
+        "Diff grade",
     ],
 ];
 pub const SCOPES: &[&str] = &["Off", "False color", "Zones", "Waveform", "RGB parade"];
@@ -320,6 +320,7 @@ impl Studio {
     /// Maps a Studio drawer cursor (`0..180`) to a real setting byte.
     /// The final page reuses rows 0..5 for halation tuning bytes 174..178 and grain
     /// motion byte 179 without exposing the mutable roll state at 170..173.
+    /// Rows 6..9 (cursors `176..=179`) edit `SlotExt` grain texture and optical diffusion.
     pub const fn setting_index(cursor: usize) -> Option<usize> {
         if cursor < 170 {
             Some(cursor)
@@ -328,6 +329,11 @@ impl Studio {
         } else {
             None
         }
+    }
+
+    /// Returns true if a Studio drawer cursor selects either a `Studio` byte or an extended row.
+    pub const fn is_selectable(cursor: usize) -> bool {
+        Self::setting_index(cursor).is_some() || (cursor >= 176 && cursor <= 179)
     }
 
     /// Central default for every setting slot, including the non-zero neutral controls.
@@ -578,7 +584,7 @@ impl UiController {
                 let mut next = usize::from(*cursor);
                 for _ in 0..n {
                     next = (next + n - 1) % n;
-                    if Studio::setting_index(next).is_some() {
+                    if Studio::is_selectable(next) {
                         break;
                     }
                 }
@@ -589,7 +595,7 @@ impl UiController {
                 let mut next = usize::from(*cursor);
                 for _ in 0..n {
                     next = (next + 1) % n;
-                    if Studio::setting_index(next).is_some() {
+                    if Studio::is_selectable(next) {
                         break;
                     }
                 }
@@ -618,7 +624,7 @@ impl UiController {
             TouchAt { x, y } if x >= 360 && (40..440).contains(&y) => {
                 let row = ((y - 40) / 40) as u8;
                 let candidate = (*cursor / 10) * 10 + row;
-                if Studio::setting_index(usize::from(candidate)).is_some() {
+                if Studio::is_selectable(usize::from(candidate)) {
                     *cursor = candidate;
                 }
                 if x < 540 {
@@ -637,6 +643,11 @@ impl UiController {
                     for i in Studio::HALATION_GAIN..=Studio::GRAIN_PLATE {
                         self.studio_mut().0[i] = Studio::default_value(i);
                     }
+                    let ext = self.ext_mut();
+                    ext.grain_texture = gm1_lut::grain_textures::GrainTexture::Silk;
+                    ext.grain_texture_strength = gm1_lut::GrainStrength::Off;
+                    ext.diffusion_profile = gm1_lut::diffusion::DiffusionProfile::AmberEdge;
+                    ext.diffusion_grade = gm1_lut::diffusion::DiffusionGrade::Off;
                 } else {
                     self.studio_mut().0[start..start + 10]
                         .copy_from_slice(&Studio::default().0[start..start + 10]);
@@ -645,7 +656,56 @@ impl UiController {
             }
             _ => return UiSideEffect::None,
         };
-        let Some(i) = Studio::setting_index(usize::from(*cursor)) else {
+        let cur = usize::from(*cursor);
+        if (176..=179).contains(&cur) {
+            let d = i32::from(delta);
+            let ext = self.ext_mut();
+            match cur {
+                176 => {
+                    if action == Confirm {
+                        ext.grain_texture = gm1_lut::grain_textures::GrainTexture::Silk;
+                    } else {
+                        let len = gm1_lut::grain_textures::GrainTexture::ALL.len() as i32;
+                        let next = (ext.grain_texture as i32 + d).rem_euclid(len) as u8;
+                        ext.grain_texture = gm1_lut::grain_textures::GrainTexture::from_u8(next);
+                    }
+                }
+                177 => {
+                    if action == Confirm {
+                        ext.grain_texture_strength = gm1_lut::GrainStrength::Off;
+                    } else {
+                        let pos = gm1_lut::GrainStrength::ORDERED
+                            .iter()
+                            .position(|&s| s == ext.grain_texture_strength)
+                            .unwrap_or(0) as i32;
+                        let len = gm1_lut::GrainStrength::ORDERED.len() as i32;
+                        let next = (pos + d).rem_euclid(len) as usize;
+                        ext.grain_texture_strength = gm1_lut::GrainStrength::ORDERED[next];
+                    }
+                }
+                178 => {
+                    if action == Confirm {
+                        ext.diffusion_profile = gm1_lut::diffusion::DiffusionProfile::AmberEdge;
+                    } else {
+                        let len = gm1_lut::diffusion::DiffusionProfile::ALL.len() as i32;
+                        let next = (ext.diffusion_profile as i32 + d).rem_euclid(len) as u8;
+                        ext.diffusion_profile = gm1_lut::diffusion::DiffusionProfile::from_u8(next);
+                    }
+                }
+                179 => {
+                    if action == Confirm {
+                        ext.diffusion_grade = gm1_lut::diffusion::DiffusionGrade::Off;
+                    } else {
+                        let len = gm1_lut::diffusion::DiffusionGrade::ALL.len() as i32;
+                        let next = (ext.diffusion_grade as i32 + d).rem_euclid(len) as u8;
+                        ext.diffusion_grade = gm1_lut::diffusion::DiffusionGrade::from_u8(next);
+                    }
+                }
+                _ => {}
+            }
+            return UiSideEffect::None;
+        }
+        let Some(i) = Studio::setting_index(cur) else {
             return UiSideEffect::None;
         };
         if action == Confirm || matches!(action, TouchAt { .. }) {
