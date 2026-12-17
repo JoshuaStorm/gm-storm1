@@ -413,7 +413,9 @@ pub unsafe extern "C" fn gm1_restore_slot(
     if (!legacy && !bound)
         || gm1_ui_core::crc32_ieee(body).to_le_bytes() != crc
         || body[8..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .any(|v| u16::from_le_bytes([v[0], v[1]]) > gm1_lut::Q12_ONE)
     {
         return 1;

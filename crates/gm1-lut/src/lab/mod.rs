@@ -297,13 +297,18 @@ impl Lab {
         for (y, bytes) in data.chunks_exact_mut(stride).take(h).enumerate() {
             let row = &mut line.rgb[..w];
             if yuyv {
-                for (pair, p) in bytes.chunks_exact(4).zip(row.chunks_exact_mut(2)) {
+                for (pair, p) in bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(row.as_chunks_mut::<2>().0.iter_mut())
+                {
                     for k in 0..2 {
                         p[k] = yuv_to_rgb_u8(pair[k * 2], pair[1], pair[3]).into();
                     }
                 }
             } else {
-                for (p, b) in row.iter_mut().zip(bytes.chunks_exact(3)) {
+                for (p, b) in row.iter_mut().zip(bytes.as_chunks::<3>().0.iter()) {
                     p.copy_from_slice(b);
                 }
             }
@@ -328,13 +333,18 @@ impl Lab {
                 self.tape(row, &mut line.signal[..w], y, h, seed);
             }
             if yuyv {
-                for (pair, p) in bytes.chunks_exact_mut(4).zip(row.chunks_exact(2)) {
+                for (pair, p) in bytes
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(row.as_chunks::<2>().0.iter())
+                {
                     let [(a, u, v), (b, s, t)] =
                         [p[0], p[1]].map(|[r, g, b]| rgb_to_yuv_u8(r, g, b));
                     pair.copy_from_slice(&[a, u.midpoint(s), b, v.midpoint(t)]);
                 }
             } else {
-                for (p, b) in row.iter().zip(bytes.chunks_exact_mut(3)) {
+                for (p, b) in row.iter().zip(bytes.as_chunks_mut::<3>().0.iter_mut()) {
                     b.copy_from_slice(p);
                 }
             }

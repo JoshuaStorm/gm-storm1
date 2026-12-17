@@ -133,7 +133,7 @@ impl StatsAccum {
 /// Extracts Oklab statistics from an `RGB888` image (subsampled every 4th pixel).
 pub fn extract_oklab_stats_rgb8(rgb: &[u8]) -> OklabStats {
     let mut acc = StatsAccum::new();
-    for px in rgb.chunks_exact(12) {
+    for px in rgb.as_chunks::<12>().0 {
         acc.push_rgb8(px[0], px[1], px[2]);
     }
     acc.finish()
@@ -142,7 +142,7 @@ pub fn extract_oklab_stats_rgb8(rgb: &[u8]) -> OklabStats {
 /// Extracts Oklab statistics from a live `YUYV` viewfinder buffer (subsampled every 4th pixel).
 pub fn extract_oklab_stats_yuyv(yuyv: &[u8]) -> OklabStats {
     let mut acc = StatsAccum::new();
-    for pair in yuyv.chunks_exact(8) {
+    for pair in yuyv.as_chunks::<8>().0 {
         let y = pair[0] as i32;
         let u = pair[1] as i32 - 128;
         let v = pair[3] as i32 - 128;
@@ -214,7 +214,7 @@ mod tests {
     fn test_color_clone_synthesizes_valid_q12_lut_and_shifts_palette() {
         // Warm golden-teal reference vs neutral gray/midtone source
         let mut ref_rgb = vec![0u8; 64 * 48 * 3];
-        for (i, px) in ref_rgb.chunks_exact_mut(3).enumerate() {
+        for (i, px) in ref_rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             if i % 2 == 0 {
                 px.copy_from_slice(&[18, 128, 136]); // teal shadows
             } else {

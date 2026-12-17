@@ -484,7 +484,7 @@ impl Toolkit {
     pub fn encode(&self) -> [u8; 512] {
         let mut buf = [0; 512];
         buf[..5].copy_from_slice(b"STTL\x01");
-        for (slot, dst) in self.0.iter().zip(buf[8..508].chunks_exact_mut(90)) {
+        for (slot, dst) in self.0.iter().zip(buf[8..508].as_chunks_mut::<90>().0) {
             for (i, b) in dst.iter_mut().enumerate() {
                 let low = Studio::encode_value(2 * i, slot.0[2 * i]);
                 let high = Studio::encode_value(2 * i + 1, slot.0[2 * i + 1]);
@@ -504,7 +504,7 @@ impl Toolkit {
         if !Self::valid_bytes(buf) {
             return false;
         }
-        for (slot, src) in self.0.iter_mut().zip(buf[8..508].chunks_exact(90)) {
+        for (slot, src) in self.0.iter_mut().zip(buf[8..508].as_chunks::<90>().0) {
             for (i, p) in slot.0.iter_mut().enumerate() {
                 *p = Studio::decode_value(i, (src[i / 2] >> (4 * (i % 2))) & 15);
             }

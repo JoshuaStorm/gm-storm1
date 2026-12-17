@@ -152,7 +152,9 @@ impl SimFramebuffer {
     /// Converts RGB888 into packed `0x00RRGGBB` u32 pixels for `minifb`.
     pub fn to_argb32(&self) -> Vec<u32> {
         self.rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | (p[2] as u32))
             .collect()
     }
@@ -429,7 +431,7 @@ impl SimHarness {
             }
             for &profile in &v[153..154 + usize::from(v[152].min(2))] {
                 let mut image = source.clone();
-                for p in image.chunks_exact_mut(3) {
+                for p in image.as_chunks_mut::<3>().0 {
                     let rgb = gm1_lut::shooting::render([p[0], p[1], p[2]], profile);
                     p.copy_from_slice(&rgb);
                 }
@@ -787,7 +789,7 @@ impl SimHarness {
         let mut counts = [0u32; 16];
         let mut shadow_clip = false;
         let mut highlight_clip = false;
-        for px in self.frame.rgb.chunks_exact(3).step_by(8) {
+        for px in self.frame.rgb.as_chunks::<3>().0.iter().step_by(8) {
             let luma = ((px[0] as u16 * 54 + px[1] as u16 * 183 + px[2] as u16 * 19) >> 8) as u8;
             if luma <= 2 {
                 shadow_clip = true;
@@ -1719,7 +1721,7 @@ impl SimHarness {
             gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
             &mut rgb,
         );
-        for px in rgb.chunks_exact_mut(3) {
+        for px in rgb.as_chunks_mut::<3>().0 {
             let q = [
                 ((px[0] as u16) << 4) | ((px[0] as u16) >> 4),
                 ((px[1] as u16) << 4) | ((px[1] as u16) >> 4),
@@ -3858,7 +3860,9 @@ mod tests {
             assert_eq!(sim.ui.studio().0[0], mode);
             seen.push(
                 sim.frame.rgb[..720 * 3 * 400]
-                    .chunks_exact(720 * 3)
+                    .as_chunks::<{ 720 * 3 }>()
+                    .0
+                    .iter()
                     .flat_map(|r| r[..330 * 3].iter().copied())
                     .collect::<Vec<_>>(),
             );

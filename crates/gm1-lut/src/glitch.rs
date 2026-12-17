@@ -938,7 +938,7 @@ fn glitch_bit_bend_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u3
             0
         };
         let row = &mut rgb[y * row_bytes..y * row_bytes + row_bytes];
-        for px in row.chunks_exact_mut(3) {
+        for px in row.as_chunks_mut::<3>().0 {
             let luma = luma_rgb_u8(px[0], px[1], px[2]);
             let mut r = px[0] & mask;
             let mut g = px[1] & mask;
@@ -978,7 +978,7 @@ fn glitch_bit_bend_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u
         let bh = hash32(((y / band_h) as u32).wrapping_mul(0x7FEB_352D) ^ seed);
         let pin_fault = (bh & 0xFF) < ((amt as u32 * 55) / 100);
         let row = &mut yuyv[y * row_bytes..y * row_bytes + row_bytes];
-        for pair in row.chunks_exact_mut(4) {
+        for pair in row.as_chunks_mut::<4>().0 {
             let y0 = pair[0] & mask;
             let y1 = pair[2] & mask;
             pair[0] = if y0 > xor_thresh { y0 ^ 0x60 } else { y0 };
