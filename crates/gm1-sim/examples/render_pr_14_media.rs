@@ -6,18 +6,18 @@
 
 use gm1_lut::glitch_fx::reactive::{ReactiveConfig, ReactivePatch};
 use gm1_sim::harness::{SimHarness, VirtualSdCard};
-use gm1_ui_core::PhysicalButton;
+use gm1_ui_core::FixedName;
 use image::{ImageBuffer, Rgb};
 
 fn make_street(sign_x: usize) -> Vec<u8> {
     let mut buf = vec![14u8; 720 * 480 * 3];
-    // Quiet dark street gradient + bright neon sign
+    // Quiet dark night street gradient (deep indigo sky -> dark wet asphalt) + vivid neon sign
     for y in 0..480usize {
         for x in 0..720usize {
             let i = (y * 720 + x) * 3;
-            buf[i] = 14;
-            buf[i + 1] = 16;
-            buf[i + 2] = 22;
+            buf[i] = 10 + (y / 48) as u8;
+            buf[i + 1] = 14 + (y / 40) as u8;
+            buf[i + 2] = 28 + ((480 - y) / 24) as u8;
         }
     }
     for y in 80..220usize {
@@ -28,13 +28,23 @@ fn make_street(sign_x: usize) -> Vec<u8> {
             buf[i + 2] = 220;
         }
     }
+    // Secondary cyan neon accent strip below the main sign
+    for y in 236..268usize {
+        for x in (sign_x + 20)..(sign_x + 160).min(720) {
+            let i = (y * 720 + x) * 3;
+            buf[i] = 24;
+            buf[i + 1] = 235;
+            buf[i + 2] = 250;
+        }
+    }
     buf
 }
 
 fn select_color_lut(sim: &mut SimHarness) {
-    sim.press_button(PhysicalButton::DpadLeft);
-    sim.rotate_dial(-1);
-    sim.press_button(PhysicalButton::Playback);
+    let slot = sim.ui.active_slot_mut();
+    slot.lut_name = FixedName::new("NEUTRAL");
+    slot.params.opacity_pct = 0;
+    sim.rebake_lut();
 }
 
 fn main() {
