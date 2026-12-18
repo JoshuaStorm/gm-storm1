@@ -140,52 +140,113 @@ def encrypt_component(plain: bytes, iv_hex: str, tmp_dir: Path, name: str) -> by
     return enc
 
 
+def decrypt_component(
+    container_path: Path,
+    iv_hex: str,
+    file_offset: int,
+    size: int,
+    out_path: Path,
+) -> bytes:
+    if out_path.exists():
+        out_path.unlink()
+    subprocess.run(
+        [
+            str(AES5_BIN),
+            str(container_path),
+            str(out_path),
+            GM1_AES5_KEY,
+            iv_hex,
+            str(file_offset),
+            str(size),
+        ],
+        check=True,
+    )
+    dec = out_path.read_bytes()
+    if len(dec) != size:
+        raise ValueError(f"Decrypted length mismatch: got {len(dec)}, expected {size}")
+    return dec
+
+
 def verify_container(
     container: bytes,
     expected_plains: dict[str, bytes],
     tmp_dir: Path,
-) -> None:
+    *,
+    expected_destinations: dict[str, int] | None = None,
+    allow_unsigned: bool = True,
+) -> list[dict]:
     # 1. Verify outer IEEE CRC32 at offset 0x40 over body 0x200..
     stored_crc = struct.unpack_from("<I", container, 0x40)[0]
     calc_crc = zlib.crc32(container[0x200:]) & 0xFFFFFFFF
     if stored_crc != calc_crc:
         raise ValueError(f"Outer CRC32 mismatch: stored=0x{stored_crc:08x} calc=0x{calc_crc:08x}")
 
-    # 2. Verify inner unsigned marker & directory entries
+    # 2. Verify inner marker, directory uniqueness, non-overlap, and destinations
     sys.path.insert(0, str(VENDOR / "tools"))
     from panasonic_upd import parse  # type: ignore
 
-    entries = parse(container, expected_model="GM1", allow_unsigned=True)
+    entries = parse(container, expected_model="GM1", allow_unsigned=allow_unsigned)
     if len(entries) != len(expected_plains):
         raise ValueError(f"Expected {len(expected_plains)} components, found {len(entries)}")
 
+    seen_names: set[str] = set()
+    file_spans: list[tuple[int, int, str]] = []
+    dest_spans: list[tuple[int, int, str]] = []
     for entry in entries:
         name = entry["name"]
+        if name in seen_names:
+            raise ValueError(f"Duplicate directory entry for component {name!r}")
+        seen_names.add(name)
+        if name not in expected_plains:
+            raise ValueError(f"Unexpected component {name!r} in container directory")
+
         plain = expected_plains[name]
-        if entry["size"] != len(plain) or entry["field32_hex"] != sha256_hex(plain):
+        f_start = int(entry["file_offset"])
+        f_size = int(entry["size"])
+        f_end = f_start + f_size
+        if f_start < PAYLOAD_START or f_end > len(container):
+            raise ValueError(f"Component {name!r} file range 0x{f_start:x}..0x{f_end:x} out of bounds")
+        file_spans.append((f_start, f_end, name))
+
+        dest = int(entry["destination_offset_candidate"])
+        if expected_destinations is not None:
+            if name not in expected_destinations or dest != expected_destinations[name]:
+                raise ValueError(
+                    f"Unexpected destination for {name!r}: 0x{dest:x} != 0x{expected_destinations.get(name, -1):x}"
+                )
+        dest_spans.append((dest, dest + f_size, name))
+
+        if f_size != len(plain) or entry["field32_hex"] != sha256_hex(plain):
             raise ValueError(f"Directory metadata/SHA-256 mismatch for {name}")
 
-    # 3. Round-trip decrypt armcode from the packaged container and verify bit-exact match
-    arm_entry = next(e for e in entries if e["name"] == "armcode")
+    # Reject overlapping file spans or overlapping flash destination spans.
+    file_spans.sort()
+    for (s0, e0, n0), (s1, e1, n1) in zip(file_spans, file_spans[1:]):
+        if s1 < e0:
+            raise ValueError(f"Overlapping file ranges between {n0!r} (..0x{e0:x}) and {n1!r} (0x{s1:x}..)")
+    dest_spans.sort()
+    for (s0, e0, n0), (s1, e1, n1) in zip(dest_spans, dest_spans[1:]):
+        if s1 < e0:
+            raise ValueError(f"Overlapping destination ranges between {n0!r} (..0x{e0:x}) and {n1!r} (0x{s1:x}..)")
+
+    # 3. Independently decrypt EVERY emitted component and verify bit-exact plaintext & SHA-256.
     fw_tmp = tmp_dir / "verify_fw.bin"
-    dec_tmp = tmp_dir / "verify_armcode.dec.bin"
     fw_tmp.write_bytes(container)
-    if dec_tmp.exists():
-        dec_tmp.unlink()
-    subprocess.run(
-        [
-            str(AES5_BIN),
-            str(fw_tmp),
-            str(dec_tmp),
-            GM1_AES5_KEY,
-            arm_entry["field16_hex"],
-            str(arm_entry["file_offset"]),
-            str(arm_entry["size"]),
-        ],
-        check=True,
-    )
-    if dec_tmp.read_bytes() != expected_plains["armcode"]:
-        raise ValueError("Round-trip armcode decryption failed to match injected plaintext!")
+    for entry in entries:
+        name = entry["name"]
+        dec_tmp = tmp_dir / f"verify_{name}.dec.bin"
+        dec = decrypt_component(
+            fw_tmp,
+            entry["field16_hex"],
+            int(entry["file_offset"]),
+            int(entry["size"]),
+            dec_tmp,
+        )
+        if sha256_hex(dec) != entry["field32_hex"] or dec != expected_plains[name]:
+            raise ValueError(
+                f"Round-trip decryption failed for {name!r} (altered ciphertext or IV/key mismatch)!"
+            )
+    return entries
 
 
 def build_firmware(
@@ -288,7 +349,11 @@ def build_firmware(
         struct.pack_into("<I", raw, 0x40, outer_crc)
 
         container = bytes(raw)
-        verify_container(container, ordered_plains, tmp)
+        expected_dests = {
+            name: int(official_dir[name]["destination_offset_candidate"])
+            for name in ordered_plains
+        }
+        verify_container(container, ordered_plains, tmp, expected_destinations=expected_dests)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     fw_out = out_dir / "GM1__V11.bin"

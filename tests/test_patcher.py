@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "patcher"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_fw  # type: ignore  # noqa: E402
+import compare_fw  # type: ignore  # noqa: E402
 from _artifacts import SKIP_REASON, firmware_artifacts_available  # noqa: E402
 
 
@@ -65,6 +66,153 @@ class TestFirmwarePatcher(unittest.TestCase):
             stored_crc = struct.unpack_from("<I", raw, 0x40)[0]
             calc_crc = zlib.crc32(raw[0x200:]) & 0xFFFFFFFF
             self.assertEqual(stored_crc, calc_crc)
+
+    def test_verify_container_rejects_tampered_ciphertext_duplicates_overlaps_and_bad_dest(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-tamper-") as td:
+            out_dir = Path(td)
+            build_fw.build_firmware(out_dir, skip_cargo_build=True)
+            raw = bytearray((out_dir / "GM1__V11.bin").read_bytes())
+            off_dir = build_fw.parse_official_directory(build_fw.OFFICIAL_FW.read_bytes())
+            # Decrypt all 4 plains to supply as expected_plains
+            sys.path.insert(0, str(build_fw.VENDOR / "tools"))
+            from panasonic_upd import parse  # type: ignore
+
+            entries = parse(bytes(raw), expected_model="GM1", allow_unsigned=True)
+            expected_plains = {
+                e["name"]: build_fw.decrypt_component(
+                    out_dir / "GM1__V11.bin",
+                    e["field16_hex"],
+                    int(e["file_offset"]),
+                    int(e["size"]),
+                    out_dir / f"plain_{e['name']}.bin",
+                )
+                for e in entries
+            }
+            expected_dests = {
+                n: int(off_dir[n]["destination_offset_candidate"]) for n in expected_plains
+            }
+
+            def recrc(buf: bytearray) -> bytes:
+                struct.pack_into("<I", buf, 0x40, zlib.crc32(buf[0x200:]) & 0xFFFFFFFF)
+                return bytes(buf)
+
+            # 1. Altered ciphertext in `guires` with recomputed outer CRC32 must be rejected.
+            guires_e = next(e for e in entries if e["name"] == "guires")
+            bad_ct = bytearray(raw)
+            bad_ct[int(guires_e["file_offset"]) + 64] ^= 0x01
+            with self.assertRaisesRegex(ValueError, "Round-trip decryption failed"):
+                build_fw.verify_container(
+                    recrc(bad_ct), expected_plains, out_dir, expected_destinations=expected_dests
+                )
+
+            # 2. Duplicate component entry name with recomputed outer CRC32 must be rejected.
+            bad_dup = bytearray(raw)
+            e1_off = build_fw.TABLE_OFFSET + build_fw.ENTRY_SIZE
+            bad_dup[e1_off : e1_off + 12] = b"program".ljust(12, b"\x00")
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                build_fw.verify_container(
+                    recrc(bad_dup), expected_plains, out_dir, expected_destinations=expected_dests
+                )
+
+            # 3. Unexpected destination offset with recomputed outer CRC32 must be rejected.
+            bad_dst = bytearray(raw)
+            struct.pack_into("<I", bad_dst, build_fw.TABLE_OFFSET + 20, 0x00DEAD00)
+            with self.assertRaisesRegex(ValueError, "Unexpected destination"):
+                build_fw.verify_container(
+                    recrc(bad_dst), expected_plains, out_dir, expected_destinations=expected_dests
+                )
+
+            # 4. Overlapping file offset range with recomputed outer CRC32 must be rejected.
+            bad_ovl = bytearray(raw)
+            struct.pack_into("<I", bad_ovl, build_fw.TABLE_OFFSET + build_fw.ENTRY_SIZE + 12, 0x1000 - 0x200)
+            with self.assertRaisesRegex(ValueError, "Overlapping"):
+                build_fw.verify_container(
+                    recrc(bad_ovl), expected_plains, out_dir, expected_destinations=expected_dests
+                )
+
+    def test_p03_stock_to_candidate_comparison_and_p15_stock_control_and_allowlist(self) -> None:
+        # P1.5 Stock control: official vs official must yield zero diffs & pass empty allowlist.
+        stock_report = compare_fw.compare_stock_to_candidate(
+            build_fw.OFFICIAL_FW, build_fw.OFFICIAL_FW, verify_signature=True
+        )
+        self.assertTrue(stock_report["official_signature_verified"])
+        self.assertEqual(stock_report["omitted_components"], [])
+        self.assertEqual(len(stock_report["components"]), 6)
+        self.assertTrue(all(c["changed_bytes"] == 0 for c in stock_report["components"]))
+        compare_fw.check_allowlist(stock_report, {})
+
+        # P0.3 Full candidate comparison (writes private report under build/).
+        with tempfile.TemporaryDirectory(prefix="gm1-cmp-") as td:
+            out_dir = Path(td)
+            build_fw.build_firmware(out_dir, skip_cargo_build=True)
+            cand_fw = out_dir / "GM1__V11.bin"
+            priv_report = build_fw.ROOT / "build" / "stock_vs_candidate_report.json"
+            rep = compare_fw.compare_stock_to_candidate(
+                build_fw.OFFICIAL_FW, cand_fw, out_report=priv_report, verify_signature=True
+            )
+            self.assertTrue(priv_report.is_file())
+            self.assertTrue(rep["official_signature_verified"])
+            self.assertTrue(rep["all_components_independently_decrypted"])
+            self.assertEqual(rep["omitted_components"], ["other", "eep"])
+            prog = next(c for c in rep["components"] if c["name"] == "program")
+            self.assertEqual(prog["omitted_tail"]["bytes"], 0x80000)
+            self.assertTrue(prog["omitted_tail"]["official_tail_all_ff"])
+
+            # P1.5 Minimal single-change ARM-only container (separates LUT recipe from ARM cave).
+            off_raw = build_fw.OFFICIAL_FW.read_bytes()
+            off_dir = build_fw.parse_official_directory(off_raw)
+            arm_orig = (build_fw.DECODED_DIR / "03_armcode.decoded.bin").read_bytes()
+            arm_one = bytearray(arm_orig)
+            arm_one[0x002D2000:0x002D2004] = b"STR1"
+            arm_one_b = bytes(arm_one)
+
+            # Repack all 6 official components untouched except the 4-byte ARM sentinel.
+            minimal_plains = {
+                "program": (build_fw.DECODED_DIR / "00_program.decoded.bin").read_bytes(),
+                "guires": (build_fw.DECODED_DIR / "01_guires.decoded.bin").read_bytes(),
+                "program2": (build_fw.DECODED_DIR / "02_program2.decoded.bin").read_bytes(),
+                "armcode": arm_one_b,
+                "other": (build_fw.DECODED_DIR / "04_other.decoded.bin").read_bytes(),
+                "eep": (build_fw.DECODED_DIR / "05_eep.decoded.bin").read_bytes(),
+            }
+            raw_min = bytearray(off_raw[: build_fw.PAYLOAD_START])
+            raw_min[0x200] = 0
+            raw_min[0x220:0x260] = bytes(64)
+            struct.pack_into("<I", raw_min, 0x2E8, 6)
+            raw_min[build_fw.TABLE_OFFSET : build_fw.PAYLOAD_START] = bytes(
+                build_fw.PAYLOAD_START - build_fw.TABLE_OFFSET
+            )
+            for idx, (name, plain) in enumerate(minimal_plains.items()):
+                e = off_dir[name]
+                enc = build_fw.encrypt_component(plain, e["field16_hex"], out_dir, f"min_{name}")
+                struct.pack_into(
+                    "<12s4I32s16s16s",
+                    raw_min,
+                    build_fw.TABLE_OFFSET + idx * build_fw.ENTRY_SIZE,
+                    name.encode("ascii"),
+                    len(raw_min) - 0x200,
+                    len(plain),
+                    e["destination_offset_candidate"],
+                    3,
+                    bytes.fromhex(build_fw.sha256_hex(plain)),
+                    bytes.fromhex(e["field16_hex"]),
+                    bytes.fromhex(e["reserved16_hex"]),
+                )
+                raw_min.extend(enc)
+            struct.pack_into("<I", raw_min, 0x3C, len(raw_min) - 0x200)
+            raw_min[0x2A0:0x2E0] = raw_min[:0x40]
+            struct.pack_into("<I", raw_min, 0x40, zlib.crc32(raw_min[0x200:]) & 0xFFFFFFFF)
+            min_fw = out_dir / "GM1__V11.minimal.bin"
+            min_fw.write_bytes(bytes(raw_min))
+
+            min_rep = compare_fw.compare_stock_to_candidate(
+                build_fw.OFFICIAL_FW, min_fw, verify_signature=False
+            )
+            self.assertEqual(min_rep["omitted_components"], [])
+            # Passes exact 4-byte allowlist, rejects tighter 3-byte allowlist.
+            compare_fw.check_allowlist(min_rep, {"armcode": [(0x002D2000, 0x002D2004)]})
+            with self.assertRaisesRegex(ValueError, "outside allowlist"):
+                compare_fw.check_allowlist(min_rep, {"armcode": [(0x002D2000, 0x002D2003)]})
 
 
 if __name__ == "__main__":
