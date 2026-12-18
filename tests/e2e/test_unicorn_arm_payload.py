@@ -1314,6 +1314,74 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(bytes(self.mu.mem_read(buf_addr - 32, 32)), guard)
         self.assertEqual(bytes(self.mu.mem_read(buf_addr + nbytes, 32)), guard)
 
+    def test_ext_extreme_rack_all_effects_and_modulation_yuyv_guard_bytes(self) -> None:
+        import zlib
+
+        cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        self.assertEqual(self._call(cold_start), 0x53545231)
+
+        # Exercise all 4 core + 36 ExtremeRack expansion effects and all 9 ModSource paths
+        # on bare-metal ARMv7-A in 6-stage batches via STEX v1.
+        all_effects = (
+            list(range(1, 5))
+            + list(range(10, 18))
+            + list(range(20, 28))
+            + list(range(30, 38))
+            + list(range(40, 48))
+            + list(range(50, 54))
+        )
+
+        w, h = 16, 16
+        nbytes = w * h * 2
+        guard = b"\xA5" * 32
+        fixture = bytearray()
+        for y in range(h):
+            for x in range(0, w, 2):
+                y0 = 40 + ((x * 11 + y * 9) % 190)
+                y1 = 40 + (((x + 1) * 11 + y * 9) % 190)
+                u = 96 + ((x * 5 + y * 3) % 64)
+                v = 96 + ((x * 3 + y * 7) % 64)
+                fixture.extend((y0, u, y1, v))
+        self.assertEqual(len(fixture), nbytes)
+
+        ext_addr = MOCK_YUYV_ADDR + 0x10000
+        buf_addr = MOCK_YUYV_ADDR + 64
+        self.mu.mem_write(buf_addr - 32, guard)
+        self.mu.mem_write(buf_addr + nbytes, guard)
+
+        for batch_idx in range(0, len(all_effects), 6):
+            batch = all_effects[batch_idx : batch_idx + 6]
+            ext = bytearray(512)
+            ext[0:4] = b"STEX"
+            ext[4] = 1
+            ext[5] = 0
+            struct.pack_into("<H", ext, 6, 96)
+            rack_off = 8 + 20  # slot 0 extreme_rack_bytes (36 bytes)
+            ext[rack_off + 0] = 1  # version
+            ext[rack_off + 1] = 100  # global_intensity
+            struct.pack_into("<H", ext, rack_off + 2, 0x1337 + batch_idx)
+            ext[rack_off + 4] = 1  # seed_locked
+            for i, fx_id in enumerate(batch):
+                st = rack_off + 6 + i * 5
+                ext[st + 0] = fx_id
+                ext[st + 1] = 65
+                ext[st + 2] = ((batch_idx + i) % 9) + 1  # ModSource 1..=9 (incl. RadialDistance=7)
+                ext[st + 3] = 25  # positive mod_depth
+                ext[st + 4] = 1  # enabled
+            struct.pack_into("<I", ext, 508, zlib.crc32(ext[:508]))
+
+            self.mu.mem_write(ext_addr, bytes(ext))
+            self.assertEqual(self._call(self.fn_load_config_bytes, ext_addr, 512), 0)
+            self.mu.mem_write(buf_addr, bytes(fixture))
+
+            stages = self._call(self.fn_process_still_frame, buf_addr, w, h)
+            self.assertNotEqual(stages, 0xFFFFFFFF)
+            self.assertTrue(stages & (1 << 7), f"expected glitch bit 7 in stages=0x{stages:x}")
+            out = bytes(self.mu.mem_read(buf_addr, nbytes))
+            self.assertNotEqual(out, bytes(fixture), f"batch {batch} must modify YUYV")
+            self.assertEqual(bytes(self.mu.mem_read(buf_addr - 32, 32)), guard)
+            self.assertEqual(bytes(self.mu.mem_read(buf_addr + nbytes, 32)), guard)
+
 
 if __name__ == "__main__":
     unittest.main()
