@@ -154,10 +154,16 @@ pub struct DispatchTable {
     pub shot_metadata: unsafe extern "C" fn(*mut u8, usize) -> u32,
     pub snap_position: unsafe extern "C" fn(*const u16, usize) -> u32,
     pub capture_to_sink: unsafe extern "C" fn(*const CameraFrame, u32, Option<CaptureSink>) -> u32,
+    pub video_hook: unsafe extern "C" fn(
+        u32,
+        *const CameraFrame,
+        Option<VideoFrameSink>,
+        *mut VideoStats,
+    ) -> u32,
 }
 
 #[cfg(target_pointer_width = "32")]
-const _: () = assert!(core::mem::size_of::<DispatchTable>() == 172);
+const _: () = assert!(core::mem::size_of::<DispatchTable>() == 176);
 
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".rodata.gm1_dispatch")]
@@ -205,6 +211,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     shot_metadata: gm1_shot_metadata,
     snap_position: gm1_snap_position,
     capture_to_sink: gm1_capture_to_sink,
+    video_hook: gm1_video_hook,
 };
 
 /// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
@@ -1938,7 +1945,7 @@ mod tests {
     fn proof_layout_offsets_match_rust() {
         use core::mem::{offset_of, size_of};
         let p = size_of::<usize>();
-        assert_eq!(size_of::<DispatchTable>(), 43 * p);
+        assert_eq!(size_of::<DispatchTable>(), 44 * p);
         macro_rules! offsets {
             ($ty:ty, $($field:ident => $off:expr),* $(,)?) => {
                 $(assert_eq!(offset_of!($ty, $field), $off, stringify!($ty.$field));)*
@@ -1962,7 +1969,7 @@ mod tests {
             config_io => 32 * p, capture_frame => 33 * p, save_slot => 34 * p,
             restore_slot => 35 * p, preview_frame => 36 * p, tools_io => 37 * p,
             audio_level => 38 * p, bracket => 39 * p, shot_metadata => 40 * p,
-            snap_position => 41 * p, capture_to_sink => 42 * p,
+            snap_position => 41 * p, capture_to_sink => 42 * p, video_hook => 43 * p,
         );
         assert_eq!(size_of::<CameraFrame>(), 5 * p + 8);
         offsets!(CameraFrame,
