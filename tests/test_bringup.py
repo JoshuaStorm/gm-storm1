@@ -46,8 +46,52 @@ class TestGm1Bringup(unittest.TestCase):
             sd_root = Path(td)
             rc = gm1_bringup.cmd_stage_sd(sd_root, gm1_bringup.DIST_FW, dry_run=False)
             self.assertEqual(rc, 0)
-            self.assertTrue((sd_root / "GM1__V11.bin").is_file())
+            # Experimental builds MUST NOT occupy the camera-recognized updater filename.
+            self.assertFalse((sd_root / gm1_bringup.STOCK_SD_FILENAME).exists())
+            exp_dst = sd_root / gm1_bringup.EXPERIMENTAL_SD_FILENAME
+            self.assertTrue(exp_dst.is_file())
+            self.assertTrue((sd_root / gm1_bringup.EXPERIMENTAL_RECEIPT_FILENAME).is_file())
             self.assertTrue((sd_root / "PRIVATE" / "LUMIX" / "LUTS" / "CUSTOM").is_dir())
+            # Readback verification passes with matching digest and rejects a mismatched digest.
+            exp_sha = gm1_bringup.sha256_file(gm1_bringup.DIST_FW)
+            self.assertEqual(
+                gm1_bringup.cmd_verify_sd(sd_root, expected_sha256=exp_sha, kind="experimental"), 0
+            )
+            with self.assertRaises(ValueError):
+                gm1_bringup.cmd_verify_sd(sd_root, expected_sha256="0" * 64, kind="experimental")
+
+    def test_stage_sd_pinned_stock_uses_updater_filename(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-sd-stock-") as td:
+            sd_root = Path(td)
+            rc = gm1_bringup.cmd_stage_sd(
+                sd_root,
+                gm1_bringup.OFFICIAL_FW,
+                dry_run=False,
+                kind="stock",
+                expected_sha256=gm1_bringup.OFFICIAL_SHA256,
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue((sd_root / gm1_bringup.STOCK_SD_FILENAME).is_file())
+            self.assertFalse((sd_root / gm1_bringup.EXPERIMENTAL_SD_FILENAME).exists())
+            self.assertEqual(
+                gm1_bringup.cmd_verify_sd(
+                    sd_root, kind="stock", expected_sha256=gm1_bringup.OFFICIAL_SHA256
+                ),
+                0,
+            )
+
+    def test_issue_40_copied_package_without_manifest_rejected_in_dry_run_and_live(self) -> None:
+        import shutil
+        with tempfile.TemporaryDirectory(prefix="gm1-issue40-") as td:
+            td_p = Path(td)
+            sd_root = td_p / "sd"
+            sd_root.mkdir()
+            copied = td_p / "copied_only.bin"
+            shutil.copy2(gm1_bringup.DIST_FW, copied)
+            for dry in (True, False):
+                with self.assertRaises(ValueError):
+                    gm1_bringup.cmd_stage_sd(sd_root, copied, dry_run=dry)
+            self.assertEqual(list(sd_root.iterdir()), [])
 
     def test_stage_sd_with_recipes_bundle(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gm1-sd-recipes-") as td:
@@ -140,6 +184,112 @@ class TestPortableBringup(unittest.TestCase):
             self.assertIn("TOUCH RELEASE", report["markers"])
             addrs = [c["arm_addr"] for c in report["osd_fb_candidates"]]
             self.assertIn("0x33008000", addrs)
+
+    def test_issue_40_provenance_substitution_interruption_and_preexisting_guards(self) -> None:
+        import struct
+        import zlib
+
+        def make_v2(fill: bytes) -> bytes:
+            body = fill * 0x1000
+            hdr = bytearray(0x200)
+            struct.pack_into("<I", hdr, 0x40, zlib.crc32(body) & 0xFFFFFFFF)
+            return bytes(hdr) + body
+
+        with tempfile.TemporaryDirectory(prefix="gm1-prov-") as td:
+            root = Path(td)
+            (root / "build").mkdir()
+            payload = root / "build" / "gm1-payload.bin"
+            payload.write_bytes(b"CUR_PAYLOAD_V2")
+            payload_sha = gm1_bringup.sha256_file(payload)
+
+            pkg_dir = root / "pkg"
+            pkg_dir.mkdir()
+            fw = pkg_dir / "GM1__V11.bin"
+            fw.write_bytes(make_v2(b"\xAA"))
+            fw_sha = gm1_bringup.sha256_file(fw)
+            manifest = pkg_dir / "manifest.json"
+            manifest.write_text(json.dumps({
+                "model": "DMC-GM1",
+                "output_sha256": fw_sha,
+                "arm_payload": {"sha256": payload_sha},
+            }))
+
+            alt_fw = root / "alt_valid_crc.bin"
+            alt_fw.write_bytes(make_v2(b"\xBB"))
+
+            sd = root / "sd"
+            sd.mkdir()
+            keep = sd / "KEEP.TXT"
+            keep.write_text("preserve-me")
+
+            with patch.object(gm1_bringup, "ROOT", root), patch.object(
+                gm1_bringup, "DIST_FW", fw
+            ):
+                # 1. Missing metadata (copied package alone) fails in dry-run and live.
+                for dry in (True, False):
+                    with self.assertRaises(ValueError):
+                        gm1_bringup.cmd_stage_sd(sd, alt_fw, dry_run=dry)
+                self.assertEqual([p.name for p in sd.iterdir()], ["KEEP.TXT"])
+
+                # 2. Stale payload in manifest fails even with valid CRC32.
+                manifest.write_text(json.dumps({
+                    "model": "DMC-GM1",
+                    "output_sha256": fw_sha,
+                    "arm_payload": {"sha256": "1" * 64},
+                }))
+                with self.assertRaises(ValueError):
+                    gm1_bringup.cmd_stage_sd(sd, fw, dry_run=True)
+                # Restore valid manifest.
+                manifest.write_text(json.dumps({
+                    "model": "DMC-GM1",
+                    "output_sha256": fw_sha,
+                    "arm_payload": {"sha256": payload_sha},
+                }))
+
+                # 3. Interrupted copy leaves NO new updater file and preserves existing files.
+                def boom_copy(src: Path, dst: Path) -> None:
+                    dst.write_bytes(b"partial")
+                    raise OSError("simulated card pull")
+
+                with patch.object(gm1_bringup.shutil, "copy2", side_effect=boom_copy):
+                    with self.assertRaises(OSError):
+                        gm1_bringup.cmd_stage_sd(sd, fw, dry_run=False)
+                self.assertEqual([p.name for p in sd.iterdir()], ["KEEP.TXT"])
+                self.assertEqual(keep.read_text(), "preserve-me")
+
+                # 4. Passing temporary-directory control (dry-run + live + readback).
+                self.assertEqual(
+                    gm1_bringup.cmd_stage_sd(sd, fw, dry_run=True, expected_sha256=fw_sha), 0
+                )
+                self.assertEqual(
+                    gm1_bringup.cmd_stage_sd(sd, fw, dry_run=False, expected_sha256=fw_sha), 0
+                )
+                self.assertFalse((sd / gm1_bringup.STOCK_SD_FILENAME).exists())
+                exp_dst = sd / gm1_bringup.EXPERIMENTAL_SD_FILENAME
+                self.assertTrue(exp_dst.is_file())
+                self.assertEqual(
+                    gm1_bringup.cmd_verify_sd(
+                        sd, expected_sha256=fw_sha, kind="experimental", manifest_path=manifest
+                    ),
+                    0,
+                )
+
+                # 5. Pre-existing destination is rejected in both dry-run and live without clobbering.
+                for dry in (True, False):
+                    with self.assertRaises(FileExistsError):
+                        gm1_bringup.cmd_stage_sd(sd, fw, dry_run=dry)
+                self.assertEqual(gm1_bringup.sha256_file(exp_dst), fw_sha)
+
+                # 6. CRC-valid substitution on SD readback is caught and rejected.
+                exp_dst.write_bytes(alt_fw.read_bytes())
+                with self.assertRaises(ValueError):
+                    gm1_bringup.cmd_verify_sd(
+                        sd, expected_sha256=fw_sha, kind="experimental", manifest_path=manifest
+                    )
+                # Unsafe experimental image placed at camera updater filename is also rejected.
+                (sd / gm1_bringup.STOCK_SD_FILENAME).write_bytes(alt_fw.read_bytes())
+                with self.assertRaises(ValueError):
+                    gm1_bringup.cmd_verify_sd(sd, kind="stock")
 
 
 if __name__ == "__main__":
