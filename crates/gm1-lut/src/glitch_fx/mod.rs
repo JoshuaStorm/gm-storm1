@@ -612,13 +612,49 @@ impl ExtremeRack {
         rack
     }
 
+    /// Returns true if global intensity > 0 and at least one stage is enabled with non-zero amount.
+    pub fn is_active(&self) -> bool {
+        self.global_intensity > 0
+            && self
+                .stages
+                .iter()
+                .any(|st| st.enabled && st.effect != RackEffect::None && st.amount > 0)
+    }
+
     /// Executes all enabled stages in their exact configured order with modulation & global scaling.
     pub fn apply_rgb8(&self, rgb: &mut [u8], width: usize, height: usize) {
-        if self.global_intensity == 0 || width == 0 || height == 0 || rgb.len() < width * height * 3
-        {
+        self.apply_rgb8_with_seed(rgb, width, height, 0);
+    }
+
+    /// Executes all enabled stages in order using either the locked `self.seed` or a per-frame
+    /// `frame_seed` mixed into `self.seed` when `seed_locked == false`. Never mutates `self`.
+    pub fn apply_rgb8_with_seed(
+        &self,
+        rgb: &mut [u8],
+        width: usize,
+        height: usize,
+        frame_seed: u32,
+    ) {
+        if !self.is_active() || width == 0 || height == 0 || rgb.len() < width * height * 3 {
             return;
         }
-        let metrics = sample_frame_mod_metrics(rgb, width, height, u32::from(self.seed));
+        let eff_seed = if self.seed_locked {
+            u32::from(self.seed)
+        } else {
+            u32::from(self.seed) ^ frame_seed.wrapping_mul(0x9E37_79B1)
+        };
+        let metrics = sample_frame_mod_metrics(rgb, width, height, eff_seed);
+        self.apply_rgb8_with_metrics(rgb, width, height, eff_seed, &metrics);
+    }
+
+    fn apply_rgb8_with_metrics(
+        &self,
+        rgb: &mut [u8],
+        width: usize,
+        height: usize,
+        eff_seed: u32,
+        metrics: &FrameModMetrics,
+    ) {
         for (idx, st) in self.stages.iter().enumerate() {
             if !st.enabled || st.effect == RackEffect::None || st.amount == 0 {
                 continue;
@@ -643,9 +679,107 @@ impl ExtremeRack {
                 width,
                 height,
                 eff_amt,
-                u32::from(self.seed).wrapping_add(idx as u32 * 13),
+                eff_seed.wrapping_add(idx as u32 * 13),
             );
         }
+    }
+
+    /// Executes all enabled stages in-place on a packed YUYV (`4:2:2`) frame using the shared
+    /// `#![no_std]` scratch workspace (`crate::scratch::Lease`, zero heap allocation).
+    /// Full-frame subject modulation metrics are sampled across the whole YUYV image first.
+    pub fn apply_yuyv_with_seed(
+        &self,
+        yuyv: &mut [u8],
+        width: usize,
+        height: usize,
+        frame_seed: u32,
+    ) {
+        if !self.is_active()
+            || width < 2
+            || height == 0
+            || !width.is_multiple_of(2)
+            || yuyv.len() < width * height * 2
+        {
+            return;
+        }
+        let eff_seed = if self.seed_locked {
+            u32::from(self.seed)
+        } else {
+            u32::from(self.seed) ^ frame_seed.wrapping_mul(0x9E37_79B1)
+        };
+        let metrics = sample_yuyv_mod_metrics(yuyv, width, height, eff_seed);
+        let row_rgb = width * 3;
+        if row_rgb > crate::scratch::HALF_BYTES {
+            return;
+        }
+        let max_rows = (crate::scratch::HALF_BYTES / row_rgb).min(height);
+        let strip_h = if max_rows >= height {
+            height
+        } else {
+            (max_rows & !1).max(1)
+        };
+        let _ = crate::scratch::with_upper_half(|upper_buf| {
+            let rgb_buf = &mut upper_buf[..strip_h * row_rgb];
+            let mut y0 = 0usize;
+            while y0 < height {
+                let rows = (height - y0).min(strip_h);
+                let rgb_slice = &mut rgb_buf[..rows * row_rgb];
+                let yuyv_row_bytes = width * 2;
+                let yuyv_slice = &mut yuyv[y0 * yuyv_row_bytes..(y0 + rows) * yuyv_row_bytes];
+                // Unpack YUYV -> RGB8
+                for (pair_idx, pair) in yuyv_slice.as_chunks::<4>().0.iter().enumerate() {
+                    let y_a = i32::from(pair[0]);
+                    let u = i32::from(pair[1]) - 128;
+                    let y_b = i32::from(pair[2]);
+                    let v = i32::from(pair[3]) - 128;
+                    let r_off = (359 * v + 128) >> 8;
+                    let g_off = (88 * u + 183 * v + 128) >> 8;
+                    let b_off = (454 * u + 128) >> 8;
+                    let o = pair_idx * 6;
+                    rgb_slice[o] = (y_a + r_off).clamp(0, 255) as u8;
+                    rgb_slice[o + 1] = (y_a - g_off).clamp(0, 255) as u8;
+                    rgb_slice[o + 2] = (y_a + b_off).clamp(0, 255) as u8;
+                    rgb_slice[o + 3] = (y_b + r_off).clamp(0, 255) as u8;
+                    rgb_slice[o + 4] = (y_b - g_off).clamp(0, 255) as u8;
+                    rgb_slice[o + 5] = (y_b + b_off).clamp(0, 255) as u8;
+                }
+                self.apply_rgb8_with_metrics(
+                    rgb_slice,
+                    width,
+                    rows,
+                    eff_seed.wrapping_add(y0 as u32),
+                    &metrics,
+                );
+                // Repack RGB8 -> YUYV (BT.601 full-range)
+                for (pair_idx, pair) in yuyv_slice.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let o = pair_idx * 6;
+                    let (r0, g0, b0) = (
+                        i32::from(rgb_slice[o]),
+                        i32::from(rgb_slice[o + 1]),
+                        i32::from(rgb_slice[o + 2]),
+                    );
+                    let (r1, g1, b1) = (
+                        i32::from(rgb_slice[o + 3]),
+                        i32::from(rgb_slice[o + 4]),
+                        i32::from(rgb_slice[o + 5]),
+                    );
+                    let y_a = ((77 * r0 + 150 * g0 + 29 * b0 + 128) >> 8).clamp(0, 255) as u8;
+                    let y_b = ((77 * r1 + 150 * g1 + 29 * b1 + 128) >> 8).clamp(0, 255) as u8;
+                    let rm = (r0 + r1) >> 1;
+                    let gm = (g0 + g1) >> 1;
+                    let bm = (b0 + b1) >> 1;
+                    let u =
+                        (((-43 * rm - 85 * gm + 128 * bm + 128) >> 8) + 128).clamp(0, 255) as u8;
+                    let v =
+                        (((128 * rm - 107 * gm - 21 * bm + 128) >> 8) + 128).clamp(0, 255) as u8;
+                    pair[0] = y_a;
+                    pair[1] = u;
+                    pair[2] = y_b;
+                    pair[3] = v;
+                }
+                y0 += rows;
+            }
+        });
     }
 }
 
@@ -656,6 +790,7 @@ struct FrameModMetrics {
     b: i32,
     edge: i32,
     sat: i32,
+    /// Subject-responsive radial luma contrast: `(perimeter_mean_luma - center_mean_luma)` in `-128..=127`.
     radial: i32,
     gradient: i32,
     noise: i32,
@@ -669,9 +804,15 @@ fn sample_frame_mod_metrics(rgb: &[u8], w: usize, h: usize, seed: u32) -> FrameM
     let mut sum_edge = 0i64;
     let mut top_l = 0i64;
     let mut bot_l = 0i64;
+    let mut center_l = 0i64;
+    let mut center_n = 0i64;
+    let mut perim_l = 0i64;
+    let mut perim_n = 0i64;
     let mut n = 0i64;
     let step = ((w * h) / 256).max(1);
     let mut prev_l = 128i32;
+    let wi = w.max(1) as i64;
+    let hi = h.max(1) as i64;
 
     for idx in (0..(w * h)).step_by(step) {
         let i = idx * 3;
@@ -687,10 +828,22 @@ fn sample_frame_mod_metrics(rgb: &[u8], w: usize, h: usize, seed: u32) -> FrameM
         sum_sat += i64::from(r.max(g).max(b) - r.min(g).min(b));
         sum_edge += i64::from((l - prev_l).abs());
         prev_l = l;
-        if idx < (w * h) / 2 {
+        let x = (idx % w) as i64;
+        let y = (idx / w) as i64;
+        if y < hi / 2 {
             top_l += i64::from(l);
         } else {
             bot_l += i64::from(l);
+        }
+        // Normalized squared distance from frame center in Q8 (0 at center, ~256 at edges, ~512 at corners).
+        let nx = ((2 * x + 1 - wi) * 16) / wi;
+        let ny = ((2 * y + 1 - hi) * 16) / hi;
+        if nx * nx + ny * ny <= 128 {
+            center_l += i64::from(l);
+            center_n += 1;
+        } else {
+            perim_l += i64::from(l);
+            perim_n += 1;
         }
         n += 1;
     }
@@ -700,6 +853,11 @@ fn sample_frame_mod_metrics(rgb: &[u8], w: usize, h: usize, seed: u32) -> FrameM
     let mb = (sum_b / d) as i32 - 128;
     let ml = (77 * (mr + 128) + 150 * (mg + 128) + 29 * (mb + 128)) / 256 - 128;
     let noise = (((seed.wrapping_mul(0x9E37_79B1) >> 24) as i32) - 128).clamp(-128, 127);
+    let radial = if center_n > 0 && perim_n > 0 {
+        ((perim_l / perim_n) - (center_l / center_n)) as i32
+    } else {
+        0
+    };
     FrameModMetrics {
         luma: ml.clamp(-128, 127),
         r: mr.clamp(-128, 127),
@@ -707,7 +865,82 @@ fn sample_frame_mod_metrics(rgb: &[u8], w: usize, h: usize, seed: u32) -> FrameM
         b: mb.clamp(-128, 127),
         edge: ((sum_edge / d) as i32 * 2 - 64).clamp(-128, 127),
         sat: ((sum_sat / d) as i32 - 64).clamp(-128, 127),
-        radial: ((w as i32 - h as i32).abs()).clamp(0, 127),
+        radial: radial.clamp(-128, 127),
+        gradient: (((bot_l - top_l) / (d / 2).max(1)) as i32).clamp(-128, 127),
+        noise,
+    }
+}
+
+fn sample_yuyv_mod_metrics(yuyv: &[u8], w: usize, h: usize, seed: u32) -> FrameModMetrics {
+    let mut sum_r = 0i64;
+    let mut sum_g = 0i64;
+    let mut sum_b = 0i64;
+    let mut sum_sat = 0i64;
+    let mut sum_edge = 0i64;
+    let mut top_l = 0i64;
+    let mut bot_l = 0i64;
+    let mut center_l = 0i64;
+    let mut center_n = 0i64;
+    let mut perim_l = 0i64;
+    let mut perim_n = 0i64;
+    let mut n = 0i64;
+    let step = ((w * h) / 256).max(1);
+    let mut prev_l = 128i32;
+    let wi = w.max(1) as i64;
+    let hi = h.max(1) as i64;
+
+    for idx in (0..(w * h)).step_by(step) {
+        let pair_base = (idx & !1) * 2;
+        let y_val = i32::from(yuyv[pair_base + if (idx & 1) == 0 { 0 } else { 2 }]);
+        let u = i32::from(yuyv[pair_base + 1]) - 128;
+        let v = i32::from(yuyv[pair_base + 3]) - 128;
+        let r = (y_val + ((359 * v + 128) >> 8)).clamp(0, 255);
+        let g = (y_val - ((88 * u + 183 * v + 128) >> 8)).clamp(0, 255);
+        let b = (y_val + ((454 * u + 128) >> 8)).clamp(0, 255);
+        let l = y_val;
+        sum_r += i64::from(r);
+        sum_g += i64::from(g);
+        sum_b += i64::from(b);
+        sum_sat += i64::from(r.max(g).max(b) - r.min(g).min(b));
+        sum_edge += i64::from((l - prev_l).abs());
+        prev_l = l;
+        let x = (idx % w) as i64;
+        let y = (idx / w) as i64;
+        if y < hi / 2 {
+            top_l += i64::from(l);
+        } else {
+            bot_l += i64::from(l);
+        }
+        let nx = ((2 * x + 1 - wi) * 16) / wi;
+        let ny = ((2 * y + 1 - hi) * 16) / hi;
+        if nx * nx + ny * ny <= 128 {
+            center_l += i64::from(l);
+            center_n += 1;
+        } else {
+            perim_l += i64::from(l);
+            perim_n += 1;
+        }
+        n += 1;
+    }
+    let d = n.max(1);
+    let mr = (sum_r / d) as i32 - 128;
+    let mg = (sum_g / d) as i32 - 128;
+    let mb = (sum_b / d) as i32 - 128;
+    let ml = (77 * (mr + 128) + 150 * (mg + 128) + 29 * (mb + 128)) / 256 - 128;
+    let noise = (((seed.wrapping_mul(0x9E37_79B1) >> 24) as i32) - 128).clamp(-128, 127);
+    let radial = if center_n > 0 && perim_n > 0 {
+        ((perim_l / perim_n) - (center_l / center_n)) as i32
+    } else {
+        0
+    };
+    FrameModMetrics {
+        luma: ml.clamp(-128, 127),
+        r: mr.clamp(-128, 127),
+        g: mg.clamp(-128, 127),
+        b: mb.clamp(-128, 127),
+        edge: ((sum_edge / d) as i32 * 2 - 64).clamp(-128, 127),
+        sat: ((sum_sat / d) as i32 - 64).clamp(-128, 127),
+        radial: radial.clamp(-128, 127),
         gradient: (((bot_l - top_l) / (d / 2).max(1)) as i32).clamp(-128, 127),
         noise,
     }
@@ -911,5 +1144,122 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn radial_distance_responds_to_subject_not_aspect_and_yuyv_all_12_patches_guard_bytes() {
+        // 1. Task 09: At fixed 720x480 dimensions, a uniform frame must have radial == 0 (never saturating at 127).
+        let w = 720usize;
+        let h = 480usize;
+        let uniform = vec![128u8; w * h * 3];
+        let m_uni = sample_frame_mod_metrics(&uniform, w, h, 42);
+        assert_eq!(
+            m_uni.radial, 0,
+            "uniform 720x480 frame must produce radial == 0"
+        );
+
+        // Compare bright center vs bright perimeter at equal mean luma and fixed 720x480 dimensions.
+        let mut bright_center = vec![0u8; w * h * 3];
+        let mut bright_perim = vec![0u8; w * h * 3];
+        let wi = w as i64;
+        let hi = h as i64;
+        let mut c_cnt = 0usize;
+        let mut p_cnt = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                let nx = ((2 * x as i64 + 1 - wi) * 16) / wi;
+                let ny = ((2 * y as i64 + 1 - hi) * 16) / hi;
+                let in_center = nx * nx + ny * ny <= 128;
+                let i = (y * w + x) * 3;
+                if in_center {
+                    c_cnt += 1;
+                    bright_center[i..i + 3].fill(210);
+                    bright_perim[i..i + 3].fill(50);
+                } else {
+                    p_cnt += 1;
+                    bright_center[i..i + 3].fill(50);
+                    bright_perim[i..i + 3].fill(210);
+                }
+            }
+        }
+        assert!(c_cnt > 0 && p_cnt > 0);
+        let m_center = sample_frame_mod_metrics(&bright_center, w, h, 42);
+        let m_perim = sample_frame_mod_metrics(&bright_perim, w, h, 42);
+        assert!(
+            m_center.radial < -80,
+            "bright center must yield strong negative radial contrast, got {}",
+            m_center.radial
+        );
+        assert!(
+            m_perim.radial > 80,
+            "bright perimeter must yield strong positive radial contrast, got {}",
+            m_perim.radial
+        );
+
+        // 2. Task 08: Packed YUYV path fits shared workspace, preserves guard bytes, bypasses at
+        //    global_intensity == 0, supports locked vs unlocked motion, and works for all 12 patches
+        //    including DEAD CHANNEL and BLACK HOLE.
+        let yw = 64usize;
+        let yh = 48usize;
+        let nbytes = yw * yh * 2;
+        let mut fixture = vec![0u8; nbytes];
+        for y in 0..yh {
+            for x in (0..yw).step_by(2) {
+                let o = (y * yw + x) * 2;
+                fixture[o] = ((x * 3 + y * 2) & 0xFF) as u8;
+                fixture[o + 1] = 112;
+                fixture[o + 2] = ((x * 3 + y * 2 + 40) & 0xFF) as u8;
+                fixture[o + 3] = 148;
+            }
+        }
+
+        for patch in CuratedPatch::ALL {
+            let mut rack = ExtremeRack::default();
+            rack.load_patch(patch);
+
+            // Global intensity 0 must be a bit-exact no-op on YUYV.
+            rack.global_intensity = 0;
+            let mut noop = fixture.clone();
+            rack.apply_yuyv_with_seed(&mut noop, yw, yh, 10);
+            assert_eq!(noop, fixture, "global 0 must bypass {}", patch.label());
+
+            // Full intensity 100 must modify YUYV while keeping guard bytes intact.
+            rack.global_intensity = 100;
+            rack.seed_locked = true;
+            let mut guarded = vec![0xA5u8; 32 + nbytes + 32];
+            guarded[32..32 + nbytes].copy_from_slice(&fixture);
+            rack.apply_yuyv_with_seed(&mut guarded[32..32 + nbytes], yw, yh, 1);
+            assert_eq!(&guarded[..32], &[0xA5u8; 32]);
+            assert_eq!(&guarded[32 + nbytes..], &[0xA5u8; 32]);
+            assert_ne!(
+                &guarded[32..32 + nbytes],
+                fixture.as_slice(),
+                "YUYV patch {} must modify pixels",
+                patch.label()
+            );
+
+            // Locked seed produces bit-identical output across different frame_seeds.
+            let mut locked_b = fixture.clone();
+            rack.apply_yuyv_with_seed(&mut locked_b, yw, yh, 99);
+            assert_eq!(
+                &guarded[32..32 + nbytes],
+                locked_b.as_slice(),
+                "locked seed must be invariant to frame_seed for {}",
+                patch.label()
+            );
+        }
+
+        // Unlocked seed animates across changing frame_seeds on DEAD CHANNEL.
+        let mut anim = ExtremeRack::default();
+        anim.load_patch(CuratedPatch::DeadChannel);
+        anim.seed_locked = false;
+        let mut f1 = fixture.clone();
+        let mut f2 = fixture.clone();
+        anim.apply_yuyv_with_seed(&mut f1, yw, yh, 1);
+        anim.apply_yuyv_with_seed(&mut f2, yw, yh, 2);
+        assert_ne!(
+            f1, f2,
+            "unlocked DEAD CHANNEL must animate when frame_seed advances"
+        );
     }
 }

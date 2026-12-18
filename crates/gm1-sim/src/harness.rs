@@ -1177,9 +1177,13 @@ impl SimHarness {
             apply_light_leak_rgb8(rgb, width, height, params.light_leak, seed);
         }
 
-        // 7. 14-stage modular Glitch Rack
+        // 7. 14-stage modular Glitch Rack (legacy preserved) + 6-stage ExtremeRack
         if rack.is_active() {
             apply_glitch_rack_rgb8(rgb, width, height, rack);
+        }
+        let extreme = ext.extreme_rack();
+        if extreme.is_active() {
+            extreme.apply_rgb8_with_seed(rgb, width, height, seed);
         }
 
         // 8. Analog Lab (separate preview [0] and shutter [1] histories)
@@ -1295,6 +1299,10 @@ impl SimHarness {
         }
         if rack.is_active() {
             gm1_lut::apply_glitch_rack_yuyv(yuyv, width, height, rack);
+        }
+        let extreme = ext.extreme_rack();
+        if extreme.is_active() {
+            extreme.apply_yuyv_with_seed(yuyv, width, height, seed);
         }
         let mut hist = gm1_lut::lab::History::default();
         lab.process(
@@ -6098,5 +6106,89 @@ mod tests {
             DiffusionGrade::Grade1_16
         );
         assert_eq!(legacy_sim.ui.ext().film_stock, FilmStock::Portra400);
+    }
+
+    #[test]
+    fn e2e_extreme_glitch_patch_reorder_undo_lock_motion_and_reboot() {
+        use gm1_lut::glitch_fx::CuratedPatch;
+
+        let scene = generate_test_scene_rgb();
+        let mut sim = SimHarness::new(scene, VirtualSdCard::with_default_luts());
+
+        // 1. Baseline untreated capture
+        sim.shot_counter = 10;
+        assert!(sim.trigger_shutter_capture());
+        let baseline_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
+
+        // 2. Load DEAD CHANNEL, verify global 0 bypasses cleanly, full 100 alters pixels
+        sim.ui.extreme_load_patch(CuratedPatch::DeadChannel);
+        sim.ui.extreme_set_global_intensity(0);
+        sim.shot_counter = 10;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(
+            sim.last_capture.as_ref().unwrap().pixel_hash(),
+            baseline_hash,
+            "global intensity 0 must preserve baseline bit-for-bit"
+        );
+        sim.ui.extreme_set_global_intensity(100);
+        sim.shot_counter = 10;
+        assert!(sim.trigger_shutter_capture());
+        let dead_ch_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
+        assert_ne!(dead_ch_hash, baseline_hash);
+
+        // 3. Load BLACK HOLE, reorder stages, verify ordering changes output, then undo restores order
+        sim.ui.extreme_load_patch(CuratedPatch::BlackHole);
+        let orig_rack = sim.ui.ext().extreme_rack();
+        sim.ui.extreme_reorder_stages(0, 1);
+        let reordered_rack = sim.ui.ext().extreme_rack();
+        assert_ne!(orig_rack.stages, reordered_rack.stages);
+        assert!(sim.ui.extreme_undo());
+        assert_eq!(sim.ui.ext().extreme_rack().stages, orig_rack.stages);
+
+        // Destroy + undo
+        sim.ui.extreme_destroy(0x4242);
+        assert_ne!(sim.ui.ext().extreme_rack().stages, orig_rack.stages);
+        assert!(sim.ui.extreme_undo());
+        assert_eq!(sim.ui.ext().extreme_rack().stages, orig_rack.stages);
+
+        // 4. Reorder stages, lock seed, persist via SaveCustomSlot, reboot, and verify locked
+        //    capture stays bit-identical across 1 vs 10 preview redraws (preview never consumes shutter).
+        sim.ui.extreme_reorder_stages(0, 2);
+        sim.ui.extreme_toggle_seed_lock();
+        assert!(sim.ui.ext().extreme_rack().seed_locked);
+        let saved_stages = sim.ui.ext().extreme_rack().stages;
+        sim.ui.active_screen = ActiveScreen::LutEditorScreen;
+        sim.ui.editor_field = gm1_ui_core::LutEditorField::SaveCustomSlot;
+        sim.press_button(PhysicalButton::MenuSet);
+        sim.press_button(PhysicalButton::Playback);
+
+        sim.reboot();
+        assert_eq!(sim.ui.ext().extreme_rack().stages, saved_stages);
+        assert!(sim.ui.ext().extreme_rack().seed_locked);
+
+        sim.wait_frames(1);
+        sim.shot_counter = 55;
+        assert!(sim.trigger_shutter_capture());
+        let locked_shot_1 = sim.last_capture.as_ref().unwrap().pixel_hash();
+
+        sim.wait_frames(10);
+        sim.shot_counter = 55;
+        assert!(sim.trigger_shutter_capture());
+        let locked_shot_2 = sim.last_capture.as_ref().unwrap().pixel_hash();
+        assert_eq!(
+            locked_shot_1, locked_shot_2,
+            "locked ExtremeRack must be invariant to repeated preview redraws"
+        );
+
+        // 5. Unlock seed on DEAD CHANNEL and verify motion advances across consecutive shots.
+        sim.ui.extreme_load_patch(CuratedPatch::DeadChannel);
+        sim.ui.extreme_toggle_seed_lock();
+        assert!(!sim.ui.ext().extreme_rack().seed_locked);
+        sim.shot_counter = 1;
+        assert!(sim.trigger_shutter_capture());
+        let m1 = sim.last_capture.as_ref().unwrap().pixel_hash();
+        assert!(sim.trigger_shutter_capture());
+        let m2 = sim.last_capture.as_ref().unwrap().pixel_hash();
+        assert_ne!(m1, m2, "unlocked motion must animate across shots");
     }
 }

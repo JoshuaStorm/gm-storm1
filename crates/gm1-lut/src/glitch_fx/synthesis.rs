@@ -82,11 +82,11 @@ pub fn apply_synthesis_rgb8(
     if amt == 0 || width == 0 || height == 0 || rgb.len() < width * height * 3 {
         return;
     }
-    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+    let Some(mut lease) = crate::scratch::Lease::acquire_lower() else {
         return;
     };
-    // SAFETY: SynthScratch is padding-free byte arrays fitting inside scratch::WORDS * 4.
-    let sc = unsafe { lease.view::<SynthScratch>() };
+    // SAFETY: SynthScratch is padding-free byte arrays fitting inside scratch::HALF_BYTES.
+    let sc = unsafe { lease.view_lower::<SynthScratch>() };
     capture_field(rgb, width, height, &mut sc.a, &mut sc.luma);
     let mix = i32::from(amt);
 

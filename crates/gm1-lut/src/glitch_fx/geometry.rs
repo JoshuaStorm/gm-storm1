@@ -99,11 +99,11 @@ pub fn apply_geometry_rgb8(
     if amt == 0 || width == 0 || height == 0 || rgb.len() < width * height * 3 {
         return;
     }
-    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+    let Some(mut lease) = crate::scratch::Lease::acquire_lower() else {
         return;
     };
-    // SAFETY: GeoGrid is padding-free byte array fitting inside scratch::WORDS * 4.
-    let sc = unsafe { lease.view::<GeoGrid>() };
+    // SAFETY: GeoGrid is padding-free byte array fitting inside scratch::HALF_BYTES.
+    let sc = unsafe { lease.view_lower::<GeoGrid>() };
 
     // Capture a 180×120 reference grid + locate brightest attractor for GravityWell
     let mut hot_u = 0.5f32;

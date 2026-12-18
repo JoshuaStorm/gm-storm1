@@ -839,6 +839,8 @@ pub struct UiController {
     pub audio_level: u8,
     pub tools: studio::Toolkit,
     pub ext: ext::ExtToolkit,
+    pub extreme_undo: [u8; gm1_lut::glitch_fx::RACK_SERIALIZED_BYTES],
+    pub extreme_has_undo: bool,
     pub studio_cursor: u8,
     pub mapper: InputMapper,
     pub shell_mode: ShellMode,
@@ -939,6 +941,8 @@ impl UiController {
             audio_level: 0,
             tools: Default::default(),
             ext: Default::default(),
+            extreme_undo: gm1_lut::glitch_fx::ExtremeRack::default().encode(),
+            extreme_has_undo: false,
             studio_cursor: 0,
             lab_cursor: 0,
             glitch_rack_tab: GlitchRackTab::Digital,
@@ -1020,6 +1024,68 @@ impl UiController {
     pub fn ext_mut(&mut self) -> &mut ext::SlotExt {
         let idx = (self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1);
         &mut self.ext.0[idx]
+    }
+
+    fn snapshot_extreme_undo(&mut self) {
+        self.extreme_undo = self.ext().extreme_rack_bytes;
+        self.extreme_has_undo = true;
+    }
+
+    /// Loads one of the 12 curated `ExtremeRack` patches into the active slot (with 1-step undo).
+    pub fn extreme_load_patch(&mut self, patch: gm1_lut::glitch_fx::CuratedPatch) {
+        self.snapshot_extreme_undo();
+        let mut rack = self.ext().extreme_rack();
+        rack.load_patch(patch);
+        self.ext_mut().set_extreme_rack(&rack);
+        self.status_toast = FixedName::new(patch.label());
+    }
+
+    /// Sets global `ExtremeRack` intensity (`0..=100`, where `0` is a bit-exact bypass).
+    pub fn extreme_set_global_intensity(&mut self, intensity: u8) {
+        self.snapshot_extreme_undo();
+        let mut rack = self.ext().extreme_rack();
+        rack.global_intensity = intensity.min(100);
+        self.ext_mut().set_extreme_rack(&rack);
+    }
+
+    /// Reorders two stages (`0..6`) in the active slot's `ExtremeRack` (with 1-step undo).
+    pub fn extreme_reorder_stages(&mut self, a: usize, b: usize) {
+        if a < gm1_lut::glitch_fx::RACK_STAGE_COUNT
+            && b < gm1_lut::glitch_fx::RACK_STAGE_COUNT
+            && a != b
+        {
+            self.snapshot_extreme_undo();
+            let mut rack = self.ext().extreme_rack();
+            rack.stages.swap(a, b);
+            self.ext_mut().set_extreme_rack(&rack);
+        }
+    }
+
+    /// Toggles `seed_locked` on the active slot's `ExtremeRack`.
+    pub fn extreme_toggle_seed_lock(&mut self) {
+        self.snapshot_extreme_undo();
+        let mut rack = self.ext().extreme_rack();
+        rack.seed_locked = !rack.seed_locked;
+        self.ext_mut().set_extreme_rack(&rack);
+    }
+
+    /// Runs seeded `Destroy` randomization on the active slot's `ExtremeRack` (with 1-step undo).
+    pub fn extreme_destroy(&mut self, seed: u16) {
+        self.snapshot_extreme_undo();
+        let mut rack = self.ext().extreme_rack();
+        rack.destroy(seed);
+        self.ext_mut().set_extreme_rack(&rack);
+    }
+
+    /// Restores the prior `ExtremeRack` snapshot in the active slot.
+    pub fn extreme_undo(&mut self) -> bool {
+        if !self.extreme_has_undo {
+            return false;
+        }
+        let prev = self.extreme_undo;
+        self.ext_mut().extreme_rack_bytes = prev;
+        self.extreme_has_undo = false;
+        true
     }
 
     /// Processes a raw hardware event through `InputMapper` and updates state.
