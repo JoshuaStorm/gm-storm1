@@ -2,6 +2,7 @@
 //! Fujifilm-reference film-grain spectral/zone validation (`#![allow(clippy::too_many_arguments)]`).
 
 use gm1_lut::film_stock::{apply_film_stock_lut33, DevProcess, FilmDevConfig, FilmStock};
+use gm1_lut::grain_textures::{apply_grain_texture_rgb8, GrainTexture, GrainTextureConfig};
 use gm1_lut::pipeline::{apply_mode_b_rgb8, HybridIspLut};
 use gm1_lut::{
     apply_grain_rgb8, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, WORKING_LUT_ENTRIES,
@@ -42,14 +43,24 @@ pub struct GrainSignature {
     pub peak_to_mean_fft: f64,
 }
 
-/// Ranked GM-STORM1 grain match against a real reference photo patch.
+/// Ranked GM-STORM1 grain match (core algorithm or physical texture) against a real reference patch.
 #[derive(Debug, Clone)]
 pub struct GrainMatchCandidate {
-    pub algo: GrainAlgorithm,
+    pub label: String,
     pub strength: GrainStrength,
     pub size: GrainSize,
     pub signature: GrainSignature,
     pub distance: f64,
+}
+
+/// Complete Zone I–IX RMS granularity & spectral profile for one GM-STORM1 grain preset.
+#[derive(Debug, Clone)]
+pub struct GrainZoneBenchmark {
+    pub label: String,
+    /// Luma RMS `sigma_y` across 9 tonal zones: `Y = [16, 48, 80, 112, 144, 176, 208, 240, 252]`.
+    pub zone_sigma_y: [f64; 9],
+    /// Spectral & autocorrelation signature at midtone `Y = 128`.
+    pub midtone_sig: GrainSignature,
 }
 
 fn srgb_to_linear(c: f64) -> f64 {
@@ -585,8 +596,109 @@ pub fn extract_smoothest_midtone_patch(
     (bx, by, patch)
 }
 
-/// Scores every GM-STORM1 `(GrainAlgorithm, GrainStrength, GrainSize)` setting against a
-/// measured reference `GrainSignature` at the same mean luma, returning sorted best matches.
+fn grain_distance(sig: GrainSignature, ref_sig: GrainSignature) -> f64 {
+    let d_rms = ((sig.sigma_y - ref_sig.sigma_y) / ref_sig.sigma_y.max(0.5)).abs();
+    let d_chroma = (sig.chroma_ratio - ref_sig.chroma_ratio).abs();
+    let d_r1 = (sig.lag1_h - ref_sig.lag1_h).abs();
+    let d_psd = (sig.psd_low - ref_sig.psd_low).abs()
+        + (sig.psd_mid - ref_sig.psd_mid).abs()
+        + (sig.psd_high - ref_sig.psd_high).abs();
+    1.5 * d_rms + 1.0 * d_chroma + 1.2 * d_r1 + 1.0 * d_psd
+}
+
+/// Benchmarks Zone I–IX RMS granularity and midtone spectral/clump signatures across all
+/// 5 core `GrainAlgorithm`s and all 8 `GrainTexture`s (at `Strong` × `Small`/`Large`).
+pub fn benchmark_all_grain_profiles() -> Vec<GrainZoneBenchmark> {
+    const ZONES: [u8; 9] = [16, 48, 80, 112, 144, 176, 208, 240, 252];
+    let algos = [
+        ("Algo:FastHash", GrainAlgorithm::FastHashLuma),
+        ("Algo:OrganicHalide", GrainAlgorithm::OrganicHalide),
+        ("Algo:BlueNoise", GrainAlgorithm::BlueNoiseDither),
+        ("Algo:HalideCoprime", GrainAlgorithm::HalideCoprime),
+        ("Algo:ColorDyeCloud", GrainAlgorithm::ColorDyeCloud),
+    ];
+    let mut rows = Vec::new();
+    for (name, algo) in algos {
+        for size in [GrainSize::Small, GrainSize::Large] {
+            let mut z = [0.0f64; 9];
+            for (zi, &luma) in ZONES.iter().enumerate() {
+                let mut p = vec![luma; 96 * 96 * 3];
+                apply_grain_rgb8(
+                    &mut p,
+                    96,
+                    96,
+                    GrainConfig {
+                        algo,
+                        strength: GrainStrength::Strong,
+                        size,
+                        seed: 42,
+                    },
+                );
+                z[zi] = analyze_grain_patch(&p, 96, 96).sigma_y;
+            }
+            let mut mid = vec![128u8; 96 * 96 * 3];
+            apply_grain_rgb8(
+                &mut mid,
+                96,
+                96,
+                GrainConfig {
+                    algo,
+                    strength: GrainStrength::Strong,
+                    size,
+                    seed: 42,
+                },
+            );
+            rows.push(GrainZoneBenchmark {
+                label: format!("{name}/{size:?}"),
+                zone_sigma_y: z,
+                midtone_sig: analyze_grain_patch(&mid, 96, 96),
+            });
+        }
+    }
+    for &tex in &GrainTexture::ALL {
+        for size in [GrainSize::Small, GrainSize::Large] {
+            let mut z = [0.0f64; 9];
+            for (zi, &luma) in ZONES.iter().enumerate() {
+                let mut p = vec![luma; 96 * 96 * 3];
+                apply_grain_texture_rgb8(
+                    &mut p,
+                    96,
+                    96,
+                    GrainTextureConfig {
+                        texture: tex,
+                        strength: GrainStrength::Strong,
+                        size,
+                        seed: 42,
+                        ..GrainTextureConfig::default()
+                    },
+                );
+                z[zi] = analyze_grain_patch(&p, 96, 96).sigma_y;
+            }
+            let mut mid = vec![128u8; 96 * 96 * 3];
+            apply_grain_texture_rgb8(
+                &mut mid,
+                96,
+                96,
+                GrainTextureConfig {
+                    texture: tex,
+                    strength: GrainStrength::Strong,
+                    size,
+                    seed: 42,
+                    ..GrainTextureConfig::default()
+                },
+            );
+            rows.push(GrainZoneBenchmark {
+                label: format!("Tex:{}/{size:?}", tex.label()),
+                zone_sigma_y: z,
+                midtone_sig: analyze_grain_patch(&mid, 96, 96),
+            });
+        }
+    }
+    rows
+}
+
+/// Scores every GM-STORM1 `(GrainAlgorithm | GrainTexture, GrainStrength, GrainSize)` setting
+/// against a measured reference `GrainSignature` at the same mean luma, returning sorted matches.
 pub fn match_grain_reference(ref_sig: GrainSignature) -> Vec<GrainMatchCandidate> {
     let luma = ref_sig.mean_luma.round().clamp(32.0, 224.0) as u8;
     let algos = [
@@ -622,19 +734,39 @@ pub fn match_grain_reference(ref_sig: GrainSignature) -> Vec<GrainMatchCandidate
                     },
                 );
                 let sig = analyze_grain_patch(&patch, 96, 96);
-                let d_rms = ((sig.sigma_y - ref_sig.sigma_y) / ref_sig.sigma_y.max(0.5)).abs();
-                let d_chroma = (sig.chroma_ratio - ref_sig.chroma_ratio).abs();
-                let d_r1 = (sig.lag1_h - ref_sig.lag1_h).abs();
-                let d_psd = (sig.psd_low - ref_sig.psd_low).abs()
-                    + (sig.psd_mid - ref_sig.psd_mid).abs()
-                    + (sig.psd_high - ref_sig.psd_high).abs();
-                let distance = 1.5 * d_rms + 1.0 * d_chroma + 1.2 * d_r1 + 1.0 * d_psd;
                 matches.push(GrainMatchCandidate {
-                    algo,
+                    label: format!("Algo:{algo:?}"),
                     strength,
                     size,
                     signature: sig,
-                    distance,
+                    distance: grain_distance(sig, ref_sig),
+                });
+            }
+        }
+    }
+    for &tex in &GrainTexture::ALL {
+        for strength in strengths {
+            for size in sizes {
+                let mut patch = vec![luma; 96 * 96 * 3];
+                apply_grain_texture_rgb8(
+                    &mut patch,
+                    96,
+                    96,
+                    GrainTextureConfig {
+                        texture: tex,
+                        strength,
+                        size,
+                        seed: 42,
+                        ..GrainTextureConfig::default()
+                    },
+                );
+                let sig = analyze_grain_patch(&patch, 96, 96);
+                matches.push(GrainMatchCandidate {
+                    label: format!("Tex:{}", tex.label()),
+                    strength,
+                    size,
+                    signature: sig,
+                    distance: grain_distance(sig, ref_sig),
                 });
             }
         }
@@ -776,6 +908,38 @@ mod tests {
             assert!(
                 w[0] < w[1],
                 "grain RMS must increase monotonically: {sigmas:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn grain_zone_benchmark_covers_all_26_profiles_with_clean_highlights() {
+        let rows = benchmark_all_grain_profiles();
+        assert_eq!(rows.len(), 26, "expected 10 core algos + 16 grain textures");
+        for row in &rows {
+            assert!(
+                row.midtone_sig.sigma_y > 1.0,
+                "{} midtone sigma_y too small: {:.3}",
+                row.label,
+                row.midtone_sig.sigma_y
+            );
+            let max_z9_ratio = if row.label.starts_with("Tex:PAPER") {
+                0.55
+            } else {
+                0.35
+            };
+            assert!(
+                row.zone_sigma_y[8] <= row.zone_sigma_y[4] * max_z9_ratio + 0.5,
+                "{} Zone IX specular highlight ({:.2}) not tapered vs Zone V ({:.2})",
+                row.label,
+                row.zone_sigma_y[8],
+                row.zone_sigma_y[4]
+            );
+            assert!(
+                row.midtone_sig.peak_to_mean_fft < 7.0,
+                "{} periodic FFT artifact detected: peak_to_mean={:.2}",
+                row.label,
+                row.midtone_sig.peak_to_mean_fft
             );
         }
     }

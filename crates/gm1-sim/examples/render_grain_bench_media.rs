@@ -1,0 +1,217 @@
+//! Renders a full-color 4x2 1:1 (100%) crop film-grain comparison sheet comparing
+//! real Fujifilm X-T30 III OOC grain (`Off`, `Weak+Small`, `Strong+Small`) against
+//! GM-STORM1's top-matching core `GrainAlgorithm`s and physical `GrainTexture`s.
+//!
+//! Run with:
+//! `cargo run -p gm1-sim --release --example render_grain_bench_media`
+
+use gm1_lut::grain::{apply_grain_rgb8, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength};
+use gm1_lut::grain_textures::{apply_grain_texture_rgb8, GrainTexture, GrainTextureConfig};
+use image::{Rgb, RgbImage};
+use std::path::Path;
+
+const TILE: u32 = 256;
+const HDR: u32 = 24;
+const COLS: u32 = 4;
+const ROWS: u32 = 2;
+
+fn draw_char(img: &mut RgbImage, x0: u32, y0: u32, ch: char, color: Rgb<u8>) {
+    let glyph: [u8; 7] = match ch {
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x11, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
+        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        _ => [0; 7],
+    };
+    for (row, bits) in glyph.iter().enumerate() {
+        for col in 0..5u32 {
+            if (bits >> (4 - col)) & 1 != 0 {
+                let px = x0 + col;
+                let py = y0 + row as u32;
+                if px < img.width() && py < img.height() {
+                    img.put_pixel(px, py, color);
+                }
+            }
+        }
+    }
+}
+
+fn draw_label(img: &mut RgbImage, x0: u32, y0: u32, text: &str, color: Rgb<u8>) {
+    for (i, ch) in text.chars().enumerate() {
+        draw_char(img, x0 + (i as u32) * 6, y0, ch.to_ascii_uppercase(), color);
+    }
+}
+
+fn crop_center_256(path: &Path, x_off: u32, y_off: u32) -> Vec<u8> {
+    let img = image::open(path)
+        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()))
+        .to_rgb8();
+    let (w, h) = img.dimensions();
+    let cx = x_off.min(w.saturating_sub(TILE));
+    let cy = y_off.min(h.saturating_sub(TILE));
+    let mut buf = vec![0u8; (TILE * TILE * 3) as usize];
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let p = img.get_pixel(cx + x, cy + y).0;
+            let idx = ((y * TILE + x) * 3) as usize;
+            buf[idx..idx + 3].copy_from_slice(&p);
+        }
+    }
+    buf
+}
+
+fn main() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let samples = root.join("docs/media/fuji_samples");
+
+    // 1:1 (100%) pixel crops from tracked EXIF-stripped Fuji X-T30 III samples.
+    let base_off = crop_center_256(&samples.join("fuji_shiba_classic_chrome_off.jpg"), 420, 260);
+    let fuji_weak = crop_center_256(&samples.join("fuji_riverwalk_nostalgic_weak.jpg"), 380, 240);
+    let fuji_strong = crop_center_256(&samples.join("fuji_mural_classic_neg_strong.jpg"), 460, 420);
+
+    // Apply GM-STORM1 grain profiles onto the clean Fuji Grain-Off 1:1 crop.
+    let mut gm_paper_extra = base_off.clone();
+    apply_grain_texture_rgb8(
+        &mut gm_paper_extra,
+        TILE as usize,
+        TILE as usize,
+        GrainTextureConfig {
+            texture: GrainTexture::Paper,
+            strength: GrainStrength::Extra,
+            size: GrainSize::Large,
+            seed: 42,
+            ..GrainTextureConfig::default()
+        },
+    );
+
+    let mut gm_organic = base_off.clone();
+    apply_grain_rgb8(
+        &mut gm_organic,
+        TILE as usize,
+        TILE as usize,
+        GrainConfig {
+            algo: GrainAlgorithm::OrganicHalide,
+            strength: GrainStrength::Strong,
+            size: GrainSize::Small,
+            seed: 42,
+        },
+    );
+
+    let mut gm_blue_large = base_off.clone();
+    apply_grain_rgb8(
+        &mut gm_blue_large,
+        TILE as usize,
+        TILE as usize,
+        GrainConfig {
+            algo: GrainAlgorithm::BlueNoiseDither,
+            strength: GrainStrength::Extra,
+            size: GrainSize::Large,
+            seed: 42,
+        },
+    );
+
+    let mut gm_chrome = base_off.clone();
+    apply_grain_texture_rgb8(
+        &mut gm_chrome,
+        TILE as usize,
+        TILE as usize,
+        GrainTextureConfig {
+            texture: GrainTexture::Chrome,
+            strength: GrainStrength::Strong,
+            size: GrainSize::Small,
+            seed: 42,
+            ..GrainTextureConfig::default()
+        },
+    );
+
+    let mut gm_opal = base_off.clone();
+    apply_grain_texture_rgb8(
+        &mut gm_opal,
+        TILE as usize,
+        TILE as usize,
+        GrainTextureConfig {
+            texture: GrainTexture::Opal,
+            strength: GrainStrength::Strong,
+            size: GrainSize::Large,
+            seed: 42,
+            ..GrainTextureConfig::default()
+        },
+    );
+
+    let tiles: [(&str, &Vec<u8>); 8] = [
+        ("FUJI OOC: GRAIN OFF", &base_off),
+        ("FUJI OOC: WEAK+SMALL", &fuji_weak),
+        ("FUJI OOC: STRONG+SMALL", &fuji_strong),
+        ("GM1: TEX PAPER / EXTRA", &gm_paper_extra),
+        ("GM1: ORGANIC HALIDE", &gm_organic),
+        ("GM1: BLUE NOISE LARGE", &gm_blue_large),
+        ("GM1: TEX CHROME / STR", &gm_chrome),
+        ("GM1: TEX OPAL / LARGE", &gm_opal),
+    ];
+
+    let out_w = COLS * TILE;
+    let out_h = ROWS * (TILE + HDR);
+    let mut canvas = RgbImage::from_pixel(out_w, out_h, Rgb([18, 19, 22]));
+
+    for (idx, (title, rgb)) in tiles.iter().enumerate() {
+        let col = (idx as u32) % COLS;
+        let row = (idx as u32) / COLS;
+        let x0 = col * TILE;
+        let y0 = row * (TILE + HDR);
+
+        // Header bar
+        for y in y0..y0 + HDR {
+            for x in x0..x0 + TILE {
+                canvas.put_pixel(x, y, Rgb([26, 28, 33]));
+            }
+        }
+        let accent = if idx < 3 {
+            Rgb([145, 220, 255])
+        } else {
+            Rgb([255, 214, 130])
+        };
+        draw_label(&mut canvas, x0 + 8, y0 + 8, title, accent);
+
+        // 1:1 image crop
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let p = ((y * TILE + x) * 3) as usize;
+                canvas.put_pixel(x0 + x, y0 + HDR + y, Rgb([rgb[p], rgb[p + 1], rgb[p + 2]]));
+            }
+        }
+    }
+
+    let out_path = root.join("docs/media/pr_fuji_grain_benchmark.png");
+    canvas
+        .save(&out_path)
+        .unwrap_or_else(|e| panic!("save {}: {e}", out_path.display()));
+    println!("Wrote {} ({}x{})", out_path.display(), out_w, out_h);
+}
