@@ -371,6 +371,35 @@ pub fn evaluate_roll_clone_holdout() -> RollCloneHoldoutMetrics {
     }
 }
 
+/// Fits a single 33³ `.cube` LUT from 1..N reference RGB888 frames (merged via `OklabStats::merge`)
+/// against a neutral baseline, returning valid `.cube` ASCII bytes ready for `/PRIVATE/LUMIX/LUTS/CUSTOM/`.
+pub fn synthesize_roll_clone_cube_from_rgb(
+    title: &str,
+    ref_frames_rgb: &[&[u8]],
+    refine: CloneRefinement,
+) -> Result<Vec<u8>, String> {
+    if ref_frames_rgb.is_empty() {
+        return Err("at least one reference frame is required".to_string());
+    }
+    let stats_list: Vec<OklabStats> = ref_frames_rgb
+        .iter()
+        .map(|rgb| extract_oklab_stats_rgb8(rgb))
+        .collect();
+    let merged = OklabStats::merge(&stats_list);
+    let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+    synthesize_color_clone_refined_into(OklabStats::neutral_baseline(), merged, refine, &mut lut);
+    let view = gm1_lut::Lut3DQ12 {
+        size: 33,
+        domain_min: [0.0; 3],
+        domain_max: [1.0; 3],
+        data: &mut lut,
+    };
+    let mut out = String::with_capacity(768 * 1024);
+    gm1_lut::cube::serialize_cube_33(&view, title, &mut out)
+        .map_err(|e| format!("cube serialize failed: {e:?}"))?;
+    Ok(out.into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,5 +514,26 @@ mod tests {
             m.multi_ref_skin_delta,
             m.single_ref_skin_delta
         );
+    }
+
+    #[test]
+    fn roll_clone_cube_serializer_roundtrips_through_strict_cube_parser() {
+        let a = generate_scene_rgb(PhotoScene::Daylight, 96, 64);
+        let b = generate_scene_rgb(PhotoScene::MixedLight, 96, 64);
+        let bytes = synthesize_roll_clone_cube_from_rgb(
+            "ROLL_CLONE",
+            &[&a, &b],
+            CloneRefinement {
+                strength: 0.90,
+                split_tone_weight: 0.50,
+                highlight_rolloff: 0.25,
+            },
+        )
+        .expect("serialize roll clone");
+        let mut parsed = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        let text = std::str::from_utf8(&bytes).expect("valid utf8 .cube");
+        let info = gm1_lut::cube::parse_cube_into_33(text, &mut parsed)
+            .expect("strict parse roll clone .cube");
+        assert_eq!(info.size, 33);
     }
 }
