@@ -106,6 +106,14 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--clone-out")
         .map(|w| PathBuf::from(&w[1]));
+    let bench_isp = args
+        .windows(2)
+        .find(|w| w[0] == "--bench-isp")
+        .map(|w| PathBuf::from(&w[1]));
+    let compare_grain_ref = args
+        .windows(2)
+        .find(|w| w[0] == "--compare-grain-ref")
+        .map(|w| PathBuf::from(&w[1]));
     let load_luts: Vec<PathBuf> = args
         .windows(2)
         .filter(|w| matches!(w[0].as_str(), "--load-cube" | "--load-lut" | "--load-hald"))
@@ -411,6 +419,73 @@ fn main() {
                 eprintln!("Validation failed after roll clone write: {e}");
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+
+    if let Some(ref photo_p) = bench_isp {
+        let img = image::open(photo_p)
+            .unwrap_or_else(|e| panic!("failed to open {}: {e}", photo_p.display()))
+            .to_rgb8();
+        let reports = gm1_sim::calibration::benchmark_isp_on_photo(img.as_raw());
+        println!(
+            "Real-photo ModeA_HybridIsp benchmark on {} ({}x{}):",
+            photo_p.display(),
+            img.width(),
+            img.height()
+        );
+        for r in reports {
+            println!(
+                "  {:<28} mean dE00={:.3} | p95={:.3} | max={:.3} | PSNR={:.2} dB",
+                r.label, r.mean_de00, r.p95_de00, r.max_de00, r.psnr_db
+            );
+        }
+        return;
+    }
+
+    if let Some(ref ref_p) = compare_grain_ref {
+        let img = image::open(ref_p)
+            .unwrap_or_else(|e| panic!("failed to open {}: {e}", ref_p.display()))
+            .to_rgb8();
+        let (bx, by, patch) = gm1_sim::calibration::extract_smoothest_midtone_patch(
+            img.as_raw(),
+            img.width() as usize,
+            img.height() as usize,
+            128,
+        );
+        let ref_sig = gm1_sim::calibration::analyze_grain_patch(&patch, 128, 128);
+        println!(
+            "Reference grain patch {} @ ({},{}) [128x128]: meanY={:.1} | sigmaY={:.2} | sigmaC={:.2} (ratio={:.2}) | R1_h={:.2} R1_v={:.2} | PSD low/mid/high={:.2}/{:.2}/{:.2} | FFT_p2m={:.2}",
+            ref_p.display(),
+            bx,
+            by,
+            ref_sig.mean_luma,
+            ref_sig.sigma_y,
+            ref_sig.sigma_c,
+            ref_sig.chroma_ratio,
+            ref_sig.lag1_h,
+            ref_sig.lag1_v,
+            ref_sig.psd_low,
+            ref_sig.psd_mid,
+            ref_sig.psd_high,
+            ref_sig.peak_to_mean_fft
+        );
+        let matches = gm1_sim::calibration::match_grain_reference(ref_sig);
+        println!("Top 5 closest GM-STORM1 grain matches:");
+        for m in matches.iter().take(5) {
+            println!(
+                "  dist={:.3} | {:?} / {:?} / {:?} | sigmaY={:.2} chromaRatio={:.2} R1={:.2} PSD={:.2}/{:.2}/{:.2}",
+                m.distance,
+                m.algo,
+                m.strength,
+                m.size,
+                m.signature.sigma_y,
+                m.signature.chroma_ratio,
+                m.signature.lag1_h,
+                m.signature.psd_low,
+                m.signature.psd_mid,
+                m.signature.psd_high
+            );
         }
         return;
     }
