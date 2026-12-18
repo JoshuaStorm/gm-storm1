@@ -67,6 +67,87 @@ impl FilmStock {
     }
 }
 
+/// Chemical development process controlling contrast, silver retention, and dye crossover.
+/// Note: RGB-domain emulsion modeling approximates B/G/R layer sensitivity and yellow-filter
+/// attenuation without full narrowband spectral radiance; metameric lighting cannot be separated
+/// beyond the input camera's RGB primaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum DevProcess {
+    #[default]
+    StandardC41 = 0,
+    /// Silver retention: higher contrast, deeper blacks, desaturated highlights/midtones.
+    BleachBypass = 1,
+    /// E-6 slide stock in C-41 chemistry: cyan/green shadow shift, warm highlights, steeper S-curve.
+    CrossProcessE6 = 2,
+    /// Exhausted chemistry: compressed D-max, lifted shadows, muted midtone separation.
+    ExhaustedDev = 3,
+    /// High-temperature push bath: aggressive shoulder roll-off, warm highlight bias, stronger clumping.
+    HighTempPush = 4,
+}
+
+impl DevProcess {
+    pub const ALL: [Self; 5] = [
+        Self::StandardC41,
+        Self::BleachBypass,
+        Self::CrossProcessE6,
+        Self::ExhaustedDev,
+        Self::HighTempPush,
+    ];
+
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::BleachBypass,
+            2 => Self::CrossProcessE6,
+            3 => Self::ExhaustedDev,
+            4 => Self::HighTempPush,
+            _ => Self::StandardC41,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::StandardC41 => "STD C-41",
+            Self::BleachBypass => "BLEACH BYP",
+            Self::CrossProcessE6 => "CROSS E-6",
+            Self::ExhaustedDev => "EXHAUSTED",
+            Self::HighTempPush => "HI-TEMP",
+        }
+    }
+}
+
+/// Output print / scan tone-mapping stage paired with the developed negative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum PrintResponse {
+    #[default]
+    ScanNeutral = 0,
+    /// Warm fiber-base optical print: gentle paper toe, creamy paper white.
+    OpticalFiber = 1,
+    /// Glossy RC optical print: crisp D-max and snappier highlight separation.
+    OpticalGlossy = 2,
+}
+
+impl PrintResponse {
+    pub const ALL: [Self; 3] = [Self::ScanNeutral, Self::OpticalFiber, Self::OpticalGlossy];
+
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::OpticalFiber,
+            2 => Self::OpticalGlossy,
+            _ => Self::ScanNeutral,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ScanNeutral => "SCAN",
+            Self::OpticalFiber => "FIBER",
+            Self::OpticalGlossy => "GLOSSY",
+        }
+    }
+}
+
 /// Complete film development, print, filtration, and scan configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilmDevConfig {
@@ -87,6 +168,12 @@ pub struct FilmDevConfig {
     pub scan_gamma: i8,
     /// Optical bloom / halation pairing hint (`0..=15`).
     pub bloom: u8,
+    /// Chemical development process (`StandardC41`, `BleachBypass`, `CrossProcessE6`, etc.).
+    pub process: DevProcess,
+    /// Optical print vs neutral scanner response.
+    pub print_response: PrintResponse,
+    /// Simulated yellow filter layer attenuation (`0..=15`, reduces blue bleed into green/red layers).
+    pub yellow_filter: u8,
 }
 
 impl Default for FilmDevConfig {
@@ -101,6 +188,9 @@ impl Default for FilmDevConfig {
             cmy_filtration: [0; 3],
             scan_gamma: 0,
             bloom: 0,
+            process: DevProcess::StandardC41,
+            print_response: PrintResponse::ScanNeutral,
+            yellow_filter: 0,
         }
     }
 }
@@ -117,6 +207,40 @@ impl FilmDevConfig {
             && self.cmy_filtration[1] == 0
             && self.cmy_filtration[2] == 0
             && self.scan_gamma == 0
+            && matches!(self.process, DevProcess::StandardC41)
+            && matches!(self.print_response, PrintResponse::ScanNeutral)
+            && self.yellow_filter == 0
+    }
+
+    /// Modulates a `GrainTextureConfig` so push/pull development and chemical processes
+    /// alter grain clumping, spatial density variation, and dye variation even at the same
+    /// photographer-selected grain strength.
+    pub fn modulate_grain_config(
+        self,
+        mut cfg: crate::grain_textures::GrainTextureConfig,
+    ) -> crate::grain_textures::GrainTextureConfig {
+        if self.is_neutral() || cfg.strength == crate::GrainStrength::Off {
+            return cfg;
+        }
+        let push = self.push_pull_stops.clamp(-2, 3);
+        if push >= 2 || matches!(self.process, DevProcess::HighTempPush) {
+            cfg.size = match cfg.size {
+                crate::GrainSize::Small => crate::GrainSize::Medium,
+                crate::GrainSize::Medium | crate::GrainSize::Large => crate::GrainSize::Large,
+            };
+            cfg.spatial_var_pct = cfg.spatial_var_pct.saturating_add(20).min(100);
+            cfg.chroma_pct = cfg.chroma_pct.saturating_add(15).min(100);
+        } else if push == 1 {
+            cfg.spatial_var_pct = cfg.spatial_var_pct.saturating_add(10).min(100);
+        } else if push < 0 {
+            cfg.spatial_var_pct = cfg.spatial_var_pct.saturating_sub(10);
+        }
+        if matches!(self.process, DevProcess::BleachBypass) {
+            // Silver retention: stronger luma edge clumping, restrained color dye clouds
+            cfg.chroma_pct /= 2;
+            cfg.edge_integrate_pct = cfg.edge_integrate_pct.saturating_add(20).min(100);
+        }
+        cfg
     }
 
     /// Legacy compatibility shim: Studio byte 100 (`Studio::NEGATIVE`) belongs exclusively to
@@ -244,19 +368,44 @@ pub fn apply_film_stock_lut33(cfg: FilmDevConfig, lut: &mut [[u16; 3]]) {
     let cur_iso = sp_iso_log2(cfg.iso_speed.max(50));
     let iso_delta = (cur_iso - box_iso).clamp(-2, 3);
 
-    // Effective exposure offset in Q12 (each 1/3 EV ≈ 140 Q12 units in midtones)
-    let exp_shift = ev * 140 + push * 110;
-    // Effective contrast slope in Q8: stock + push/pull + paper grade + high-ISO pressure
-    let slope_q8 = (sp.contrast_q8 + push * 28 + paper * 26 + iso_delta * 10).clamp(150, 420);
+    // Multiplicative push/pull sensitivity gain in Q8 (256 = 1.0x) so a 2-stop under + 2-stop push
+    // recovers midtones cleanly while revealing pushed shadow texture, fog, and steeper highlight roll-off.
+    let push_gain_q8: i32 = match push {
+        -2 => 64,
+        -1 => 128,
+        0 => 256,
+        1 => 512,
+        2 => 1024,
+        _ => 2048,
+    };
+    let exp_shift = ev * 140;
+    // Process & print response adjustments
+    let (proc_slope, proc_sat, proc_sh_tint, proc_hi_tint, proc_fog) = match cfg.process {
+        DevProcess::StandardC41 => (0, 0, [0, 0, 0], [0, 0, 0], 0),
+        DevProcess::BleachBypass => (72, -108, [-18, -10, 14], [12, 6, -12], -12),
+        DevProcess::CrossProcessE6 => (52, 44, [-42, 36, 48], [46, -12, -44], 18),
+        DevProcess::ExhaustedDev => (-44, -48, [16, 12, -14], [-18, -12, -8], 84),
+        DevProcess::HighTempPush => (48, 20, [24, -10, -28], [38, 16, -24], 42),
+    };
+    let (print_slope, print_toe, print_hi_warm) = match cfg.print_response {
+        PrintResponse::ScanNeutral => (0, 0, 0),
+        PrintResponse::OpticalFiber => (-14, 18, 22),
+        PrintResponse::OpticalGlossy => (26, -8, 0),
+    };
+    let yf = i32::from(cfg.yellow_filter.min(15));
+    // Effective contrast slope in Q8: stock + push/pull + paper grade + process + print + ISO pressure
+    let slope_q8 =
+        (sp.contrast_q8 + push * 28 + paper * 26 + iso_delta * 10 + proc_slope + print_slope)
+            .clamp(130, 440);
     // Shoulder softens on pull, tightens slightly on push
     let shoulder = (sp.shoulder - push * 6).clamp(8, 110);
-    let toe = (sp.toe + if push < 0 { (-push) * 6 } else { 0 }).clamp(0, 72);
-    let fog = (sp.fog + push.max(0) * 18).clamp(0, 360);
+    let toe = (sp.toe + if push < 0 { (-push) * 6 } else { 0 } + print_toe).clamp(0, 84);
+    let fog = (sp.fog + push.max(0) * 18 + proc_fog).clamp(0, 380);
     let cross = (sp.base_crossover + i32::from(cfg.crossover.min(15))).clamp(0, 24);
     let sat_q8 = if sp.sat_q8 == 0 {
         0
     } else {
-        (sp.sat_q8 + push * 14 + paper * 8).clamp(64, 400)
+        (sp.sat_q8 + push * 14 + paper * 8 + proc_sat).clamp(32, 420)
     };
     let cmy = [
         i32::from(cfg.cmy_filtration[0].clamp(-8, 8)) * 28,
@@ -265,17 +414,34 @@ pub fn apply_film_stock_lut33(cfg: FilmDevConfig, lut: &mut [[u16; 3]]) {
     ];
 
     for px in lut.iter_mut() {
+        // Simulated yellow filter layer attenuates blue bleed into green/red emulsion layers.
+        let raw_b = i32::from(px[2].min(4096));
+        let layer_in = [
+            i32::from(px[0].min(4096)),
+            i32::from(px[1].min(4096)),
+            (raw_b - (raw_b * yf) / 64).clamp(0, 4096),
+        ];
         let mut ch = [0i32; 3];
-        for (c, &raw) in px.iter().enumerate() {
-            let x0 = i32::from(raw.min(4096));
-            // 1. Exposure + contrast around 18% middle grey (~1880 in sRGB Q12)
-            let mut x = (x0 + exp_shift - 1880) * slope_q8 / 256 + 1880;
+        for (c, &x0) in layer_in.iter().enumerate() {
+            // 1. Push/pull speed gain + exposure + contrast around 18% middle grey (~1880 in sRGB Q12)
+            let x_pushed = (x0 * push_gain_q8) >> 8;
+            let mut x = (x_pushed + exp_shift - 1880) * slope_q8 / 256 + 1880;
             // 2. Characteristic H&D toe + shoulder curve
             x = hd_curve(x, toe, shoulder);
-            // 3. Shadow / highlight color crossover
+            // 3. Shadow / highlight color crossover (stock + process + print paper warmth)
             let hi_w = x.clamp(0, 4096);
             let sh_w = 4096 - hi_w;
-            let tint = (sp.shadow_tint[c] * sh_w + sp.highlight_tint[c] * hi_w) / 4096;
+            let sh_t = sp.shadow_tint[c] + proc_sh_tint[c];
+            let hi_t = sp.highlight_tint[c]
+                + proc_hi_tint[c]
+                + if c == 0 {
+                    print_hi_warm
+                } else if c == 2 {
+                    -print_hi_warm
+                } else {
+                    0
+                };
+            let tint = (sh_t * sh_w + hi_t * hi_w) / 4096;
             x += tint * (16 + cross) / 16;
             // 4. Enlarger CMY filtration (subtractive: C removes R, M removes G, Y removes B)
             x -= cmy[c];

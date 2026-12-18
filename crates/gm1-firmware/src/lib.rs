@@ -1249,13 +1249,16 @@ unsafe fn process_frame(
         stages |= 1 << 4;
     }
 
-    // 5. Film grain (calibrated texture takes precedence over legacy grain; never double-applied)
+    // 5. Film grain (calibrated texture takes precedence over legacy grain; modulated by Virtual Darkroom dev)
     if ext.grain_texture_strength != GrainStrength::Off {
         gm1_lut::grain_textures::apply_grain_texture_yuyv(
             buf,
             width,
             height,
-            ext.grain_texture_config(gm1_lut::motion_seed(&rt.ui.studio().0, shot_seed)),
+            ext.grain_texture_config_with_dev(
+                gm1_lut::motion_seed(&rt.ui.studio().0, shot_seed),
+                rt.ui.exposure.iso,
+            ),
         );
         stages |= 1 << 5;
     } else if params.grain_strength != GrainStrength::Off {
