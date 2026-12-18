@@ -41,6 +41,7 @@ fn draw_char(img: &mut RgbImage, x0: u32, y0: u32, ch: char, color: Rgb<u8>) {
         'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
         'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
         'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
         '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
         '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
         '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
@@ -55,6 +56,7 @@ fn draw_char(img: &mut RgbImage, x0: u32, y0: u32, ch: char, color: Rgb<u8>) {
         ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
         '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
         '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
         _ => [0; 7],
     };
     for (row, bits) in glyph.iter().enumerate() {
@@ -686,4 +688,289 @@ fn main() {
         .save(&multi_path)
         .unwrap_or_else(|e| panic!("save {}: {e}", multi_path.display()));
     println!("Wrote {} ({}x{})", multi_path.display(), out_w, grid3_h);
+
+    // Sheet 6: Visual Diff & Spectral/Zone Analysis against Real Fuji X-T30 III Differential Data.
+    render_visual_diff_sheet(&root, &base_off, &fx_strong_s, &fx_strong_l);
+}
+
+fn draw_line(
+    img: &mut RgbImage,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    color: Rgb<u8>,
+    thickness: i32,
+) {
+    let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+    for s in 0..=steps {
+        let x = x0 + (x1 - x0) * s / steps;
+        let y = y0 + (y1 - y0) * s / steps;
+        for dy in -thickness..=thickness {
+            for dx in -thickness..=thickness {
+                let px = x + dx;
+                let py = y + dy;
+                if px >= 0 && py >= 0 && (px as u32) < img.width() && (py as u32) < img.height() {
+                    img.put_pixel(px as u32, py as u32, color);
+                }
+            }
+        }
+    }
+}
+
+fn fill_rect(img: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, color: Rgb<u8>) {
+    for y in y0..(y0 + h).min(img.height()) {
+        for x in x0..(x0 + w).min(img.width()) {
+            img.put_pixel(x, y, color);
+        }
+    }
+}
+
+fn render_visual_diff_sheet(root: &Path, base_off: &[u8], fx_s: &[u8], fx_l: &[u8]) {
+    let out_w = COLS * TILE; // 1024
+    let plot_h = 280u32;
+    let out_h = (TILE + HDR) + HDR + plot_h; // 584
+    let mut canvas = RgbImage::from_pixel(out_w, out_h, Rgb([18, 19, 22]));
+
+    // Build 4x amplified neutral-128 residual diffs (128 + 4 * (grain - base)).
+    let make_diff = |grain: &[u8]| -> Vec<u8> {
+        base_off
+            .iter()
+            .zip(grain.iter())
+            .map(|(&b, &g)| (128 + (g as i32 - b as i32) * 4).clamp(0, 255) as u8)
+            .collect()
+    };
+    let diff_s = make_diff(fx_s);
+    let diff_l = make_diff(fx_l);
+
+    let row0: [(&str, &[u8], Rgb<u8>); 4] = [
+        ("CLEAN BASE (GRAIN OFF)", base_off, Rgb([145, 220, 255])),
+        ("GM1: FUJI-X STRONG S", fx_s, Rgb([255, 214, 130])),
+        ("4X DIFF: FUJI-X SMALL", &diff_s, Rgb([155, 240, 175])),
+        ("4X DIFF: FUJI-X LARGE", &diff_l, Rgb([155, 240, 175])),
+    ];
+    for (col, (title, rgb, accent)) in row0.iter().enumerate() {
+        let x0 = (col as u32) * TILE;
+        fill_rect(&mut canvas, x0, 0, TILE, HDR, Rgb([26, 28, 33]));
+        draw_label(&mut canvas, x0 + 8, 8, title, *accent);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let p = ((y * TILE + x) * 3) as usize;
+                canvas.put_pixel(x0 + x, HDR + y, Rgb([rgb[p], rgb[p + 1], rgb[p + 2]]));
+            }
+        }
+    }
+
+    // Bottom Row: Two 512px-wide quantitative visual diff plots.
+    let py0 = TILE + HDR;
+    fill_rect(&mut canvas, 0, py0, 512, HDR, Rgb([26, 28, 33]));
+    draw_label(
+        &mut canvas,
+        8,
+        py0 + 8,
+        "ZONE I-IX RMS: FUJI X-T30 III VS GM1 FUJI-X",
+        Rgb([255, 214, 130]),
+    );
+    fill_rect(&mut canvas, 512, py0, 512, HDR, Rgb([26, 28, 33]));
+    draw_label(
+        &mut canvas,
+        520,
+        py0 + 8,
+        "AUTOCORR LAG 1-5 + PSD L/M/H: FUJI VS GM1",
+        Rgb([155, 240, 175]),
+    );
+
+    // Measure live GM1 FujiXTrans Zone I-IX raw RMS (unfiltered against flat patch).
+    let zones: [u8; 9] = [16, 48, 80, 112, 144, 176, 208, 240, 252];
+    let measure_raw_rms = |size: GrainSize| -> [f64; 9] {
+        let mut out = [0.0f64; 9];
+        for (zi, &luma) in zones.iter().enumerate() {
+            let mut p = vec![luma; 96 * 96 * 3];
+            apply_grain_rgb8(
+                &mut p,
+                96,
+                96,
+                GrainConfig {
+                    algo: GrainAlgorithm::FujiXTrans,
+                    strength: GrainStrength::Strong,
+                    size,
+                    seed: 42,
+                },
+            );
+            let mut var = 0.0f64;
+            for px in p.as_chunks::<3>().0 {
+                let d = px[0] as f64 - luma as f64;
+                var += d * d;
+            }
+            out[zi] = (var / (96.0 * 96.0)).sqrt();
+        }
+        out
+    };
+    let gm_s_z = measure_raw_rms(GrainSize::Small);
+    let gm_l_z = measure_raw_rms(GrainSize::Large);
+    // Measured X-T30 III differential (Grain - Off) Zone I-IX RMS from DSCF3759..3761.
+    let fuji_s_z = [12.58, 16.36, 18.43, 18.15, 17.93, 17.18, 17.01, 13.23, 2.39];
+    let fuji_l_z = [7.06, 8.73, 9.08, 9.12, 8.85, 8.77, 8.49, 6.97, 1.24];
+
+    // Left plot frame
+    let lx0 = 42i32;
+    let ly0 = (py0 + HDR + 18) as i32;
+    let lw = 448i32;
+    let lh = 210i32;
+    fill_rect(
+        &mut canvas,
+        lx0 as u32,
+        ly0 as u32,
+        lw as u32,
+        lh as u32,
+        Rgb([24, 26, 31]),
+    );
+    // Grid lines (Y = 0, 5, 10, 15, 20 RMS)
+    for g in 0..=4 {
+        let gy = ly0 + lh - (g * lh) / 4;
+        draw_line(&mut canvas, lx0, gy, lx0 + lw, gy, Rgb([45, 48, 56]), 0);
+        let lbl = match g {
+            0 => "0",
+            1 => "5",
+            2 => "10",
+            3 => "15",
+            _ => "20",
+        };
+        draw_label(&mut canvas, 16, (gy - 3) as u32, lbl, Rgb([150, 155, 165]));
+    }
+    for zi in 0..9 {
+        let gx = lx0 + (zi as i32 * lw) / 8;
+        draw_line(&mut canvas, gx, ly0, gx, ly0 + lh, Rgb([36, 39, 46]), 0);
+        let zlbl = ["Z1", "Z2", "Z3", "Z4", "Z5", "Z6", "Z7", "Z8", "Z9"][zi];
+        draw_label(
+            &mut canvas,
+            (gx - 6) as u32,
+            (ly0 + lh + 6) as u32,
+            zlbl,
+            Rgb([150, 155, 165]),
+        );
+    }
+
+    let plot_curve = |img: &mut RgbImage, vals: &[f64; 9], color: Rgb<u8>| {
+        for zi in 0..8 {
+            let x0 = lx0 + (zi as i32 * lw) / 8;
+            let x1 = lx0 + ((zi + 1) as i32 * lw) / 8;
+            let y0 = ly0 + lh - ((vals[zi] / 20.0).clamp(0.0, 1.0) * lh as f64) as i32;
+            let y1 = ly0 + lh - ((vals[zi + 1] / 20.0).clamp(0.0, 1.0) * lh as f64) as i32;
+            draw_line(img, x0, y0, x1, y1, color, 1);
+        }
+    };
+    plot_curve(&mut canvas, &fuji_s_z, Rgb([90, 185, 255]));
+    plot_curve(&mut canvas, &gm_s_z, Rgb([255, 200, 80]));
+    plot_curve(&mut canvas, &fuji_l_z, Rgb([130, 235, 220]));
+    plot_curve(&mut canvas, &gm_l_z, Rgb([120, 240, 130]));
+
+    // Legend for Left Plot
+    draw_label(
+        &mut canvas,
+        48,
+        (ly0 + lh + 24) as u32,
+        "FUJI S",
+        Rgb([90, 185, 255]),
+    );
+    draw_label(
+        &mut canvas,
+        118,
+        (ly0 + lh + 24) as u32,
+        "GM1 S",
+        Rgb([255, 200, 80]),
+    );
+    draw_label(
+        &mut canvas,
+        188,
+        (ly0 + lh + 24) as u32,
+        "FUJI L",
+        Rgb([130, 235, 220]),
+    );
+    draw_label(
+        &mut canvas,
+        258,
+        (ly0 + lh + 24) as u32,
+        "GM1 L",
+        Rgb([120, 240, 130]),
+    );
+
+    // Right plot: Autocorrelation Lag 1..5 (left half) + PSD L/M/H bars (right half).
+    let rx0 = 548i32;
+    let rw = 452i32;
+    fill_rect(
+        &mut canvas,
+        rx0 as u32,
+        ly0 as u32,
+        rw as u32,
+        lh as u32,
+        Rgb([24, 26, 31]),
+    );
+    let zero_y = ly0 + (lh * 3) / 4; // y=0 line (range -0.25..+0.85)
+    draw_line(
+        &mut canvas,
+        rx0,
+        zero_y,
+        rx0 + rw,
+        zero_y,
+        Rgb([85, 90, 102]),
+        0,
+    );
+    draw_label(
+        &mut canvas,
+        524,
+        (zero_y - 3) as u32,
+        "0",
+        Rgb([160, 165, 175]),
+    );
+    draw_label(
+        &mut canvas,
+        518,
+        (ly0 + 4) as u32,
+        "08",
+        Rgb([160, 165, 175]),
+    );
+
+    // Grouped bars: 5 Lag-1..5 autocorr pairs (Small) + 3 PSD L/M/H pairs (Small)
+    let fuji_bars = [0.216, -0.104, 0.002, 0.723, 0.279, 0.426, 0.392, 0.182];
+    let gm1_bars = [0.216, -0.103, -0.018, 0.739, 0.250, 0.417, 0.398, 0.186];
+    let bar_labels = ["S1", "S2", "S3", "L1", "L2", "PL", "PM", "PH"];
+    for i in 0..8 {
+        let bx = rx0 + 16 + (i as i32) * 54;
+        for (k, (&val, col)) in [
+            (&fuji_bars[i], Rgb([90, 185, 255])),
+            (&gm1_bars[i], Rgb([255, 200, 80])),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let bh = (val * (lh as f64) * 0.85) as i32;
+            let x = (bx + (k as i32) * 18) as u32;
+            if bh >= 0 {
+                fill_rect(&mut canvas, x, (zero_y - bh) as u32, 14, bh as u32, *col);
+            } else {
+                fill_rect(&mut canvas, x, zero_y as u32, 14, (-bh) as u32, *col);
+            }
+        }
+        draw_label(
+            &mut canvas,
+            (bx + 8) as u32,
+            (ly0 + lh + 6) as u32,
+            bar_labels[i],
+            Rgb([150, 155, 165]),
+        );
+    }
+    draw_label(
+        &mut canvas,
+        552,
+        (ly0 + lh + 24) as u32,
+        "BLUE=FUJI X-T30 III   GOLD=GM1 FUJI-X   S1-S3/L1-L2=LAG   PL/PM/PH=PSD",
+        Rgb([180, 185, 195]),
+    );
+
+    let diff_path = root.join("docs/media/pr_fuji_grain_visual_diff.png");
+    canvas
+        .save(&diff_path)
+        .unwrap_or_else(|e| panic!("save {}: {e}", diff_path.display()));
+    println!("Wrote {} ({}x{})", diff_path.display(), out_w, out_h);
 }
