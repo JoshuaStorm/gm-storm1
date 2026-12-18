@@ -689,8 +689,8 @@ fn main() {
         .unwrap_or_else(|e| panic!("save {}: {e}", multi_path.display()));
     println!("Wrote {} ({}x{})", multi_path.display(), out_w, grid3_h);
 
-    // Sheet 6: Visual Diff & Spectral/Zone Analysis against Real Fuji X-T30 III Differential Data.
-    render_visual_diff_sheet(&root, &base_off, &fx_strong_s, &fx_strong_l);
+    // Sheet 6: Visual Diff & Spectral/Zone Analysis on the Real White Building RAW Conversions.
+    render_visual_diff_sheet(&root, &samples);
 }
 
 fn draw_line(
@@ -726,43 +726,86 @@ fn fill_rect(img: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, color: Rgb<u8
     }
 }
 
-fn render_visual_diff_sheet(root: &Path, base_off: &[u8], fx_s: &[u8], fx_l: &[u8]) {
+fn render_visual_diff_sheet(root: &Path, samples: &Path) {
+    let wb_off = crop_center_256(&samples.join("white_building_fuji_off_crop.png"), 0, 0);
+    let wb_fuji_s = crop_center_256(&samples.join("white_building_fuji_strong_s_crop.png"), 0, 0);
+    let wb_fuji_l = crop_center_256(&samples.join("white_building_fuji_strong_l_crop.png"), 0, 0);
+
+    let mut wb_gm_s = wb_off.clone();
+    apply_grain_rgb8(
+        &mut wb_gm_s,
+        TILE as usize,
+        TILE as usize,
+        GrainConfig {
+            algo: GrainAlgorithm::FujiXTrans,
+            strength: GrainStrength::Strong,
+            size: GrainSize::Small,
+            seed: 42,
+        },
+    );
+    let mut wb_gm_l = wb_off.clone();
+    apply_grain_rgb8(
+        &mut wb_gm_l,
+        TILE as usize,
+        TILE as usize,
+        GrainConfig {
+            algo: GrainAlgorithm::FujiXTrans,
+            strength: GrainStrength::Strong,
+            size: GrainSize::Large,
+            seed: 42,
+        },
+    );
+
     let out_w = COLS * TILE; // 1024
     let plot_h = 280u32;
-    let out_h = (TILE + HDR) + HDR + plot_h; // 584
+    let out_h = 2 * (TILE + HDR) + HDR + plot_h; // 864
     let mut canvas = RgbImage::from_pixel(out_w, out_h, Rgb([18, 19, 22]));
 
-    // Build 4x amplified neutral-128 residual diffs (128 + 4 * (grain - base)).
+    // Build 4x amplified neutral-128 residual diffs (128 + 4 * (grain - off)).
     let make_diff = |grain: &[u8]| -> Vec<u8> {
-        base_off
+        wb_off
             .iter()
             .zip(grain.iter())
             .map(|(&b, &g)| (128 + (g as i32 - b as i32) * 4).clamp(0, 255) as u8)
             .collect()
     };
-    let diff_s = make_diff(fx_s);
-    let diff_l = make_diff(fx_l);
+    let diff_fuji_s = make_diff(&wb_fuji_s);
+    let diff_gm_s = make_diff(&wb_gm_s);
+    let diff_fuji_l = make_diff(&wb_fuji_l);
+    let diff_gm_l = make_diff(&wb_gm_l);
 
-    let row0: [(&str, &[u8], Rgb<u8>); 4] = [
-        ("CLEAN BASE (GRAIN OFF)", base_off, Rgb([145, 220, 255])),
-        ("GM1: FUJI-X STRONG S", fx_s, Rgb([255, 214, 130])),
-        ("4X DIFF: FUJI-X SMALL", &diff_s, Rgb([155, 240, 175])),
-        ("4X DIFF: FUJI-X LARGE", &diff_l, Rgb([155, 240, 175])),
+    type TileSpec<'a> = (&'a str, &'a [u8], Rgb<u8>);
+    let img_rows: [[TileSpec<'_>; 4]; 2] = [
+        [
+            ("FUJI OOC: GRAIN OFF", &wb_off, Rgb([145, 220, 255])),
+            ("FUJI OOC: STRONG S", &wb_fuji_s, Rgb([145, 220, 255])),
+            ("GM1: FUJI-X STRONG S", &wb_gm_s, Rgb([255, 214, 130])),
+            ("GM1: FUJI-X STRONG L", &wb_gm_l, Rgb([255, 214, 130])),
+        ],
+        [
+            ("4X DIFF: FUJI OOC S", &diff_fuji_s, Rgb([90, 185, 255])),
+            ("4X DIFF: GM1 FUJI-X S", &diff_gm_s, Rgb([255, 200, 80])),
+            ("4X DIFF: FUJI OOC L", &diff_fuji_l, Rgb([130, 235, 220])),
+            ("4X DIFF: GM1 FUJI-X L", &diff_gm_l, Rgb([120, 240, 130])),
+        ],
     ];
-    for (col, (title, rgb, accent)) in row0.iter().enumerate() {
-        let x0 = (col as u32) * TILE;
-        fill_rect(&mut canvas, x0, 0, TILE, HDR, Rgb([26, 28, 33]));
-        draw_label(&mut canvas, x0 + 8, 8, title, *accent);
-        for y in 0..TILE {
-            for x in 0..TILE {
-                let p = ((y * TILE + x) * 3) as usize;
-                canvas.put_pixel(x0 + x, HDR + y, Rgb([rgb[p], rgb[p + 1], rgb[p + 2]]));
+    for (row_idx, row) in img_rows.iter().enumerate() {
+        let y0 = (row_idx as u32) * (TILE + HDR);
+        for (col, (title, rgb, accent)) in row.iter().enumerate() {
+            let x0 = (col as u32) * TILE;
+            fill_rect(&mut canvas, x0, y0, TILE, HDR, Rgb([26, 28, 33]));
+            draw_label(&mut canvas, x0 + 8, y0 + 8, title, *accent);
+            for y in 0..TILE {
+                for x in 0..TILE {
+                    let p = ((y * TILE + x) * 3) as usize;
+                    canvas.put_pixel(x0 + x, y0 + HDR + y, Rgb([rgb[p], rgb[p + 1], rgb[p + 2]]));
+                }
             }
         }
     }
 
     // Bottom Row: Two 512px-wide quantitative visual diff plots.
-    let py0 = TILE + HDR;
+    let py0 = 2 * (TILE + HDR);
     fill_rect(&mut canvas, 0, py0, 512, HDR, Rgb([26, 28, 33]));
     draw_label(
         &mut canvas,
