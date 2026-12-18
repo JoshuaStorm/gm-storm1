@@ -1208,14 +1208,26 @@ impl ThemeColors {
         Self::draw_text(target, 460, 26, self.accent_cyan, title.as_str())?;
         for (row, label) in LABELS[page].iter().enumerate() {
             let cursor = page * 10 + row;
-            let Some(i) = Studio::setting_index(cursor) else {
-                continue;
-            };
             let y = 40 + 40 * row as i32;
             let color = if cursor == vm.studio_cursor {
                 self.accent_amber
             } else {
                 self.text_muted
+            };
+            if (176..=179).contains(&cursor) {
+                Self::draw_text(target, 377, y + 24, color, label)?;
+                let val_str = match cursor {
+                    176 => vm.ext.grain_texture.label(),
+                    177 => vm.ext.grain_texture_strength.label(),
+                    178 => vm.ext.diffusion_profile.label(),
+                    179 => vm.ext.diffusion_grade.label(),
+                    _ => "",
+                };
+                Self::draw_text(target, 570, y + 24, color, val_str)?;
+                continue;
+            }
+            let Some(i) = Studio::setting_index(cursor) else {
+                continue;
             };
             Self::draw_text(target, 377, y + 24, color, label)?;
             let v = vm.studio.0[i];
