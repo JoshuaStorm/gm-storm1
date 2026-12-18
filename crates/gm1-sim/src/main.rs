@@ -114,6 +114,7 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--compare-grain-ref")
         .map(|w| PathBuf::from(&w[1]));
+    let bench_grain = args.iter().any(|a| a == "--bench-grain");
     let load_luts: Vec<PathBuf> = args
         .windows(2)
         .filter(|w| matches!(w[0].as_str(), "--load-cube" | "--load-lut" | "--load-hald"))
@@ -483,9 +484,9 @@ fn main() {
         println!("Top 5 closest GM-STORM1 grain matches:");
         for m in matches.iter().take(5) {
             println!(
-                "  dist={:.3} | {:?} / {:?} / {:?} | sigmaY={:.2} chromaRatio={:.2} R1={:.2} PSD={:.2}/{:.2}/{:.2}",
+                "  dist={:.3} | {} / {:?} / {:?} | sigmaY={:.2} chromaRatio={:.2} R1={:.2} PSD={:.2}/{:.2}/{:.2}",
                 m.distance,
-                m.algo,
+                m.label,
                 m.strength,
                 m.size,
                 m.signature.sigma_y,
@@ -494,6 +495,43 @@ fn main() {
                 m.signature.psd_low,
                 m.signature.psd_mid,
                 m.signature.psd_high
+            );
+        }
+        return;
+    }
+
+    if bench_grain {
+        let rows = gm1_sim::calibration::benchmark_all_grain_profiles();
+        println!("GM-STORM1 Film Grain Zone I–IX RMS & Spectral Benchmark (Strong):");
+        println!(
+            "  {:<28} | {:>5} {:>5} {:>5} {:>5} {:>5} | {:>5} {:>5} | {:>14} | {:>4}",
+            "Profile",
+            "Z1(16)",
+            "Z3(80)",
+            "Z5(144)",
+            "Z7(208)",
+            "Z9(252)",
+            "R1_h",
+            "Ch/Y",
+            "PSD L/M/H",
+            "FFT"
+        );
+        for r in rows {
+            let s = r.midtone_sig;
+            println!(
+                "  {:<28} | {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.2} | {:>5.2} {:>5.2} | {:.2}/{:.2}/{:.2} | {:>4.2}",
+                r.label,
+                r.zone_sigma_y[0],
+                r.zone_sigma_y[2],
+                r.zone_sigma_y[4],
+                r.zone_sigma_y[6],
+                r.zone_sigma_y[8],
+                s.lag1_h,
+                s.chroma_ratio,
+                s.psd_low,
+                s.psd_mid,
+                s.psd_high,
+                s.peak_to_mean_fft
             );
         }
         return;
