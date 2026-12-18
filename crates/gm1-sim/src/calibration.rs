@@ -7,7 +7,8 @@ use gm1_lut::{
     apply_grain_rgb8, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, WORKING_LUT_ENTRIES,
 };
 
-/// Real-photo hardware ISP (`ModeA_HybridIsp` 10³ + 1D shapers) vs `33³` ground-truth metrics.
+/// Real-photo hardware ISP (`ModeA_HybridIsp` 10³ + 1D shapers), software `ModeB` (`33³` Q12 vs `f64`),
+/// and `ModeC` (live `ModeA` vs saved `ModeB` parity) color-replication metrics.
 #[derive(Debug, Clone)]
 pub struct RealPhotoIspReport {
     pub label: String,
@@ -15,6 +16,14 @@ pub struct RealPhotoIspReport {
     pub p95_de00: f64,
     pub max_de00: f64,
     pub psnr_db: f64,
+    /// `ModeB` (`33³` Q12 tetrahedral) vs exact `f64` tetrahedral reference.
+    pub mode_b_mean_de00: f64,
+    pub mode_b_max_de00: f64,
+    pub mode_b_psnr_db: f64,
+    /// `ModeC` live-view (`ModeA`) vs saved-still (`ModeB`) mean perceptual gap.
+    pub mode_c_live_vs_still_de00: f64,
+    /// Recommended `AutoHybrid` engine (`ModeA_HybridIsp` if `mean_de00 < 1.5`, else `ModeC_DualPipeline`).
+    pub recommended_mode: &'static str,
 }
 
 /// Quantitative spectral & statistical signature of a film-grain patch.
@@ -169,8 +178,89 @@ pub fn apply_hybrid_isp_rgb8(hybrid: &HybridIspLut, rgb: &mut [u8]) {
     }
 }
 
-/// Benchmarks `ModeA_HybridIsp` vs `33³` ground truth across all built-in `FilmStock` + `DevProcess`
-/// presets on a real continuous-tone RGB888 photograph (subsampled to keep latency fast).
+/// Evaluates exact `f64` tetrahedral interpolation on a `33³` Q12 LUT for an `RGB888` buffer.
+fn apply_f64_ref_rgb8(lut_33: &[[u16; 3]], rgb: &mut [u8]) {
+    let lut_at = |r: usize, g: usize, b: usize| -> [f64; 3] {
+        let p = lut_33[(b * 33 + g) * 33 + r];
+        [
+            p[0] as f64 / 4095.0,
+            p[1] as f64 / 4095.0,
+            p[2] as f64 / 4095.0,
+        ]
+    };
+    for px in rgb.as_chunks_mut::<3>().0 {
+        let rf = (px[0] as f64 / 255.0) * 32.0;
+        let gf = (px[1] as f64 / 255.0) * 32.0;
+        let bf = (px[2] as f64 / 255.0) * 32.0;
+        let r0 = (rf.floor() as usize).min(31);
+        let g0 = (gf.floor() as usize).min(31);
+        let b0 = (bf.floor() as usize).min(31);
+        let dr = rf - r0 as f64;
+        let dg = gf - g0 as f64;
+        let db = bf - b0 as f64;
+        let c000 = lut_at(r0, g0, b0);
+        let c111 = lut_at(r0 + 1, g0 + 1, b0 + 1);
+        let (a, b, w1, w2, w3) = if dr >= dg {
+            if dg >= db {
+                (
+                    lut_at(r0 + 1, g0, b0),
+                    lut_at(r0 + 1, g0 + 1, b0),
+                    dr - dg,
+                    dg - db,
+                    db,
+                )
+            } else if dr >= db {
+                (
+                    lut_at(r0 + 1, g0, b0),
+                    lut_at(r0 + 1, g0, b0 + 1),
+                    dr - db,
+                    db - dg,
+                    dg,
+                )
+            } else {
+                (
+                    lut_at(r0, g0, b0 + 1),
+                    lut_at(r0 + 1, g0, b0 + 1),
+                    db - dr,
+                    dr - dg,
+                    dg,
+                )
+            }
+        } else if db > dg {
+            (
+                lut_at(r0, g0, b0 + 1),
+                lut_at(r0, g0 + 1, b0 + 1),
+                db - dg,
+                dg - dr,
+                dr,
+            )
+        } else if db > dr {
+            (
+                lut_at(r0, g0 + 1, b0),
+                lut_at(r0, g0 + 1, b0 + 1),
+                dg - db,
+                db - dr,
+                dr,
+            )
+        } else {
+            (
+                lut_at(r0, g0 + 1, b0),
+                lut_at(r0 + 1, g0 + 1, b0),
+                dg - dr,
+                dr - db,
+                db,
+            )
+        };
+        let w0 = 1.0 - w1 - w2 - w3;
+        for c in 0..3 {
+            let v = (w0 * c000[c] + w1 * a[c] + w2 * b[c] + w3 * c111[c]).clamp(0.0, 1.0);
+            px[c] = (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+/// Benchmarks `ModeA_HybridIsp`, `ModeB_SoftwareNeon` (`33³` Q12 vs `f64`), and `ModeC_DualPipeline`
+/// across all built-in `FilmStock` + `DevProcess` presets on a real continuous-tone RGB888 photograph.
 pub fn benchmark_isp_on_photo(rgb: &[u8]) -> Vec<RealPhotoIspReport> {
     let presets = [
         (
@@ -245,34 +335,57 @@ pub fn benchmark_isp_on_photo(rgb: &[u8]) -> Vec<RealPhotoIspReport> {
         apply_film_stock_lut33(cfg, &mut lut);
         let hybrid = HybridIspLut::solve_from_33(&lut);
 
-        let mut ref_rgb = sample.clone();
-        let mut isp_rgb = sample.clone();
-        apply_mode_b_rgb8(&lut, &mut ref_rgb);
-        apply_hybrid_isp_rgb8(&hybrid, &mut isp_rgb);
+        let mut f64_rgb = sample.clone();
+        let mut mode_b_rgb = sample.clone();
+        let mut mode_a_rgb = sample.clone();
+        apply_f64_ref_rgb8(&lut, &mut f64_rgb);
+        apply_mode_b_rgb8(&lut, &mut mode_b_rgb);
+        apply_hybrid_isp_rgb8(&hybrid, &mut mode_a_rgb);
 
-        let mut deltas = Vec::with_capacity(sample.len() / 3);
-        let mut mse_sum = 0.0f64;
-        for (a, b) in ref_rgb
+        let mut deltas_a = Vec::with_capacity(sample.len() / 3);
+        let mut deltas_b = Vec::with_capacity(sample.len() / 3);
+        let mut mse_a = 0.0f64;
+        let mut mse_b = 0.0f64;
+        for ((f_px, b_px), a_px) in f64_rgb
             .as_chunks::<3>()
             .0
             .iter()
-            .zip(isp_rgb.as_chunks::<3>().0)
+            .zip(mode_b_rgb.as_chunks::<3>().0)
+            .zip(mode_a_rgb.as_chunks::<3>().0)
         {
-            deltas.push(ciede2000(srgb_u8_to_lab(*a), srgb_u8_to_lab(*b)));
+            let lab_f = srgb_u8_to_lab(*f_px);
+            let lab_b = srgb_u8_to_lab(*b_px);
+            let lab_a = srgb_u8_to_lab(*a_px);
+            deltas_a.push(ciede2000(lab_b, lab_a));
+            deltas_b.push(ciede2000(lab_f, lab_b));
             for c in 0..3 {
-                let d = a[c] as f64 - b[c] as f64;
-                mse_sum += d * d;
+                let da = b_px[c] as f64 - a_px[c] as f64;
+                let db = f_px[c] as f64 - b_px[c] as f64;
+                mse_a += da * da;
+                mse_b += db * db;
             }
         }
-        deltas.sort_by(|x, y| x.total_cmp(y));
-        let mean_de00 = deltas.iter().sum::<f64>() / deltas.len().max(1) as f64;
-        let p95_de00 = deltas[(deltas.len() * 95 / 100).min(deltas.len().saturating_sub(1))];
-        let max_de00 = *deltas.last().unwrap_or(&0.0);
-        let mse = mse_sum / (sample.len().max(1) as f64);
-        let psnr_db = if mse <= 1e-12 {
-            99.0
+        deltas_a.sort_by(|x, y| x.total_cmp(y));
+        deltas_b.sort_by(|x, y| x.total_cmp(y));
+        let mean_de00 = deltas_a.iter().sum::<f64>() / deltas_a.len().max(1) as f64;
+        let p95_de00 = deltas_a[(deltas_a.len() * 95 / 100).min(deltas_a.len().saturating_sub(1))];
+        let max_de00 = *deltas_a.last().unwrap_or(&0.0);
+        let mode_b_mean_de00 = deltas_b.iter().sum::<f64>() / deltas_b.len().max(1) as f64;
+        let mode_b_max_de00 = *deltas_b.last().unwrap_or(&0.0);
+        let to_psnr = |sum_sq: f64| {
+            let mse = sum_sq / (sample.len().max(1) as f64);
+            if mse <= 1e-12 {
+                99.0
+            } else {
+                10.0 * (255.0 * 255.0 / mse).log10()
+            }
+        };
+        let psnr_db = to_psnr(mse_a);
+        let mode_b_psnr_db = to_psnr(mse_b);
+        let recommended_mode = if mean_de00 < 1.5 {
+            "ModeA_HybridIsp"
         } else {
-            10.0 * (255.0 * 255.0 / mse).log10()
+            "ModeC_DualPipeline"
         };
         reports.push(RealPhotoIspReport {
             label: label.to_string(),
@@ -280,6 +393,11 @@ pub fn benchmark_isp_on_photo(rgb: &[u8]) -> Vec<RealPhotoIspReport> {
             p95_de00,
             max_de00,
             psnr_db,
+            mode_b_mean_de00,
+            mode_b_max_de00,
+            mode_b_psnr_db,
+            mode_c_live_vs_still_de00: mean_de00,
+            recommended_mode,
         });
     }
     reports

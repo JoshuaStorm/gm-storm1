@@ -436,8 +436,17 @@ fn main() {
         );
         for r in reports {
             println!(
-                "  {:<28} mean dE00={:.3} | p95={:.3} | max={:.3} | PSNR={:.2} dB",
-                r.label, r.mean_de00, r.p95_de00, r.max_de00, r.psnr_db
+                "  {:<28} ModeA dE00={:.3} (p95={:.3} max={:.3} PSNR={:.2}dB) | ModeB vs f64 dE00={:.3} (max={:.3} PSNR={:.2}dB) | ModeC live-vs-still={:.3} | rec={}",
+                r.label,
+                r.mean_de00,
+                r.p95_de00,
+                r.max_de00,
+                r.psnr_db,
+                r.mode_b_mean_de00,
+                r.mode_b_max_de00,
+                r.mode_b_psnr_db,
+                r.mode_c_live_vs_still_de00,
+                r.recommended_mode
             );
         }
         return;
