@@ -8,13 +8,14 @@ use gm1_lut::film_stock::FilmStock;
 use gm1_lut::lens::{AspectRatio, LensProfile};
 use gm1_sim::harness::{SimHarness, VirtualSdCard};
 use gm1_sim::scenes::{generate_scene_rgb, PhotoScene};
-use gm1_ui_core::PhysicalButton;
+use gm1_ui_core::FixedName;
 use image::{ImageBuffer, Rgb};
 
-fn select_standard_lut(sim: &mut SimHarness) {
-    sim.press_button(PhysicalButton::DpadLeft);
-    sim.rotate_dial(-1); // wraps from ACROS_MONO to STANDARD
-    sim.press_button(PhysicalButton::Playback);
+fn select_neutral_color_base(sim: &mut SimHarness) {
+    let slot = sim.ui.active_slot_mut();
+    slot.lut_name = FixedName::new("NEUTRAL");
+    slot.params.opacity_pct = 0;
+    sim.rebake_lut();
 }
 
 fn main() {
@@ -27,7 +28,7 @@ fn main() {
             scene.clone(),
             VirtualSdCard::with_default_luts(),
         );
-        select_standard_lut(&mut sim);
+        select_neutral_color_base(&mut sim);
         sim.ui.ext_mut().film_stock = stock;
         sim.ui.ext_mut().lens_profile = lens;
         sim.ui.exposure.aperture_tenths = f10;
@@ -69,7 +70,7 @@ fn main() {
         }
     }
     let mut sim = SimHarness::new(finder_scene, VirtualSdCard::with_default_luts());
-    select_standard_lut(&mut sim);
+    select_neutral_color_base(&mut sim);
     sim.ui.ext_mut().aspect_ratio = Some(AspectRatio::Ratio1x1);
     sim.render_frame();
     let finder_rgb = sim.framebuffer().rgb.clone();
