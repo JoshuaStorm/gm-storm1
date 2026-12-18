@@ -616,6 +616,7 @@ pub fn benchmark_all_grain_profiles() -> Vec<GrainZoneBenchmark> {
         ("Algo:BlueNoise", GrainAlgorithm::BlueNoiseDither),
         ("Algo:HalideCoprime", GrainAlgorithm::HalideCoprime),
         ("Algo:ColorDyeCloud", GrainAlgorithm::ColorDyeCloud),
+        ("Algo:FujiXTrans", GrainAlgorithm::FujiXTrans),
     ];
     let mut rows = Vec::new();
     for (name, algo) in algos {
@@ -707,6 +708,7 @@ pub fn match_grain_reference(ref_sig: GrainSignature) -> Vec<GrainMatchCandidate
         GrainAlgorithm::BlueNoiseDither,
         GrainAlgorithm::HalideCoprime,
         GrainAlgorithm::ColorDyeCloud,
+        GrainAlgorithm::FujiXTrans,
     ];
     let strengths = [
         GrainStrength::Trace,
@@ -913,9 +915,9 @@ mod tests {
     }
 
     #[test]
-    fn grain_zone_benchmark_covers_all_26_profiles_with_clean_highlights() {
+    fn grain_zone_benchmark_covers_all_28_profiles_with_clean_highlights() {
         let rows = benchmark_all_grain_profiles();
-        assert_eq!(rows.len(), 26, "expected 10 core algos + 16 grain textures");
+        assert_eq!(rows.len(), 28, "expected 12 core algos + 16 grain textures");
         for row in &rows {
             assert!(
                 row.midtone_sig.sigma_y > 1.0,
@@ -942,5 +944,61 @@ mod tests {
                 row.midtone_sig.peak_to_mean_fft
             );
         }
+    }
+
+    #[test]
+    fn fuji_xtrans_replica_matches_xt30_iii_differential_targets() {
+        let measure = |luma: u8, strength: GrainStrength, size: GrainSize| {
+            let mut patch = vec![luma; 128 * 128 * 3];
+            apply_grain_rgb8(
+                &mut patch,
+                128,
+                128,
+                GrainConfig {
+                    algo: GrainAlgorithm::FujiXTrans,
+                    strength,
+                    size,
+                    seed: 42,
+                },
+            );
+            analyze_grain_patch(&patch, 128, 128)
+        };
+
+        let weak_s = measure(128, GrainStrength::Weak, GrainSize::Small);
+        let strong_s = measure(128, GrainStrength::Strong, GrainSize::Small);
+        let strong_l = measure(128, GrainStrength::Strong, GrainSize::Large);
+        let spec_s = measure(252, GrainStrength::Strong, GrainSize::Small);
+
+        // Exact 2:1 Strong/Weak amplitude scaling matching X-T30 III differential pairs.
+        assert!(
+            (strong_s.sigma_y / weak_s.sigma_y - 2.0).abs() < 0.15,
+            "FujiXTrans Strong/Weak ratio {:.2} drifted from 2.0",
+            strong_s.sigma_y / weak_s.sigma_y
+        );
+        // Midtone RMS calibrated to X-T30 III (~8.7 Weak+Small, ~17.7 Strong+Small).
+        assert!(
+            (7.0..=10.5).contains(&weak_s.sigma_y) && (14.5..=20.5).contains(&strong_s.sigma_y),
+            "FujiXTrans Small RMS out of X-T30 III range: weak={:.2}, strong={:.2}",
+            weak_s.sigma_y,
+            strong_s.sigma_y
+        );
+        // Strictly achromatic luma grain + clean band-pass clump correlation Small < Large.
+        assert!(strong_s.chroma_ratio < 0.01 && strong_l.chroma_ratio < 0.01);
+        assert!(
+            (0.08..=0.28).contains(&strong_s.lag1_h),
+            "FujiXTrans Small R1_h={:.3} out of band-pass target",
+            strong_s.lag1_h
+        );
+        assert!(
+            (0.50..=0.76).contains(&strong_l.lag1_h),
+            "FujiXTrans Large R1_h={:.3} out of 2x clump target",
+            strong_l.lag1_h
+        );
+        assert!(
+            spec_s.sigma_y < strong_s.sigma_y * 0.15,
+            "FujiXTrans specular highlight taper failed: spec={:.2} vs mid={:.2}",
+            spec_s.sigma_y,
+            strong_s.sigma_y
+        );
     }
 }

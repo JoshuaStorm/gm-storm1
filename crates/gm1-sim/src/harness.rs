@@ -1808,7 +1808,8 @@ impl SimHarness {
                 | GrainAlgorithm::OrganicHalide
                 | GrainAlgorithm::BlueNoiseDither
                 | GrainAlgorithm::TabularTGrain
-                | GrainAlgorithm::PrintScanGrain => (5.6, 11.8, 256.0, 543.0),
+                | GrainAlgorithm::PrintScanGrain
+                | GrainAlgorithm::FujiXTrans => (5.6, 11.8, 256.0, 543.0),
                 GrainAlgorithm::HalideCoprime => (10.4, 22.1, 477.0, 1014.0),
                 GrainAlgorithm::ColorDyeCloud => (17.3, 36.9, 795.0, 1693.0),
             };

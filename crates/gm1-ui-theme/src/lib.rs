@@ -413,6 +413,7 @@ impl ThemeColors {
                 GrainAlgorithm::ColorDyeCloud => " G:DYE",
                 GrainAlgorithm::TabularTGrain => " G:T-GRAIN",
                 GrainAlgorithm::PrintScanGrain => " G:PRINT",
+                GrainAlgorithm::FujiXTrans => " G:FUJI-X",
                 GrainAlgorithm::Off => "",
             }
         } else {

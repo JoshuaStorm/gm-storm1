@@ -3781,6 +3781,8 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 
 ## 2026-12-18 07:33 — `d518d5c` (pre-commit; staged: RECOVERY_RECORD.md, UPDATE_ACCEPTANCE_MATRIX.md, test_bringup.py, gm1_bringup.py)
 - `payload_size_bytes`: 392612 B (87.14% of 440 KiB cave)
+## 2026-12-17 23:04 — `a041af4` (pre-commit; staged: README.md, grain.rs, pipeline.rs, render_grain_bench_media.rs, +5 more)
+- `payload_size_bytes`: 394532 B (87.56% of 440 KiB cave)
 - `workflow_boot_init`: 1,565,579 insns | est 4.89-10.44 ms
 - `workflow_1btn_iso_dial_tick`: 642 insns | est 0.0020-0.0043 ms
 - `workflow_hud_render_720x480`: 616,006 insns (194,397 px, 20,070 DCCMVAC) | est 2.33-4.91 ms
@@ -3851,6 +3853,8 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_halide_coprime_large`: 4.7 insns/px | 720x480: 5.5-11.7 ms | 16MP: 253-538 ms
 - `grain_color_dye_cloud_small`: 9.8 insns/px | 720x480: 11.0-23.5 ms | 16MP: 505-1075 ms
 - `grain_color_dye_cloud_large`: 9.8 insns/px | 720x480: 11.0-23.5 ms | 16MP: 505-1075 ms
+- `grain_color_dye_cloud_small`: 9.8 insns/px | 720x480: 11.0-23.5 ms | 16MP: 506-1076 ms
+- `grain_color_dye_cloud_large`: 9.8 insns/px | 720x480: 11.0-23.5 ms | 16MP: 506-1076 ms
 - `workflow_mode_b17_l1_est`: 156.1 insns/px | 720x480: 169.0-360.4 ms | 16MP: 7741-16512 ms
 - `fx_halation_cine800t`: 224.2 insns/px | 720x480: 242.6-517.5 ms
 - `fx_light_leak_dual`: 36.1 insns/px | 720x480: 39.5-84.1 ms

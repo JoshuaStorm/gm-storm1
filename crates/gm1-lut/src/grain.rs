@@ -33,10 +33,14 @@ pub enum GrainAlgorithm {
     /// Coarse print/scan grain: heavier clumped texture with nonlinear density bite;
     /// darkroom print and high-ISO scan character.
     PrintScanGrain = 7,
+    /// Empirically calibrated Fujifilm X-Processor 5 (X-T30 III) grain replica derived from
+    /// pixel-exact `(Grain - Off)` in-camera RAW conversion pairs: isotropic band-pass
+    /// negative-ring micro-clumps (`Small`) and 2× organic clumps (`Large`), strictly achromatic.
+    FujiXTrans = 8,
 }
 
 impl GrainAlgorithm {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Off,
         Self::FastHashLuma,
         Self::OrganicHalide,
@@ -45,6 +49,7 @@ impl GrainAlgorithm {
         Self::ColorDyeCloud,
         Self::TabularTGrain,
         Self::PrintScanGrain,
+        Self::FujiXTrans,
     ];
 
     pub fn from_u8(v: u8) -> Self {
@@ -56,6 +61,7 @@ impl GrainAlgorithm {
             5 => Self::ColorDyeCloud,
             6 => Self::TabularTGrain,
             7 => Self::PrintScanGrain,
+            8 => Self::FujiXTrans,
             _ => Self::Off,
         }
     }
@@ -70,6 +76,7 @@ impl GrainAlgorithm {
             Self::ColorDyeCloud => "DYECLOUD",
             Self::TabularTGrain => "T-GRAIN",
             Self::PrintScanGrain => "PRINT",
+            Self::FujiXTrans => "FUJI-X",
         }
     }
 }
@@ -522,6 +529,41 @@ fn build_grain_tile_into<const N: usize>(
                 sc.out[i] = out.clamp(-127, 127) as i8;
             }
         }
+        (GrainAlgorithm::FujiXTrans, GrainSize::Small) => {
+            // Calibrated to Fujifilm X-T30 III Weak/Strong + Small differential pairs:
+            // band-pass negative-ring micro-clump (R1 ≈ +0.21, R2 ≈ -0.10, PSD ≈ 0.42/0.39/0.19).
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
+                let v = (sc.g0[i] as i32 * 2 + sc.b1[i] as i32 * 8 - sc.b2[i] as i32 * 7) >> 2;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::FujiXTrans, GrainSize::Medium) => {
+            // Calibrated midpoint between Fuji Small and Fuji Large (R1 ≈ +0.48).
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.g0);
+            for i in 0..n2 {
+                let v = (sc.b1[i] as i32 * 3 + sc.b2[i] as i32 * 5 - sc.g0[i] as i32 * 4) >> 1;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::FujiXTrans, GrainSize::Large) => {
+            // Calibrated to Fujifilm X-T30 III Weak/Strong + Large differential pairs:
+            // 2× band-pass clump (R1 ≈ +0.73, R2 ≈ +0.26, R4 ≈ -0.06, PSD ≈ 0.81/0.18/0.01).
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.g0);
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.g0);
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.g0);
+            for i in 0..n2 {
+                let v = sc.b2[i] as i32 * 2 - sc.g0[i] as i32;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
     }
 }
 
@@ -610,7 +652,11 @@ fn uses_asymmetric_curve(algo: GrainAlgorithm) -> bool {
 /// Amplitude compensation for four-tile averaging (std is half of one tile).
 #[inline]
 fn quad_amplitude(algo: GrainAlgorithm, amp: i32) -> i32 {
-    if uses_asymmetric_curve(algo) {
+    if algo == GrainAlgorithm::FujiXTrans {
+        // Calibrated directly to Fujifilm X-T30 III Weak/Strong RMS (8.7 / 17.7 Small, 4.5 / 8.8 Large),
+        // staying strictly <= 124 so ARMv7-A NEON `vmull.s8` never overflows signed `i8`.
+        ((amp * 7) >> 1).min(124)
+    } else if uses_asymmetric_curve(algo) {
         (amp * 31) >> 4
     } else {
         amp * 2

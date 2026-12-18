@@ -1564,7 +1564,8 @@ pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &Lut
             | GrainAlgorithm::OrganicHalide
             | GrainAlgorithm::BlueNoiseDither
             | GrainAlgorithm::TabularTGrain
-            | GrainAlgorithm::PrintScanGrain,
+            | GrainAlgorithm::PrintScanGrain
+            | GrainAlgorithm::FujiXTrans,
             _,
         ) => 260,
         (GrainAlgorithm::HalideCoprime, _) => 300,

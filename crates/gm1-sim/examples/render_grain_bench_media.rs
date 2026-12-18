@@ -214,4 +214,106 @@ fn main() {
         .save(&out_path)
         .unwrap_or_else(|e| panic!("save {}: {e}", out_path.display()));
     println!("Wrote {} ({}x{})", out_path.display(), out_w, out_h);
+
+    // Also render the dedicated Fuji X-Trans replica sheet (Weak/Strong x Small/Medium/Large).
+    let mut fx_weak_s = base_off.clone();
+    apply_grain_rgb8(
+        &mut fx_weak_s,
+        TILE as usize,
+        TILE as usize,
+        GrainConfig {
+            algo: GrainAlgorithm::FujiXTrans,
+            strength: GrainStrength::Weak,
+            size: GrainSize::Small,
+            seed: 42,
+        },
+    );
+    let mut fx_strong_s = base_off.clone();
+    apply_grain_rgb8(
+        &mut fx_strong_s,
+        TILE as usize,
+        TILE as usize,
+        GrainConfig {
+            algo: GrainAlgorithm::FujiXTrans,
+            strength: GrainStrength::Strong,
+            size: GrainSize::Small,
+            seed: 42,
+        },
+    );
+    let mut fx_strong_m = base_off.clone();
+    apply_grain_rgb8(
+        &mut fx_strong_m,
+        TILE as usize,
+        TILE as usize,
+        GrainConfig {
+            algo: GrainAlgorithm::FujiXTrans,
+            strength: GrainStrength::Strong,
+            size: GrainSize::Medium,
+            seed: 42,
+        },
+    );
+    let mut fx_weak_l = base_off.clone();
+    apply_grain_rgb8(
+        &mut fx_weak_l,
+        TILE as usize,
+        TILE as usize,
+        GrainConfig {
+            algo: GrainAlgorithm::FujiXTrans,
+            strength: GrainStrength::Weak,
+            size: GrainSize::Large,
+            seed: 42,
+        },
+    );
+    let mut fx_strong_l = base_off.clone();
+    apply_grain_rgb8(
+        &mut fx_strong_l,
+        TILE as usize,
+        TILE as usize,
+        GrainConfig {
+            algo: GrainAlgorithm::FujiXTrans,
+            strength: GrainStrength::Strong,
+            size: GrainSize::Large,
+            seed: 42,
+        },
+    );
+
+    let fx_tiles: [(&str, &Vec<u8>); 8] = [
+        ("FUJI OOC: GRAIN OFF", &base_off),
+        ("FUJI OOC: WEAK+SMALL", &fuji_weak),
+        ("FUJI OOC: STRONG+SMALL", &fuji_strong),
+        ("GM1: FUJI-X WEAK S", &fx_weak_s),
+        ("GM1: FUJI-X STRONG S", &fx_strong_s),
+        ("GM1: FUJI-X STRONG M", &fx_strong_m),
+        ("GM1: FUJI-X WEAK L", &fx_weak_l),
+        ("GM1: FUJI-X STRONG L", &fx_strong_l),
+    ];
+    let mut fx_canvas = RgbImage::from_pixel(out_w, out_h, Rgb([18, 19, 22]));
+    for (idx, (title, rgb)) in fx_tiles.iter().enumerate() {
+        let col = (idx as u32) % COLS;
+        let row = (idx as u32) / COLS;
+        let x0 = col * TILE;
+        let y0 = row * (TILE + HDR);
+        for y in y0..y0 + HDR {
+            for x in x0..x0 + TILE {
+                fx_canvas.put_pixel(x, y, Rgb([26, 28, 33]));
+            }
+        }
+        let accent = if idx < 3 {
+            Rgb([145, 220, 255])
+        } else {
+            Rgb([255, 214, 130])
+        };
+        draw_label(&mut fx_canvas, x0 + 8, y0 + 8, title, accent);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let p = ((y * TILE + x) * 3) as usize;
+                fx_canvas.put_pixel(x0 + x, y0 + HDR + y, Rgb([rgb[p], rgb[p + 1], rgb[p + 2]]));
+            }
+        }
+    }
+    let fx_path = root.join("docs/media/pr_fuji_xtrans_grain_replica.png");
+    fx_canvas
+        .save(&fx_path)
+        .unwrap_or_else(|e| panic!("save {}: {e}", fx_path.display()));
+    println!("Wrote {} ({}x{})", fx_path.display(), out_w, out_h);
 }
