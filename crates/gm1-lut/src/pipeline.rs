@@ -2281,6 +2281,84 @@ mod tests {
     }
 
     #[test]
+    fn test_film_stocks_and_dev_processes_mode_a_hybrid_isp_delta_e_00() {
+        use crate::film_stock::{apply_film_stock_lut33, DevProcess, FilmDevConfig, FilmStock};
+
+        let mut cases = std::vec::Vec::new();
+        for &stock in FilmStock::ALL.iter().skip(1) {
+            cases.push((stock, DevProcess::StandardC41, 0i8));
+        }
+        cases.push((FilmStock::Portra400, DevProcess::BleachBypass, 0));
+        cases.push((FilmStock::Portra400, DevProcess::CrossProcessE6, 0));
+        cases.push((FilmStock::Portra400, DevProcess::HighTempPush, 2));
+
+        for (stock, process, push) in cases {
+            let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+            let mut idx = 0usize;
+            for b in 0..33u16 {
+                for g in 0..33u16 {
+                    for r in 0..33u16 {
+                        lut[idx] = [
+                            ((r as u32 * 4095 + 16) / 32) as u16,
+                            ((g as u32 * 4095 + 16) / 32) as u16,
+                            ((b as u32 * 4095 + 16) / 32) as u16,
+                        ];
+                        idx += 1;
+                    }
+                }
+            }
+            let cfg = FilmDevConfig {
+                stock,
+                process,
+                push_pull_stops: push,
+                ..FilmDevConfig::default()
+            };
+            apply_film_stock_lut33(cfg, &mut lut);
+            let hybrid = HybridIspLut::solve_from_33(&lut);
+            let mut sum_de = 0.0f64;
+            let mut max_de = 0.0f64;
+            for patch in MACBETH_24_SRGB {
+                let q_in = [
+                    u8_to_q12(patch[0]),
+                    u8_to_q12(patch[1]),
+                    u8_to_q12(patch[2]),
+                ];
+                let f_in = [
+                    q_in[0] as f64 / Q12_ONE as f64,
+                    q_in[1] as f64 / Q12_ONE as f64,
+                    q_in[2] as f64 / Q12_ONE as f64,
+                ];
+                let got_q12 = hybrid.eval_q12(q_in);
+                let got_f64 = [
+                    got_q12[0] as f64 / Q12_ONE as f64,
+                    got_q12[1] as f64 / Q12_ONE as f64,
+                    got_q12[2] as f64 / Q12_ONE as f64,
+                ];
+                let ref_f64 = tetrahedral_sample_f64(&lut, WORKING_LUT_SIZE, f_in);
+                let de = delta_e_2000(srgb_to_lab(ref_f64), srgb_to_lab(got_f64));
+                sum_de += de;
+                max_de = max_de.max(de);
+            }
+            let mean_de = sum_de / 24.0;
+            std::eprintln!(
+                "ISP bake {:?} / {:?} (push {:+}): mean dE00={:.3}, max dE00={:.3}",
+                stock,
+                process,
+                push,
+                mean_de,
+                max_de
+            );
+            assert!(
+                mean_de < 1.5,
+                "{:?}/{:?} ModeA_HybridIsp mean dE00={:.4} exceeds 1.5 spec",
+                stock,
+                process,
+                mean_de
+            );
+        }
+    }
+
+    #[test]
     fn test_isp_upload_invokes_cache_clean_and_9x9x9_packer() {
         use core::cell::Cell;
 

@@ -98,6 +98,14 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--validate-lut")
         .map(|w| PathBuf::from(&w[1]));
+    let clone_roll = args
+        .windows(2)
+        .find(|w| w[0] == "--clone-roll")
+        .map(|w| w[1].clone());
+    let clone_out = args
+        .windows(2)
+        .find(|w| w[0] == "--clone-out")
+        .map(|w| PathBuf::from(&w[1]));
     let load_luts: Vec<PathBuf> = args
         .windows(2)
         .filter(|w| matches!(w[0].as_str(), "--load-cube" | "--load-lut" | "--load-hald"))
@@ -357,6 +365,54 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+
+    if let Some(ref paths_csv) = clone_roll {
+        let out_p = clone_out.unwrap_or_else(|| PathBuf::from("build/exports/ROLL_CLONE.cube"));
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        for raw_p in paths_csv.split(',').filter(|s| !s.is_empty()) {
+            let img = image::open(raw_p)
+                .unwrap_or_else(|e| panic!("failed to open reference image {raw_p}: {e}"))
+                .to_rgb8();
+            frames.push(img.into_raw());
+        }
+        let slices: Vec<&[u8]> = frames.iter().map(|v| v.as_slice()).collect();
+        let title = out_p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("ROLL_CLONE");
+        let cube_bytes = gm1_sim::experiments::synthesize_roll_clone_cube_from_rgb(
+            title,
+            &slices,
+            gm1_lut::color_clone::CloneRefinement {
+                strength: 0.90,
+                split_tone_weight: 0.50,
+                highlight_rolloff: 0.25,
+            },
+        )
+        .expect("roll clone synthesis failed");
+        if let Some(parent) = out_p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&out_p, &cube_bytes).expect("failed to write .cube");
+        match sim.validate_lut_file_mode_a(&out_p) {
+            Ok((name, mean_de, max_de, rec)) => {
+                println!(
+                    "Synthesized roll-clone LUT {} from {} ref(s) -> {} (ModeA mean dE00={:.3}, max={:.3}, rec={})",
+                    name,
+                    frames.len(),
+                    out_p.display(),
+                    mean_de,
+                    max_de,
+                    rec
+                );
+            }
+            Err(e) => {
+                eprintln!("Validation failed after roll clone write: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
 
     if let Some(ref splash_dir) = record_splash {
