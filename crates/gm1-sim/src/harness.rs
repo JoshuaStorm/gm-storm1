@@ -1809,9 +1809,14 @@ impl SimHarness {
                 | GrainAlgorithm::BlueNoiseDither
                 | GrainAlgorithm::TabularTGrain
                 | GrainAlgorithm::PrintScanGrain
-                | GrainAlgorithm::FujiXTrans => (5.6, 11.8, 256.0, 543.0),
-                GrainAlgorithm::HalideCoprime => (10.4, 22.1, 477.0, 1014.0),
-                GrainAlgorithm::ColorDyeCloud => (17.3, 36.9, 795.0, 1693.0),
+                | GrainAlgorithm::FujiXTrans
+                | GrainAlgorithm::AnisoGabor => (5.6, 11.8, 256.0, 543.0),
+                GrainAlgorithm::HalideCoprime | GrainAlgorithm::PoissonBoolean => {
+                    (10.4, 22.1, 477.0, 1014.0)
+                }
+                GrainAlgorithm::ColorDyeCloud | GrainAlgorithm::TripackCmy => {
+                    (17.3, 36.9, 795.0, 1693.0)
+                }
             };
             lv_o += go;
             lv_c += gc;

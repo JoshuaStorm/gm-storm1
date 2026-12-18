@@ -316,4 +316,69 @@ fn main() {
         .save(&fx_path)
         .unwrap_or_else(|e| panic!("save {}: {e}", fx_path.display()));
     println!("Wrote {} ({}x{})", fx_path.display(), out_w, out_h);
+
+    // Also render the novel physically-based grain engines showcase (POISSON, GABOR, TRIPACK).
+    let make_grain = |algo: GrainAlgorithm, size: GrainSize| {
+        let mut buf = base_off.clone();
+        apply_grain_rgb8(
+            &mut buf,
+            TILE as usize,
+            TILE as usize,
+            GrainConfig {
+                algo,
+                strength: GrainStrength::Strong,
+                size,
+                seed: 42,
+            },
+        );
+        buf
+    };
+    let poisson_s = make_grain(GrainAlgorithm::PoissonBoolean, GrainSize::Small);
+    let poisson_l = make_grain(GrainAlgorithm::PoissonBoolean, GrainSize::Large);
+    let gabor_s = make_grain(GrainAlgorithm::AnisoGabor, GrainSize::Small);
+    let gabor_l = make_grain(GrainAlgorithm::AnisoGabor, GrainSize::Large);
+    let tripack_s = make_grain(GrainAlgorithm::TripackCmy, GrainSize::Small);
+    let tripack_l = make_grain(GrainAlgorithm::TripackCmy, GrainSize::Large);
+
+    let novel_tiles: [(&str, &Vec<u8>); 8] = [
+        ("CLEAN BASE (GRAIN OFF)", &base_off),
+        ("FUJI-X (X-T30 III S)", &fx_strong_s),
+        ("POISSON BOOLEAN / S", &poisson_s),
+        ("POISSON BOOLEAN / L", &poisson_l),
+        ("ANISO GABOR / SMALL", &gabor_s),
+        ("ANISO GABOR / LARGE", &gabor_l),
+        ("TRIPACK CMY / SMALL", &tripack_s),
+        ("TRIPACK CMY / LARGE", &tripack_l),
+    ];
+    let mut novel_canvas = RgbImage::from_pixel(out_w, out_h, Rgb([18, 19, 22]));
+    for (idx, (title, rgb)) in novel_tiles.iter().enumerate() {
+        let col = (idx as u32) % COLS;
+        let row = (idx as u32) / COLS;
+        let x0 = col * TILE;
+        let y0 = row * (TILE + HDR);
+        for y in y0..y0 + HDR {
+            for x in x0..x0 + TILE {
+                novel_canvas.put_pixel(x, y, Rgb([26, 28, 33]));
+            }
+        }
+        let accent = if idx == 0 {
+            Rgb([145, 220, 255])
+        } else if idx == 1 {
+            Rgb([255, 214, 130])
+        } else {
+            Rgb([155, 240, 175])
+        };
+        draw_label(&mut novel_canvas, x0 + 8, y0 + 8, title, accent);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let p = ((y * TILE + x) * 3) as usize;
+                novel_canvas.put_pixel(x0 + x, y0 + HDR + y, Rgb([rgb[p], rgb[p + 1], rgb[p + 2]]));
+            }
+        }
+    }
+    let novel_path = root.join("docs/media/pr_novel_grain_engines.png");
+    novel_canvas
+        .save(&novel_path)
+        .unwrap_or_else(|e| panic!("save {}: {e}", novel_path.display()));
+    println!("Wrote {} ({}x{})", novel_path.display(), out_w, out_h);
 }

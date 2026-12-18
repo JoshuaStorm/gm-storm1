@@ -1565,11 +1565,12 @@ pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &Lut
             | GrainAlgorithm::BlueNoiseDither
             | GrainAlgorithm::TabularTGrain
             | GrainAlgorithm::PrintScanGrain
-            | GrainAlgorithm::FujiXTrans,
+            | GrainAlgorithm::FujiXTrans
+            | GrainAlgorithm::AnisoGabor,
             _,
         ) => 260,
-        (GrainAlgorithm::HalideCoprime, _) => 300,
-        (GrainAlgorithm::ColorDyeCloud, _) => 640,
+        (GrainAlgorithm::HalideCoprime | GrainAlgorithm::PoissonBoolean, _) => 300,
+        (GrainAlgorithm::ColorDyeCloud | GrainAlgorithm::TripackCmy, _) => 640,
     };
     let halation_ms: u16 = match params.halation {
         HalationMode::Off => 0,
