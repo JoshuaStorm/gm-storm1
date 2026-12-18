@@ -3675,7 +3675,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `fx_glitch_bent_cmos`: 58.3 insns/px | 720x480: 63.4-135.1 ms
 - `lab_tape_sensor_echo_64x32`: 2,511,308 insns for warm 64x32 preview
 
-## 2026-12-17 21:22 — `b607f0b` (pre-commit; staged: render_pr_realphoto_isp_media.rs, calibration.rs, lib.rs, main.rs, +1 more)
+## 2026-12-17 21:34 — `ddbfd5d` (pre-commit)
 - `payload_size_bytes`: 392612 B (87.14% of 440 KiB cave)
 - `workflow_boot_init`: 1,565,579 insns | est 4.89-10.44 ms
 - `workflow_1btn_iso_dial_tick`: 642 insns | est 0.0020-0.0043 ms
