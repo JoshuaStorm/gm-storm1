@@ -1057,42 +1057,61 @@ unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
     );
 }
 
-/// Read (0) or commit (1) a complete Studio sector outside interrupt context.
+/// Read (0) or commit (1) a Studio sector, or read (2) / commit (3) the extended `STORM1_EXT.BIN`
+/// sector outside interrupt context.
 /// # Safety
 /// The platform must honor the synchronous ConfigIo contract.
 #[no_mangle]
 pub unsafe extern "C" fn gm1_tools_io(service: Option<ConfigIo>, write: u32) -> u32 {
+    const EXT_PATH_C: &[u8] = b"/PRIVATE/LUMIX/LUTS/STORM1_EXT.BIN\0";
     let Some(service) = service else {
         return INVALID;
     };
-    if write > 1 {
+    if write > 3 {
         return INVALID;
     }
     let Some(_sd) = RuntimeLease::try_lock(&SD_IN_USE) else {
         return BUSY;
     };
-    let mut bytes = if write == 1 {
+    let is_ext = write >= 2;
+    let io_write = write & 1;
+    let path = if is_ext { EXT_PATH_C } else { TOOLS_PATH };
+    let mut bytes = if io_write == 1 {
         let Some(_lease) = RuntimeLease::acquire() else {
             return BUSY;
         };
-        runtime_mut().ui.tools.encode()
+        if is_ext {
+            runtime_mut().ui.ext.encode()
+        } else {
+            runtime_mut().ui.tools.encode()
+        }
     } else {
         [0; 512]
     };
-    if service(write, TOOLS_PATH.as_ptr(), bytes.as_mut_ptr(), 512) != 512 {
+    if service(io_write, path.as_ptr(), bytes.as_mut_ptr(), 512) != 512 {
         return 1;
     }
-    if write == 0 {
-        let Some(settings) = gm1_ui_core::studio::Toolkit::decode(&bytes) else {
-            return 1;
-        };
-        let Some(_lease) = RuntimeLease::acquire() else {
-            return BUSY;
-        };
-        let rt = runtime_mut();
-        rt.ui.tools = settings;
-        rt.ui.sync_shooting();
-        rebake_active_slot(rt, false);
+    if io_write == 0 {
+        if is_ext {
+            let Some(ext) = gm1_ui_core::ext::ExtToolkit::decode(&bytes) else {
+                return 1;
+            };
+            let Some(_lease) = RuntimeLease::acquire() else {
+                return BUSY;
+            };
+            runtime_mut().ui.ext = ext;
+        } else {
+            let Some(settings) = gm1_ui_core::studio::Toolkit::decode(&bytes) else {
+                return 1;
+            };
+            let Some(_lease) = RuntimeLease::acquire() else {
+                return BUSY;
+            };
+            let rt = runtime_mut();
+            rt.ui.tools = settings;
+            rt.ui.sync_shooting();
+            rebake_active_slot(rt, false);
+        }
     }
     0
 }

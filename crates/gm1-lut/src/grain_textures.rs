@@ -254,7 +254,8 @@ fn eval_texture_delta(
     // Subtle grain-aware edge integration reduces muddiness on crisp detail
     let edge_mod =
         256 + ((edge_delta.clamp(-32, 32) * i32::from(cfg.edge_integrate_pct.min(100))) >> 7);
-    let base_dl = (luma_n * amp * resp * spatial) >> 18;
+    // Calibrated to match GrainStrength::amplitude() (std ~5 luma codes at Fine)
+    let base_dl = (luma_n * amp * resp * spatial) >> 21;
     let dl = (base_dl * edge_mod) >> 8;
 
     let c_amt = (chroma_scale * i32::from(cfg.chroma_pct.min(100)) * amp * resp) >> 19;

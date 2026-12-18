@@ -1167,6 +1167,7 @@ unsafe fn process_frame(
         rt.ui.lab_inputs(shot_seed, shutter),
     );
     let mut stages = 0u32;
+    let ext = *rt.ui.ext();
 
     // 1. Analog highlight halation
     if params.halation != HalationMode::Off {
@@ -1178,6 +1179,18 @@ unsafe fn process_frame(
             gm1_lut::HalationTuning::from_studio(&rt.ui.studio().0),
         );
         stages |= 1 << 0;
+    }
+
+    // 1b. Optical diffusion filter (pre-LUT, bypassed at Off)
+    if ext.diffusion_grade != gm1_lut::diffusion::DiffusionGrade::Off {
+        gm1_lut::diffusion::apply_diffusion_yuyv(
+            buf,
+            width,
+            height,
+            ext.diffusion_profile,
+            ext.diffusion_grade,
+        );
+        stages |= 1 << 16;
     }
 
     // 2. Software 3D LUT (AutoHybrid skips when ModeA ISP fit error is low)
@@ -1217,8 +1230,16 @@ unsafe fn process_frame(
         stages |= 1 << 4;
     }
 
-    // 5. Film grain
-    if params.grain_strength != GrainStrength::Off {
+    // 5. Film grain (calibrated texture takes precedence over legacy grain; never double-applied)
+    if ext.grain_texture_strength != GrainStrength::Off {
+        gm1_lut::grain_textures::apply_grain_texture_yuyv(
+            buf,
+            width,
+            height,
+            ext.grain_texture_config(gm1_lut::motion_seed(&rt.ui.studio().0, shot_seed)),
+        );
+        stages |= 1 << 5;
+    } else if params.grain_strength != GrainStrength::Off {
         apply_grain_yuyv(
             buf,
             width,
@@ -1355,7 +1376,15 @@ unsafe fn load_config_bytes(ptr: *const u8, len: usize) -> u32 {
         return 1;
     }
     let slice = core::slice::from_raw_parts(ptr, len);
-    if let Some(cfg) = StormConfig::decode(slice) {
+    if slice.starts_with(&gm1_ui_core::ext::EXT_MAGIC) {
+        if let Some(ext) = gm1_ui_core::ext::ExtToolkit::decode(&slice[..STORM_CFG_BYTES]) {
+            let rt = runtime_mut();
+            rt.ui.ext = ext;
+            0
+        } else {
+            1
+        }
+    } else if let Some(cfg) = StormConfig::decode(slice) {
         let rt = runtime_mut();
         rt.ui.load_config(cfg);
         rebake_active_slot(rt, true);

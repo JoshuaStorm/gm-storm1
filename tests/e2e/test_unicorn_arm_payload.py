@@ -1261,6 +1261,59 @@ class TestUnicornArmPayload(unittest.TestCase):
         hist_flags = self._call(self.fn_update_histogram_yuyv, MOCK_YUYV_ADDR, dw, dh)
         self.assertNotEqual(hist_flags, 0xFFFFFFFF)
 
+    def test_ext_silk_fine_and_amber_edge_yuyv_guard_bytes(self) -> None:
+        import zlib
+
+        cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        self.assertEqual(self._call(cold_start), 0x53545231)
+
+        # Build a valid STEX v1 sector: slot 0 = Silk (0) + Fine (wire ID 5) + AmberEdge (0) + 1/16 (1).
+        ext = bytearray(512)
+        ext[0:4] = b"STEX"
+        ext[4] = 1
+        ext[5] = 0
+        struct.pack_into("<H", ext, 6, 96)
+        slot0 = 8
+        ext[slot0 + 0] = 0  # GrainTexture::Silk
+        ext[slot0 + 1] = 5  # GrainStrength::Fine (legacy wire ID 5)
+        ext[slot0 + 2] = 0  # GrainSize::Small
+        ext[slot0 + 3] = 0  # DiffusionProfile::AmberEdge
+        ext[slot0 + 4] = 1  # DiffusionGrade::Grade1_16
+        struct.pack_into("<I", ext, 508, zlib.crc32(ext[:508]))
+
+        ext_addr = MOCK_YUYV_ADDR + 0x10000
+        self.mu.mem_write(ext_addr, bytes(ext))
+        self.assertEqual(self._call(self.fn_load_config_bytes, ext_addr, 512), 0)
+
+        w, h = 64, 48
+        nbytes = w * h * 2
+        guard = b"\xA5" * 32
+        # High-contrast fixture with a bright specular block so AmberEdge 1/16 and Silk Fine both respond.
+        fixture = bytearray()
+        for y in range(h):
+            for x in range(0, w, 2):
+                bright = (20 <= x < 44) and (14 <= y < 34)
+                y0 = 248 if bright else 112
+                y1 = 248 if bright else 116
+                fixture.extend((y0, 128, y1, 128))
+        self.assertEqual(len(fixture), nbytes)
+
+        buf_addr = MOCK_YUYV_ADDR + 64
+        self.mu.mem_write(buf_addr - 32, guard)
+        self.mu.mem_write(buf_addr, bytes(fixture))
+        self.mu.mem_write(buf_addr + nbytes, guard)
+
+        stages = self._call(self.fn_process_still_frame, buf_addr, w, h)
+        self.assertNotEqual(stages, 0xFFFFFFFF)
+        # Bit 5 = grain ran; bit 16 = optical diffusion ran.
+        self.assertTrue(stages & (1 << 5), f"expected grain bit 5 in stages=0x{stages:x}")
+        self.assertTrue(stages & (1 << 16), f"expected diffusion bit 16 in stages=0x{stages:x}")
+
+        out = bytes(self.mu.mem_read(buf_addr, nbytes))
+        self.assertNotEqual(out, bytes(fixture), "Silk Fine + AmberEdge 1/16 must alter packed YUYV")
+        self.assertEqual(bytes(self.mu.mem_read(buf_addr - 32, 32)), guard)
+        self.assertEqual(bytes(self.mu.mem_read(buf_addr + nbytes, 32)), guard)
+
     def test_video_hook_lifecycle_passthrough_guard_bytes_and_still_isolation(self) -> None:
         cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
         video_hook = struct.unpack_from("<I", self.payload, 43 * 4)[0]

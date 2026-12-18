@@ -281,6 +281,7 @@ const _: () = assert!(core::mem::size_of::<DiffScratch>() <= 90 * 60 * 14 * 4);
 fn iir_2d(field: &mut [u16; FN], decay_q8: u16) {
     let inv = 256u32 - u32::from(decay_q8);
     let dec = u32::from(decay_q8);
+    // Zero-phase causal + anti-causal cascade H(z) * H(z^-1) (zero halo centroid shift).
     // Horizontal forward + backward
     for y in 0..FH {
         let row = y * FW;
@@ -292,7 +293,7 @@ fn iir_2d(field: &mut [u16; FN], decay_q8: u16) {
         acc = u32::from(field[row + FW - 1]);
         for x in (0..FW - 1).rev() {
             acc = (acc * dec + u32::from(field[row + x]) * inv) >> 8;
-            field[row + x] = ((u32::from(field[row + x]) + acc) >> 1) as u16;
+            field[row + x] = acc as u16;
         }
     }
     // Vertical forward + backward
@@ -307,16 +308,20 @@ fn iir_2d(field: &mut [u16; FN], decay_q8: u16) {
         for y in (0..FH - 1).rev() {
             let idx = y * FW + x;
             acc = (acc * dec + u32::from(field[idx]) * inv) >> 8;
-            field[idx] = ((u32::from(field[idx]) + acc) >> 1) as u16;
+            field[idx] = acc as u16;
         }
     }
 }
 
-/// Bilinearly samples a `180×120` field at exact normalized coordinates `(x, y)` in `(w, h)`.
+/// Bilinearly samples a `180×120` field at exact cell-center coordinates `(x, y)` in `(w, h)`.
 #[inline(always)]
 fn sample_bilinear(field: &[u16; FN], x: usize, y: usize, w: usize, h: usize) -> u32 {
-    let fx_q8 = (x as u64 * ((FW - 1) as u64) * 256) / (w.saturating_sub(1).max(1) as u64);
-    let fy_q8 = (y as u64 * ((FH - 1) as u64) * 256) / (h.saturating_sub(1).max(1) as u64);
+    let max_fx = ((FW - 1) * 256) as i64;
+    let max_fy = ((FH - 1) * 256) as i64;
+    let fx_q8 =
+        ((((2 * x + 1) * FW) as i64 - w as i64) * 128 / w.max(1) as i64).clamp(0, max_fx) as u64;
+    let fy_q8 =
+        ((((2 * y + 1) * FH) as i64 - h as i64) * 128 / h.max(1) as i64).clamp(0, max_fy) as u64;
     let x0 = (fx_q8 >> 8) as usize;
     let y0 = (fy_q8 >> 8) as usize;
     let x1 = (x0 + 1).min(FW - 1);
