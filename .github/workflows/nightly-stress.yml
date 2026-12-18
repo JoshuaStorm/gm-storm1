@@ -1,0 +1,64 @@
+name: Nightly & On-Demand Stress Suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      full_16mp:
+        description: "Run full 16 MP Unicorn recipe benchmarks (--full)"
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    - cron: "0 4 * * *"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  stress-and-benchmarks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GUI headers & Rust armv7a target
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libx11-dev libxkbcommon-dev
+          rustup target add armv7a-none-eabi
+          rustup component add llvm-tools-preview
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-nightly-${{ runner.os }}-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: cargo-nightly-${{ runner.os }}-
+
+      - name: Run full scene, bundle & experiment stress tests
+        run: |
+          cargo test -p gm1-sim --release --lib scenes::tests
+          cargo test -p gm1-sim --release --lib recipe_bundle::tests
+          cargo test -p gm1-sim --release --lib experiments::tests
+
+      - name: Build ARMv7-A payload & capture firmware + recipe benchmarks
+        run: |
+          cargo build -p gm1-firmware --target armv7a-none-eabi --release --bin gm1-payload
+          LLVM_BIN="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/host:/{print $2}')/bin"
+          mkdir -p build/stress_reports
+          "$LLVM_BIN/llvm-objcopy" -O binary target/armv7a-none-eabi/release/gm1-payload build/gm1-payload.bin
+          python3 -m pip install --quiet unicorn
+          python3 tools/firmware_report.py > build/stress_reports/firmware_report.json
+          if [ "${{ inputs.full_16mp }}" = "true" ]; then
+            python3 tools/recipe_bench.py --full --recipes isp organic halide dye lut33 > build/stress_reports/recipe_bench.jsonl
+          else
+            python3 tools/recipe_bench.py > build/stress_reports/recipe_bench.jsonl
+          fi
+
+      - name: Upload stress & benchmark reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-stress-reports-${{ github.sha }}
+          path: build/stress_reports/**
