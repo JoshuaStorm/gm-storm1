@@ -157,8 +157,9 @@ pub fn measure_highlight_metering(
             6
         };
 
-    let mut rec: i8 = if graded_clip.any_permille > tol.max_specular_clip_permille {
-        let excess = graded_clip.any_permille - tol.max_specular_clip_permille;
+    let peak_clip = graded_clip.any_permille.max(sensor_clip.any_permille);
+    let mut rec: i8 = if peak_clip > tol.max_specular_clip_permille {
+        let excess = peak_clip - tol.max_specular_clip_permille;
         if excess > 150 {
             -6
         } else if excess > 60 {

@@ -298,6 +298,22 @@ impl CapturedPhoto {
 
 /// Deterministic Playwright-style simulator harness combining `gm1-lut`, `gm1-ui-core`,
 /// `gm1-ui-theme`, linear RAW development, and `VirtualSdCard`.
+/// Provenance of the ungraded input analyzed by highlight metering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputProvenance {
+    /// True linear-light RAW sensor frame (`self.linear_raw` present).
+    LinearRawSensor,
+    /// Display-referred 8-bit sRGB input (no sensor headroom claim).
+    DisplaySrgb,
+}
+
+/// Snapshot returned by [`SimHarness::measure_highlights`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HighlightMeterSnapshot {
+    pub provenance: InputProvenance,
+    pub report: gm1_lut::metering::HighlightMeterReport,
+}
+
 /// Target reference source for the unified `CLONE LOOK` action.
 /// Always distinct from the camera's ungraded `source_rgb` input.
 #[derive(Debug, Clone, Copy)]
@@ -537,10 +553,67 @@ impl SimHarness {
             &studio.0,
             &mut self.working_lut,
         );
+        // Apply calibrated FilmStock curve separately from PRINT without double-applying EV.
+        let ext = *self.ui.ext();
+        if ext.film_stock != gm1_lut::film_stock::FilmStock::Off {
+            let cfg = ext.film_dev_config(0, self.ui.exposure.iso);
+            gm1_lut::film_stock::apply_film_stock_lut33(cfg, &mut self.working_lut);
+        }
         self.pipeline.mode = slot.engine_mode;
         self.pipeline.fit = fit_hybrid_isp_into(&self.working_lut, &mut self.pipeline.hybrid);
         self.ui
             .set_auto_recommend_l1_17(self.pipeline.fit.recommend_l1_17);
+    }
+
+    /// Measures per-channel highlight clipping before and after grading, accurately labeling
+    /// input provenance (`LinearRawSensor` only when backed by `linear_raw`, else `DisplaySrgb`).
+    /// Never mutates exposure or shutter state.
+    pub fn measure_highlights(&mut self) -> HighlightMeterSnapshot {
+        let provenance = if self.linear_raw.is_some() {
+            InputProvenance::LinearRawSensor
+        } else {
+            InputProvenance::DisplaySrgb
+        };
+        let w = OSD_WIDTH as usize;
+        let h = OSD_HEIGHT as usize;
+        let ev_thirds = self.ui.exposure.ev_thirds;
+        let mut ungraded = vec![0u8; w * h * 3];
+        if let Some(ref raw) = self.linear_raw {
+            raw.develop_to_srgb8(ev_thirds, &mut ungraded);
+        } else if ev_thirds == 0 {
+            ungraded.copy_from_slice(&self.source_rgb);
+        } else {
+            let gain = 2.0_f32.powf(ev_thirds as f32 / 3.0);
+            for (dst, &src) in ungraded.iter_mut().zip(self.source_rgb.iter()) {
+                *dst = ((src as f32 * gain).clamp(0.0, 255.0) + 0.5) as u8;
+            }
+        }
+        let graded = self.render_clean_preview_rgb();
+        let report = gm1_lut::metering::measure_highlight_metering(
+            &ungraded,
+            &graded,
+            gm1_lut::metering::MeteringTolerance::default(),
+        );
+        HighlightMeterSnapshot { provenance, report }
+    }
+
+    /// Returns the active finder crop rectangle (`720×480` full frame when `aspect_ratio` is `None`).
+    pub fn active_finder_crop(&self) -> gm1_lut::lens::CropRect {
+        match self.ui.ext().aspect_ratio {
+            Some(ratio) => ratio.crop_rect(OSD_WIDTH as usize, OSD_HEIGHT as usize),
+            None => gm1_lut::lens::CropRect {
+                x: 0,
+                y: 0,
+                width: OSD_WIDTH as usize,
+                height: OSD_HEIGHT as usize,
+            },
+        }
+    }
+
+    /// Maps a finder touch point `(x, y)` into active crop-local coordinates, or `None` if outside.
+    pub fn map_finder_touch_to_crop(&self, x: u16, y: u16) -> Option<(usize, usize)> {
+        self.active_finder_crop()
+            .map_point(usize::from(x), usize::from(y))
     }
 
     /// Triggers a simulated shutter capture: renders a clean full-resolution primary
@@ -596,7 +669,17 @@ impl SimHarness {
         }
 
         // Render the clean full-resolution primary photograph independently of OSD/scopes.
-        let ev_thirds = self.ui.exposure.ev_thirds;
+        let previous_ext = self.ui.ext;
+        let ev_thirds = if self.ui.ext().highlight_protect_mode
+            == gm1_ui_core::ext::HighlightProtectMode::LatchShutter
+        {
+            let snap = self.measure_highlights();
+            let latched = snap.report.recommended_ev_thirds;
+            self.ui.ext_mut().latched_ev_thirds = latched;
+            (self.ui.exposure.ev_thirds + latched).clamp(-9, 9)
+        } else {
+            self.ui.exposure.ev_thirds
+        };
         let params = self.ui.active_slot().params;
         let (cap_w, cap_h, mut cap_rgb, has_linear_halation) = match &self.fullres_source {
             Some(FullResSource::LinearRaw(raw)) => {
@@ -657,6 +740,18 @@ impl SimHarness {
             has_linear_halation,
             true,
         );
+        // Apply active aspect-ratio crop (4:3, 3:2, 1:1) identically to saved primary & contact sheet.
+        let (cap_w, cap_h, cap_rgb) = if let Some(ratio) = self.ui.ext().aspect_ratio {
+            let rect = ratio.crop_rect(cap_w, cap_h);
+            let mut cropped = vec![0u8; rect.width * rect.height * 3];
+            if gm1_lut::lens::crop_rgb8_into(&cap_rgb, cap_w, rect, &mut cropped) {
+                (rect.width, rect.height, cropped)
+            } else {
+                (cap_w, cap_h, cap_rgb)
+            }
+        } else {
+            (cap_w, cap_h, cap_rgb)
+        };
         let capture = CapturedPhoto {
             width: cap_w,
             height: cap_h,
@@ -673,10 +768,16 @@ impl SimHarness {
         }
         if let Err(error) = save(&capture, &brackets, &self.ui.config, &self.ui.tools) {
             (self.ui.config, self.ui.tools) = previous;
+            self.ui.ext = previous_ext;
             self.history[1].reset();
             self.feedback[1].reset();
             self.ui.status_toast = gm1_ui_core::FixedName::new("SAVE FAILED");
             return Err(error);
+        }
+        if self.ui.ext != previous_ext {
+            self.sd
+                .files
+                .insert(EXT_PATH.into(), self.ui.ext.encode().to_vec());
         }
         if studio_roll {
             self.sheet.record(
@@ -1111,6 +1212,16 @@ impl SimHarness {
             );
         }
 
+        // 1c. Vintage lens optical character (pre-LUT, aperture-responsive; bypassed at Off)
+        if ext.lens_profile != gm1_lut::lens::LensProfile::Off {
+            gm1_lut::lens::apply_lens_profile_rgb8(
+                rgb,
+                width,
+                height,
+                ext.lens_config(self.ui.exposure.aperture_tenths),
+            );
+        }
+
         // 2. 3D LUT
         if use_exact_working_lut {
             for px in rgb.as_chunks_mut::<3>().0 {
@@ -1259,6 +1370,14 @@ impl SimHarness {
                 height,
                 ext.diffusion_profile,
                 ext.diffusion_grade,
+            );
+        }
+        if ext.lens_profile != gm1_lut::lens::LensProfile::Off {
+            gm1_lut::lens::apply_lens_profile_yuyv(
+                yuyv,
+                width,
+                height,
+                ext.lens_config(self.ui.exposure.aperture_tenths),
             );
         }
         gm1_lut::pipeline::apply_mode_b_yuyv(&self.working_lut, yuyv);
@@ -1532,6 +1651,30 @@ impl SimHarness {
                         .unwrap()
                 },
             );
+        }
+        if let Some(ratio) = self.ui.ext().aspect_ratio {
+            let rect = ratio.crop_rect(OSD_WIDTH as usize, OSD_HEIGHT as usize);
+            let w = OSD_WIDTH as usize;
+            let h = OSD_HEIGHT as usize;
+            for y in 0..h {
+                for x in 0..w {
+                    if !rect.contains(x, y) {
+                        let i = (y * w + x) * 3;
+                        self.frame.rgb[i] >>= 2;
+                        self.frame.rgb[i + 1] >>= 2;
+                        self.frame.rgb[i + 2] >>= 2;
+                    } else if x == rect.x
+                        || x == rect.x + rect.width - 1
+                        || y == rect.y
+                        || y == rect.y + rect.height - 1
+                    {
+                        let i = (y * w + x) * 3;
+                        self.frame.rgb[i] = 240;
+                        self.frame.rgb[i + 1] = 190;
+                        self.frame.rgb[i + 2] = 60;
+                    }
+                }
+            }
         }
         let _ = self.theme.render(&vm, &mut self.frame);
         if self.loupe_zoom || self.show_perf_overlay {
@@ -6190,5 +6333,223 @@ mod tests {
         assert!(sim.trigger_shutter_capture());
         let m2 = sim.last_capture.as_ref().unwrap().pixel_hash();
         assert_ne!(m1, m2, "unlocked motion must animate across shots");
+    }
+
+    #[test]
+    fn e2e_highlight_protection_provenance_ev_suggestion_and_shutter_latch() {
+        use gm1_ui_core::ext::HighlightProtectMode;
+
+        // 1. Red sign scene on 8-bit sRGB input -> provenance MUST be DisplaySrgb (never sensor).
+        let mut red_sign = vec![36u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
+        for y in 120..360usize {
+            for x in 180..540usize {
+                let i = (y * OSD_WIDTH as usize + x) * 3;
+                red_sign[i] = 255;
+                red_sign[i + 1] = 24;
+                red_sign[i + 2] = 20;
+            }
+        }
+        let mut sim = SimHarness::new(red_sign, VirtualSdCard::with_default_luts());
+        let snap = sim.measure_highlights();
+        assert_eq!(snap.provenance, InputProvenance::DisplaySrgb);
+        assert!(
+            snap.report.sensor_clip.r_permille > 100,
+            "red sign must report clipped R channel"
+        );
+        assert_eq!(snap.report.sensor_clip.g_permille, 0);
+        assert_eq!(snap.report.sensor_clip.b_permille, 0);
+        assert!(
+            snap.report.recommended_ev_thirds < 0,
+            "clipped red sign must recommend negative EV"
+        );
+
+        // 2. Repeated preview draws must NOT alter saved exposure or latched_ev_thirds.
+        sim.ui.ext_mut().highlight_protect_mode = HighlightProtectMode::LatchShutter;
+        let ev_before = sim.ui.exposure.ev_thirds;
+        let latch_before = sim.ui.ext().latched_ev_thirds;
+        sim.wait_frames(12);
+        assert_eq!(sim.ui.exposure.ev_thirds, ev_before);
+        assert_eq!(sim.ui.ext().latched_ev_thirds, latch_before);
+
+        // 3. Shutter latches recommended EV, persists in STORM1_EXT.BIN across reboot, and
+        //    produces a darker, highlight-protected capture vs Off.
+        sim.shot_counter = 1;
+        assert!(sim.trigger_shutter_capture());
+        let latched_val = sim.ui.ext().latched_ev_thirds;
+        assert!(latched_val < 0, "shutter must latch negative EV suggestion");
+        let latched_mean: u64 = sim
+            .last_capture
+            .as_ref()
+            .unwrap()
+            .rgb
+            .iter()
+            .map(|&v| u64::from(v))
+            .sum();
+
+        sim.reboot();
+        assert_eq!(
+            sim.ui.ext().latched_ev_thirds,
+            latched_val,
+            "latched EV must persist across reboot for replay"
+        );
+
+        sim.ui.ext_mut().highlight_protect_mode = HighlightProtectMode::Off;
+        sim.shot_counter = 1;
+        assert!(sim.trigger_shutter_capture());
+        let unlatched_mean: u64 = sim
+            .last_capture
+            .as_ref()
+            .unwrap()
+            .rgb
+            .iter()
+            .map(|&v| u64::from(v))
+            .sum();
+        assert!(
+            latched_mean < unlatched_mean,
+            "latched highlight protection must reduce exposure vs Off"
+        );
+
+        // 4. Linear RAW input reports LinearRawSensor provenance.
+        let raw = crate::raw::LinearRawFrame::new(
+            OSD_WIDTH,
+            OSD_HEIGHT,
+            vec![[0.5, 0.4, 0.3]; (OSD_WIDTH * OSD_HEIGHT) as usize],
+        );
+        let mut raw_sim = SimHarness::new_with_raw(raw, VirtualSdCard::with_default_luts());
+        assert_eq!(
+            raw_sim.measure_highlights().provenance,
+            InputProvenance::LinearRawSensor
+        );
+    }
+
+    #[test]
+    fn e2e_film_stock_exposure_sweep_and_lens_character_aperture_response() {
+        use gm1_lut::film_stock::FilmStock;
+        use gm1_lut::lens::LensProfile;
+
+        let scene = generate_test_scene_rgb();
+        let mut sim = SimHarness::new(scene.clone(), VirtualSdCard::with_default_luts());
+
+        // 1. Neutral Off bypasses film stock & lens character bit-for-bit.
+        sim.shot_counter = 5;
+        assert!(sim.trigger_shutter_capture());
+        let neutral_0ev = sim.last_capture.as_ref().unwrap().pixel_hash();
+
+        // 2. Exposure sweep (-3, 0, +3 thirds = -1, 0, +1 EV) through Portra400 vs neutral:
+        //    monotonic brightness without double-applying EV, and distinct from neutral.
+        sim.ui.ext_mut().film_stock = FilmStock::Portra400;
+        sim.rebake_lut();
+        let mut stock_means = Vec::new();
+        for ev in [-3i8, 0, 3] {
+            sim.ui.exposure.ev_thirds = ev;
+            sim.shot_counter = 5;
+            assert!(sim.trigger_shutter_capture());
+            let cap = sim.last_capture.as_ref().unwrap();
+            if ev == 0 {
+                assert_ne!(cap.pixel_hash(), neutral_0ev);
+            }
+            let mean = cap.rgb.iter().map(|&v| u64::from(v)).sum::<u64>() / cap.rgb.len() as u64;
+            stock_means.push(mean);
+        }
+        assert!(
+            stock_means[0] < stock_means[1] && stock_means[1] < stock_means[2],
+            "Portra400 exposure sweep must be strictly monotonic: {stock_means:?}"
+        );
+
+        // 3. Lens profile (Helios58) responds to aperture telemetry (f/1.7 vs f/8.0) and handles
+        //    missing telemetry (aperture_tenths = 0 -> fallback f/2.0).
+        sim.ui.exposure.ev_thirds = 0;
+        sim.ui.ext_mut().film_stock = FilmStock::Off;
+        sim.rebake_lut();
+        sim.ui.ext_mut().lens_profile = LensProfile::Helios58;
+
+        sim.ui.exposure.aperture_tenths = 17; // f/1.7 telemetry
+        sim.shot_counter = 5;
+        assert!(sim.trigger_shutter_capture());
+        let h_f17 = sim.last_capture.as_ref().unwrap().pixel_hash();
+        assert_ne!(h_f17, neutral_0ev);
+
+        sim.ui.exposure.aperture_tenths = 80; // f/8.0 telemetry
+        sim.shot_counter = 5;
+        assert!(sim.trigger_shutter_capture());
+        let h_f80 = sim.last_capture.as_ref().unwrap().pixel_hash();
+        assert_ne!(
+            h_f17, h_f80,
+            "Helios58 must respond to aperture telemetry f/1.7 vs f/8.0"
+        );
+
+        sim.ui.exposure.aperture_tenths = 0; // missing telemetry -> fallback f/2.0
+        sim.shot_counter = 5;
+        assert!(sim.trigger_shutter_capture());
+        let h_fallback = sim.last_capture.as_ref().unwrap().pixel_hash();
+        assert_ne!(h_fallback, neutral_0ev);
+    }
+
+    #[test]
+    fn e2e_finder_touch_contact_sheet_and_file_aspect_match() {
+        use gm1_lut::lens::AspectRatio;
+
+        // 1. Place a bright magenta marker pixel inside the 1:1 crop near its left boundary on 720x480.
+        //    1:1 crop on 720x480 is x=120..600, y=0..480 (480x480).
+        let mut scene = vec![30u8; (OSD_WIDTH * OSD_HEIGHT * 3) as usize];
+        let mark_x = 132usize;
+        let mark_y = 240usize;
+        for dy in 0..4 {
+            for dx in 0..4 {
+                let i = ((mark_y + dy) * OSD_WIDTH as usize + (mark_x + dx)) * 3;
+                scene[i] = 250;
+                scene[i + 1] = 20;
+                scene[i + 2] = 240;
+            }
+        }
+        let mut sim = SimHarness::new(scene, VirtualSdCard::with_default_luts());
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1; // enable contact sheet
+        sim.ui.ext_mut().aspect_ratio = Some(AspectRatio::Ratio1x1);
+        sim.render_frame();
+
+        // Tap outside crop (x=40) -> None; tap on marker (x=132, y=240) -> (12, 240) in 480x480 crop.
+        assert_eq!(sim.map_finder_touch_to_crop(40, 240), None);
+        let (cx, cy) = sim
+            .map_finder_touch_to_crop(mark_x as u16, mark_y as u16)
+            .expect("marker inside 1:1 crop");
+        assert_eq!((cx, cy), (12, 240));
+
+        assert!(sim.trigger_shutter_capture());
+        let cap = sim.last_capture.as_ref().unwrap();
+        assert_eq!((cap.width, cap.height), (480, 480));
+        // Verify the marked subject pixel landed at the EXACT mapped coordinate in the saved primary!
+        let ci = (cy * cap.width + cx) * 3;
+        let bg_i = (cy * cap.width + (cx + 20)) * 3;
+        assert!(
+            cap.rgb[ci] > 90 && cap.rgb[bg_i] < 45,
+            "marker must land at exact mapped coordinate ({cx}, {cy}), got {:?} vs bg {:?}",
+            &cap.rgb[ci..ci + 3],
+            &cap.rgb[bg_i..bg_i + 3]
+        );
+        // Contact sheet recorded the shot cleanly.
+        assert_eq!(sim.sheet.count, 1);
+
+        // 2. Portrait (480x720) and odd (333x221) source dimensions across 4:3, 3:2, 1:1.
+        for (src_w, src_h) in [(480usize, 720usize), (333usize, 221usize)] {
+            let src = vec![96u8; src_w * src_h * 3];
+            for ratio in AspectRatio::ALL {
+                let mut s = SimHarness::new_with_fullres_rgb(
+                    src_w,
+                    src_h,
+                    src.clone(),
+                    VirtualSdCard::with_default_luts(),
+                );
+                s.ui.ext_mut().aspect_ratio = Some(ratio);
+                assert!(s.trigger_shutter_capture());
+                let c = s.last_capture.as_ref().unwrap();
+                let expected = ratio.crop_rect(src_w, src_h);
+                assert_eq!(
+                    (c.width, c.height),
+                    (expected.width, expected.height),
+                    "saved dimensions must match crop_rect for {src_w}x{src_h} {ratio:?}"
+                );
+                assert_eq!(c.width % 2, 0, "cropped width must stay even-aligned");
+            }
+        }
     }
 }

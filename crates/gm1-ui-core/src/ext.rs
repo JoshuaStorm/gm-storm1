@@ -9,7 +9,7 @@ use gm1_lut::diffusion::{DiffusionGrade, DiffusionProfile};
 use gm1_lut::film_stock::{FilmDevConfig, FilmStock};
 use gm1_lut::glitch_fx::{ExtremeRack, RACK_SERIALIZED_BYTES};
 use gm1_lut::grain_textures::{GrainTexture, GrainTextureConfig};
-use gm1_lut::lens::{AspectRatio, LensProfile};
+use gm1_lut::lens::{AspectRatio, LensConfig, LensProfile};
 use gm1_lut::{GrainSize, GrainStrength};
 
 use super::{crc32_ieee, Crc32, CUSTOM_SLOT_COUNT};
@@ -82,7 +82,8 @@ pub struct SlotExt {
     pub lens_profile: LensProfile,
     /// Aperture in tenths of an f-stop (`0` = use lens telemetry/default; e.g. `17` = f/1.7).
     pub lens_aperture_tenths: u8,
-    pub aspect_ratio: AspectRatio,
+    /// Optional framing crop (`None` = sensor/source native; `Some(4:3 | 3:2 | 1:1)` crops finder, touch, sheet & primary).
+    pub aspect_ratio: Option<AspectRatio>,
     pub highlight_protect_mode: HighlightProtectMode,
     pub highlight_headroom_target: u8,
     /// Latched adaptive EV adjustment in 1/3-stop increments recorded at shutter time.
@@ -108,7 +109,7 @@ impl Default for SlotExt {
             film_bloom: 0,
             lens_profile: LensProfile::Off,
             lens_aperture_tenths: 0,
-            aspect_ratio: AspectRatio::Ratio4x3,
+            aspect_ratio: None,
             highlight_protect_mode: HighlightProtectMode::Off,
             highlight_headroom_target: 0,
             latched_ev_thirds: 0,
@@ -141,6 +142,22 @@ impl SlotExt {
             size: self.grain_texture_size,
             seed,
             ..GrainTextureConfig::default()
+        }
+    }
+
+    /// Builds a `LensConfig` resolving explicit aperture override vs camera telemetry (fallback f/2.0).
+    pub fn lens_config(&self, telemetry_aperture_f10: u16) -> LensConfig {
+        let aperture_f10 = if self.lens_aperture_tenths > 0 {
+            u16::from(self.lens_aperture_tenths)
+        } else if telemetry_aperture_f10 > 0 {
+            telemetry_aperture_f10
+        } else {
+            20
+        };
+        LensConfig {
+            profile: self.lens_profile,
+            aperture_f10,
+            strength_pct: 100,
         }
     }
 
@@ -184,7 +201,12 @@ impl SlotExt {
         dst[13] = self.film_bloom.min(15);
         dst[14] = self.lens_profile as u8;
         dst[15] = self.lens_aperture_tenths;
-        dst[16] = self.aspect_ratio as u8;
+        dst[16] = match self.aspect_ratio {
+            None => 0,
+            Some(AspectRatio::Ratio4x3) => 1,
+            Some(AspectRatio::Ratio3x2) => 2,
+            Some(AspectRatio::Ratio1x1) => 3,
+        };
         dst[17] = self.highlight_protect_mode as u8;
         dst[18] = self.highlight_headroom_target.min(30);
         dst[19] = self.latched_ev_thirds.clamp(-9, 9) as u8;
@@ -215,7 +237,12 @@ impl SlotExt {
             film_bloom: src[13].min(15),
             lens_profile: LensProfile::from_u8(src[14]),
             lens_aperture_tenths: src[15],
-            aspect_ratio: AspectRatio::from_u8(src[16]),
+            aspect_ratio: match src[16] {
+                1 => Some(AspectRatio::Ratio4x3),
+                2 => Some(AspectRatio::Ratio3x2),
+                3 => Some(AspectRatio::Ratio1x1),
+                _ => None,
+            },
             highlight_protect_mode: HighlightProtectMode::from_u8(src[17]),
             highlight_headroom_target: src[18].min(30),
             latched_ev_thirds: (src[19] as i8).clamp(-9, 9),
@@ -321,7 +348,7 @@ mod tests {
         ext.0[0].film_cmy_filtration = [2, -1, 3];
         ext.0[0].lens_profile = LensProfile::Helios58;
         ext.0[0].lens_aperture_tenths = 20;
-        ext.0[0].aspect_ratio = AspectRatio::Ratio3x2;
+        ext.0[0].aspect_ratio = Some(AspectRatio::Ratio3x2);
         ext.0[0].highlight_protect_mode = HighlightProtectMode::LatchShutter;
         ext.0[0].highlight_headroom_target = 12;
         ext.0[0].latched_ev_thirds = -2;

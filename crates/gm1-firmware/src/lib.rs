@@ -287,6 +287,14 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
         &studio.0,
         &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
     );
+    let ext = *rt.ui.ext();
+    if ext.film_stock != gm1_lut::film_stock::FilmStock::Off {
+        let cfg = ext.film_dev_config(0, rt.ui.exposure.iso);
+        gm1_lut::film_stock::apply_film_stock_lut33(
+            cfg,
+            &mut rt.working_lut_33[..WORKING_LUT_ENTRIES],
+        );
+    }
     let fit = fit_hybrid_isp_into(
         &rt.working_lut_33[..WORKING_LUT_ENTRIES],
         &mut rt.base_hybrid,
@@ -1191,6 +1199,17 @@ unsafe fn process_frame(
             ext.diffusion_grade,
         );
         stages |= 1 << 16;
+    }
+
+    // 1c. Vintage lens optical character (pre-LUT, bypassed at Off)
+    if ext.lens_profile != gm1_lut::lens::LensProfile::Off {
+        gm1_lut::lens::apply_lens_profile_yuyv(
+            buf,
+            width,
+            height,
+            ext.lens_config(rt.ui.exposure.aperture_tenths),
+        );
+        stages |= 1 << 17;
     }
 
     // 2. Software 3D LUT (AutoHybrid skips when ModeA ISP fit error is low)
