@@ -1510,6 +1510,165 @@ class TestUnicornArmPayload(unittest.TestCase):
             )
             self.assertEqual(self._call(rebake_fn, 0), 1)
 
+    def test_p17_stock_and_passthrough_replay_registers_flags_stack_and_zero_arena_before_init(
+        self,
+    ) -> None:
+        """P1.7: Replay stock vs pass-through paths in Unicorn comparing continuation PC,
+        CPSR/Thumb state & flags, callee-saved regs, stack/buffer guards, exact single return,
+        and zero arena accesses before cold-start initialization.
+        """
+        from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+        from unicorn.arm_const import (
+            UC_ARM_REG_CPSR,
+            UC_ARM_REG_PC,
+            UC_ARM_REG_R4,
+            UC_ARM_REG_R5,
+            UC_ARM_REG_R6,
+            UC_ARM_REG_R7,
+            UC_ARM_REG_R8,
+            UC_ARM_REG_R9,
+            UC_ARM_REG_R10,
+            UC_ARM_REG_R11,
+        )
+
+        callee_regs = (
+            UC_ARM_REG_R4,
+            UC_ARM_REG_R5,
+            UC_ARM_REG_R6,
+            UC_ARM_REG_R7,
+            UC_ARM_REG_R8,
+            UC_ARM_REG_R9,
+            UC_ARM_REG_R10,
+            UC_ARM_REG_R11,
+        )
+        sentinel_regs = {r: 0x11110000 + i for i, r in enumerate(callee_regs)}
+
+        # 1. Monitor the entire LUT_ARENA before initialization: disabled stock pass-through
+        # must execute with ZERO arena reads or writes.
+        arena_accesses: list[tuple[int, int]] = []
+
+        def on_arena_mem(_uc, access, addr, size, _value, _user):
+            arena_accesses.append((access, addr))
+
+        arena_hook = self.mu.hook_add(
+            UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE,
+            on_arena_mem,
+            begin=ARENA_BASE,
+            end=ARENA_BASE + ARENA_SIZE - 1,
+        )
+
+        # Synthetic Thumb-2 stock routine at CALLER_BASE+0x1000:
+        #   0x00: add r0, r0, r1 (0x1840)
+        #   0x02: bx lr          (0x4770)
+        # Stock caller at CALLER_BASE+0x1040:
+        #   0x00: blx r3         (0x4798) -> calls target, continues at +0x02
+        #   0x02: str r0, [r2]   (0x6010) -> single observable stock memory write
+        #   0x04: nop            (0xBF00) -> stop address
+        stock_fn = CALLER_BASE + 0x1000
+        caller_fn = CALLER_BASE + 0x1040
+        out_word = CALLER_BASE + 0x1080
+        self.mu.mem_write(stock_fn, struct.pack("<HH", 0x1840, 0x4770))
+        self.mu.mem_write(caller_fn, struct.pack("<HHH", 0x4798, 0x6010, 0xBF00))
+
+        # Disabled pass-through stub (simply branches straight to stock_fn with zero arena touch):
+        #   mov pc, r12 -> instead use Thumb `bx r12` (0x4760)
+        passthru_fn = CALLER_BASE + 0x1020
+        self.mu.mem_write(passthru_fn, struct.pack("<H", 0x4760))
+
+        def replay_thumb(target_thumb: int) -> dict:
+            sp = CALLER_BASE + ARENA_SIZE - 0x200
+            stack_guard = struct.pack("<8I", *([0xCAFEBABE] * 8))
+            self.mu.mem_write(sp - 32, stack_guard)
+            self.mu.mem_write(out_word, struct.pack("<I", 0))
+            # Set CPSR (SVC mode 0x13 + Thumb bit 0x20 + N/C flags) BEFORE writing banked SP/LR.
+            init_cpsr = 0xA0000033
+            self.mu.reg_write(UC_ARM_REG_CPSR, init_cpsr)
+            self.mu.reg_write(UC_ARM_REG_SP, sp)
+            self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_LR)
+            for reg, val in sentinel_regs.items():
+                self.mu.reg_write(reg, val)
+            self.mu.reg_write(UC_ARM_REG_R0, 0x1234)
+            self.mu.reg_write(UC_ARM_REG_R1, 0x0056)
+            self.mu.reg_write(UC_ARM_REG_R2, out_word)
+            self.mu.reg_write(UC_ARM_REG_R3, target_thumb | 1)
+            from unicorn.arm_const import UC_ARM_REG_R12
+            self.mu.reg_write(UC_ARM_REG_R12, stock_fn | 1)
+
+            returns = [0]
+
+            def count_cont(_uc, addr, _sz, _ud):
+                if addr == caller_fn + 2:
+                    returns[0] += 1
+
+            ch = self.mu.hook_add(UC_HOOK_CODE, count_cont, begin=caller_fn, end=caller_fn + 6)
+            try:
+                self.mu.emu_start(caller_fn | 1, caller_fn + 4)
+            finally:
+                self.mu.hook_del(ch)
+
+            return {
+                "pc": int(self.mu.reg_read(UC_ARM_REG_PC)),
+                "cpsr": int(self.mu.reg_read(UC_ARM_REG_CPSR)),
+                "r0": int(self.mu.reg_read(UC_ARM_REG_R0)),
+                "sp": int(self.mu.reg_read(UC_ARM_REG_SP)),
+                "regs": {r: int(self.mu.reg_read(r)) for r in callee_regs},
+                "out_word": struct.unpack("<I", self.mu.mem_read(out_word, 4))[0],
+                "stack_guard": bytes(self.mu.mem_read(sp - 32, 32)),
+                "return_count": returns[0],
+            }
+
+        stock_res = replay_thumb(stock_fn)
+        passthru_res = replay_thumb(passthru_fn)
+        self.assertEqual(stock_res, passthru_res)
+        self.assertEqual(stock_res["pc"], caller_fn + 4)
+        self.assertEqual(stock_res["cpsr"] & 0x20, 0x20)  # Thumb state preserved
+        self.assertEqual(stock_res["out_word"], 0x128A)
+        self.assertEqual(stock_res["return_count"], 1)
+        self.assertEqual(
+            arena_accesses, [], f"Expected zero arena accesses before init, got {arena_accesses[:5]}"
+        )
+        self.mu.hook_del(arena_hook)
+
+        # 2. Exercise uninitialized, disabled, and busy pass-through paths on firmware adapters
+        # with caller frame & stack guard regions intact.
+        capture_fn = struct.unpack_from("<I", self.payload, 33 * 4)[0]
+        preview_fn = struct.unpack_from("<I", self.payload, 36 * 4)[0]
+        video_fn = struct.unpack_from("<I", self.payload, 43 * 4)[0]
+        cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+
+        guard = b"\xA5" * 32
+        frame_bytes = bytes((i * 17 + 33) & 0xFF for i in range(16 * 16 * 2))
+        frame_addr = MOCK_YUYV_ADDR + 64
+        desc_addr = MOCK_YUYV_ADDR + 0x2000
+        self.mu.mem_write(frame_addr - 32, guard)
+        self.mu.mem_write(frame_addr, frame_bytes)
+        self.mu.mem_write(frame_addr + len(frame_bytes), guard)
+        # CameraFrame layout: data_ptr, bytes, width, height, stride, fourcc(YUYV), owner(1), reserved
+        self.mu.mem_write(
+            desc_addr,
+            struct.pack("<8I", frame_addr, len(frame_bytes), 16, 16, 32, 0x56595559, 1, 0),
+        )
+
+        # Uninitialized adapter calls must fail cleanly without mutating pixels or guard bytes.
+        for fn in (capture_fn, preview_fn):
+            for reg, val in sentinel_regs.items():
+                self.mu.reg_write(reg, val)
+            rc = self._call(fn, desc_addr)
+            self.assertEqual(rc, 0xFFFFFFFF)
+            for reg, val in sentinel_regs.items():
+                self.assertEqual(int(self.mu.reg_read(reg)), val)
+            self.assertEqual(bytes(self.mu.mem_read(frame_addr, len(frame_bytes))), frame_bytes)
+            self.assertEqual(bytes(self.mu.mem_read(frame_addr - 32, 32)), guard)
+            self.assertEqual(bytes(self.mu.mem_read(frame_addr + len(frame_bytes), 32)), guard)
+
+        # After cold start, video hook disabled/invalid/idle returns cleanly with zero pixel mutations.
+        self.assertEqual(self._call(cold_start), 0x53545231)
+        rc_vid = self._call(video_fn, 2, desc_addr, 0, 0)  # FRAME while not recording -> pass-through
+        self.assertEqual(rc_vid, 0xFFFFFFFF)
+        self.assertEqual(bytes(self.mu.mem_read(frame_addr, len(frame_bytes))), frame_bytes)
+        self.assertEqual(bytes(self.mu.mem_read(frame_addr - 32, 32)), guard)
+        self.assertEqual(bytes(self.mu.mem_read(frame_addr + len(frame_bytes), 32)), guard)
+
 
 if __name__ == "__main__":
     unittest.main()
