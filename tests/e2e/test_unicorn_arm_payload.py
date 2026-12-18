@@ -1448,6 +1448,68 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(bytes(self.mu.mem_read(buf_addr - 32, 32)), guard)
             self.assertEqual(bytes(self.mu.mem_read(buf_addr + nbytes, 32)), guard)
 
+    def test_ext_darkroom_film_stocks_and_all_lens_profiles_yuyv_guard_bytes(self) -> None:
+        import zlib
+
+        cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        self.assertEqual(self._call(cold_start), 0x53545231)
+
+        w, h = 32, 24
+        nbytes = w * h * 2
+        guard = b"\xA5" * 32
+        fixture = bytearray()
+        for y in range(h):
+            for x in range(0, w, 2):
+                bright = (10 <= x < 22) and (6 <= y < 18)
+                y0 = 232 if bright else 76 + ((x * 5 + y * 3) % 60)
+                y1 = 232 if bright else 80 + ((x * 5 + y * 3) % 60)
+                u = 160 if bright else 118
+                v = 185 if bright else 134
+                fixture.extend((y0, u, y1, v))
+        self.assertEqual(len(fixture), nbytes)
+
+        ext_addr = MOCK_YUYV_ADDR + 0x10000
+        buf_addr = MOCK_YUYV_ADDR + 64
+        self.mu.mem_write(buf_addr - 32, guard)
+        self.mu.mem_write(buf_addr + nbytes, guard)
+
+        def run_stex(fields: dict[int, int]) -> bytes:
+            ext = bytearray(512)
+            ext[0:4] = b"STEX"
+            ext[4] = 1
+            ext[5] = 0
+            struct.pack_into("<H", ext, 6, 96)
+            for off, val in fields.items():
+                ext[8 + off] = val & 0xFF
+            struct.pack_into("<I", ext, 508, zlib.crc32(ext[:508]))
+            self.mu.mem_write(ext_addr, bytes(ext))
+            self.assertEqual(self._call(self.fn_load_config_bytes, ext_addr, 512), 0)
+            self.mu.mem_write(buf_addr, bytes(fixture))
+            stages = self._call(self.fn_process_still_frame, buf_addr, w, h)
+            self.assertNotEqual(stages, 0xFFFFFFFF)
+            self.assertEqual(bytes(self.mu.mem_read(buf_addr - 32, 32)), guard)
+            self.assertEqual(bytes(self.mu.mem_read(buf_addr + nbytes, 32)), guard)
+            return bytes(self.mu.mem_read(buf_addr, nbytes))
+
+        # 1. Exercise all 5 non-Off LensProfile modes on packed YUYV with guard bytes verified.
+        for lens_id in (1, 2, 3, 4, 5):
+            out_lens = run_stex({14: lens_id, 15: 17})
+            self.assertNotEqual(out_lens, bytes(fixture), f"lens_id={lens_id} must alter YUYV")
+
+        # 2. Exercise Virtual Darkroom film stocks + dev processes + print responses via 33^3 LUT rebake.
+        rebake_fn = struct.unpack_from("<I", self.payload, 7 * 4)[0]
+        for stock_id, proc_id, print_id in ((1, 1, 1), (2, 2, 2), (3, 3, 0), (4, 4, 1)):
+            run_stex(
+                {
+                    5: stock_id,
+                    6: 2,  # +2 EV push
+                    56: proc_id,
+                    57: print_id,
+                    58: 4,  # yellow_filter
+                }
+            )
+            self.assertEqual(self._call(rebake_fn, 0), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
