@@ -33,6 +33,7 @@ class TestArmStackBudget(unittest.TestCase):
         self.assertGreaterEqual(resources["code_cave_free_bytes"], 0)
         self.assertEqual(resources["dispatch_words"]["41"], "gm1_snap_position")
         self.assertEqual(resources["dispatch_words"]["42"], "gm1_capture_to_sink")
+        self.assertEqual(resources["dispatch_words"]["43"], "gm1_video_hook")
         (ROOT / "build/firmware-report.json").write_text(json.dumps(resources, indent=2) + "\n")
         self.assertGreater(report["function_count"], 20)
         self.assertIn("gm1_apply_grain_yuyv", report["entries"])

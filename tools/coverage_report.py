@@ -416,7 +416,7 @@ EXPECTED_ARM_EXPORTS = frozenset({
     "gm1_save_slot", "gm1_shot_metadata", "gm1_slider_preview_10",
     "gm1_snap_position", "gm1_storm1_entry", "gm1_sync_camera_telemetry",
     "gm1_sync_hud_sensors", "gm1_tick_live_view", "gm1_tools_io",
-    "gm1_update_histogram_yuyv", "gm1_upload_identity_isp_lut",
+    "gm1_update_histogram_yuyv", "gm1_upload_identity_isp_lut", "gm1_video_hook",
 })
 
 

@@ -3337,3 +3337,29 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `fx_glitch_bent_cmos`: 58.3 insns/px | 720x480: 63.4-135.1 ms
 - `lab_tape_sensor_echo_64x32`: 2,510,776 insns for warm 64x32 preview
 
+## 2026-12-17 18:57 — `41bf752` (pre-commit; staged: camera.rs, lib.rs, diffusion.rs, grain_textures.rs, +12 more)
+- `payload_size_bytes`: 321980 B (71.46% of 440 KiB cave)
+- `workflow_boot_init`: 1,564,690 insns | est 4.89-10.43 ms
+- `workflow_1btn_iso_dial_tick`: 490 insns | est 0.0015-0.0033 ms
+- `workflow_hud_render_720x480`: 615,691 insns (194,397 px, 20,070 DCCMVAC) | est 2.33-4.91 ms
+- `workflow_isp_lut_upload_10x10x10`: 8,369 insns (236 DCCMVAC) | est 0.031-0.065 ms
+- `workflow_slider_preview_10_fast`: 58,369 insns | est 0.187-0.399 ms
+- `workflow_slider_rebake_33_and_solve`: 573,220 insns | est 1.80-3.83 ms
+- `workflow_mode_b_yuyv_720x480_est`: 91.2 insns/px (31,535,662 insns) | est 99.0-211.1 ms
+- `workflow_mode_b_still_16mp_est`: 91.2 insns/px (1,444,765,497 insns) | est 4535-9671 ms
+- `grain_fast_hash_small`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_fast_hash_large`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_organic_halide_small`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_organic_halide_large`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_blue_noise_small`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_blue_noise_large`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_halide_coprime_small`: 4.7 insns/px | 720x480: 5.5-11.7 ms | 16MP: 253-538 ms
+- `grain_halide_coprime_large`: 4.7 insns/px | 720x480: 5.5-11.7 ms | 16MP: 253-538 ms
+- `grain_color_dye_cloud_small`: 9.7 insns/px | 720x480: 10.9-23.3 ms | 16MP: 501-1066 ms
+- `grain_color_dye_cloud_large`: 9.7 insns/px | 720x480: 10.9-23.3 ms | 16MP: 501-1066 ms
+- `workflow_mode_b17_l1_est`: 157.1 insns/px | 720x480: 170.1-362.7 ms | 16MP: 7791-16617 ms
+- `fx_halation_cine800t`: 224.2 insns/px | 720x480: 242.6-517.4 ms
+- `fx_light_leak_dual`: 36.1 insns/px | 720x480: 39.5-84.1 ms
+- `fx_glitch_bent_cmos`: 58.3 insns/px | 720x480: 63.4-135.1 ms
+- `lab_tape_sensor_echo_64x32`: 2,510,776 insns for warm 64x32 preview
+
