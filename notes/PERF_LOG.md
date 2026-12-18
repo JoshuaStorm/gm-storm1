@@ -3701,3 +3701,29 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `fx_glitch_bent_cmos`: 58.3 insns/px | 720x480: 63.4-135.1 ms
 - `lab_tape_sensor_echo_64x32`: 2,511,308 insns for warm 64x32 preview
 
+## 2026-12-17 21:45 — `e58f30e` (pre-commit; staged: render_fuji_gallery.rs, fuji_forest_nostalgic_weak.jpg, fuji_gothic_classic_neg_strong.jpg, fuji_ivy_stone_classic_neg_strong.jpg, +6 more)
+- `payload_size_bytes`: 392612 B (87.14% of 440 KiB cave)
+- `workflow_boot_init`: 1,565,579 insns | est 4.89-10.44 ms
+- `workflow_1btn_iso_dial_tick`: 642 insns | est 0.0020-0.0043 ms
+- `workflow_hud_render_720x480`: 616,006 insns (194,397 px, 20,070 DCCMVAC) | est 2.33-4.91 ms
+- `workflow_isp_lut_upload_10x10x10`: 8,369 insns (236 DCCMVAC) | est 0.031-0.065 ms
+- `workflow_slider_preview_10_fast`: 58,369 insns | est 0.187-0.399 ms
+- `workflow_slider_rebake_33_and_solve`: 568,884 insns | est 1.78-3.80 ms
+- `workflow_mode_b_yuyv_720x480_est`: 91.2 insns/px (31,535,662 insns) | est 99.0-211.1 ms
+- `workflow_mode_b_still_16mp_est`: 91.2 insns/px (1,444,765,497 insns) | est 4535-9671 ms
+- `grain_fast_hash_small`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_fast_hash_large`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_organic_halide_small`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_organic_halide_large`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_blue_noise_small`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_blue_noise_large`: 4.2 insns/px | 720x480: 4.9-10.4 ms | 16MP: 225-478 ms
+- `grain_halide_coprime_small`: 4.7 insns/px | 720x480: 5.5-11.7 ms | 16MP: 253-538 ms
+- `grain_halide_coprime_large`: 4.7 insns/px | 720x480: 5.5-11.7 ms | 16MP: 253-538 ms
+- `grain_color_dye_cloud_small`: 9.8 insns/px | 720x480: 11.0-23.5 ms | 16MP: 505-1075 ms
+- `grain_color_dye_cloud_large`: 9.8 insns/px | 720x480: 11.0-23.5 ms | 16MP: 505-1075 ms
+- `workflow_mode_b17_l1_est`: 156.1 insns/px | 720x480: 169.0-360.4 ms | 16MP: 7741-16512 ms
+- `fx_halation_cine800t`: 224.2 insns/px | 720x480: 242.6-517.5 ms
+- `fx_light_leak_dual`: 36.1 insns/px | 720x480: 39.5-84.1 ms
+- `fx_glitch_bent_cmos`: 58.3 insns/px | 720x480: 63.4-135.1 ms
+- `lab_tape_sensor_echo_64x32`: 2,511,308 insns for warm 64x32 preview
+
