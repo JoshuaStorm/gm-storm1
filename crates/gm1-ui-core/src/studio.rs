@@ -22,6 +22,7 @@ pub const PAGES: &[&str] = &[
     "RECIPES",
     "SHOOTING",
     "HALATION + GRAIN",
+    "FILM + OPTICS + FX",
 ];
 pub const LABELS: &[[&str; 10]] = &[
     [
@@ -240,6 +241,18 @@ pub const LABELS: &[[&str; 10]] = &[
         "Diffusion",
         "Diff grade",
     ],
+    [
+        "Film stock",
+        "Push / Pull",
+        "Dev process",
+        "Print resp",
+        "Lens profile",
+        "Aspect crop",
+        "Reactive fx",
+        "React amt",
+        "React decay",
+        "Extreme fx",
+    ],
 ];
 pub const SCOPES: &[&str] = &["Off", "False color", "Zones", "Waveform", "RGB parade"];
 pub const GUIDES: &[&str] = &["Off", "65:24", "1:1", "6:7", "4:5", "16:9", "2.39:1"];
@@ -333,7 +346,9 @@ impl Studio {
 
     /// Returns true if a Studio drawer cursor selects either a `Studio` byte or an extended row.
     pub const fn is_selectable(cursor: usize) -> bool {
-        Self::setting_index(cursor).is_some() || (cursor >= 176 && cursor <= 179)
+        Self::setting_index(cursor).is_some()
+            || (cursor >= 176 && cursor <= 179)
+            || (cursor >= 180 && cursor <= 189)
     }
 
     /// Central default for every setting slot, including the non-zero neutral controls.
@@ -648,6 +663,16 @@ impl UiController {
                     ext.grain_texture_strength = gm1_lut::GrainStrength::Off;
                     ext.diffusion_profile = gm1_lut::diffusion::DiffusionProfile::AmberEdge;
                     ext.diffusion_grade = gm1_lut::diffusion::DiffusionGrade::Off;
+                } else if start == 180 {
+                    let ext = self.ext_mut();
+                    ext.film_stock = gm1_lut::film_stock::FilmStock::Off;
+                    ext.film_push_pull = 0;
+                    ext.dev_process = gm1_lut::film_stock::DevProcess::StandardC41;
+                    ext.print_response = gm1_lut::film_stock::PrintResponse::ScanNeutral;
+                    ext.lens_profile = gm1_lut::lens::LensProfile::Off;
+                    ext.aspect_ratio = Option::None;
+                    ext.reactive = gm1_lut::glitch_fx::reactive::ReactiveConfig::default();
+                    ext.set_extreme_rack(&gm1_lut::glitch_fx::ExtremeRack::default());
                 } else {
                     self.studio_mut().0[start..start + 10]
                         .copy_from_slice(&Studio::default().0[start..start + 10]);
@@ -704,6 +729,133 @@ impl UiController {
                 _ => {}
             }
             return UiSideEffect::None;
+        }
+        if (180..=189).contains(&cur) {
+            let d = i32::from(delta);
+            let ext = self.ext_mut();
+            match cur {
+                180 => {
+                    if action == Confirm {
+                        ext.film_stock = gm1_lut::film_stock::FilmStock::Off;
+                    } else {
+                        let len = gm1_lut::film_stock::FilmStock::ALL.len() as i32;
+                        let next = (ext.film_stock as i32 + d).rem_euclid(len) as u8;
+                        ext.film_stock = gm1_lut::film_stock::FilmStock::from_u8(next);
+                    }
+                }
+                181 => {
+                    ext.film_push_pull = if action == Confirm {
+                        0
+                    } else {
+                        (i32::from(ext.film_push_pull) + d).clamp(-2, 3) as i8
+                    };
+                }
+                182 => {
+                    if action == Confirm {
+                        ext.dev_process = gm1_lut::film_stock::DevProcess::StandardC41;
+                    } else {
+                        let len = gm1_lut::film_stock::DevProcess::ALL.len() as i32;
+                        let next = (ext.dev_process as i32 + d).rem_euclid(len) as u8;
+                        ext.dev_process = gm1_lut::film_stock::DevProcess::from_u8(next);
+                    }
+                }
+                183 => {
+                    if action == Confirm {
+                        ext.print_response = gm1_lut::film_stock::PrintResponse::ScanNeutral;
+                    } else {
+                        let len = gm1_lut::film_stock::PrintResponse::ALL.len() as i32;
+                        let next = (ext.print_response as i32 + d).rem_euclid(len) as u8;
+                        ext.print_response = gm1_lut::film_stock::PrintResponse::from_u8(next);
+                    }
+                }
+                184 => {
+                    if action == Confirm {
+                        ext.lens_profile = gm1_lut::lens::LensProfile::Off;
+                    } else {
+                        let len = gm1_lut::lens::LensProfile::ALL.len() as i32;
+                        let next = (ext.lens_profile as i32 + d).rem_euclid(len) as u8;
+                        ext.lens_profile = gm1_lut::lens::LensProfile::from_u8(next);
+                    }
+                }
+                185 => {
+                    if action == Confirm {
+                        ext.aspect_ratio = Option::None;
+                    } else {
+                        let cur_idx = match ext.aspect_ratio {
+                            Option::None => 0i32,
+                            Some(gm1_lut::lens::AspectRatio::Ratio4x3) => 1,
+                            Some(gm1_lut::lens::AspectRatio::Ratio3x2) => 2,
+                            Some(gm1_lut::lens::AspectRatio::Ratio1x1) => 3,
+                        };
+                        ext.aspect_ratio = match (cur_idx + d).rem_euclid(4) {
+                            1 => Some(gm1_lut::lens::AspectRatio::Ratio4x3),
+                            2 => Some(gm1_lut::lens::AspectRatio::Ratio3x2),
+                            3 => Some(gm1_lut::lens::AspectRatio::Ratio1x1),
+                            _ => Option::None,
+                        };
+                    }
+                }
+                186 => {
+                    if action == Confirm {
+                        ext.reactive.patch = gm1_lut::glitch_fx::reactive::ReactivePatch::Off;
+                    } else {
+                        let len = gm1_lut::glitch_fx::reactive::ReactivePatch::ALL.len() as i32;
+                        let next = (ext.reactive.patch as i32 + d).rem_euclid(len) as u8;
+                        ext.reactive.patch =
+                            gm1_lut::glitch_fx::reactive::ReactivePatch::from_u8(next);
+                        if ext.reactive.patch != gm1_lut::glitch_fx::reactive::ReactivePatch::Off
+                            && ext.reactive.intensity == 0
+                        {
+                            ext.reactive.intensity = 80;
+                        }
+                    }
+                }
+                187 => {
+                    ext.reactive.intensity = if action == Confirm {
+                        0
+                    } else {
+                        (i32::from(ext.reactive.intensity) + d * 10).clamp(0, 100) as u8
+                    };
+                }
+                188 => {
+                    ext.reactive.decay = if action == Confirm {
+                        6
+                    } else {
+                        (i32::from(ext.reactive.decay) + d).clamp(1, 16) as u8
+                    };
+                }
+                189 => {
+                    if action == Confirm {
+                        ext.set_extreme_rack(&gm1_lut::glitch_fx::ExtremeRack::default());
+                    } else {
+                        let rack = ext.extreme_rack();
+                        let cur_idx = if !rack.is_active() {
+                            0i32
+                        } else {
+                            gm1_lut::glitch_fx::CuratedPatch::ALL
+                                .iter()
+                                .position(|&p| {
+                                    let mut probe = gm1_lut::glitch_fx::ExtremeRack::default();
+                                    probe.load_patch(p);
+                                    probe.stages == rack.stages
+                                })
+                                .map(|i| i as i32 + 1)
+                                .unwrap_or(0)
+                        };
+                        let total = gm1_lut::glitch_fx::CuratedPatch::ALL.len() as i32 + 1;
+                        let next = (cur_idx + d).rem_euclid(total);
+                        let mut updated = gm1_lut::glitch_fx::ExtremeRack::default();
+                        if next > 0 {
+                            updated.load_patch(
+                                gm1_lut::glitch_fx::CuratedPatch::ALL[(next - 1) as usize],
+                            );
+                        }
+                        ext.set_extreme_rack(&updated);
+                    }
+                }
+                _ => {}
+            }
+            return UiSideEffect::LutParamsChanged;
         }
         let Some(i) = Studio::setting_index(cur) else {
             return UiSideEffect::None;
@@ -889,7 +1041,7 @@ fn halation_page_edits_only_tuning_bytes_and_resets() {
     for _ in 0..12 {
         ui.handle_action(CameraAction::NavigateDown);
     }
-    assert!(Studio::setting_index(usize::from(ui.studio_cursor)).is_some());
+    assert!(Studio::is_selectable(usize::from(ui.studio_cursor)));
     ui.studio_cursor = 175;
     ui.handle_action(CameraAction::DialDelta(1));
     assert_eq!(ui.studio().0[Studio::GRAIN_PLATE], 1);

@@ -220,9 +220,6 @@ pub fn apply_lens_profile_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg:
     let scale_q8 = aperture_scale_q8(cfg.aperture_f10, cfg.strength_pct);
     // SAFETY: RowScratch is padding-free byte array fitting inside scratch::WORDS * 4.
     let sc = unsafe { lease.view::<RowScratch>() };
-    let mut dst_row = [[0u8; 3]; 1]; // unused placeholder; we write directly into rgb
-
-    let _ = &mut dst_row;
     for y in 0..height {
         let row_start = y * width * 3;
         let row_bytes = &mut rgb[row_start..row_start + width * 3];
