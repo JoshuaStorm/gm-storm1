@@ -45,6 +45,12 @@ fn draw_char(img: &mut RgbImage, x0: u32, y0: u32, ch: char, color: Rgb<u8>) {
         '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
         '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
         '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
         '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
         ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
         '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
@@ -381,4 +387,303 @@ fn main() {
         .save(&novel_path)
         .unwrap_or_else(|e| panic!("save {}: {e}", novel_path.display()));
     println!("Wrote {} ({}x{})", novel_path.display(), out_w, out_h);
+
+    // Sheet 4: Full 11-engine camera arsenal on a clean Shiba portrait/fur 1:1 crop (4x3 grid).
+    let shiba_face = crop_center_256(&samples.join("fuji_shiba_classic_chrome_off.jpg"), 470, 440);
+    let make_on =
+        |src: &Vec<u8>, algo: GrainAlgorithm, strength: GrainStrength, size: GrainSize| {
+            let mut buf = src.clone();
+            apply_grain_rgb8(
+                &mut buf,
+                TILE as usize,
+                TILE as usize,
+                GrainConfig {
+                    algo,
+                    strength,
+                    size,
+                    seed: 42,
+                },
+            );
+            buf
+        };
+
+    let arsenal_specs: [(&str, Vec<u8>, Rgb<u8>); 12] = [
+        (
+            "00: OFF / CLEAN BASE",
+            shiba_face.clone(),
+            Rgb([145, 220, 255]),
+        ),
+        (
+            "01: HASH / FAST LUMA",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::FastHashLuma,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([220, 220, 220]),
+        ),
+        (
+            "02: HALIDE / ORGANIC",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::OrganicHalide,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([220, 220, 220]),
+        ),
+        (
+            "03: BLUE / BLUE NOISE",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::BlueNoiseDither,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([220, 220, 220]),
+        ),
+        (
+            "04: HALIDE+ / COPRIME",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::HalideCoprime,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([220, 220, 220]),
+        ),
+        (
+            "05: DYECLOUD / LARGE",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::ColorDyeCloud,
+                GrainStrength::Strong,
+                GrainSize::Large,
+            ),
+            Rgb([220, 220, 220]),
+        ),
+        (
+            "06: T-GRAIN / TABULAR",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::TabularTGrain,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([220, 220, 220]),
+        ),
+        (
+            "07: PRINT / SCAN",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::PrintScanGrain,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([220, 220, 220]),
+        ),
+        (
+            "08: FUJI-X / X-T30 S",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::FujiXTrans,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([255, 214, 130]),
+        ),
+        (
+            "09: POISSON / BOOLEAN",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::PoissonBoolean,
+                GrainStrength::Strong,
+                GrainSize::Large,
+            ),
+            Rgb([155, 240, 175]),
+        ),
+        (
+            "10: GABOR / ANISO",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::AnisoGabor,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([155, 240, 175]),
+        ),
+        (
+            "11: TRIPACK / CMY L",
+            make_on(
+                &shiba_face,
+                GrainAlgorithm::TripackCmy,
+                GrainStrength::Strong,
+                GrainSize::Large,
+            ),
+            Rgb([155, 240, 175]),
+        ),
+    ];
+    let grid3_h = 3 * (TILE + HDR);
+    let mut arsenal_canvas = RgbImage::from_pixel(out_w, grid3_h, Rgb([18, 19, 22]));
+    for (idx, (title, rgb, accent)) in arsenal_specs.iter().enumerate() {
+        let col = (idx as u32) % COLS;
+        let row = (idx as u32) / COLS;
+        let x0 = col * TILE;
+        let y0 = row * (TILE + HDR);
+        for y in y0..y0 + HDR {
+            for x in x0..x0 + TILE {
+                arsenal_canvas.put_pixel(x, y, Rgb([26, 28, 33]));
+            }
+        }
+        draw_label(&mut arsenal_canvas, x0 + 8, y0 + 8, title, *accent);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let p = ((y * TILE + x) * 3) as usize;
+                arsenal_canvas.put_pixel(
+                    x0 + x,
+                    y0 + HDR + y,
+                    Rgb([rgb[p], rgb[p + 1], rgb[p + 2]]),
+                );
+            }
+        }
+    }
+    let arsenal_path = root.join("docs/media/pr_grain_all_11_arsenal.png");
+    arsenal_canvas
+        .save(&arsenal_path)
+        .unwrap_or_else(|e| panic!("save {}: {e}", arsenal_path.display()));
+    println!("Wrote {} ({}x{})", arsenal_path.display(), out_w, grid3_h);
+
+    // Sheet 5: Multi-scene real-world grain showcase (Street, Architecture, Forest — 4x3 grid).
+    let street_crop = crop_center_256(&root.join("tests/testImage.jpeg"), 460, 200);
+    let arch_crop = crop_center_256(&samples.join("fuji_riverwalk_nostalgic_weak.jpg"), 460, 260);
+    let forest_crop = crop_center_256(&samples.join("fuji_forest_nostalgic_weak.jpg"), 270, 420);
+
+    let multi_specs: [(&str, Vec<u8>, Rgb<u8>); 12] = [
+        (
+            "STREET: CLEAN BASE",
+            street_crop.clone(),
+            Rgb([145, 220, 255]),
+        ),
+        (
+            "STREET: FUJI-X STR S",
+            make_on(
+                &street_crop,
+                GrainAlgorithm::FujiXTrans,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([255, 214, 130]),
+        ),
+        (
+            "STREET: POISSON L",
+            make_on(
+                &street_crop,
+                GrainAlgorithm::PoissonBoolean,
+                GrainStrength::Strong,
+                GrainSize::Large,
+            ),
+            Rgb([155, 240, 175]),
+        ),
+        (
+            "STREET: TRIPACK CMY",
+            make_on(
+                &street_crop,
+                GrainAlgorithm::TripackCmy,
+                GrainStrength::Strong,
+                GrainSize::Large,
+            ),
+            Rgb([155, 240, 175]),
+        ),
+        ("ARCH: CLEAN / REF", arch_crop.clone(), Rgb([145, 220, 255])),
+        (
+            "ARCH: FUJI-X STR L",
+            make_on(
+                &arch_crop,
+                GrainAlgorithm::FujiXTrans,
+                GrainStrength::Strong,
+                GrainSize::Large,
+            ),
+            Rgb([255, 214, 130]),
+        ),
+        (
+            "ARCH: ANISO GABOR S",
+            make_on(
+                &arch_crop,
+                GrainAlgorithm::AnisoGabor,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([155, 240, 175]),
+        ),
+        (
+            "ARCH: PRINT SCAN S",
+            make_on(
+                &arch_crop,
+                GrainAlgorithm::PrintScanGrain,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([220, 220, 220]),
+        ),
+        (
+            "FOREST: CLEAN / REF",
+            forest_crop.clone(),
+            Rgb([145, 220, 255]),
+        ),
+        (
+            "FOREST: FUJI-X WEAK S",
+            make_on(
+                &forest_crop,
+                GrainAlgorithm::FujiXTrans,
+                GrainStrength::Weak,
+                GrainSize::Small,
+            ),
+            Rgb([255, 214, 130]),
+        ),
+        (
+            "FOREST: POISSON S",
+            make_on(
+                &forest_crop,
+                GrainAlgorithm::PoissonBoolean,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([155, 240, 175]),
+        ),
+        (
+            "FOREST: T-GRAIN S",
+            make_on(
+                &forest_crop,
+                GrainAlgorithm::TabularTGrain,
+                GrainStrength::Strong,
+                GrainSize::Small,
+            ),
+            Rgb([220, 220, 220]),
+        ),
+    ];
+    let mut multi_canvas = RgbImage::from_pixel(out_w, grid3_h, Rgb([18, 19, 22]));
+    for (idx, (title, rgb, accent)) in multi_specs.iter().enumerate() {
+        let col = (idx as u32) % COLS;
+        let row = (idx as u32) / COLS;
+        let x0 = col * TILE;
+        let y0 = row * (TILE + HDR);
+        for y in y0..y0 + HDR {
+            for x in x0..x0 + TILE {
+                multi_canvas.put_pixel(x, y, Rgb([26, 28, 33]));
+            }
+        }
+        draw_label(&mut multi_canvas, x0 + 8, y0 + 8, title, *accent);
+        for y in 0..TILE {
+            for x in 0..TILE {
+                let p = ((y * TILE + x) * 3) as usize;
+                multi_canvas.put_pixel(x0 + x, y0 + HDR + y, Rgb([rgb[p], rgb[p + 1], rgb[p + 2]]));
+            }
+        }
+    }
+    let multi_path = root.join("docs/media/pr_grain_scenes_multi.png");
+    multi_canvas
+        .save(&multi_path)
+        .unwrap_or_else(|e| panic!("save {}: {e}", multi_path.display()));
+    println!("Wrote {} ({}x{})", multi_path.display(), out_w, grid3_h);
 }
