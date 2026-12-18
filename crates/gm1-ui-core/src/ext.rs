@@ -8,7 +8,7 @@
 use gm1_lut::diffusion::{DiffusionGrade, DiffusionProfile};
 use gm1_lut::film_stock::{FilmDevConfig, FilmStock};
 use gm1_lut::glitch_fx::{ExtremeRack, RACK_SERIALIZED_BYTES};
-use gm1_lut::grain_textures::GrainTexture;
+use gm1_lut::grain_textures::{GrainTexture, GrainTextureConfig};
 use gm1_lut::lens::{AspectRatio, LensProfile};
 use gm1_lut::{GrainSize, GrainStrength};
 
@@ -131,6 +131,17 @@ impl SlotExt {
     /// Stores an `ExtremeRack` configuration into the compact per-slot bytes.
     pub fn set_extreme_rack(&mut self, rack: &ExtremeRack) {
         self.extreme_rack_bytes = rack.encode();
+    }
+
+    /// Builds a `GrainTextureConfig` from this slot's extended grain controls.
+    pub fn grain_texture_config(&self, seed: u32) -> GrainTextureConfig {
+        GrainTextureConfig {
+            texture: self.grain_texture,
+            strength: self.grain_texture_strength,
+            size: self.grain_texture_size,
+            seed,
+            ..GrainTextureConfig::default()
+        }
     }
 
     /// Builds a `FilmDevConfig` strictly from `SlotExt` (never reading `Studio::NEGATIVE`).

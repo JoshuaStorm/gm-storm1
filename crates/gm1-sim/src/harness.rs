@@ -778,6 +778,7 @@ impl SimHarness {
             }
             false
         };
+        let ext = *self.ui.ext();
         if self.ui.preview_quality == gm1_lut::lab::Quality::Live {
             if !has_linear_halation && params.halation != HalationMode::Off {
                 gm1_lut::apply_halation_rgb8_tuned(
@@ -786,6 +787,15 @@ impl SimHarness {
                     h,
                     params.halation,
                     gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+                );
+            }
+            if ext.diffusion_grade != gm1_lut::diffusion::DiffusionGrade::Off {
+                gm1_lut::diffusion::apply_diffusion_rgb8(
+                    &mut rgb,
+                    w,
+                    h,
+                    ext.diffusion_profile,
+                    ext.diffusion_grade,
                 );
             }
             self.pipeline
@@ -1078,6 +1088,7 @@ impl SimHarness {
         let mut rack = params.glitch_rack;
         lab.modulate(&mut rack, rgb, false, self.ui.lab_inputs(seed, shutter));
 
+        let ext = *self.ui.ext();
         // 1. Analog highlight halation (before 3D LUT, matching firmware process_frame)
         if !already_has_linear_halation && params.halation != HalationMode::Off {
             gm1_lut::apply_halation_rgb8_tuned(
@@ -1086,6 +1097,17 @@ impl SimHarness {
                 height,
                 params.halation,
                 gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+            );
+        }
+
+        // 1b. Optical diffusion filter (pre-LUT, independent of linear halation; bypassed at Off)
+        if ext.diffusion_grade != gm1_lut::diffusion::DiffusionGrade::Off {
+            gm1_lut::diffusion::apply_diffusion_rgb8(
+                rgb,
+                width,
+                height,
+                ext.diffusion_profile,
+                ext.diffusion_grade,
             );
         }
 
@@ -1126,8 +1148,17 @@ impl SimHarness {
             gm1_lut::apply_neural_look_rgb8(rgb, width, height, params.neural_look);
         }
 
-        // 5. Film grain
-        if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
+        // 5. Film grain (calibrated texture takes precedence over legacy grain; never double-applied)
+        if ext.grain_texture_strength != GrainStrength::Off {
+            gm1_lut::grain_textures::apply_grain_texture_rgb8(
+                rgb,
+                width,
+                height,
+                ext.grain_texture_config(gm1_lut::motion_seed(&self.ui.studio().0, seed)),
+            );
+        } else if params.grain_algo != GrainAlgorithm::Off
+            && params.grain_strength != GrainStrength::Off
+        {
             apply_grain_rgb8(
                 rgb,
                 width,
@@ -1207,6 +1238,7 @@ impl SimHarness {
         let mut rack = params.glitch_rack;
         lab.modulate(&mut rack, yuyv, true, self.ui.lab_inputs(seed, shutter));
 
+        let ext = *self.ui.ext();
         if params.halation != HalationMode::Off {
             gm1_lut::apply_halation_yuyv_tuned(
                 yuyv,
@@ -1214,6 +1246,15 @@ impl SimHarness {
                 height,
                 params.halation,
                 gm1_lut::HalationTuning::from_studio(&self.ui.studio().0),
+            );
+        }
+        if ext.diffusion_grade != gm1_lut::diffusion::DiffusionGrade::Off {
+            gm1_lut::diffusion::apply_diffusion_yuyv(
+                yuyv,
+                width,
+                height,
+                ext.diffusion_profile,
+                ext.diffusion_grade,
             );
         }
         gm1_lut::pipeline::apply_mode_b_yuyv(&self.working_lut, yuyv);
@@ -1227,7 +1268,16 @@ impl SimHarness {
         if params.neural_look != gm1_lut::NeuralLookMode::Off {
             gm1_lut::apply_neural_look_yuyv(yuyv, width, height, params.neural_look);
         }
-        if params.grain_algo != GrainAlgorithm::Off && params.grain_strength != GrainStrength::Off {
+        if ext.grain_texture_strength != GrainStrength::Off {
+            gm1_lut::grain_textures::apply_grain_texture_yuyv(
+                yuyv,
+                width,
+                height,
+                ext.grain_texture_config(gm1_lut::motion_seed(&self.ui.studio().0, seed)),
+            );
+        } else if params.grain_algo != GrainAlgorithm::Off
+            && params.grain_strength != GrainStrength::Off
+        {
             gm1_lut::apply_grain_yuyv(
                 yuyv,
                 width,

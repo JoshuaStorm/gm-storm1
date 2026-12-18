@@ -8,15 +8,17 @@ use std::path::{Component, Path, PathBuf};
 use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
 
 use crate::harness::{
-    CapturedPhoto, SimHarness, VirtualSdCard, CFG_PATH, CUSTOM_LUT_DIR, LUT_DIR, TOOLS_PATH,
+    CapturedPhoto, SimHarness, VirtualSdCard, CFG_PATH, CUSTOM_LUT_DIR, EXT_PATH, LUT_DIR,
+    TOOLS_PATH,
 };
 use gm1_hal::StorageDriver;
-use gm1_ui_core::{crc32_ieee, StormConfig, STORM_CFG_BYTES};
+use gm1_ui_core::ext::{ExtToolkit, STORM_EXT_BYTES};
+use gm1_ui_core::{crc32_ieee, FixedName, StormConfig, LUT_NAME_LEN, STORM_CFG_BYTES};
 
 pub const RECIPE_BUNDLE_MAGIC: &[u8; 4] = b"GM1R";
-pub const RECIPE_BUNDLE_VERSION: u16 = 1;
+pub const RECIPE_BUNDLE_VERSION: u16 = 2;
 
-/// Metadata and portable asset bundle for a complete GM-STORM1 recipe.
+/// Metadata and portable asset bundle for a complete GM-STORM1 recipe (v1 & v2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PortableRecipe {
     pub format_version: u16,
@@ -29,8 +31,14 @@ pub struct PortableRecipe {
     pub active_slot: u8,
     pub config_sector: [u8; STORM_CFG_BYTES],
     pub tools_sector: [u8; STORM_CFG_BYTES],
+    pub ext_sector: [u8; STORM_EXT_BYTES],
     pub lut_filename: String,
+    pub lut_content_crc32: u32,
     pub lut_cube_bytes: Vec<u8>,
+    pub lut_b_filename: Option<String>,
+    pub lut_b_content_crc32: u32,
+    pub lut_b_cube_bytes: Option<Vec<u8>>,
+    pub locked_seed: Option<u32>,
 }
 
 /// Errors encountered while importing or validating a portable recipe bundle.
@@ -41,8 +49,14 @@ pub enum RecipeBundleError {
     UnsupportedVersion(u16),
     CorruptChecksum,
     MissingAsset(String),
+    AssetContentMismatch {
+        filename: String,
+        expected_crc: u32,
+        actual_crc: u32,
+    },
     InvalidConfigSector,
     InvalidToolsSector,
+    InvalidExtSector,
 }
 
 impl core::fmt::Display for RecipeBundleError {
@@ -53,14 +67,24 @@ impl core::fmt::Display for RecipeBundleError {
             Self::UnsupportedVersion(v) => write!(f, "unsupported recipe version {v}"),
             Self::CorruptChecksum => write!(f, "portable recipe CRC32 mismatch"),
             Self::MissingAsset(name) => write!(f, "missing required LUT/model asset: {name}"),
+            Self::AssetContentMismatch {
+                filename,
+                expected_crc,
+                actual_crc,
+            } => write!(
+                f,
+                "LUT asset '{filename}' content mismatch (expected 0x{expected_crc:08x}, got 0x{actual_crc:08x})"
+            ),
             Self::InvalidConfigSector => write!(f, "invalid STORM1_CFG.BIN sector"),
             Self::InvalidToolsSector => write!(f, "invalid STORM1_TOOLS.BIN sector"),
+            Self::InvalidExtSector => write!(f, "invalid STORM1_EXT.BIN sector"),
         }
     }
 }
 
 impl PortableRecipe {
-    /// Captures the active slot from `sim` into a self-contained portable recipe bundle.
+    /// Captures the active slot from `sim` into a self-contained v2 portable recipe bundle,
+    /// including dual-LUT secondary identity/content, `STORM1_EXT.BIN`, and optional locked seed.
     pub fn from_harness(
         sim: &SimHarness,
         name: &str,
@@ -69,14 +93,38 @@ impl PortableRecipe {
         favorite: bool,
     ) -> Result<Self, RecipeBundleError> {
         let slot_idx = sim.ui.config.active_slot;
+        let slot = sim.ui.active_slot();
         // Keep the editable source, including CLONE LOOK, alongside its grade.
         // A baked CUSTOM_C file would apply that grade twice on a new card.
-        let lut_filename = format!("{}.cube", sim.ui.active_slot().lut_name.as_str());
+        let lut_filename = format!("{}.cube", slot.lut_name.as_str());
         let lut_cube_bytes = sim
             .sd
             .get_bytes(&format!("{LUT_DIR}{lut_filename}"))
             .ok_or_else(|| RecipeBundleError::MissingAsset(lut_filename.clone()))?
             .to_vec();
+        let lut_content_crc32 = crc32_ieee(&lut_cube_bytes);
+
+        let (lut_b_filename, lut_b_content_crc32, lut_b_cube_bytes) =
+            if slot.params.dual_blend_pct > 0 {
+                let names = sim.sd.list_cube_names();
+                let sec_stem = names
+                    .get(slot.lut_b_index as usize)
+                    .cloned()
+                    .ok_or_else(|| {
+                        RecipeBundleError::MissingAsset(format!("lut_b_index={}", slot.lut_b_index))
+                    })?;
+                let sec_file = format!("{sec_stem}.cube");
+                let sec_bytes = sim
+                    .sd
+                    .get_bytes(&format!("{LUT_DIR}{sec_file}"))
+                    .ok_or_else(|| RecipeBundleError::MissingAsset(sec_file.clone()))?
+                    .to_vec();
+                let sec_crc = crc32_ieee(&sec_bytes);
+                (Some(sec_file), sec_crc, Some(sec_bytes))
+            } else {
+                (None, 0, None)
+            };
+
         let (total_ms, _, _, _) = sim.estimate_gm1_hardware_ms();
         Ok(Self {
             format_version: RECIPE_BUNDLE_VERSION,
@@ -89,8 +137,14 @@ impl PortableRecipe {
             active_slot: slot_idx,
             config_sector: sim.ui.config.encode(),
             tools_sector: sim.ui.tools.encode(),
+            ext_sector: sim.ui.ext.encode(),
             lut_filename,
+            lut_content_crc32,
             lut_cube_bytes,
+            lut_b_filename,
+            lut_b_content_crc32,
+            lut_b_cube_bytes,
+            locked_seed: Some(sim.shot_counter),
         })
     }
 
@@ -111,12 +165,28 @@ impl PortableRecipe {
         out.extend_from_slice(&self.tools_sector);
         out.extend_from_slice(&(self.lut_cube_bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(&self.lut_cube_bytes);
+        if self.format_version >= 2 {
+            out.extend_from_slice(&self.ext_sector);
+            out.extend_from_slice(&self.lut_content_crc32.to_le_bytes());
+            let has_seed = self.locked_seed.is_some();
+            let has_b = self.lut_b_filename.is_some() && self.lut_b_cube_bytes.is_some();
+            let flags = u8::from(has_seed) | (u8::from(has_b) << 1);
+            out.push(flags);
+            out.extend_from_slice(&self.locked_seed.unwrap_or(0).to_le_bytes());
+            if has_b {
+                push_str(&mut out, self.lut_b_filename.as_deref().unwrap_or(""));
+                out.extend_from_slice(&self.lut_b_content_crc32.to_le_bytes());
+                let b_bytes = self.lut_b_cube_bytes.as_deref().unwrap_or(&[]);
+                out.extend_from_slice(&(b_bytes.len() as u32).to_le_bytes());
+                out.extend_from_slice(b_bytes);
+            }
+        }
         let crc = crc32_ieee(&out);
         out.extend_from_slice(&crc.to_le_bytes());
         out
     }
 
-    /// Decodes and validates a portable recipe blob.
+    /// Decodes and validates a v1 or v2 portable recipe blob.
     pub fn decode(bytes: &[u8]) -> Result<Self, RecipeBundleError> {
         if bytes.len() < 16 {
             return Err(RecipeBundleError::InvalidMagic);
@@ -164,10 +234,101 @@ impl PortableRecipe {
             body[cursor + 3],
         ]) as usize;
         cursor += 4;
-        if lut_len == 0 || cursor + lut_len != body.len() {
+        if lut_len == 0 || cursor + lut_len > body.len() {
             return Err(RecipeBundleError::MissingAsset(lut_filename));
         }
         let lut_cube_bytes = body[cursor..cursor + lut_len].to_vec();
+        cursor += lut_len;
+
+        if format_version == 1 {
+            if cursor != body.len() {
+                return Err(RecipeBundleError::CorruptChecksum);
+            }
+            let lut_content_crc32 = crc32_ieee(&lut_cube_bytes);
+            return Ok(Self {
+                format_version,
+                name,
+                author_notes,
+                collection,
+                favorite,
+                exposure_suggestion_ev_thirds,
+                estimated_cost_ms,
+                active_slot,
+                config_sector,
+                tools_sector,
+                ext_sector: ExtToolkit::default().encode(),
+                lut_filename,
+                lut_content_crc32,
+                lut_cube_bytes,
+                lut_b_filename: None,
+                lut_b_content_crc32: 0,
+                lut_b_cube_bytes: None,
+                locked_seed: None,
+            });
+        }
+
+        // Format v2 trailer: ext_sector(512) + lut_crc(4) + flags(1) + seed(4) + optional secondary LUT
+        if cursor + STORM_EXT_BYTES + 4 + 1 + 4 > body.len() {
+            return Err(RecipeBundleError::CorruptChecksum);
+        }
+        let mut ext_sector = [0u8; STORM_EXT_BYTES];
+        ext_sector.copy_from_slice(&body[cursor..cursor + STORM_EXT_BYTES]);
+        cursor += STORM_EXT_BYTES;
+        if ExtToolkit::decode(&ext_sector).is_none() {
+            return Err(RecipeBundleError::InvalidExtSector);
+        }
+        let lut_content_crc32 = u32::from_le_bytes([
+            body[cursor],
+            body[cursor + 1],
+            body[cursor + 2],
+            body[cursor + 3],
+        ]);
+        cursor += 4;
+        let flags = body[cursor];
+        cursor += 1;
+        let seed_val = u32::from_le_bytes([
+            body[cursor],
+            body[cursor + 1],
+            body[cursor + 2],
+            body[cursor + 3],
+        ]);
+        cursor += 4;
+        let locked_seed = if (flags & 1) != 0 {
+            Some(seed_val)
+        } else {
+            None
+        };
+        let (lut_b_filename, lut_b_content_crc32, lut_b_cube_bytes) = if (flags & 2) != 0 {
+            let b_name = read_str(body, &mut cursor)?;
+            if cursor + 8 > body.len() {
+                return Err(RecipeBundleError::CorruptChecksum);
+            }
+            let b_crc = u32::from_le_bytes([
+                body[cursor],
+                body[cursor + 1],
+                body[cursor + 2],
+                body[cursor + 3],
+            ]);
+            cursor += 4;
+            let b_len = u32::from_le_bytes([
+                body[cursor],
+                body[cursor + 1],
+                body[cursor + 2],
+                body[cursor + 3],
+            ]) as usize;
+            cursor += 4;
+            if b_len == 0 || cursor + b_len != body.len() {
+                return Err(RecipeBundleError::MissingAsset(b_name));
+            }
+            let b_bytes = body[cursor..cursor + b_len].to_vec();
+            (Some(b_name), b_crc, Some(b_bytes))
+        } else {
+            if cursor != body.len() {
+                return Err(RecipeBundleError::CorruptChecksum);
+            }
+            (None, 0, None)
+        };
+
         Ok(Self {
             format_version,
             name,
@@ -179,8 +340,14 @@ impl PortableRecipe {
             active_slot,
             config_sector,
             tools_sector,
+            ext_sector,
             lut_filename,
+            lut_content_crc32,
             lut_cube_bytes,
+            lut_b_filename,
+            lut_b_content_crc32,
+            lut_b_cube_bytes,
+            locked_seed,
         })
     }
 
@@ -196,22 +363,155 @@ impl PortableRecipe {
         Ok(())
     }
 
-    /// Installs this portable recipe onto a `VirtualSdCard` (clean card or existing card)
-    /// so a fresh `SimHarness` boots directly into the exact saved look.
-    pub fn install_onto_sd(&self, sd: &mut VirtualSdCard) -> Result<(), RecipeBundleError> {
+    /// Validates all sectors and LUT asset content hashes before mutating any destination.
+    pub fn validate(&self) -> Result<StormConfig, RecipeBundleError> {
+        let cfg = StormConfig::decode(&self.config_sector)
+            .ok_or(RecipeBundleError::InvalidConfigSector)?;
+        if gm1_ui_core::studio::Toolkit::decode(&self.tools_sector).is_none() {
+            return Err(RecipeBundleError::InvalidToolsSector);
+        }
+        if ExtToolkit::decode(&self.ext_sector).is_none() {
+            return Err(RecipeBundleError::InvalidExtSector);
+        }
         if self.lut_cube_bytes.is_empty() {
             return Err(RecipeBundleError::MissingAsset(self.lut_filename.clone()));
         }
-        let custom_path = format!("{CUSTOM_LUT_DIR}{}", self.lut_filename);
-        let root_path = format!("{LUT_DIR}{}", self.lut_filename);
-        sd.write_file(&custom_path, &self.lut_cube_bytes)
+        let actual_a = crc32_ieee(&self.lut_cube_bytes);
+        if self.format_version >= 2 && actual_a != self.lut_content_crc32 {
+            return Err(RecipeBundleError::AssetContentMismatch {
+                filename: self.lut_filename.clone(),
+                expected_crc: self.lut_content_crc32,
+                actual_crc: actual_a,
+            });
+        }
+        let slot = &cfg.slots[cfg.active_slot as usize];
+        if slot.params.dual_blend_pct > 0 {
+            let b_name = self
+                .lut_b_filename
+                .as_ref()
+                .ok_or_else(|| RecipeBundleError::MissingAsset("secondary LUT".into()))?;
+            let b_bytes = self
+                .lut_b_cube_bytes
+                .as_ref()
+                .filter(|b| !b.is_empty())
+                .ok_or_else(|| RecipeBundleError::MissingAsset(b_name.clone()))?;
+            let actual_b = crc32_ieee(b_bytes);
+            if actual_b != self.lut_b_content_crc32 {
+                return Err(RecipeBundleError::AssetContentMismatch {
+                    filename: b_name.clone(),
+                    expected_crc: self.lut_b_content_crc32,
+                    actual_crc: actual_b,
+                });
+            }
+        }
+        Ok(cfg)
+    }
+
+    /// Resolves and installs a LUT asset onto `sd` by content identity. If the receiving card
+    /// already holds a different `.cube` under the same filename, installs under a content-hashed
+    /// stem so neither card asset is clobbered. Returns the resolved catalog stem.
+    fn resolve_or_install_lut(
+        sd: &mut VirtualSdCard,
+        filename: &str,
+        bytes: &[u8],
+        content_crc: u32,
+    ) -> Result<String, RecipeBundleError> {
+        let base_stem = filename.strip_suffix(".cube").unwrap_or(filename);
+        // 1. Check if an identical LUT (same content CRC32) already exists on the card (even if renamed).
+        for existing_stem in sd.list_cube_names() {
+            let path = format!("{LUT_DIR}{existing_stem}.cube");
+            if let Some(existing_bytes) = sd.get_bytes(&path) {
+                if crc32_ieee(existing_bytes) == content_crc && existing_bytes == bytes {
+                    return Ok(existing_stem);
+                }
+            }
+        }
+        // 2. Choose target stem: keep original name unless a different cube already occupies it.
+        let orig_path = format!("{LUT_DIR}{base_stem}.cube");
+        let resolved_stem = if sd.get_bytes(&orig_path).is_some() {
+            let suffix = format!("_{:04X}", content_crc & 0xFFFF);
+            let max_prefix = LUT_NAME_LEN.saturating_sub(suffix.len());
+            let prefix: String = base_stem.chars().take(max_prefix).collect();
+            format!("{prefix}{suffix}")
+        } else {
+            base_stem.chars().take(LUT_NAME_LEN).collect()
+        };
+        let resolved_file = format!("{resolved_stem}.cube");
+        sd.write_file(&format!("{CUSTOM_LUT_DIR}{resolved_file}"), bytes)
             .map_err(|e| RecipeBundleError::Io(e.to_string()))?;
-        sd.write_file(&root_path, &self.lut_cube_bytes)
+        sd.write_file(&format!("{LUT_DIR}{resolved_file}"), bytes)
             .map_err(|e| RecipeBundleError::Io(e.to_string()))?;
-        sd.write_file(CFG_PATH, &self.config_sector)
+        Ok(resolved_stem)
+    }
+
+    /// Atomically validates and installs this portable recipe onto a `VirtualSdCard` (clean or
+    /// reordered card), remapping primary and secondary LUT indices to match the receiving catalog.
+    /// On any error, `sd` is left completely untouched.
+    pub fn install_onto_sd(&self, sd: &mut VirtualSdCard) -> Result<(), RecipeBundleError> {
+        let mut cfg = self.validate()?;
+        let mut staged = sd.clone();
+
+        let stem_a = Self::resolve_or_install_lut(
+            &mut staged,
+            &self.lut_filename,
+            &self.lut_cube_bytes,
+            crc32_ieee(&self.lut_cube_bytes),
+        )?;
+        let stem_b = if let (Some(b_name), Some(b_bytes)) = (
+            self.lut_b_filename.as_deref(),
+            self.lut_b_cube_bytes.as_deref(),
+        ) {
+            Some(Self::resolve_or_install_lut(
+                &mut staged,
+                b_name,
+                b_bytes,
+                crc32_ieee(b_bytes),
+            )?)
+        } else {
+            None
+        };
+
+        let catalog = staged.list_cube_names();
+        let idx_a = catalog
+            .iter()
+            .position(|n| n == &stem_a)
+            .ok_or_else(|| RecipeBundleError::MissingAsset(stem_a.clone()))?;
+        let active = cfg.active_slot as usize;
+        cfg.slots[active].lut_name = FixedName::new(&stem_a);
+        cfg.slots[active].lut_index = idx_a as u8;
+        if let Some(sb) = stem_b {
+            let idx_b = catalog
+                .iter()
+                .position(|n| n == &sb)
+                .ok_or_else(|| RecipeBundleError::MissingAsset(sb.clone()))?;
+            cfg.slots[active].lut_b_index = idx_b as u8;
+        }
+
+        staged
+            .write_file(CFG_PATH, &cfg.encode())
             .map_err(|e| RecipeBundleError::Io(e.to_string()))?;
-        sd.write_file(TOOLS_PATH, &self.tools_sector)
+        staged
+            .write_file(TOOLS_PATH, &self.tools_sector)
             .map_err(|e| RecipeBundleError::Io(e.to_string()))?;
+        staged
+            .write_file(EXT_PATH, &self.ext_sector)
+            .map_err(|e| RecipeBundleError::Io(e.to_string()))?;
+        *sd = staged;
+        Ok(())
+    }
+
+    /// Atomically applies this portable recipe to a running `SimHarness`. If validation or
+    /// resolution fails, the active look, slots, and SD card remain completely unchanged.
+    pub fn apply_to_harness(&self, sim: &mut SimHarness) -> Result<(), RecipeBundleError> {
+        let mut staged_sd = sim.sd.clone();
+        self.install_onto_sd(&mut staged_sd)?;
+        sim.sd = staged_sd;
+        sim.reboot();
+        sim.ui.exposure.ev_thirds = self.exposure_suggestion_ev_thirds;
+        if let Some(seed) = self.locked_seed {
+            sim.shot_counter = seed;
+        }
+        sim.render_frame();
         Ok(())
     }
 }
@@ -815,5 +1115,151 @@ mod tests {
         assert!(image::open(partial_dir.join("shot_b.png")).is_ok());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn milestone_1_silk_fine_amber_edge_dual_lut_portable_reordered_card_and_atomic_rejection() {
+        use gm1_lut::diffusion::{DiffusionGrade, DiffusionProfile};
+        use gm1_lut::grain_textures::GrainTexture;
+
+        let portrait = generate_scene_rgb(PhotoScene::Skin, 720, 480);
+        let mut sim = SimHarness::new(portrait.clone(), VirtualSdCard::with_default_luts());
+
+        // 1. Capture untreated baseline with seed 77.
+        sim.shot_counter = 77;
+        assert!(sim.trigger_shutter_capture());
+        let untreated_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
+
+        // 2. Select dual-LUT blend (A=slot0, B=index 2, blend=35%) + Silk Fine + Amber Edge 1/16
+        //    purely through UI controls (Studio page 17: HALATION + GRAIN rows 6..9).
+        sim.select_secondary_lut(2);
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.ui.editor_field = LutEditorField::DualBlend;
+        sim.rotate_dial(7); // 0% -> 35%
+        assert_eq!(sim.view_model().lut_params.dual_blend_pct, 35);
+        sim.press_button(PhysicalButton::Playback);
+
+        sim.ui.active_screen = ActiveScreen::Studio;
+        sim.ui.studio_cursor = 176; // Grain tex (default Silk)
+        assert_eq!(sim.ui.ext().grain_texture, GrainTexture::Silk);
+        sim.press_button(PhysicalButton::DpadDown); // cursor 177: Tex str
+        sim.rotate_dial(2); // Off -> Trace -> Fine
+        assert_eq!(sim.ui.ext().grain_texture_strength, GrainStrength::Fine);
+        sim.press_button(PhysicalButton::DpadDown); // cursor 178: Diffusion (default AmberEdge)
+        assert_eq!(sim.ui.ext().diffusion_profile, DiffusionProfile::AmberEdge);
+        sim.press_button(PhysicalButton::DpadDown); // cursor 179: Diff grade
+        sim.rotate_dial(1); // Off -> 1/16
+        assert_eq!(sim.ui.ext().diffusion_grade, DiffusionGrade::Grade1_16);
+        sim.press_button(PhysicalButton::Playback); // back to LiveViewHud
+
+        // Persist config + tools + ext via SaveCustomSlot.
+        sim.ui.active_screen = ActiveScreen::LutEditorScreen;
+        sim.ui.editor_field = LutEditorField::SaveCustomSlot;
+        sim.press_button(PhysicalButton::MenuSet);
+        sim.press_button(PhysicalButton::Playback);
+
+        // Shoot backlit portrait at fixed seed 77.
+        sim.shot_counter = 77;
+        assert!(sim.trigger_shutter_capture());
+        let styled_capture = sim.last_capture.clone().unwrap();
+        let styled_hash = styled_capture.pixel_hash();
+        assert_ne!(
+            styled_hash, untreated_hash,
+            "Silk Fine + Amber Edge 1/16 must visibly change saved pixels"
+        );
+
+        // 3. Reboot and verify bit-identical capture at the same seed.
+        sim.reboot();
+        assert_eq!(sim.ui.ext().grain_texture, GrainTexture::Silk);
+        assert_eq!(sim.ui.ext().grain_texture_strength, GrainStrength::Fine);
+        assert_eq!(sim.ui.ext().diffusion_profile, DiffusionProfile::AmberEdge);
+        assert_eq!(sim.ui.ext().diffusion_grade, DiffusionGrade::Grade1_16);
+        sim.shot_counter = 77;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(
+            sim.last_capture.as_ref().unwrap().pixel_hash(),
+            styled_hash,
+            "reboot must reproduce Silk Fine + Amber Edge 1/16 bit-for-bit"
+        );
+
+        // 4. Export v2 portable recipe (with locked seed 77) and verify round-trip encode/decode.
+        sim.shot_counter = 77;
+        let bundle = PortableRecipe::from_harness(
+            &sim,
+            "SILK_AMBER_PORTRAIT",
+            "Silk Fine + Amber Edge 1/16 dual-LUT portrait",
+            "Portraits",
+            true,
+        )
+        .unwrap();
+        assert_eq!(bundle.format_version, 2);
+        assert!(bundle.lut_b_filename.is_some());
+        assert!(bundle.lut_b_cube_bytes.is_some());
+        let encoded = bundle.encode();
+        let decoded = PortableRecipe::decode(&encoded).unwrap();
+        assert_eq!(decoded, bundle);
+
+        // 5. Fresh card with a REORDERED catalog AND a same-name colliding LUT with different bytes.
+        let mut reordered_sd = VirtualSdCard::default();
+        let dummy_cube = b"TITLE \"DUMMY\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        reordered_sd
+            .write_file(&format!("{LUT_DIR}AAA_FIRST.cube"), dummy_cube)
+            .unwrap();
+        reordered_sd
+            .write_file(&format!("{LUT_DIR}AAB_SECOND.cube"), dummy_cube)
+            .unwrap();
+        let colliding_path = format!("{LUT_DIR}{}", decoded.lut_filename);
+        reordered_sd
+            .write_file(&colliding_path, dummy_cube)
+            .unwrap();
+
+        let mut fresh_sim = SimHarness::new(portrait.clone(), reordered_sd);
+        decoded.apply_to_harness(&mut fresh_sim).unwrap();
+
+        // Colliding LUT on receiving card must remain intact!
+        assert_eq!(
+            fresh_sim.sd.get_bytes(&colliding_path).unwrap(),
+            dummy_cube,
+            "importing a colliding LUT name must not overwrite an existing different cube"
+        );
+        // Locked-seed capture on fresh reordered card must match original bit-for-bit!
+        assert!(fresh_sim.trigger_shutter_capture());
+        assert_eq!(
+            fresh_sim.last_capture.as_ref().unwrap().pixel_hash(),
+            styled_hash,
+            "fresh reordered card must reproduce dual-LUT + Silk Fine + Amber Edge 1/16 bit-for-bit"
+        );
+
+        // 6. Atomic rejection: altered asset content or missing secondary LUT must NOT mutate valid slot.
+        let valid_cfg = fresh_sim.ui.config;
+        let valid_ext = fresh_sim.ui.ext;
+
+        let mut bad_crc_bundle = decoded.clone();
+        bad_crc_bundle.lut_b_cube_bytes.as_mut().unwrap()[0] ^= 0xFF;
+        assert!(matches!(
+            bad_crc_bundle.apply_to_harness(&mut fresh_sim),
+            Err(RecipeBundleError::AssetContentMismatch { .. })
+        ));
+        assert_eq!(fresh_sim.ui.config, valid_cfg);
+        assert_eq!(fresh_sim.ui.ext, valid_ext);
+
+        let mut missing_b_bundle = decoded.clone();
+        missing_b_bundle.lut_b_cube_bytes = None;
+        assert!(matches!(
+            missing_b_bundle.apply_to_harness(&mut fresh_sim),
+            Err(RecipeBundleError::MissingAsset(_))
+        ));
+        assert_eq!(fresh_sim.ui.config, valid_cfg);
+        assert_eq!(fresh_sim.ui.ext, valid_ext);
+
+        // 7. Legacy v1 single-LUT bundle remains readable and defaults ext cleanly.
+        let mut v1 = bundle.clone();
+        v1.format_version = 1;
+        let v1_bytes = v1.encode();
+        let v1_decoded = PortableRecipe::decode(&v1_bytes).unwrap();
+        assert_eq!(v1_decoded.format_version, 1);
+        assert!(ExtToolkit::decode(&v1_decoded.ext_sector)
+            .unwrap()
+            .is_neutral());
     }
 }
