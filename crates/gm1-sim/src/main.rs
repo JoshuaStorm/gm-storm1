@@ -549,6 +549,54 @@ fn main() {
         if window.is_key_pressed(Key::C, KeyRepeat::No) {
             save_photo(&mut sim, std::path::Path::new("build/shots"));
         }
+        if window.is_key_pressed(Key::P, KeyRepeat::No) {
+            if let Some(proof) =
+                gm1_sim::experiments::render_print_proof_crop(&mut sim, 0.5, 0.5, 360, 240)
+            {
+                let out_dir = PathBuf::from("build/exports");
+                let _ = std::fs::create_dir_all(&out_dir);
+                let path = out_dir.join("print_proof_1to1.png");
+                if let Some(img) = image::RgbImage::from_raw(
+                    proof.width as u32,
+                    proof.height as u32,
+                    proof.capture_proof_rgb,
+                ) {
+                    if img.save(&path).is_ok() {
+                        println!(
+                            "1:1 Print Proof ({}x{} from {}x{}) saved to {}",
+                            proof.width,
+                            proof.height,
+                            proof.full_dimensions.0,
+                            proof.full_dimensions.1,
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+        if window.is_key_pressed(Key::K, KeyRepeat::No) {
+            match gm1_sim::experiments::freeze_accident_recipe(&mut sim, "ACCIDENT_SNAP") {
+                Ok((recipe, report)) => {
+                    let out_dir = PathBuf::from("build/exports");
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let path = out_dir.join(format!("accident_{:04x}.gm1r", report.locked_seed));
+                    if let Err(e) = recipe.write_atomic(&path) {
+                        eprintln!("Failed to save frozen accident recipe: {e:?}");
+                    } else {
+                        println!(
+                            "KEEP THIS ACCIDENT saved {} (seed=0x{:04x}, history_dependent={})",
+                            path.display(),
+                            report.locked_seed,
+                            report.has_history_dependence
+                        );
+                        for reason in &report.non_reconstructible_reasons {
+                            println!("  note: {reason}");
+                        }
+                    }
+                }
+                Err(e) => eprintln!("Keep-this-accident failed: {e:?}"),
+            }
+        }
         if sim.ui.capture_busy_frames > 0 {
             sim.ui.tick_capture_progress();
             sim.render_frame();

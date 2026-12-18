@@ -1226,6 +1226,63 @@ impl ThemeColors {
                 Self::draw_text(target, 570, y + 24, color, val_str)?;
                 continue;
             }
+            if (180..=189).contains(&cursor) {
+                Self::draw_text(target, 377, y + 24, color, label)?;
+                let mut val_buf = StackStr::<24>::new();
+                match cursor {
+                    180 => {
+                        let _ = write!(val_buf, "{}", vm.ext.film_stock.label());
+                    }
+                    181 => {
+                        let _ = write!(val_buf, "{:+} EV", vm.ext.film_push_pull);
+                    }
+                    182 => {
+                        let _ = write!(val_buf, "{}", vm.ext.dev_process.label());
+                    }
+                    183 => {
+                        let _ = write!(val_buf, "{}", vm.ext.print_response.label());
+                    }
+                    184 => {
+                        let _ = write!(val_buf, "{}", vm.ext.lens_profile.label());
+                    }
+                    185 => {
+                        let s = match vm.ext.aspect_ratio {
+                            None => "OFF",
+                            Some(ar) => ar.label(),
+                        };
+                        let _ = write!(val_buf, "{}", s);
+                    }
+                    186 => {
+                        let _ = write!(val_buf, "{}", vm.ext.reactive.patch.label());
+                    }
+                    187 => {
+                        let _ = write!(val_buf, "{}%", vm.ext.reactive.intensity);
+                    }
+                    188 => {
+                        let _ = write!(val_buf, "{}", vm.ext.reactive.decay);
+                    }
+                    189 => {
+                        let rack = vm.ext.extreme_rack();
+                        let s = if !rack.is_active() {
+                            "OFF"
+                        } else {
+                            gm1_lut::glitch_fx::CuratedPatch::ALL
+                                .iter()
+                                .find(|&&p| {
+                                    let mut probe = gm1_lut::glitch_fx::ExtremeRack::default();
+                                    probe.load_patch(p);
+                                    probe.stages == rack.stages
+                                })
+                                .map(|p| p.label())
+                                .unwrap_or("CUSTOM")
+                        };
+                        let _ = write!(val_buf, "{}", s);
+                    }
+                    _ => {}
+                }
+                Self::draw_text(target, 570, y + 24, color, val_buf.as_str())?;
+                continue;
+            }
             let Some(i) = Studio::setting_index(cursor) else {
                 continue;
             };

@@ -6648,4 +6648,80 @@ mod tests {
         );
         assert_ne!(h_neon_1, h_seismic_1);
     }
+
+    #[test]
+    fn e2e_journey_19_studio_page19_film_optics_reactive_controls() {
+        use gm1_lut::film_stock::{DevProcess, FilmStock, PrintResponse};
+        use gm1_lut::glitch_fx::reactive::ReactivePatch;
+        use gm1_lut::lens::{AspectRatio, LensProfile};
+
+        let scene = crate::scenes::generate_scene_rgb(crate::scenes::PhotoScene::Skin, 720, 480);
+        let mut sim = SimHarness::new(scene, VirtualSdCard::with_default_luts());
+        sim.ui.active_slot_mut().params.opacity_pct = 0;
+        sim.rebake_lut();
+        sim.shot_counter = 5;
+        assert!(sim.trigger_shutter_capture());
+        let baseline_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
+
+        // Open Studio Page 19 ("FILM + OPTICS + FX", cursors 180..=189) and dial real controls.
+        sim.ui.active_screen = ActiveScreen::Studio;
+        sim.ui.studio_cursor = 180;
+        sim.rotate_dial(1); // FilmStock::Portra400
+        sim.press_button(PhysicalButton::DpadDown); // 181: Push/Pull
+        sim.rotate_dial(2); // +2 EV push
+        sim.press_button(PhysicalButton::DpadDown); // 182: DevProcess
+        sim.rotate_dial(1); // DevProcess::BleachBypass
+        sim.press_button(PhysicalButton::DpadDown); // 183: PrintResponse
+        sim.rotate_dial(1); // PrintResponse::OpticalFiber
+        sim.press_button(PhysicalButton::DpadDown); // 184: LensProfile
+        sim.rotate_dial(2); // LensProfile::Helios58
+        sim.press_button(PhysicalButton::DpadDown); // 185: AspectRatio
+        sim.rotate_dial(3); // AspectRatio::Ratio1x1
+        sim.press_button(PhysicalButton::DpadDown); // 186: ReactivePatch
+        sim.rotate_dial(1); // ReactivePatch::NeonFever (auto-enables intensity=80)
+        sim.press_button(PhysicalButton::DpadDown); // 187: React amt
+        sim.rotate_dial(1); // 90%
+        sim.press_button(PhysicalButton::DpadDown); // 188: React decay
+        sim.rotate_dial(2); // decay 8
+
+        assert_eq!(sim.ui.ext().film_stock, FilmStock::Portra400);
+        assert_eq!(sim.ui.ext().film_push_pull, 2);
+        assert_eq!(sim.ui.ext().dev_process, DevProcess::BleachBypass);
+        assert_eq!(sim.ui.ext().print_response, PrintResponse::OpticalFiber);
+        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Helios58);
+        assert_eq!(sim.ui.ext().aspect_ratio, Some(AspectRatio::Ratio1x1));
+        assert_eq!(sim.ui.ext().reactive.patch, ReactivePatch::NeonFever);
+        assert_eq!(sim.ui.ext().reactive.intensity, 90);
+        assert_eq!(sim.ui.ext().reactive.decay, 10);
+
+        sim.render_frame();
+        sim.shot_counter = 5;
+        assert!(sim.trigger_shutter_capture());
+        let cap1 = sim.last_capture.as_ref().unwrap().clone();
+        assert_eq!((cap1.width, cap1.height), (480, 480));
+        assert_ne!(cap1.pixel_hash(), baseline_hash);
+
+        // Reboot and confirm all Studio Page 19 controls persist and capture identically.
+        sim.reboot();
+        assert_eq!(sim.ui.ext().film_stock, FilmStock::Portra400);
+        assert_eq!(sim.ui.ext().film_push_pull, 2);
+        assert_eq!(sim.ui.ext().dev_process, DevProcess::BleachBypass);
+        assert_eq!(sim.ui.ext().print_response, PrintResponse::OpticalFiber);
+        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Helios58);
+        assert_eq!(sim.ui.ext().aspect_ratio, Some(AspectRatio::Ratio1x1));
+        assert_eq!(sim.ui.ext().reactive.patch, ReactivePatch::NeonFever);
+        assert_eq!(sim.ui.ext().reactive.intensity, 90);
+        assert_eq!(sim.ui.ext().reactive.decay, 10);
+
+        // Reset button on Studio Page 19 restores all 10 controls to neutral defaults.
+        sim.ui.active_screen = ActiveScreen::Studio;
+        sim.ui.studio_cursor = 180;
+        sim.tap(650, 459);
+        assert_eq!(sim.ui.ext().film_stock, FilmStock::Off);
+        assert_eq!(sim.ui.ext().film_push_pull, 0);
+        assert_eq!(sim.ui.ext().dev_process, DevProcess::StandardC41);
+        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Off);
+        assert_eq!(sim.ui.ext().aspect_ratio, None);
+        assert_eq!(sim.ui.ext().reactive.patch, ReactivePatch::Off);
+    }
 }
