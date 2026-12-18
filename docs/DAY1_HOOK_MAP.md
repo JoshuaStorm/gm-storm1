@@ -13,6 +13,19 @@ These are static findings and emulator observations. Stock hardware callback con
 | MN103 Opacity Cache Hook / Routine | `0x407f434a` / `0x40740000` | — | `2,188 B` table | Upstream `gm1-v11-luts.json` |
 | Unsigned Update Policy Flag (RAM) | `0x70903814` | — | 4 B | Upstream `lumix_updater` |
 
+## 1b. Memory Ownership & Address-Alias Reconciliation (P1.6 — Pre-Cold-Start Blocker)
+
+> **HARD BLOCKER BEFORE `gm1_cold_start`:** `memory.x` links `.bss` (`LUT_ARENA`, `981,428 B`) at **`0x13000000`** (the MN103 `pool10` address), whereas stock `FUN_0000823a` (`Segment_YCIn_AdrConv`) maps MN103 addresses into the ARMv7-A window via `(addr & 0x0fffffff) + 0x30000000` -> **`0x33000000`**. Do **not** execute `gm1_cold_start` (which zeroes `__bss_start..__bss_end`) on physical hardware until the ARMv7-A MMU/TTB mapping and exclusive ownership of all three regions below are demonstrated.
+
+| Region / Resource | Linked / Candidate Address | Boot | Still Shooting | Movie Mode | Standby / Wake | Ownership Status |
+|---|---|---|---|---|---|---|
+| `LUT_ARENA` (`.bss`, `1 MiB`) | `0x13000000` (`memory.x`) vs `0x33000000` (ARM candidate) | **Unknown** (may fault or alias stock RAM) | **Unknown** (`pool10` consumers unverified) | **Unknown** (adjacent to `movie_pool1` at `+0x200000`) | **Unknown** (DRAM retention / re-init untraced) | **UNPROVEN (BLOCKING)** |
+| `CODE_CAVE` (`440 KiB`) | `0x002d2000..0x00340000` in `03_armcode` | Zero-filled in decoded image | Static code region | Static code region | Must verify not reused as runtime BSS/heap | **UNPROVEN (BLOCKING)** |
+| Separate RTOS Stack (`>= 8 KiB`) | Caller-provided (`CALLER_BASE` in Unicorn) | No stock init caller yet | Max static callchain `6,416 B` (`< 8 KiB` budget) | Video hook uses separate lock/stats | Stack lifetime across wake untraced | **UNPROVEN (BLOCKING)** |
+
+- **Why existing static evidence is insufficient:** `FUN_0000823a` only demonstrates an address-translation formula for YUV DMA buffers, and zero-filled bytes in `03_armcode.decoded.bin` only show unused image space — neither proves ARMv7-A page-table permissions, exclusive DMA/RTOS ownership across camera modes, or whether `0x13000000` is even mapped on the ARM core.
+- **Same-ELF size & stack provenance:** `tests/test_arm_stack.py` regenerates `build/firmware-report.json` with `elf_sha256`, `payload_sha256`, `bss_linked_origin`, `candidate_arm_view`, `bss_bytes`, `code_cave_free_bytes`, and `max_static_callchain_bytes` from the exact same unstripped ELF and extracted binary.
+
 ## 2. Candidate `03_armcode.decoded.bin` Hook Candidates
 
 | Role | Address | Mode / Alignment | Call Graph & Verified Behavior | Trampoline Size |

@@ -28,6 +28,11 @@ class TestArmStackBudget(unittest.TestCase):
             max_frame=4096,
         )
         resources = firmware_report.summarize(elf, report)
+        self.assertEqual(len(resources["elf_sha256"]), 64)
+        self.assertEqual(len(resources["payload_sha256"]), 64)
+        self.assertEqual(resources["bss_linked_origin"], "0x13000000")
+        self.assertEqual(resources["candidate_arm_view"], "0x33000000")
+        self.assertFalse(resources["physical_memory_ownership_verified"])
         self.assertEqual(resources["bss_bytes"], size)
         self.assertGreater(resources["scratch_in_bss_bytes"], 0)
         self.assertGreaterEqual(resources["code_cave_free_bytes"], 0)
