@@ -10,7 +10,7 @@ use gm1_lut::grain_textures::GrainTexture;
 use gm1_lut::GrainStrength;
 use gm1_sim::harness::{SimHarness, VirtualSdCard};
 use gm1_sim::scenes::{generate_scene_rgb, PhotoScene};
-use gm1_ui_core::FixedName;
+use gm1_ui_core::PhysicalButton;
 use image::{ImageBuffer, Rgb};
 
 fn main() {
@@ -18,10 +18,10 @@ fn main() {
 
     let capture = |ev: i8, push: i8, proc: DevProcess, print: PrintResponse| -> Vec<u8> {
         let mut sim = SimHarness::new(scene.clone(), VirtualSdCard::with_default_luts());
-        // Bypass default B&W C1 LUT so Portra 400 + chemical processes render in full color
-        let slot = sim.ui.active_slot_mut();
-        slot.lut_name = FixedName::new("NEUTRAL");
-        slot.params.opacity_pct = 0;
+        // Select a color LUT (STANDARD via wrap from ACROS_MONO)
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.rotate_dial(-1);
+        sim.press_button(PhysicalButton::Playback);
 
         sim.ui.exposure.ev_thirds = ev;
         sim.ui.ext_mut().film_stock = FilmStock::Portra400;

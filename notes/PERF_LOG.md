@@ -3493,8 +3493,8 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `fx_glitch_bent_cmos`: 58.3 insns/px | 720x480: 63.4-135.1 ms
 - `lab_tape_sensor_echo_64x32`: 2,511,291 insns for warm 64x32 preview
 
-## 2026-12-17 19:44 — `139a9b7` (pre-commit; staged: render_pr_10_12_media.rs, render_pr_13_media.rs, pr_10_12_aspect_finder_vs_file.png, pr_10_12_film_lens_sweep.png, +1 more)
-- `payload_size_bytes`: 386384 B (85.76% of 440 KiB cave)
+## 2026-12-17 08:41 — `a9f26e0` (pre-commit; staged: lib.rs, film_stock.rs, render_pr_13_media.rs, harness.rs, +3 more)
+- `payload_size_bytes`: 385664 B (85.60% of 440 KiB cave)
 - `workflow_boot_init`: 1,565,650 insns | est 4.89-10.44 ms
 - `workflow_1btn_iso_dial_tick`: 491 insns | est 0.0015-0.0033 ms
 - `workflow_hud_render_720x480`: 615,707 insns (194,397 px, 20,070 DCCMVAC) | est 2.33-4.91 ms
@@ -3571,7 +3571,7 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `fx_glitch_bent_cmos`: 58.3 insns/px | 720x480: 63.4-135.1 ms
 - `lab_tape_sensor_echo_64x32`: 2,511,301 insns for warm 64x32 preview
 
-## 2026-12-17 20:10 — `93356f2` (pre-commit; staged: render_pr_experiments_media.rs, experiments.rs, lib.rs, pr_experiments_summary.png, +3 more)
+## 2026-12-17 20:29 — `2afb8c4` (pre-commit; staged: render_pr_13_media.rs, pr_13_virtual_darkroom.png)
 - `payload_size_bytes`: 388888 B (86.31% of 440 KiB cave)
 - `workflow_boot_init`: 1,565,579 insns | est 4.89-10.44 ms
 - `workflow_1btn_iso_dial_tick`: 642 insns | est 0.0020-0.0043 ms
