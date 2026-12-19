@@ -60,7 +60,7 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["grain_poisson_boolean_large"]["insns"], 1_900_000)
         self.assertLess(metrics["grain_aniso_gabor_large"]["insns"], 1_650_000)
         self.assertLess(metrics["grain_tripack_cmy_large"]["insns"], 3_750_000)
-        self.assertLess(metrics["fx_halation_cine800t"]["insns"], 82_000_000)
+        self.assertLess(metrics["fx_halation_cine800t"]["insns"], 53_000_000)
         self.assertLess(metrics["fx_light_leak_dual"]["insns"], 14_000_000)
         self.assertLess(metrics["fx_glitch_bent_cmos"]["insns"], 23_000_000)
 
