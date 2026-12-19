@@ -1,0 +1,33 @@
+name: Update Performance History Plot
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - notes/PERF_LOG.md
+      - tools/plot_perf_log.py
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-plot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Regenerate docs/media/perf_history.svg
+        run: python3 tools/plot_perf_log.py
+      - name: Commit updated SVG if changed
+        run: |
+          if git diff --quiet docs/media/perf_history.svg; then
+            echo "perf_history.svg is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/media/perf_history.svg
+          git commit -m "Auto-update ARMv7-A performance history plot [skip ci]"
+          git push

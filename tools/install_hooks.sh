@@ -17,7 +17,8 @@ if [[ "${GM1_SKIP_PERF_LOG:-0}" != "1" ]]; then
     PYTHON="${ROOT}/.venv/bin/python"
     [[ -x "$PYTHON" ]] || PYTHON="python3"
     "$PYTHON" tools/perf_bench.py --append-log notes/PERF_LOG.md --label "pre-commit"
-    git add notes/PERF_LOG.md
+    "$PYTHON" tools/plot_perf_log.py
+    git add notes/PERF_LOG.md docs/media/perf_history.svg
 fi
 EOF
 
