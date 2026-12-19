@@ -224,4 +224,45 @@ theorem selective_saturation_bounds (c mix mid : Int)
   have hmin : min (c * (3072 + mix) / 3072) (2 * min mid (4096 - mid)) ≤ 4096 := by omega
   omega
 
+/-- Exact 32-bit BitVec proof that Halation's exponential IIR recurrence
+    `acc + ((v - acc) >> shift)` stays strictly in `[0, 65280]` for `shift ∈ {1, 2, 3, 4}`
+    with zero wraparound and no clamp required (safe for scalar & NEON i32 vectorization). -/
+theorem halation_iir_bv32_no_clamp (acc v : BitVec 32)
+    (ha : acc ≤ 65280#32) (hv : v ≤ 65280#32) :
+    (acc + BitVec.sshiftRight (v - acc) 1) ≤ 65280#32 ∧
+    (acc + BitVec.sshiftRight (v - acc) 2) ≤ 65280#32 ∧
+    (acc + BitVec.sshiftRight (v - acc) 3) ≤ 65280#32 ∧
+    (acc + BitVec.sshiftRight (v - acc) 4) ≤ 65280#32 := by
+  bv_decide
+
+/-- Exact BitVec proof that `screen_blend_u8` is bounded in `[dst, 255]` with zero overflow
+    and preserves `dst` identically when `halo = 0`. -/
+theorem halation_screen_blend_bv_bounds (dst halo : BitVec 8) :
+    let d := dst.zeroExtend 32
+    let h := halo.zeroExtend 32
+    let out := d + (((255#32 - d) * h + 128#32) >>> 8)
+    d ≤ out ∧ out ≤ 255#32 := by
+  bv_decide
+
+theorem halation_screen_blend_zero (dst : BitVec 8) :
+    let d := dst.zeroExtend 32
+    d + (((255#32 - d) * 0#32 + 128#32) >>> 8) = d := by
+  bv_decide
+
+/-- Exact BitVec proof that `glitch_lerp_u8` stays in `[0, 255]` with exact endpoints `w=0` and `w=256`. -/
+theorem glitch_lerp_u8_bv_bounds (a b : BitVec 8) (w : BitVec 16) (hw : w ≤ 256#16) :
+    let a32 := a.zeroExtend 32
+    let b32 := b.zeroExtend 32
+    let w32 := w.zeroExtend 32
+    let out := (a32 * (256#32 - w32) + b32 * w32 + 128#32) >>> 8
+    out ≤ 255#32 := by
+  bv_decide
+
+theorem glitch_lerp_u8_endpoints (a b : BitVec 8) :
+    let a32 := a.zeroExtend 32
+    let b32 := b.zeroExtend 32
+    ((a32 * 256#32 + b32 * 0#32 + 128#32) >>> 8) = a32 ∧
+    ((a32 * 0#32 + b32 * 256#32 + 128#32) >>> 8) = b32 := by
+  bv_decide
+
 end Gm1Formal.Effects

@@ -1253,4 +1253,101 @@ mod tests {
             assert_eq!(fast, naive, "bit-exact mismatch for shift={shift}");
         }
     }
+
+    fn fnv1a64(bytes: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
+    #[test]
+    fn golden_hashes_all_halation_modes_rgb_and_yuyv_and_irregular_sizes() {
+        let make_scenes = |w: usize, h: usize| -> (std::vec::Vec<u8>, std::vec::Vec<u8>) {
+            let mut rgb = vec![0u8; w * h * 3];
+            let mut yuyv = vec![128u8; w * h * 2];
+            for y in 0..h {
+                for x in 0..w {
+                    let bright = (y < h / 5)
+                        || ((x.abs_diff(w / 3) < 4) && (y.abs_diff(h / 2) < 4))
+                        || ((x.abs_diff(w * 2 / 3) < 3) && (y.abs_diff(h * 3 / 4) < 3));
+                    let r = if bright { 252 } else { ((x * 180) / w) as u8 };
+                    let g = if bright { 248 } else { ((y * 160) / h) as u8 };
+                    let b = if bright {
+                        242
+                    } else {
+                        (((x + y) * 90) / (w + h)) as u8
+                    };
+                    let p = (y * w + x) * 3;
+                    rgb[p] = r;
+                    rgb[p + 1] = g;
+                    rgb[p + 2] = b;
+                    let yp = (y * w + x) * 2;
+                    yuyv[yp] = ((77 * r as u32 + 150 * g as u32 + 29 * b as u32) >> 8) as u8;
+                    yuyv[yp + 1] = if x % 2 == 0 {
+                        (128 + ((b as i32 - g as i32) >> 2)).clamp(0, 255) as u8
+                    } else {
+                        (128 + ((r as i32 - g as i32) >> 2)).clamp(0, 255) as u8
+                    };
+                }
+            }
+            (rgb, yuyv)
+        };
+
+        // 1. All 9 active modes at exact 180x120 field size (RGB888 + YUYV)
+        let (base_rgb, base_yuyv) = make_scenes(180, 120);
+        let mut h_rgb = 0xcbf2_9ce4_8422_2325u64;
+        let mut h_yuyv = 0xcbf2_9ce4_8422_2325u64;
+        for mode in HalationMode::ALL {
+            if mode == HalationMode::Off {
+                continue;
+            }
+            let mut r = base_rgb.clone();
+            apply_halation_rgb8(&mut r, 180, 120, mode);
+            h_rgb ^= fnv1a64(&r);
+            h_rgb = h_rgb.wrapping_mul(0x0000_0100_0000_01b3);
+
+            let mut y = base_yuyv.clone();
+            apply_halation_yuyv(&mut y, 180, 120, mode);
+            h_yuyv ^= fnv1a64(&y);
+            h_yuyv = h_yuyv.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+
+        // 2. Irregular size (196x132, exercises cached row expansion) + custom tuning
+        let (irr_rgb, irr_yuyv) = make_scenes(196, 132);
+        let custom = HalationTuning {
+            gain: 14,
+            spread: 12,
+            threshold: 5,
+            tint: 11,
+            streak: 12,
+        };
+        let mut r_irr = irr_rgb;
+        apply_halation_rgb8_tuned(&mut r_irr, 196, 132, HalationMode::Cine800T, custom);
+        let mut y_irr = irr_yuyv;
+        apply_halation_yuyv_tuned(&mut y_irr, 196, 132, HalationMode::Cine800T, custom);
+        let h_irr_rgb = fnv1a64(&r_irr);
+        let h_irr_yuyv = fnv1a64(&y_irr);
+
+        // Bit-exact golden FNV-1a hashes locking all 9 modes + irregular-width tuned path.
+        // Any performance optimization MUST preserve these exact hashes.
+        assert_eq!(
+            h_rgb, 0xf27d_433a_887e_ff18,
+            "halation 180x120 RGB golden hash mismatch"
+        );
+        assert_eq!(
+            h_yuyv, 0xe63d_6fd9_f2a2_5c42,
+            "halation 180x120 YUYV golden hash mismatch"
+        );
+        assert_eq!(
+            h_irr_rgb, 0xa59b_b331_0eb4_d336,
+            "halation 196x132 tuned RGB golden hash mismatch"
+        );
+        assert_eq!(
+            h_irr_yuyv, 0xb5a4_fb58_ff35_12e7,
+            "halation 196x132 tuned YUYV golden hash mismatch"
+        );
+    }
 }
