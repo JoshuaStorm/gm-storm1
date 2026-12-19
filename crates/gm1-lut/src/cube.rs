@@ -14,12 +14,149 @@ pub struct CubeHeader {
     pub domain_max: [f32; 3],
 }
 
-fn parse_f32_strict(tok: &str, line_no: usize) -> Result<f32, LutError> {
-    let v: f32 = tok.parse().map_err(|_| LutError::MalformedLine(line_no))?;
-    if !v.is_finite() {
-        return Err(LutError::MalformedLine(line_no));
+/// Lightweight `#![no_std]` finite ASCII float parser (supports sign, decimal, and
+/// scientific notation `[eE][+-]?digits`) without pulling `core::num::dec2flt` tables
+/// (~15 KiB) into the ARMv7-A firmware payload.
+fn parse_f32_ascii(tok: &str) -> Option<f32> {
+    let bytes = tok.as_bytes();
+    if bytes.is_empty() {
+        return None;
     }
-    Ok(v)
+    let mut i = 0;
+    let neg = match bytes[i] {
+        b'-' => {
+            i += 1;
+            true
+        }
+        b'+' => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+
+    let mut mant: u64 = 0;
+    let mut sig_digits: u32 = 0;
+    let mut saw_digit = false;
+    let mut exp10: i32 = 0;
+
+    // Integer part
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        saw_digit = true;
+        let d = (bytes[i] - b'0') as u64;
+        if mant != 0 || d != 0 {
+            if sig_digits < 18 {
+                mant = mant * 10 + d;
+                sig_digits += 1;
+            } else {
+                exp10 = exp10.saturating_add(1);
+            }
+        }
+        i += 1;
+    }
+
+    // Optional fractional part
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            saw_digit = true;
+            let d = (bytes[i] - b'0') as u64;
+            if mant != 0 || d != 0 {
+                if sig_digits < 18 {
+                    mant = mant * 10 + d;
+                    sig_digits += 1;
+                    exp10 = exp10.saturating_sub(1);
+                }
+            } else {
+                // Leading fractional zeros still shift the decimal point left.
+                exp10 = exp10.saturating_sub(1);
+            }
+            i += 1;
+        }
+    }
+
+    if !saw_digit {
+        return None;
+    }
+
+    // Optional scientific exponent
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        i += 1;
+        if i >= bytes.len() {
+            return None;
+        }
+        let exp_neg = match bytes[i] {
+            b'-' => {
+                i += 1;
+                true
+            }
+            b'+' => {
+                i += 1;
+                false
+            }
+            _ => false,
+        };
+        if i >= bytes.len() || !bytes[i].is_ascii_digit() {
+            return None;
+        }
+        let mut e: i32 = 0;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            let d = (bytes[i] - b'0') as i32;
+            e = e.saturating_mul(10).saturating_add(d).min(1000);
+            i += 1;
+        }
+        if exp_neg {
+            exp10 = exp10.saturating_sub(e);
+        } else {
+            exp10 = exp10.saturating_add(e);
+        }
+    }
+
+    if i != bytes.len() {
+        return None;
+    }
+    if mant == 0 {
+        return Some(if neg { -0.0 } else { 0.0 });
+    }
+
+    let mut val = mant as f64;
+    if exp10 > 0 {
+        let mut p = exp10 as u32;
+        let mut base = 10.0f64;
+        while p > 0 {
+            if p & 1 != 0 {
+                val *= base;
+            }
+            p >>= 1;
+            if p > 0 {
+                base *= base;
+            }
+        }
+    } else if exp10 < 0 {
+        let mut p = (-exp10) as u32;
+        let mut base = 10.0f64;
+        let mut denom = 1.0f64;
+        while p > 0 {
+            if p & 1 != 0 {
+                denom *= base;
+            }
+            p >>= 1;
+            if p > 0 {
+                base *= base;
+            }
+        }
+        val /= denom;
+    }
+
+    let out = if neg { -(val as f32) } else { val as f32 };
+    if !out.is_finite() {
+        return None;
+    }
+    Some(out)
+}
+
+fn parse_f32_strict(tok: &str, line_no: usize) -> Result<f32, LutError> {
+    parse_f32_ascii(tok).ok_or(LutError::MalformedLine(line_no))
 }
 
 fn parse_triplet(
@@ -108,7 +245,7 @@ pub fn parse_cube_header(input: &str) -> Result<CubeHeader, LutError> {
             }
             _ => {
                 // First numeric row marks end of header.
-                if first.parse::<f32>().is_ok() {
+                if parse_f32_ascii(first).is_some() {
                     break;
                 }
                 return Err(LutError::MalformedLine(line_no));
@@ -483,6 +620,27 @@ pub fn parse_any_lut_into_33<'a>(
     })
 }
 
+/// Formats a finite `f32` to 6 decimal places without pulling in `core::fmt::float`
+/// (~10.4 KiB `flt2dec` tables) into the ARMv7-A firmware payload.
+fn write_f32_fixed6<W: Write>(out: &mut W, v: f32) -> core::fmt::Result {
+    let neg = v < 0.0;
+    let scaled = ((v.abs() as f64) * 1_000_000.0 + 0.5) as u64;
+    let whole = scaled / 1_000_000;
+    let frac = scaled % 1_000_000;
+    if neg && scaled != 0 {
+        write!(out, "-{whole}.{frac:06}")
+    } else {
+        write!(out, "{whole}.{frac:06}")
+    }
+}
+
+/// Formats a Q12 (`0..=4095`) sample as `0.000000..=1.000000` using pure integer math.
+fn write_q12_fixed6<W: Write>(out: &mut W, q12: u16) -> core::fmt::Result {
+    let scaled =
+        (u32::from(q12.min(Q12_ONE)) * 1_000_000 + u32::from(Q12_ONE / 2)) / u32::from(Q12_ONE);
+    write!(out, "{}.{:06}", scaled / 1_000_000, scaled % 1_000_000)
+}
+
 /// Serializes a `33³` Q12 LUT back to standard Adobe `.cube` ASCII format.
 pub fn serialize_cube_33<W: Write>(
     lut: &Lut3DQ12<'_>,
@@ -491,29 +649,29 @@ pub fn serialize_cube_33<W: Write>(
 ) -> Result<(), LutError> {
     writeln!(out, "TITLE \"{}\"", title).map_err(|_| LutError::BufferTooSmall)?;
     writeln!(out, "LUT_3D_SIZE {}", lut.size).map_err(|_| LutError::BufferTooSmall)?;
-    writeln!(
-        out,
-        "DOMAIN_MIN {:.6} {:.6} {:.6}",
-        lut.domain_min[0], lut.domain_min[1], lut.domain_min[2]
-    )
-    .map_err(|_| LutError::BufferTooSmall)?;
-    writeln!(
-        out,
-        "DOMAIN_MAX {:.6} {:.6} {:.6}",
-        lut.domain_max[0], lut.domain_max[1], lut.domain_max[2]
-    )
-    .map_err(|_| LutError::BufferTooSmall)?;
-
-    let inv = 1.0f32 / (Q12_ONE as f32);
-    for rgb in lut.data.iter() {
-        writeln!(
-            out,
-            "{:.6} {:.6} {:.6}",
-            rgb[0] as f32 * inv,
-            rgb[1] as f32 * inv,
-            rgb[2] as f32 * inv
-        )
+    out.write_str("DOMAIN_MIN ")
         .map_err(|_| LutError::BufferTooSmall)?;
+    write_f32_fixed6(out, lut.domain_min[0]).map_err(|_| LutError::BufferTooSmall)?;
+    out.write_str(" ").map_err(|_| LutError::BufferTooSmall)?;
+    write_f32_fixed6(out, lut.domain_min[1]).map_err(|_| LutError::BufferTooSmall)?;
+    out.write_str(" ").map_err(|_| LutError::BufferTooSmall)?;
+    write_f32_fixed6(out, lut.domain_min[2]).map_err(|_| LutError::BufferTooSmall)?;
+    out.write_str("\nDOMAIN_MAX ")
+        .map_err(|_| LutError::BufferTooSmall)?;
+    write_f32_fixed6(out, lut.domain_max[0]).map_err(|_| LutError::BufferTooSmall)?;
+    out.write_str(" ").map_err(|_| LutError::BufferTooSmall)?;
+    write_f32_fixed6(out, lut.domain_max[1]).map_err(|_| LutError::BufferTooSmall)?;
+    out.write_str(" ").map_err(|_| LutError::BufferTooSmall)?;
+    write_f32_fixed6(out, lut.domain_max[2]).map_err(|_| LutError::BufferTooSmall)?;
+    out.write_str("\n").map_err(|_| LutError::BufferTooSmall)?;
+
+    for rgb in lut.data.iter() {
+        write_q12_fixed6(out, rgb[0]).map_err(|_| LutError::BufferTooSmall)?;
+        out.write_str(" ").map_err(|_| LutError::BufferTooSmall)?;
+        write_q12_fixed6(out, rgb[1]).map_err(|_| LutError::BufferTooSmall)?;
+        out.write_str(" ").map_err(|_| LutError::BufferTooSmall)?;
+        write_q12_fixed6(out, rgb[2]).map_err(|_| LutError::BufferTooSmall)?;
+        out.write_str("\n").map_err(|_| LutError::BufferTooSmall)?;
     }
     Ok(())
 }
@@ -626,5 +784,48 @@ mod tests {
         let lut_3dl = parse_any_lut_into_33("3dl", &f3dl, &mut dst).unwrap();
         assert_eq!(lut_3dl.data[0], [0, 0, 0]);
         assert!((lut_3dl.data[WORKING_LUT_ENTRIES - 1][1] as i32 - Q12_ONE as i32).abs() <= 2);
+    }
+
+    #[test]
+    fn parse_f32_ascii_and_fixed6_format_cover_edge_cases() {
+        let cases = [
+            ("0", 0.0f32),
+            ("-0.0", 0.0f32),
+            ("1", 1.0),
+            ("+0.5", 0.5),
+            (".25", 0.25),
+            ("1.", 1.0),
+            ("-0.125", -0.125),
+            ("0.000244140625", 1.0 / 4096.0),
+            ("1.25e-4", 1.25e-4),
+            ("-3.5E+2", -350.0),
+            ("1e0", 1.0),
+            ("0.999755859", 0.999_755_86),
+        ];
+        for (s, expected) in cases {
+            let got = parse_f32_ascii(s).unwrap_or_else(|| panic!("should parse {s:?}"));
+            assert!(
+                (got - expected).abs() <= 1e-6 * expected.abs().max(1.0),
+                "parse_f32_ascii({s:?}) = {got}, expected {expected}"
+            );
+        }
+        for bad in [
+            "", ".", "+", "-", "e5", "1e", "1e+", "1.2.3", "NaN", "inf", "-inf", "1.0f", "1e999",
+        ] {
+            assert!(
+                parse_f32_ascii(bad).is_none(),
+                "parse_f32_ascii({bad:?}) should fail"
+            );
+        }
+
+        let mut buf = String::new();
+        write_f32_fixed6(&mut buf, -0.25).unwrap();
+        assert_eq!(buf, "-0.250000");
+        buf.clear();
+        write_q12_fixed6(&mut buf, 0).unwrap();
+        assert_eq!(buf, "0.000000");
+        buf.clear();
+        write_q12_fixed6(&mut buf, Q12_ONE).unwrap();
+        assert_eq!(buf, "1.000000");
     }
 }
