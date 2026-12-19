@@ -307,6 +307,8 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         ("halide_coprime_large", 4, 2, 1),
         ("color_dye_cloud_small", 5, 2, 0),
         ("color_dye_cloud_large", 5, 2, 1),
+        ("tabular_tgrain_large", 6, 2, 1),
+        ("print_scan_grain_large", 7, 2, 1),
         ("fuji_xtrans_small", 8, 2, 0),
         ("fuji_xtrans_large", 8, 2, 1),
         ("poisson_boolean_large", 9, 2, 1),

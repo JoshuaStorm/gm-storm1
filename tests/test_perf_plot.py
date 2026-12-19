@@ -1,0 +1,46 @@
+"""Unit tests for tools/plot_perf_log.py (PERF_LOG.md -> SVG chart generator)."""
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import plot_perf_log  # type: ignore  # noqa: E402
+import plot_verification_coverage  # type: ignore  # noqa: E402
+
+
+class TestPerfPlot(unittest.TestCase):
+    def test_parses_perf_log_and_renders_valid_svg(self) -> None:
+        entries = plot_perf_log.parse_perf_log(ROOT / "notes" / "PERF_LOG.md")
+        self.assertGreater(len(entries), 100)
+        # Chronological ordering preserved
+        timestamps = [e.timestamp for e in entries]
+        self.assertEqual(timestamps, sorted(timestamps))
+
+        svg = plot_perf_log.render_svg(entries)
+        root = ET.fromstring(svg)
+        self.assertTrue(root.tag.endswith("svg"))
+        self.assertIn("Per-Pixel Throughput", svg)
+        self.assertIn("440 KiB Code-Cave Limit", svg)
+        self.assertNotIn("&amp;amp;", svg)
+
+    def test_renders_valid_verification_coverage_svg(self) -> None:
+        import json
+
+        records = json.loads((ROOT / "notes" / "COVERAGE_LOG.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(records), 15)
+        svg = plot_verification_coverage.render_svg(records)
+        root = ET.fromstring(svg)
+        self.assertTrue(root.tag.endswith("svg"))
+        i1 = svg.index("Layer 1: Host LLVM Line Coverage by Crate (%)")
+        i2 = svg.index("Layer 2: Unicorn ARMv7-A Bare-Metal Reachability by Hook Group (%)")
+        i3 = svg.index("Layer 3: Formal Proof Code Coverage (%)")
+        self.assertTrue(i1 < i2 < i3)
+        self.assertNotIn("&amp;amp;", svg)
+
+
+if __name__ == "__main__":
+    unittest.main()
