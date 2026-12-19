@@ -27,10 +27,7 @@ jobs:
       - name: Regenerate performance, verification and CI runtime SVGs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 tools/plot_perf_log.py
-          python3 tools/plot_verification_coverage.py
-          python3 tools/plot_ci_runtime.py --refresh
+        run: ./tools/update_plots.sh --refresh
       - name: Commit updated plots and history if changed
         run: |
           git add docs/media/perf_history.svg docs/media/verification_coverage.svg docs/media/ci_runtime.svg notes/COVERAGE_LOG.json notes/CI_RUNTIME.json

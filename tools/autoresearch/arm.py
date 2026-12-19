@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import bench
+ROOT = Path(__file__).resolve().parents[2]
 
 # name -> (gm1-lut source, function, benchmark group, local context)
 TARGETS = {
@@ -131,7 +131,7 @@ class Session:
                     "crates",
                     "tools",
                 ],
-                cwd=bench.ROOT,
+                cwd=ROOT,
                 stdout=archive,
                 check=True,
             )

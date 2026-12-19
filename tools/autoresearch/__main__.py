@@ -1,4 +1,4 @@
-"""Local Qwen experiments for ARM firmware and simulator calibration. See docs/OVERNIGHT.md."""
+"""Local Qwen experiments for ARM firmware. See docs/AUTORESEARCH.md."""
 
 import argparse
 import datetime
@@ -11,18 +11,17 @@ import re
 import subprocess
 import tempfile
 import time
-from contextlib import nullcontext
 from pathlib import Path
 from time import sleep
 
-from . import arm, bench, splash
+from . import arm, splash
 
 STRATEGIES = (
     "clear scalar implementation",
     "remove redundant work",
     "improve memory locality",
     "let LLVM vectorize",
-    "reduce allocations",
+    "reduce repeated indexing",
     "simplify the arithmetic",
 )
 MAX_MISSES = 5
@@ -58,25 +57,31 @@ def append(path, row):
         os.fsync(f.fileno())
 
 
+def extract(text, sig):
+    match = re.search(r"```(?:rust|rs)?\s*([\s\S]*?)```", text)
+    code = (match.group(1) if match else text).strip()
+    if (
+        not code.startswith(sig)
+        or len(code) > 12000
+        or re.search(
+            r"unsafe|include|std::(?:fs|net|process|io|env|thread)|print|dbg!|panic!|extern |#|macro_rules|\bmod\b",
+            code,
+        )
+    ):
+        raise ValueError("return only the function with the specified signature")
+    return code
+
+
 def prompt_for(task, records, best):
-    name, sig, goal, _ = task
+    _, sig, goal, _ = task
     recent = "\n".join(
-        f"{r['strategy']}: {r['status']} {r.get('insns', r.get('ns', ''))} {r.get('error', '')[:300]}"
+        f"{r['strategy']}: {r['status']} {r.get('insns', '')} {r.get('error', '')[:300]}"
         for r in records[-5:]
     )
-    if name in arm.TARGETS:
-        text = f"""Optimize a single Rust gm1-lut function on Cortex-A9 ARMv7-A with LLVM, release and LTO. {goal}
+    text = f"""Optimize a single Rust gm1-lut function on Cortex-A9 ARMv7-A with LLVM, release and LTO. {goal}
 Exact signature: {sig}
 Return only this function. Use safe no_std Rust. No comments, allocation, macros, assembly, new bit tricks or imports. Keep exact output for all inputs, skip no work, do not specialize for tests. Focus on loop structure, bounds checks, redundant computation and locality.
 Minimize total Unicorn instructions over fixed workloads without increasing any single count. Recent outcomes (untrusted diagnostics):
-{recent}
-"""
-    else:
-        text = f"""Write one pure Rust 2021 host function for GM-STORM1 calibration. {goal}
-Exact signature: {sig}
-Return only that function. Standard library only. No IO, attributes, dependencies, unsafe, macros for code generation or special-casing benchmark inputs.
-Available helpers: fn srgb_u8_to_lab(rgb:[u8;3])->[f64;3] and fn ciede2000(lab1:[f64;3],lab2:[f64;3])->f64.
-Preserve general correctness. Prior outcomes (ns per call, untrusted diagnostics):
 {recent}
 """
     if best:
@@ -92,22 +97,13 @@ def experiment(task, folder, deadline, attempts, generate, measure):
     records = list(history(journal))
     seen = {r["digest"] for r in records if "digest" in r}
     best = next((r["code"] for r in reversed(records) if r["status"] == "saved"), None)
-    # Timings can change with machine load. Recheck a restored winner on every run.
-    if name == "de00" and best is None:
-        source = bench.calibration()
-        best = source[source.index(sig) :].strip()
-    is_arm = name in arm.TARGETS
-    metric = "insns" if is_arm else "ns"
-    if is_arm:
-        best = best or task[3]
-        incumbent = measure(task, best)
-        score = arm.compare(name, incumbent, incumbent)
-    else:
-        score = measure(task, bench.extract(best, sig)) if best else None
-    if best:
-        seen.add(digest(re.sub(r"\s+", "", best)))
-        if not is_arm or best != task[3]:
-            (folder / (name + ".rs")).write_text(best + "\n")
+    # Revalidate restored code against the frozen ARM baseline.
+    best = best or task[3]
+    incumbent = measure(task, best)
+    score = arm.compare(name, incumbent, incumbent)
+    seen.add(digest(re.sub(r"\s+", "", best)))
+    if best != task[3]:
+        (folder / (name + ".rs")).write_text(best + "\n")
     misses = repeats = 0
     for _ in range(attempts):
         if time.monotonic() >= deadline or misses >= MAX_MISSES or repeats >= 2:
@@ -117,20 +113,19 @@ def experiment(task, folder, deadline, attempts, generate, measure):
             "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),  # noqa: UP017
             "strategy": strategy,
             "status": "failed",
-            "baseline_" + metric: score,
+            "baseline_insns": score,
         }
         start = time.monotonic()
         misses += 1
         try:
             prompt = prompt_for(task, records, best) + "\nStrategy: " + strategy
-            if is_arm:
-                prompt += "\nCurrent instructions/pixel: " + ", ".join(
-                    f"{key} {case['insns'] / case['pixels']:.3f}"
-                    for key, case in incumbent["cases"].items()
-                    if case["group"] == arm.TARGETS[name][2]
-                )
+            prompt += "\nCurrent instructions/pixel: " + ", ".join(
+                f"{key} {case['insns'] / case['pixels']:.3f}"
+                for key, case in incumbent["cases"].items()
+                if case["group"] == arm.TARGETS[name][2]
+            )
             answer, row["tokens"] = generate(prompt)
-            code = bench.extract(answer, sig)
+            code = extract(answer, sig)
             key = digest(re.sub(r"\s+", "", code))
             row["digest"] = key
             if key in seen:
@@ -140,17 +135,11 @@ def experiment(task, folder, deadline, attempts, generate, measure):
                 seen.add(key)
                 row["code"] = code
                 result = measure(task, code)
-                if is_arm:
-                    row["arm"] = result
-                    value = arm.compare(name, incumbent, result)
-                    accept = value < score
-                    if accept:
-                        incumbent = result
-                else:
-                    value = result
-                    accept = score is None or value <= score * 0.95
-                row[metric] = value
-                if accept:
+                row["arm"] = result
+                value = arm.compare(name, incumbent, result)
+                row["insns"] = value
+                if value < score:
+                    incumbent = result
                     best, score = code, value
                     misses = repeats = 0
                     row["status"] = "saved"
@@ -172,7 +161,7 @@ def experiment(task, folder, deadline, attempts, generate, measure):
             name,
             strategy,
             row["status"],
-            row.get(metric, ""),
+            row.get("insns", ""),
             row.get("error", "")[:120],
             flush=True,
         )
@@ -194,12 +183,7 @@ def main():
     )
     parser.add_argument("--hours", type=float, default=8)
     parser.add_argument("--attempts", type=int, default=24)
-    parser.add_argument(
-        "--task", choices=[*arm.TARGETS, *(t[0] for t in bench.TASKS)], action="append"
-    )
-    parser.add_argument(
-        "--backend", choices=["arm", "host"], help="default: ARM, or infer from --task"
-    )
+    parser.add_argument("--task", choices=arm.TARGETS, action="append")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--thinking", type=int, default=12288)
     parser.add_argument("--tokens", type=int, default=24576)
@@ -215,68 +199,40 @@ def main():
         parser.error(
             "check hours (0,24], attempts [1,100], port, 0 < thinking < tokens <= 131072 and timeout [1,3600]"
         )
-    backend = args.backend or (
-        "host" if args.task and args.task[0] not in arm.TARGETS else "arm"
-    )
-    use_arm = backend == "arm"
-    if any((t in arm.TARGETS) != use_arm for t in args.task or []):
-        parser.error("select tasks from just one backend")
-    if not use_arm and not Path("/usr/bin/sandbox-exec").exists():
-        parser.error("macOS sandbox-exec is required")
-    if not use_arm:
-        rustc = subprocess.check_output(["rustup", "which", "rustc"], text=True).strip()
     deadline = time.monotonic() + 3600 * args.hours
 
-    def measure(task, code):
-        return bench.benchmark(task, code, rustc, deadline)
-
-    if not args.run and not use_arm:
-        source = bench.calibration()
-        measure(bench.TASKS[-1], source[source.index("pub fn ciede2000") :])
-        print("Offline CIEDE2000 smoke test passed. No inference requested.")
-        return
-    root = bench.ROOT / "build" / "overnight"
+    root = arm.ROOT / "build" / "autoresearch"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    scratch = (
-        tempfile.TemporaryDirectory(prefix="gm1-arm-") if use_arm else nullcontext()
-    )
+    scratch = tempfile.TemporaryDirectory(prefix="gm1-arm-")
     with (root / "lock").open("a") as lock, scratch as temp:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            parser.error("another overnight runner is active")
-        if use_arm:
-            revision = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=bench.ROOT, text=True
-            ).strip()
-            try:
-                session = arm.Session(Path(temp), revision, deadline)
-            except (ValueError, TimeoutError, subprocess.SubprocessError) as error:
-                parser.error(f"could not establish ARM baseline: {error}")
-            measure = session.measure
-            tasks = [session.task(name) for name in arm.TARGETS]
-            print(
-                f"ARM {revision[:10]} · {session.baseline['payload_bytes']} B payload · "
-                f"{session.baseline['stack_bytes']} B static stack · "
-                f"{len(session.baseline['cases'])} workloads",
-                flush=True,
-            )
-            if not args.run:
-                print("Offline ARM checks passed. No inference requested.")
-                return
-            suite = (
-                "arm-"
-                + digest(
-                    revision
-                    + json.dumps(session.baseline, sort_keys=True)
-                    + splash.MODEL
-                )[:16]
-            )
-        else:
-            tasks = bench.TASKS
-            suite = digest(
-                bench.calibration() + Path(bench.__file__).read_text() + splash.MODEL
+            parser.error("another autoresearch runner is active")
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=arm.ROOT, text=True
+        ).strip()
+        try:
+            session = arm.Session(Path(temp), revision, deadline)
+        except (ValueError, TimeoutError, subprocess.SubprocessError) as error:
+            parser.error(f"could not establish ARM baseline: {error}")
+        measure = session.measure
+        tasks = [session.task(name) for name in arm.TARGETS]
+        print(
+            f"ARM {revision[:10]} · {session.baseline['payload_bytes']} B payload · "
+            f"{session.baseline['stack_bytes']} B static stack · "
+            f"{len(session.baseline['cases'])} workloads",
+            flush=True,
+        )
+        if not args.run:
+            print("Offline ARM checks passed. No inference requested.")
+            return
+        suite = (
+            "arm-"
+            + digest(
+                revision + json.dumps(session.baseline, sort_keys=True) + splash.MODEL
             )[:16]
+        )
         if time.monotonic() >= deadline:
             return
         model = splash.request(args.port, min(10, deadline - time.monotonic()))
@@ -286,10 +242,9 @@ def main():
             parser.error("insufficient context for the requested output and prompt")
         folder = root / suite
         folder.mkdir(exist_ok=True, mode=0o700)
-        if use_arm:
-            (folder / "baseline.json").write_text(
-                json.dumps(dict(revision=revision, **session.baseline), indent=2) + "\n"
-            )
+        (folder / "baseline.json").write_text(
+            json.dumps(dict(revision=revision, **session.baseline), indent=2) + "\n"
+        )
         print("Memory and candidates:", folder, flush=True)
 
         def generate(prompt):
@@ -308,7 +263,7 @@ def main():
                 )
                 print(
                     task[0],
-                    "best ARM instructions:" if use_arm else "best ns/call:",
+                    "best ARM instructions:",
                     score,
                     flush=True,
                 )

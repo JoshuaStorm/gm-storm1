@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tools.overnight import __main__ as runner
-from tools.overnight import arm, bench
+from tools.autoresearch import __main__ as runner
+from tools.autoresearch import arm
 
 
 def report(count):
@@ -45,12 +45,12 @@ class ArmRunner(unittest.TestCase):
         self.session.deadline = time.monotonic() + 60
         self.path = self.root / arm.source("glitch")
         self.path.parent.mkdir(parents=True)
-        self.path.write_text((bench.ROOT / arm.source("glitch")).read_text())
+        self.path.write_text((arm.ROOT / arm.source("glitch")).read_text())
         self.task = self.session.task("glitch")
 
     def test_revision_function_boundaries(self):
         for name in arm.TARGETS:
-            code = arm.function(name, (bench.ROOT / arm.source(name)).read_text())
+            code = arm.function(name, (arm.ROOT / arm.source(name)).read_text())
             arm.validate(code, arm.re.sub(r"//.*", "", code))
             for invalid in (
                 "{} fn injected() {}",
@@ -107,6 +107,8 @@ class ArmRunner(unittest.TestCase):
         )
         self.assertEqual((self.root / "glitch.rs").read_text().strip(), snippets[1])
         self.session.build = Mock(return_value=report(998))
+        with (self.root / "glitch.jsonl").open("ab") as f:
+            f.write(b'{"partial":"\xc2')
         repeated = Mock(return_value=(snippets[1], 2))
         self.assertEqual(
             runner.experiment(
@@ -121,11 +123,28 @@ class ArmRunner(unittest.TestCase):
         )
         self.session.build.assert_called_once()
         self.assertEqual(repeated.call_count, 2)
+        self.assertIn(snippets[1], repeated.call_args.args[0])
+        self.assertIn("duplicate", repeated.call_args.args[0])
+        self.assertEqual(len(list(runner.history(self.root / "glitch.jsonl"))), 6)
+        self.assertTrue((self.root / "glitch.partial").exists())
         self.assertEqual(initial, self.path.read_bytes())
+
+    def test_stalled_generation_stops(self):
+        generate = Mock(side_effect=TimeoutError("stall"))
+        with patch.object(runner, "sleep"):
+            runner.experiment(
+                self.task,
+                self.root,
+                self.session.deadline,
+                24,
+                generate,
+                self.session.measure,
+            )
+        self.assertEqual(generate.call_count, 5)
 
     def test_default_offline_and_task_selection(self):
         with (
-            patch.object(bench, "ROOT", self.root),
+            patch.object(arm, "ROOT", self.root),
             patch.object(runner.subprocess, "check_output", return_value="revision"),
             patch.object(arm, "Session", return_value=self.session),
             patch.object(self.session, "task", return_value=self.task),
@@ -141,3 +160,29 @@ class ArmRunner(unittest.TestCase):
             (self.root / "arm_worker.py").write_text("import time\ntime.sleep(30)")
             with self.assertRaises(subprocess.TimeoutExpired):
                 self.session.build()
+
+    def test_selected_arm_task_with_simulated_responses(self):
+        code = self.task[1] + " { let v = 1; }"
+        model = {"reasoning": {"efforts": ["high"]}, "context_length": 65536}
+        with (
+            patch.object(arm, "ROOT", self.root),
+            patch.object(runner.subprocess, "check_output", return_value="revision"),
+            patch.object(arm, "Session", return_value=self.session),
+            patch.object(
+                self.session,
+                "task",
+                side_effect=lambda key: self.task if key == "glitch" else (key,),
+            ),
+            patch.object(self.session, "build", return_value=report(998)) as build,
+            patch.object(
+                runner.splash,
+                "request",
+                side_effect=[model, (code, 3), (code, 3), (code, 3)],
+            ),
+            patch("sys.argv", ["runner", "--run", "--task", "glitch"]),
+        ):
+            runner.main()
+        build.assert_called_once()
+        (folder,) = (self.root / "build/autoresearch").glob("arm-*")
+        self.assertEqual((folder / "glitch.rs").read_text().strip(), code)
+        self.assertTrue((folder / "baseline.json").exists())
