@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="308" viewBox="0 0 1140 308" font-family="system-ui,sans-serif">
+<title>CI wall time on main in minutes, excluding initial queue time</title>
+<rect width="1140" height="308" rx="12" fill="#0d1117"/>
+<text x="26" y="34" fill="#f0f6fc" font-size="21" text-anchor="start">CI runtime on main</text>
+<text x="26" y="59" fill="#adbaca" font-size="13" text-anchor="start">41 successful first attempts · 2026-12-16 to 2026-12-19 · by run number</text>
+<text x="1110" y="33" fill="#58a6ff" font-size="19" text-anchor="end">Latest   21m 45s</text>
+<text x="1110" y="59" fill="#3fb950" font-size="14" text-anchor="end">Median of last 5   22m 14s</text>
+<text x="65" y="260" fill="#adbaca" font-size="12" text-anchor="end">0 min</text>
+<path d="M75 256H1107" stroke="#30363d"/>
+<text x="65" y="218" fill="#adbaca" font-size="12" text-anchor="end">6 min</text>
+<path d="M75 214H1107" stroke="#30363d"/>
+<text x="65" y="176" fill="#adbaca" font-size="12" text-anchor="end">12 min</text>
+<path d="M75 172H1107" stroke="#30363d"/>
+<text x="65" y="134" fill="#adbaca" font-size="12" text-anchor="end">18 min</text>
+<path d="M75 130H1107" stroke="#30363d"/>
+<text x="65" y="92" fill="#adbaca" font-size="12" text-anchor="end">24 min</text>
+<path d="M75 88H1107" stroke="#30363d"/>
+<polyline points="75.0,208.1 100.8,169.7 126.6,179.5 152.4,147.5 178.2,170.1 204.0,188.2 229.8,138.2 255.6,171.2 281.4,191.6 307.2,144.6 333.0,135.5 358.8,180.4 384.6,150.9 410.4,113.1 436.2,149.7 462.0,145.6 487.8,109.6 513.6,168.2 539.4,145.6 565.2,141.4 591.0,160.4 616.8,140.0 642.6,140.7 668.4,163.1 694.2,104.4 720.0,137.9 745.8,96.9 771.6,97.4 797.4,135.6 823.2,131.1 849.0,141.1 874.8,105.8 900.6,101.2 926.4,102.6 952.2,139.2 978.0,101.8 1003.8,92.9 1029.6,100.4 1055.4,101.9 1081.2,99.8 1107.0,103.8" fill="none" stroke="#58a6ff" stroke-width="2.4" stroke-linejoin="round"/>
+<polyline points="75.0,208.1 100.8,188.9 126.6,179.5 152.4,174.6 178.2,170.1 204.0,170.1 229.8,170.1 255.6,170.1 281.4,171.2 307.2,171.2 333.0,144.6 358.8,171.2 384.6,150.9 410.4,144.6 436.2,149.7 462.0,149.7 487.8,145.6 513.6,145.6 539.4,145.6 565.2,145.6 591.0,145.6 616.8,145.6 642.6,141.4 668.4,141.4 694.2,140.7 720.0,140.0 745.8,137.9 771.6,104.4 797.4,104.4 823.2,131.1 849.0,131.1 874.8,131.1 900.6,131.1 926.4,105.8 952.2,105.8 978.0,102.6 1003.8,101.8 1029.6,101.8 1055.4,101.8 1081.2,100.4 1107.0,100.4" fill="none" stroke="#3fb950" stroke-width="2.4" stroke-linejoin="round"/>
+<circle cx="75.0" cy="208.1" r="3.3" fill="#58a6ff"><title>#67 · 6m 51s · 5 jobs</title></circle>
+<circle cx="100.8" cy="169.7" r="3.3" fill="#58a6ff"><title>#76 · 12m 20s · 5 jobs</title></circle>
+<circle cx="126.6" cy="179.5" r="3.3" fill="#58a6ff"><title>#78 · 10m 56s · 5 jobs</title></circle>
+<circle cx="152.4" cy="147.5" r="3.3" fill="#58a6ff"><title>#79 · 15m 30s · 5 jobs</title></circle>
+<circle cx="178.2" cy="170.1" r="3.3" fill="#58a6ff"><title>#80 · 12m 16s · 5 jobs</title></circle>
+<circle cx="204.0" cy="188.2" r="3.3" fill="#58a6ff"><title>#81 · 9m 41s · 5 jobs</title></circle>
+<circle cx="229.8" cy="138.2" r="3.3" fill="#58a6ff"><title>#82 · 16m 50s · 5 jobs</title></circle>
+<circle cx="255.6" cy="171.2" r="3.3" fill="#58a6ff"><title>#83 · 12m 07s · 5 jobs</title></circle>
+<circle cx="281.4" cy="191.6" r="3.3" fill="#58a6ff"><title>#85 · 9m 12s · 5 jobs</title></circle>
+<circle cx="307.2" cy="144.6" r="3.3" fill="#58a6ff"><title>#89 · 15m 55s · 5 jobs</title></circle>
+<circle cx="333.0" cy="135.5" r="3.3" fill="#58a6ff"><title>#91 · 17m 13s · 5 jobs</title></circle>
+<circle cx="358.8" cy="180.4" r="3.3" fill="#58a6ff"><title>#93 · 10m 48s · 5 jobs</title></circle>
+<circle cx="384.6" cy="150.9" r="3.3" fill="#58a6ff"><title>#97 · 15m 01s · 5 jobs</title></circle>
+<circle cx="410.4" cy="113.1" r="3.3" fill="#58a6ff"><title>#99 · 20m 25s · 5 jobs</title></circle>
+<circle cx="436.2" cy="149.7" r="3.3" fill="#58a6ff"><title>#101 · 15m 11s · 5 jobs</title></circle>
+<circle cx="462.0" cy="145.6" r="3.3" fill="#58a6ff"><title>#103 · 15m 46s · 5 jobs</title></circle>
+<circle cx="487.8" cy="109.6" r="3.3" fill="#58a6ff"><title>#107 · 20m 55s · 5 jobs</title></circle>
+<circle cx="513.6" cy="168.2" r="3.3" fill="#58a6ff"><title>#108 · 12m 33s · 5 jobs</title></circle>
+<circle cx="539.4" cy="145.6" r="3.3" fill="#58a6ff"><title>#110 · 15m 46s · 5 jobs</title></circle>
+<circle cx="565.2" cy="141.4" r="3.3" fill="#58a6ff"><title>#117 · 16m 22s · 5 jobs</title></circle>
+<circle cx="591.0" cy="160.4" r="3.3" fill="#58a6ff"><title>#119 · 13m 39s · 5 jobs</title></circle>
+<circle cx="616.8" cy="140.0" r="3.3" fill="#58a6ff"><title>#125 · 16m 34s · 5 jobs</title></circle>
+<circle cx="642.6" cy="140.7" r="3.3" fill="#58a6ff"><title>#129 · 16m 28s · 5 jobs</title></circle>
+<circle cx="668.4" cy="163.1" r="3.3" fill="#58a6ff"><title>#132 · 13m 16s · 5 jobs</title></circle>
+<circle cx="694.2" cy="104.4" r="3.3" fill="#58a6ff"><title>#134 · 21m 39s · 5 jobs</title></circle>
+<circle cx="720.0" cy="137.9" r="3.3" fill="#58a6ff"><title>#136 · 16m 52s · 5 jobs</title></circle>
+<circle cx="745.8" cy="96.9" r="3.3" fill="#58a6ff"><title>#139 · 22m 44s · 5 jobs</title></circle>
+<circle cx="771.6" cy="97.4" r="3.3" fill="#58a6ff"><title>#141 · 22m 39s · 5 jobs</title></circle>
+<circle cx="797.4" cy="135.6" r="3.3" fill="#58a6ff"><title>#143 · 17m 12s · 5 jobs</title></circle>
+<circle cx="823.2" cy="131.1" r="3.3" fill="#58a6ff"><title>#146 · 17m 51s · 5 jobs</title></circle>
+<circle cx="849.0" cy="141.1" r="3.3" fill="#58a6ff"><title>#149 · 16m 25s · 5 jobs</title></circle>
+<circle cx="874.8" cy="105.8" r="3.3" fill="#58a6ff"><title>#151 · 21m 27s · 5 jobs</title></circle>
+<circle cx="900.6" cy="101.2" r="3.3" fill="#58a6ff"><title>#156 · 22m 07s · 5 jobs</title></circle>
+<circle cx="926.4" cy="102.6" r="3.3" fill="#58a6ff"><title>#157 · 21m 55s · 5 jobs</title></circle>
+<circle cx="952.2" cy="139.2" r="3.3" fill="#58a6ff"><title>#158 · 16m 41s · 5 jobs</title></circle>
+<circle cx="978.0" cy="101.8" r="3.3" fill="#58a6ff"><title>#163 · 22m 02s · 5 jobs</title></circle>
+<circle cx="1003.8" cy="92.9" r="3.3" fill="#58a6ff"><title>#165 · 23m 18s · 5 jobs</title></circle>
+<circle cx="1029.6" cy="100.4" r="3.3" fill="#58a6ff"><title>#170 · 22m 14s · 5 jobs</title></circle>
+<circle cx="1055.4" cy="101.9" r="3.3" fill="#58a6ff"><title>#173 · 22m 01s · 5 jobs</title></circle>
+<circle cx="1081.2" cy="99.8" r="3.3" fill="#58a6ff"><title>#176 · 22m 19s · 5 jobs</title></circle>
+<circle cx="1107.0" cy="103.8" r="3.3" fill="#58a6ff"><title>#179 · 21m 45s · 5 jobs</title></circle>
+<text x="75.0" y="281" fill="#adbaca" font-size="12" text-anchor="middle">#67</text>
+<text x="204.0" y="281" fill="#adbaca" font-size="12" text-anchor="middle">#81</text>
+<text x="333.0" y="281" fill="#adbaca" font-size="12" text-anchor="middle">#91</text>
+<text x="462.0" y="281" fill="#adbaca" font-size="12" text-anchor="middle">#103</text>
+<text x="591.0" y="281" fill="#adbaca" font-size="12" text-anchor="middle">#119</text>
+<text x="720.0" y="281" fill="#adbaca" font-size="12" text-anchor="middle">#136</text>
+<text x="849.0" y="281" fill="#adbaca" font-size="12" text-anchor="middle">#149</text>
+<text x="978.0" y="281" fill="#adbaca" font-size="12" text-anchor="middle">#163</text>
+<text x="1107.0" y="281" fill="#adbaca" font-size="12" text-anchor="middle">#179</text>
+</svg>
