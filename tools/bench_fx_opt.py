@@ -51,20 +51,20 @@ GLITCH_CASES: list[tuple[str, int, int]] = [
 
 # Locked bit-exact ARMv7-A YUYV SHA-256 baselines (updated only on intentional visual changes).
 GOLDEN_ARM_SHA256: dict[str, str] = {
-    "halation_cine800t": "4fe1b596b7b43cae",
-    "halation_promist": "0d69a566c33f00ea",
-    "halation_anam_blue": "58dbe21c055fce2b",
-    "halation_anam_vert": "2877d103e5dc3f3a",
+    "halation_cine800t": "9c178ef4e92c8f13",
+    "halation_promist": "7014d590aa6d4d22",
+    "halation_anam_blue": "1a53909e3b5006e3",
+    "halation_anam_vert": "60f49c1b81def725",
     "glitch_bent_cmos_3stage": "d2dc79dac077622d",
     "glitch_digital_3stage": "9ed10e7f00d77bd1",
     "glitch_analog_3stage": "42e00e839e1c1a52",
     "glitch_warp_3stage": "2ea98333a17f354d",
 }
 BASELINE_INSNS_PER_PX: dict[str, float] = {
-    "halation_cine800t": 142.3,
-    "halation_promist": 142.3,
-    "halation_anam_blue": 142.4,
-    "halation_anam_vert": 146.7,
+    "halation_cine800t": 145.4,
+    "halation_promist": 145.3,
+    "halation_anam_blue": 145.4,
+    "halation_anam_vert": 155.7,
     "glitch_bent_cmos_3stage": 58.3,
     "glitch_digital_3stage": 62.1,
     "glitch_analog_3stage": 112.0,

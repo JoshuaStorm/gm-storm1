@@ -188,6 +188,17 @@ impl HalationMode {
         matches!(self, Self::AnamVertical)
     }
 
+    /// True for emulsion-backscatter modes driven primarily by red-channel penetration
+    /// (`Subtle`, `Cine800T`, `Strong`, `Infrared`); false for glass lens filters (`ProMist`,
+    /// anamorphic flares, `EktachromeBlue`) which scatter achromatic luma.
+    #[inline(always)]
+    const fn is_red_backscatter(self) -> bool {
+        matches!(
+            self,
+            Self::Subtle | Self::Cine800T | Self::Strong | Self::Infrared
+        )
+    }
+
     /// `(threshold_u8, inner_gain_q8, outer_gain_q8)` for 8-bit YUYV / RGB888 highlight optics.
     const fn params_u8(self) -> (u8, u16, u16) {
         match self {
@@ -230,7 +241,7 @@ impl HalationMode {
             Self::EktachromeBlue => ([176, 220, 256], [72, 154, 256]),
             Self::AnamVertical => ([190, 224, 256], [108, 172, 256]),
             Self::Infrared => ([256, 176, 154], [256, 76, 88]),
-            _ => ([256, 108, 18], [256, 36, 0]),
+            _ => ([256, 78, 10], [256, 20, 0]),
         }
     }
 
@@ -528,6 +539,7 @@ fn solve_dual_scale_field(field: &mut HalationField, mode: HalationMode, tuning:
     if mode.is_anamorphic_v() {
         let inner_runs = (2 + spread / 4 + streak / 4).clamp(1, 4);
         let outer_runs = (3 + spread / 4 + streak / 4).clamp(1, 6);
+        iir_exp_horiz_q8(&mut field.inner, 1);
         for _ in 0..inner_runs {
             iir_exp_vert_q8(&mut field.inner, 3);
         }
@@ -535,6 +547,8 @@ fn solve_dual_scale_field(field: &mut HalationField, mode: HalationMode, tuning:
             iir_exp_vert_q8(&mut field.outer, 4);
         }
     } else if mode.is_anamorphic_h() {
+        // Subtle 1-pass vertical feather on the inner plane prevents 1-cell razor laser bars.
+        iir_exp_vert_q8(&mut field.inner, 1);
         if spread == 0 && streak == 0 {
             // Default streaks preserve the established two/three-pass profile.
             iir_exp_horiz_q8(&mut field.inner, 3);
@@ -640,13 +654,37 @@ fn apply_halation_yuyv_with_field(
     }
 
     let row_bytes = width * 2;
+    let red_trigger = mode.is_red_backscatter();
     for (i, e) in energy.iter_mut().enumerate() {
         *e = highlight_energy(i as u8, thresh);
     }
     if (width, height) == (FIELD_W, FIELD_H) {
-        for (dst, px) in field.inner.iter_mut().zip(yuyv.as_chunks::<2>().0.iter()) {
-            *dst = energy[px[0] as usize];
+        if red_trigger {
+            for (dst_pair, pair) in field
+                .inner
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(yuyv.as_chunks::<4>().0.iter())
+            {
+                let v_bias = ((pair[3] as i32 - 128) * 3) >> 3;
+                let e0 = (pair[0] as i32 + v_bias).clamp(0, 255) as usize;
+                let e1 = (pair[2] as i32 + v_bias).clamp(0, 255) as usize;
+                dst_pair[0] = energy[e0];
+                dst_pair[1] = energy[e1];
+            }
+        } else {
+            for (dst, px) in field.inner.iter_mut().zip(yuyv.as_chunks::<2>().0.iter()) {
+                *dst = energy[px[0] as usize];
+            }
         }
+    } else if red_trigger {
+        extract_field(field, width, height, |i| {
+            let yv = yuyv[i * 2] as i32;
+            let v = yuyv[(i & !1) * 2 + 3] as i32;
+            let eff = (yv + (((v - 128) * 3) >> 3)).clamp(0, 255) as usize;
+            energy[eff]
+        });
     } else {
         extract_field(field, width, height, |i| energy[yuyv[i * 2] as usize]);
     }
@@ -669,7 +707,7 @@ fn apply_halation_yuyv_with_field(
             pair[0] = screen_blend_u8(y0, dy);
             pair[2] = screen_blend_u8(y1, dy);
             let y_avg = ((y0 as u32 + y1 as u32) >> 1).min(255);
-            let atten = (255 - ((y_avg * 165) >> 8)) as i32;
+            let atten = (255 - ((y_avg * 245) >> 8)) as i32;
             let du = ((((-43 * hr - 85 * hg + 128 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
             let dv = ((((128 * hr - 107 * hg - 21 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
             pair[1] = (pair[1] as i32 + du).clamp(0, 255) as u8;
@@ -802,11 +840,16 @@ pub fn apply_halation_rgb8_tuned(
         return;
     }
     let (thresh, inner_gain, outer_gain) = tuning.gains_u8(mode);
+    let red_trigger = mode.is_red_backscatter();
     let mut field = HalationField::zeroed();
     let row_bytes = width * 3;
     extract_field(&mut field, width, height, |i| {
         let p = i * 3;
-        let luma = (rgb[p] as u32 * 90 + rgb[p + 1] as u32 * 136 + rgb[p + 2] as u32 * 30) / 256;
+        let luma = if red_trigger {
+            (rgb[p] as u32 * 150 + rgb[p + 1] as u32 * 86 + rgb[p + 2] as u32 * 20) >> 8
+        } else {
+            (rgb[p] as u32 * 90 + rgb[p + 1] as u32 * 136 + rgb[p + 2] as u32 * 30) >> 8
+        };
         highlight_energy(luma as u8, thresh)
     });
 
@@ -937,6 +980,10 @@ mod tests {
         for x in 355..=365 {
             let i = 242 * w + x;
             let mut packed = vec![0u8; w * h * 2];
+            for pair in packed.as_chunks_mut::<4>().0 {
+                pair[1] = 128;
+                pair[3] = 128;
+            }
             packed[i * 2] = 255;
             apply_halation_yuyv(&mut packed, w, h, HalationMode::Strong);
             packed[i * 2] = 0;
@@ -991,6 +1038,10 @@ mod tests {
         let mut rgb = vec![0; w * h * 3];
         let mut linear = vec![0.0; w * h * 3];
         let mut packed = vec![0; w * h * 2];
+        for pair in packed.as_chunks_mut::<4>().0 {
+            pair[1] = 128;
+            pair[3] = 128;
+        }
         let i = 243 * w + 363;
         rgb[i * 3..i * 3 + 3].fill(255);
         linear[i * 3..i * 3 + 3].fill(4.0);
@@ -1334,20 +1385,49 @@ mod tests {
         // Bit-exact golden FNV-1a hashes locking all 9 modes + irregular-width tuned path.
         // Any performance optimization MUST preserve these exact hashes.
         assert_eq!(
-            h_rgb, 0xf27d_433a_887e_ff18,
+            h_rgb, 0x85a5_2144_6178_68b4,
             "halation 180x120 RGB golden hash mismatch"
         );
         assert_eq!(
-            h_yuyv, 0xe63d_6fd9_f2a2_5c42,
+            h_yuyv, 0xdb61_5e5a_0288_aee4,
             "halation 180x120 YUYV golden hash mismatch"
         );
         assert_eq!(
-            h_irr_rgb, 0xa59b_b331_0eb4_d336,
+            h_irr_rgb, 0xc31b_d508_1c60_1104,
             "halation 196x132 tuned RGB golden hash mismatch"
         );
         assert_eq!(
-            h_irr_yuyv, 0xb5a4_fb58_ff35_12e7,
+            h_irr_yuyv, 0xf1c6_22e1_54b6_3839,
             "halation 196x132 tuned YUYV golden hash mismatch"
+        );
+    }
+
+    #[test]
+    fn red_backscatter_blooms_warm_and_white_but_suppresses_cyan_neon() {
+        let (w, h) = (180usize, 120usize);
+        let mut rgb = vec![12u8; w * h * 3];
+        // Left: bright warm tungsten lamp (255, 225, 130); Right: cyan neon (35, 235, 255)
+        for y in 52..68 {
+            for x in 36..52 {
+                let p = (y * w + x) * 3;
+                rgb[p..p + 3].copy_from_slice(&[255, 225, 130]);
+            }
+            for x in 128..144 {
+                let p = (y * w + x) * 3;
+                rgb[p..p + 3].copy_from_slice(&[35, 235, 255]);
+            }
+        }
+        apply_halation_rgb8(&mut rgb, w, h, HalationMode::Cine800T);
+        // 3px outside the warm lamp should have a clear crimson halo; 3px outside cyan stays dark
+        let warm_rim_r = rgb[(60 * w + 55) * 3];
+        let cyan_rim_r = rgb[(60 * w + 147) * 3];
+        assert!(
+            warm_rim_r >= cyan_rim_r + 8,
+            "warm lamp rim R ({warm_rim_r}) should strongly exceed cyan neon rim R ({cyan_rim_r})"
+        );
+        assert_eq!(
+            cyan_rim_r, 12,
+            "pure cyan neon should not trigger red halation"
         );
     }
 }
