@@ -147,6 +147,18 @@ struct RowScratch {
     row: [[u8; 3]; 8192],
 }
 
+/// Sub-pixel Q8 horizontal linear sample on a single RGB channel (`x_q8` in `0..=last_x*256`).
+#[inline(always)]
+fn sample_row_ch_q8(src: &[[u8; 3]], x_q8: i32, last_x: i32, ch: usize) -> i32 {
+    let clamped = x_q8.clamp(0, last_x << 8);
+    let x0 = (clamped >> 8) as usize;
+    let x1 = (x0 + 1).min(last_x as usize);
+    let f = clamped & 0xFF;
+    let a = src[x0][ch] as i32;
+    let b = src[x1][ch] as i32;
+    a + (((b - a) * f) >> 8)
+}
+
 fn process_row(
     src: &[[u8; 3]],
     dst: &mut [[u8; 3]],
@@ -162,39 +174,51 @@ fn process_row(
     let dy2 = (dy_q8 * dy_q8) >> 8; // 0..=256
     let last_x = (w - 1) as i32;
 
+    // Zoom-to-fill compensation when barrel distortion is positive so edges never clamp/streak.
+    let barrel_eff = (spec.barrel_q8 * scale_q8) >> 8; // signed Q8 strength
+    let zoom_q8 = if barrel_eff > 0 {
+        (256 - ((barrel_eff + 3) >> 2)).max(216)
+    } else {
+        256
+    };
+
     for (x, out) in dst.iter_mut().enumerate().take(w) {
-        let dx_q8 = ((x as i32 - half_w) * 256) / half_w;
+        let dx_q8 = ((x as i32 - half_w) * 256) / half_w; // -256..=+256
         let r2 = ((dx_q8 * dx_q8) >> 8) + dy2; // 0 at center, ~512 at corners
 
-        // 1. Mild horizontal radial barrel/pincushion warp
-        let warp = (dx_q8 * r2 * spec.barrel_q8 * scale_q8) >> 24;
-        let sx = (x as i32 + warp).clamp(0, last_x);
+        // 1. Resolution-independent zoom-to-fill radial barrel/pincushion warp (Q8 pixel coord).
+        let radial_q8 = 256 + ((r2 * barrel_eff) >> 11);
+        let dx_warped_q8 = (dx_q8 * zoom_q8 * radial_q8) >> 16;
+        let sx_q8 = (half_w << 8) + dx_warped_q8 * half_w;
 
-        // 2. Radial lateral chromatic aberration (shift R outward, B inward)
-        let ca = (dx_q8 * spec.lateral_ca * scale_q8) >> 16;
-        let xr = (sx + ca).clamp(0, last_x) as usize;
-        let xg = sx as usize;
-        let xb = (sx - ca).clamp(0, last_x) as usize;
-        let mut rgb = [src[xr][0] as i32, src[xg][1] as i32, src[xb][2] as i32];
+        // 2. Smooth sub-pixel resolution-proportional radial lateral chromatic aberration.
+        let ca_q8 =
+            ((dx_q8 as i64 * spec.lateral_ca as i64 * scale_q8 as i64 * w as i64) >> 21) as i32;
+        let mut rgb = [
+            sample_row_ch_q8(src, sx_q8 + ca_q8, last_x, 0),
+            sample_row_ch_q8(src, sx_q8, last_x, 1),
+            sample_row_ch_q8(src, sx_q8 - ca_q8, last_x, 2),
+        ];
 
-        // 3. Progressive corner softness (3-tap horizontal blur weighted by r2)
+        // 3. Progressive corner softness (smooth sub-pixel ±1.5 px tap weighted by r2).
         let soft_w = ((r2 * spec.corner_soft * scale_q8) >> 17).clamp(0, 192);
         if soft_w > 0 {
-            let xl = (xg.saturating_sub(2)).min(w - 1);
-            let xr2 = (xg + 2).min(w - 1);
+            let step_q8 = 384; // 1.5 px
             for (c, val) in rgb.iter_mut().enumerate() {
-                let avg = (src[xl][c] as i32 + *val * 2 + src[xr2][c] as i32) >> 2;
+                let l = sample_row_ch_q8(src, sx_q8 - step_q8, last_x, c);
+                let r = sample_row_ch_q8(src, sx_q8 + step_q8, last_x, c);
+                let avg = (l + (*val << 1) + r) >> 2;
                 *val += ((avg - *val) * soft_w) >> 8;
             }
         }
 
-        // 4. Radial vignette falloff + subtle veiling glare
+        // 4. Radial vignette falloff + subtle veiling glare.
         let vig = ((r2 * spec.vignette * scale_q8) >> 17).clamp(0, 180);
         let veil = (spec.veil * scale_q8) >> 8;
         for (c, val) in rgb.iter_mut().enumerate() {
             let mut v = (*val * (256 - vig)) >> 8;
             if veil > 0 {
-                // Warm-neutral veiling glare lifts shadows slightly
+                // Warm-neutral veiling glare lifts shadows slightly.
                 v += ((255 - v) * veil) >> 9;
             }
             out[c] = v.clamp(0, 255) as u8;
@@ -223,49 +247,9 @@ pub fn apply_lens_profile_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg:
     for y in 0..height {
         let row_start = y * width * 3;
         let row_bytes = &mut rgb[row_start..row_start + width * 3];
-        for (x, px) in row_bytes.as_chunks::<3>().0.iter().enumerate() {
-            sc.row[x] = *px;
-        }
-        // Write into a temporary chunk slice via in-place per-pixel evaluation
-        let half_w = (width as i32 / 2).max(1);
-        let half_h = (height as i32 / 2).max(1);
-        let dy_q8 = ((y as i32 - half_h) * 256) / half_h;
-        let dy2 = (dy_q8 * dy_q8) >> 8;
-        let last_x = (width - 1) as i32;
-
-        for (x, out) in row_bytes.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let dx_q8 = ((x as i32 - half_w) * 256) / half_w;
-            let r2 = ((dx_q8 * dx_q8) >> 8) + dy2;
-            let warp = (dx_q8 * r2 * spec.barrel_q8 * scale_q8) >> 24;
-            let sx = (x as i32 + warp).clamp(0, last_x);
-            let ca = (dx_q8 * spec.lateral_ca * scale_q8) >> 16;
-            let xr = (sx + ca).clamp(0, last_x) as usize;
-            let xg = sx as usize;
-            let xb = (sx - ca).clamp(0, last_x) as usize;
-            let mut v = [
-                sc.row[xr][0] as i32,
-                sc.row[xg][1] as i32,
-                sc.row[xb][2] as i32,
-            ];
-            let soft_w = ((r2 * spec.corner_soft * scale_q8) >> 17).clamp(0, 192);
-            if soft_w > 0 {
-                let xl = xg.saturating_sub(2);
-                let xr2 = (xg + 2).min(width - 1);
-                for (c, val) in v.iter_mut().enumerate() {
-                    let avg = (sc.row[xl][c] as i32 + *val * 2 + sc.row[xr2][c] as i32) >> 2;
-                    *val += ((avg - *val) * soft_w) >> 8;
-                }
-            }
-            let vig = ((r2 * spec.vignette * scale_q8) >> 17).clamp(0, 180);
-            let veil = (spec.veil * scale_q8) >> 8;
-            for (c, val) in v.iter_mut().enumerate() {
-                let mut ch = (*val * (256 - vig)) >> 8;
-                if veil > 0 {
-                    ch += ((255 - ch) * veil) >> 9;
-                }
-                out[c] = ch.clamp(0, 255) as u8;
-            }
-        }
+        let chunks = row_bytes.as_chunks_mut::<3>().0;
+        sc.row[..width].copy_from_slice(chunks);
+        process_row(&sc.row, chunks, y, width, height, &spec, scale_q8);
     }
 }
 
@@ -500,6 +484,68 @@ mod tests {
                 strength_pct: 100,
             },
         );
+    }
+
+    #[test]
+    fn barrel_warp_zoom_to_fill_has_no_border_clamping_or_collapse() {
+        let (w, h) = (160, 120);
+        let mut ramp = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let v = ((x * 255) / (w - 1)) as u8;
+                let i = (y * w + x) * 3;
+                ramp[i] = v;
+                ramp[i + 1] = v;
+                ramp[i + 2] = v;
+            }
+        }
+        for profile in [
+            LensProfile::Summicron35,
+            LensProfile::Helios58,
+            LensProfile::Pancake20,
+            LensProfile::SoftFocus85,
+            LensProfile::CineAnamorphic,
+        ] {
+            let mut out = ramp.clone();
+            apply_lens_profile_rgb8(
+                &mut out,
+                w,
+                h,
+                LensConfig {
+                    profile,
+                    aperture_f10: 17,
+                    strength_pct: 100,
+                },
+            );
+            // Mid-row green channel must preserve full horizontal dynamic range (no collapse)
+            // and keep border pixels distinct (no clamped border streak).
+            let mid = h / 2;
+            let g_left0 = out[(mid * w) * 3 + 1];
+            let g_left6 = out[(mid * w + 6) * 3 + 1];
+            let g_mid = out[(mid * w + w / 2) * 3 + 1];
+            let g_right6 = out[(mid * w + w - 7) * 3 + 1];
+            let g_right0 = out[(mid * w + w - 1) * 3 + 1];
+            assert!(
+                g_left0 < g_left6 && g_left6 < g_mid && g_mid < g_right6 && g_right6 < g_right0,
+                "profile {:?} violated smooth monotonic ramp: left0={} left6={} mid={} right6={} right0={}",
+                profile,
+                g_left0,
+                g_left6,
+                g_mid,
+                g_right6,
+                g_right0,
+            );
+            // Even in the corner row (y=0), barrel-warped profiles must not clamp the outer 8 px flat.
+            let c_left0 = out[1];
+            let c_left8 = out[8 * 3 + 1];
+            assert!(
+                c_left0 < c_left8,
+                "profile {:?} clamped corner border flat: c_left0={} c_left8={}",
+                profile,
+                c_left0,
+                c_left8,
+            );
+        }
     }
 
     #[test]
