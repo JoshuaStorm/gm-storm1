@@ -872,11 +872,21 @@ fn invert_monotonic_curve_q16(curve: &[u32; SHAPER_LEN], target_y: u32) -> u16 {
         }
     }
     let y0 = curve[lo];
-    let den = curve[hi] - y0;
-    let d = target_y - y0;
-    let frac_q12 = if d < (1 << 20) { (d << 12) / den } else { 0 };
+    let y1 = curve[hi];
+    let frac_q12 = if y1 > y0 {
+        let den = y1 - y0;
+        let d = target_y.saturating_sub(y0);
+        let q = if d < (1 << 20) {
+            (d << 12) / den
+        } else {
+            (((d as u64) << 12) / (den as u64)).min(4096) as u32
+        };
+        q.min(4096)
+    } else {
+        0
+    };
     let pos_q12 = ((lo as u32) << 12) + frac_q12;
-    ((pos_q12 + 127) / 255) as u16
+    ((pos_q12 + 127) / ((SHAPER_LEN - 1) as u32)).min(Q12_ONE as u32) as u16
 }
 
 /// Fujifilm-inspired Color Chrome Effect: deepens luminance on hyper-saturated colors (vivid reds,
