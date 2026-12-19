@@ -106,6 +106,7 @@ def experiment(
     seen.add(digest(re.sub(r"\s+", "", best)))
     if best != task[3]:
         (folder / (name + ".rs")).write_text(best + "\n")
+    growth = 0 if objectives == {"payload"} else arm.PERF_PAYLOAD_GROWTH
     misses = repeats = 0
     for _ in range(attempts):
         if time.monotonic() >= deadline or misses >= MAX_MISSES or repeats >= 2:
@@ -125,7 +126,14 @@ def experiment(
             prompt += "\nGoals: " + " ".join(
                 metrics.GROUPS[k] for k in sorted(objectives)
             )
-            prompt += f"\nPayload {incumbent['payload_bytes']} bytes. No payload growth or regression in any benchmark."
+            limit = min(arm.PAYLOAD_LIMIT, incumbent["payload_bytes"] + growth)
+            if growth:
+                prompt += (
+                    f"\nPayload {incumbent['payload_bytes']} bytes (budget <= {limit} B)."
+                    " No regression in any benchmark."
+                )
+            else:
+                prompt += f"\nPayload {incumbent['payload_bytes']} bytes. No payload growth or regression in any benchmark."
             prompt += "\nREADME performance estimates: " + json.dumps(
                 {
                     k: v
@@ -151,7 +159,7 @@ def experiment(
                 row["code"] = code
                 result = measure(task, code)
                 row["arm"] = result
-                value = arm.compare(name, incumbent, result)
+                value = arm.compare(name, incumbent, result, max_payload_growth=growth)
                 row["insns"] = value
                 row["payload_bytes"] = result["payload_bytes"]
                 gains = metrics.gains(name, incumbent, result, value < score)
@@ -195,6 +203,9 @@ def experiment(
 def draft(group, revision, folder, generate):
     journal = folder / f"{group}.jsonl"
     records = list(history(journal))
+    if any(r.get("status") == "unverified" for r in records):
+        print(group, "cached", flush=True)
+        return
     previous = next((r["draft"] for r in reversed(records) if "draft" in r), "")
     row = {"revision": revision, "group": group, "status": "failed"}
     try:
@@ -230,6 +241,7 @@ def main():
     )
     parser.add_argument("--hours", type=float, default=8)
     parser.add_argument("--attempts", type=int, default=24)
+    parser.add_argument("--passes", type=int, default=1)
     parser.add_argument("--task", choices=arm.TARGETS, action="append")
     parser.add_argument(
         "--metric",
@@ -239,6 +251,7 @@ def main():
     )
     parser.add_argument("--list-metrics", action="store_true")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--model", default=splash.MODEL)
     parser.add_argument("--thinking", type=int, default=12288)
     parser.add_argument("--tokens", type=int, default=24576)
     parser.add_argument("--timeout", type=int, default=900)
@@ -295,6 +308,9 @@ def main():
             except (ValueError, TimeoutError, subprocess.SubprocessError) as error:
                 parser.error(f"could not establish ARM baseline: {error}")
             baseline = session.baseline
+            session.max_payload_growth = (
+                0 if objectives == {"payload"} else arm.PERF_PAYLOAD_GROWTH
+            )
             measure = session.measure
             names = args.task or (
                 ["rebake"] if objectives == {"workflows"} else arm.TARGETS
@@ -317,14 +333,18 @@ def main():
                 revision
                 + json.dumps(sorted(selected))
                 + json.dumps(baseline, sort_keys=True)
-                + splash.MODEL
+                + args.model
             )[:16]
         )
         if time.monotonic() >= deadline:
             return
-        model = splash.request(args.port, min(10, deadline - time.monotonic()))
-        if not model or "high" not in model.get("reasoning", {}).get("efforts", []):
-            parser.error(f"expected {splash.MODEL} with high effort")
+        model = splash.request(
+            args.port, min(10, deadline - time.monotonic()), model=args.model
+        )
+        efforts = (model or {}).get("reasoning", {}).get("efforts", [])
+        effort = next((e for e in ("high", "xhigh", "medium") if e in efforts), None)
+        if not model or not effort:
+            parser.error(f"expected {args.model} with reasoning effort")
         if model["context_length"] < args.tokens + 16384:
             parser.error("insufficient context for the requested output and prompt")
         folder = root / suite
@@ -339,29 +359,45 @@ def main():
 
         def generate(prompt):
             seconds = min(args.timeout, deadline - time.monotonic())
-            body = splash.request_body(prompt, args.thinking, args.tokens, seconds)
-            return splash.request(args.port, seconds, body)
+            body = splash.request_body(
+                prompt,
+                args.thinking,
+                args.tokens,
+                seconds,
+                model=args.model,
+                effort=effort,
+            )
+            return splash.request(args.port, seconds, body, model=args.model)
 
         for group in reviews:
             if time.monotonic() >= deadline:
                 return
             draft(group, revision, folder, generate)
 
-        for task in tasks:
+        for _ in range(max(1, args.passes)):
             if time.monotonic() >= deadline:
                 break
-            try:
-                score = experiment(
-                    task, folder, deadline, args.attempts, generate, measure, objectives
-                )
-                print(
-                    task[0],
-                    "best ARM instructions:",
-                    score,
-                    flush=True,
-                )
-            except (ValueError, TimeoutError, subprocess.TimeoutExpired) as e:
-                print(task[0], "baseline failed, skipping", str(e)[:200], flush=True)
+            for task in tasks:
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    score = experiment(
+                        task,
+                        folder,
+                        deadline,
+                        args.attempts,
+                        generate,
+                        measure,
+                        objectives,
+                    )
+                    print(
+                        task[0],
+                        "best ARM instructions:",
+                        score,
+                        flush=True,
+                    )
+                except (ValueError, TimeoutError, subprocess.TimeoutExpired) as e:
+                    print(task[0], "baseline failed, skipping", str(e)[:200], flush=True)
 
 
 if __name__ == "__main__":
