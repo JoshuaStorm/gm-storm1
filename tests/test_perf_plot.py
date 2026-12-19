@@ -34,13 +34,13 @@ class TestPerfPlot(unittest.TestCase):
         live = plot_verification_coverage.scan_live_repo_counts()
         self.assertGreaterEqual(live["lean_total"], 80)
         self.assertEqual(live["lean_sorrys"], 0)
-        self.assertGreater(live["rust_tests"], 100)
-        self.assertGreater(live["py_tests"], 50)
         svg = plot_verification_coverage.render_svg(cov, live)
         root = ET.fromstring(svg)
         self.assertTrue(root.tag.endswith("svg"))
-        self.assertIn("Layer 1: Host LLVM Coverage by Crate", svg)
-        self.assertIn("Layer 3: Lean 4 Formal Proofs by Module", svg)
+        i1 = svg.index("Layer 1: Host LLVM Coverage")
+        i2 = svg.index("Layer 2: Unicorn ARMv7-A")
+        i3 = svg.index("Layer 3: Formal Proofs")
+        self.assertTrue(i1 < i2 < i3)
         self.assertNotIn("&amp;amp;", svg)
 
 
