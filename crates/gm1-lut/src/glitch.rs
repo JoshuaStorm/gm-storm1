@@ -3166,4 +3166,99 @@ mod tests {
             }
         }
     }
+
+    fn fnv1a64(bytes: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    }
+
+    #[test]
+    fn golden_hashes_all_22_glitch_layers_and_rack_presets_rgb_and_yuyv() {
+        let (w, h) = (96usize, 64usize);
+        let mut base_rgb = vec![0u8; w * h * 3];
+        let mut base_yuyv = vec![128u8; w * h * 2];
+        for y in 0..h {
+            for x in 0..w {
+                let r = ((x * 255) / (w - 1)) as u8;
+                let g = ((y * 255) / (h - 1)) as u8;
+                let b = (((x ^ y) * 3) & 0xFF) as u8;
+                let p = (y * w + x) * 3;
+                base_rgb[p] = r;
+                base_rgb[p + 1] = g;
+                base_rgb[p + 2] = b;
+                let yp = (y * w + x) * 2;
+                base_yuyv[yp] = ((77 * r as u32 + 150 * g as u32 + 29 * b as u32) >> 8) as u8;
+                base_yuyv[yp + 1] = if x % 2 == 0 {
+                    (128 + ((b as i32 - g as i32) >> 2)).clamp(0, 255) as u8
+                } else {
+                    (128 + ((r as i32 - g as i32) >> 2)).clamp(0, 255) as u8
+                };
+            }
+        }
+
+        let mut h_layers_rgb = 0xcbf2_9ce4_8422_2325u64;
+        let mut h_layers_yuyv = 0xcbf2_9ce4_8422_2325u64;
+        for &layer in GlitchLayer::ALL.iter() {
+            let mut rack = GlitchRack {
+                seed: 0x1337,
+                ..Default::default()
+            };
+            rack.set_layer(layer, true, 72);
+
+            let mut r = base_rgb.clone();
+            apply_glitch_rack_rgb8(&mut r, w, h, rack);
+            h_layers_rgb ^= fnv1a64(&r);
+            h_layers_rgb = h_layers_rgb.wrapping_mul(0x0000_0100_0000_01b3);
+
+            // Guard sentinels around YUYV buffer to catch any OOB write during ARM/SIMD optimization
+            let guard = 64usize;
+            let mut padded = vec![0xA5u8; base_yuyv.len() + guard * 2];
+            padded[guard..guard + base_yuyv.len()].copy_from_slice(&base_yuyv);
+            apply_glitch_rack_yuyv(&mut padded[guard..guard + base_yuyv.len()], w, h, rack);
+            assert!(
+                padded[..guard].iter().all(|&b| b == 0xA5)
+                    && padded[guard + base_yuyv.len()..].iter().all(|&b| b == 0xA5),
+                "guard byte corrupted by layer {:?}",
+                layer
+            );
+            h_layers_yuyv ^= fnv1a64(&padded[guard..guard + base_yuyv.len()]);
+            h_layers_yuyv = h_layers_yuyv.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+
+        // Also hash multi-stage BentCmos + Scanline + RgbSplit (the benchmarked rack workload)
+        let combo = GlitchRack {
+            enabled_mask: (1 << 5) | (1 << 8) | (1 << 2),
+            seed: 0x1337,
+            ..GlitchRack::default()
+        };
+        let mut r_combo = base_rgb;
+        apply_glitch_rack_rgb8(&mut r_combo, w, h, combo);
+        let mut y_combo = base_yuyv;
+        apply_glitch_rack_yuyv(&mut y_combo, w, h, combo);
+        let h_combo_rgb = fnv1a64(&r_combo);
+        let h_combo_yuyv = fnv1a64(&y_combo);
+
+        // Bit-exact golden FNV-1a hashes locking all 22 core GlitchLayer stages + 3-stage rack.
+        // Any performance optimization MUST preserve these exact hashes and guard sentinels.
+        assert_eq!(
+            h_layers_rgb, 0xad91_9030_1b05_daf8,
+            "glitch 22-layer RGB golden hash mismatch"
+        );
+        assert_eq!(
+            h_layers_yuyv, 0xc256_6069_e023_16bc,
+            "glitch 22-layer YUYV golden hash mismatch"
+        );
+        assert_eq!(
+            h_combo_rgb, 0x789f_5831_55ce_ef79,
+            "glitch 3-stage combo RGB golden hash mismatch"
+        );
+        assert_eq!(
+            h_combo_yuyv, 0xd13f_823a_14ed_6f21,
+            "glitch 3-stage combo YUYV golden hash mismatch"
+        );
+    }
 }

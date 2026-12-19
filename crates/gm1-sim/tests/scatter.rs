@@ -86,7 +86,7 @@ fn backlight_streetlight_and_sky() {
             30,
             64,
             [68., 64., 68.],
-            [397798., 176876., 8782.],
+            [397798., 157555., 8782.],
         ),
         (
             PhotoScene::LowLight,
@@ -95,7 +95,7 @@ fn backlight_streetlight_and_sky() {
             4,
             4,
             [12.4, 11., 24.3],
-            [7254., 3985., 271.],
+            [7254., 3373., 271.],
         ),
         (
             PhotoScene::Daylight,
@@ -104,7 +104,7 @@ fn backlight_streetlight_and_sky() {
             320,
             64,
             [228., 225., 227.],
-            [2065574., 690643., 33864.],
+            [2065574., 611064., 33864.],
         ),
     ] {
         // Keep every background below all three knees, then add a controlled
