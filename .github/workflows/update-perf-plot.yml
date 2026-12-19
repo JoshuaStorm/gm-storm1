@@ -5,10 +5,8 @@ on:
     branches: [main]
     paths:
       - notes/PERF_LOG.md
+      - notes/COVERAGE_LOG.json
       - docs/VERIFICATION_COVERAGE.md
-      - formal/**
-      - crates/**
-      - tests/**
       - tools/plot_perf_log.py
       - tools/plot_verification_coverage.py
   workflow_dispatch:
@@ -29,12 +27,12 @@ jobs:
           python3 tools/plot_verification_coverage.py
       - name: Commit updated SVGs if changed
         run: |
-          if git diff --quiet docs/media/perf_history.svg docs/media/verification_coverage.svg; then
+          if git diff --quiet docs/media/perf_history.svg docs/media/verification_coverage.svg notes/COVERAGE_LOG.json; then
             echo "SVGs are already up to date."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/media/perf_history.svg docs/media/verification_coverage.svg
+          git add docs/media/perf_history.svg docs/media/verification_coverage.svg notes/COVERAGE_LOG.json
           git commit -m "Auto-update ARMv7-A performance & verification plots [skip ci]"
           git push

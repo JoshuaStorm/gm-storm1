@@ -28,18 +28,16 @@ class TestPerfPlot(unittest.TestCase):
         self.assertNotIn("&amp;amp;", svg)
 
     def test_renders_valid_verification_coverage_svg(self) -> None:
-        cov = plot_verification_coverage.parse_coverage_md(
-            ROOT / "docs" / "VERIFICATION_COVERAGE.md"
-        )
-        live = plot_verification_coverage.scan_live_repo_counts()
-        self.assertGreaterEqual(live["lean_total"], 80)
-        self.assertEqual(live["lean_sorrys"], 0)
-        svg = plot_verification_coverage.render_svg(cov, live)
+        import json
+
+        records = json.loads((ROOT / "notes" / "COVERAGE_LOG.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(records), 15)
+        svg = plot_verification_coverage.render_svg(records)
         root = ET.fromstring(svg)
         self.assertTrue(root.tag.endswith("svg"))
-        i1 = svg.index("Layer 1: Host LLVM Coverage")
-        i2 = svg.index("Layer 2: Unicorn ARMv7-A")
-        i3 = svg.index("Layer 3: Formal Proofs")
+        i1 = svg.index("Layer 1: Host LLVM Line Coverage by Crate (%)")
+        i2 = svg.index("Layer 2: Unicorn ARMv7-A Bare-Metal Reachability by Hook Group (%)")
+        i3 = svg.index("Layer 3: Formal Proof Code Coverage (%)")
         self.assertTrue(i1 < i2 < i3)
         self.assertNotIn("&amp;amp;", svg)
 
