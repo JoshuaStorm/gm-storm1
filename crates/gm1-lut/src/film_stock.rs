@@ -344,10 +344,12 @@ fn hd_curve(x: i32, toe: i32, shoulder: i32) -> i32 {
         v += (1024 - v) * v * toe / 262_144;
     }
     if v > 2816 && shoulder > 0 {
-        // Soft highlight shoulder roll-off preserving specular separation
+        // Smooth C1-continuous highlight shoulder: slope 1 at 2816, gently rolling off upper
+        // highlights while preserving luminous film-paper whites (~244-253/255 instead of gray).
+        // Strictly monotonic for all shoulder in 0..=96 (min slope 1 - 2*96/512 = 0.625 > 0).
         let excess = v - 2816;
-        let denom = 1280 + excess * shoulder / 64;
-        v = 2816 + excess * 1280 / denom.max(1);
+        let compress = ((excess * excess) >> 10) * shoulder / 640;
+        v = 2816 + excess - compress;
     }
     v.clamp(0, 4096)
 }
@@ -638,5 +640,49 @@ mod tests {
         assert_ne!(base_mid, pushed_mid);
         // Cyan filtration (+4) reduces Red relative to Green
         assert!(pushed_mid[0] < pushed_mid[1]);
+    }
+
+    #[test]
+    fn shoulder_is_strictly_monotonic_and_preserves_luminous_whites() {
+        for shoulder in [28, 52, 58, 62, 68, 96] {
+            let mut prev = hd_curve(2816, 20, shoulder);
+            for x in (2848..=4096).step_by(32) {
+                let cur = hd_curve(x, 20, shoulder);
+                assert!(
+                    cur > prev,
+                    "shoulder={shoulder} lost monotonicity at x={x}: prev={prev} cur={cur}"
+                );
+                prev = cur;
+            }
+            assert!(
+                prev >= 3800,
+                "shoulder={shoulder} crushed pure white too low: {prev}"
+            );
+        }
+        let mut lut = vec![[0u16; 3]; crate::WORKING_LUT_ENTRIES];
+        for stock in [
+            FilmStock::Portra400,
+            FilmStock::Cinestill800T,
+            FilmStock::Velvia50,
+            FilmStock::Gold200,
+            FilmStock::TriX400,
+        ] {
+            let _ = crate::Lut3DQ12::init_identity(crate::WORKING_LUT_SIZE, &mut lut);
+            apply_film_stock_lut33(
+                FilmDevConfig {
+                    stock,
+                    ..Default::default()
+                },
+                &mut lut,
+            );
+            let white = lut[crate::WORKING_LUT_ENTRIES - 1];
+            let luma = (white[0] as u32 + white[1] as u32 + white[2] as u32) / 3;
+            assert!(
+                luma >= 3700,
+                "stock {:?} crushed white point to gray: {:?}",
+                stock,
+                white
+            );
+        }
     }
 }
