@@ -37,6 +37,9 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertGreater(metrics["workflow_mode_b17_l1_est"]["insns"], 720 * 480)
         self.assertLess(metrics["workflow_mode_b17_l1_est"]["insns"], 58_000_000)
 
+        # Code-cave footprint ceiling (reclaimed ~53.7 KiB via de-monomorphization & no_std ASCII float)
+        self.assertLess(metrics["payload_size_bytes"]["bytes"], 365_000)
+
         # Tightened post-optimization regression ceilings (ARMv7-A instruction counts)
         self.assertLess(metrics["workflow_1btn_iso_dial_tick"]["insns"], 10_000)
         self.assertLess(metrics["workflow_hud_render_720x480"]["insns"], 650_000)
@@ -52,6 +55,11 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["grain_organic_halide_large"]["insns"], 1_650_000)
         self.assertLess(metrics["grain_halide_coprime_large"]["insns"], 1_900_000)
         self.assertLess(metrics["grain_color_dye_cloud_large"]["insns"], 3_750_000)
+        self.assertLess(metrics["grain_fuji_xtrans_small"]["insns"], 14_500_000)
+        self.assertLess(metrics["grain_fuji_xtrans_large"]["insns"], 14_500_000)
+        self.assertLess(metrics["grain_poisson_boolean_large"]["insns"], 1_900_000)
+        self.assertLess(metrics["grain_aniso_gabor_large"]["insns"], 1_650_000)
+        self.assertLess(metrics["grain_tripack_cmy_large"]["insns"], 3_750_000)
         self.assertLess(metrics["fx_halation_cine800t"]["insns"], 82_000_000)
         self.assertLess(metrics["fx_light_leak_dual"]["insns"], 14_000_000)
         self.assertLess(metrics["fx_glitch_bent_cmos"]["insns"], 23_000_000)

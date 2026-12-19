@@ -175,6 +175,7 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
     metrics.append({
         "name": "payload_size_bytes",
         "value": f"{len(prof.payload)} B ({len(prof.payload) * 100.0 / (440 * 1024):.2f}% of 440 KiB cave)",
+        "bytes": len(prof.payload),
         "insns": 0,
         "ms_cons": 0.0,
         "ms_opt": 0.0,
@@ -306,6 +307,11 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         ("halide_coprime_large", 4, 2, 1),
         ("color_dye_cloud_small", 5, 2, 0),
         ("color_dye_cloud_large", 5, 2, 1),
+        ("fuji_xtrans_small", 8, 2, 0),
+        ("fuji_xtrans_large", 8, 2, 1),
+        ("poisson_boolean_large", 9, 2, 1),
+        ("aniso_gabor_large", 10, 2, 1),
+        ("tripack_cmy_large", 11, 2, 1),
     ]
     for g_name, algo, strength, size in grain_cases:
         packed_cfg = (algo & 0xFF) | ((strength & 0xFF) << 8) | ((size & 0xFF) << 16) | (0x42 << 24)
