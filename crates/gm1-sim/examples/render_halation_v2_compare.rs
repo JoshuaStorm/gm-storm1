@@ -5,6 +5,7 @@
 //!   #3 Deeper Cine800T 8-bit spectral tint matching the linear-RAW remjet curve
 //!   #4 Stronger YUYV white-core chroma roll-off (pure white specular cores matching RGB888)
 
+use gm1_lut::glitch::{apply_glitch_rack_rgb8, GlitchRack};
 use gm1_lut::halation::{apply_halation_rgb8, apply_halation_yuyv, HalationMode};
 use gm1_lut::pipeline::{q12_to_u8, yuv8_to_rgb_q12};
 use gm1_lut::verified_kernels::{bt601_rgb_to_u_u8, bt601_rgb_to_v_u8, bt601_rgb_to_y_u8};
@@ -40,13 +41,17 @@ fn draw_char(img: &mut RgbImage, x0: u32, y0: u32, ch: char, color: Rgb<u8>) {
         'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
         'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
         'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
         'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
         '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
         '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
         '2' => [0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F],
         '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
         '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E],
         '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
         '#' => [0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A],
         '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
         ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
@@ -230,4 +235,108 @@ fn main() {
     let out_path = root.join("docs/media/pr_halation_v2_ablation.png");
     canvas.save(&out_path).unwrap();
     println!("Wrote {} ({}x{})", out_path.display(), out_w, out_h);
+
+    // 2. Save 2x2 before/after frames for animated toggle GIF (docs/media/pr_halation_v2_toggle.gif).
+    let make_2x2 = |banner_tag: &str,
+                    accent: Rgb<u8>,
+                    t0: &[u8],
+                    t1: &[u8],
+                    t2: &[u8],
+                    t3: &[u8]|
+     -> RgbImage {
+        let fw = 2 * W;
+        let fh = 2 * (H + HDR);
+        let mut img = RgbImage::from_pixel(fw, fh, Rgb([18, 19, 22]));
+        let quads = [
+            (format!("{banner_tag}: CINE 800T"), t0),
+            (format!("{banner_tag}: ANAM BLUE"), t1),
+            (format!("{banner_tag}: NEON RGB"), t2),
+            (format!("{banner_tag}: YUYV WHITE CORE"), t3),
+        ];
+        for (idx, (lbl, buf)) in quads.iter().enumerate() {
+            let col = (idx as u32) % 2;
+            let row = (idx as u32) / 2;
+            let x0 = col * W;
+            let y0 = row * (H + HDR);
+            for y in y0..y0 + HDR {
+                for x in x0..x0 + W {
+                    img.put_pixel(x, y, Rgb([26, 28, 33]));
+                }
+            }
+            draw_label(&mut img, x0 + 8, y0 + 8, lbl, accent);
+            for y in 0..H {
+                for x in 0..W {
+                    let p = ((y * W + x) * 3) as usize;
+                    img.put_pixel(x0 + x, y0 + HDR + y, Rgb([buf[p], buf[p + 1], buf[p + 2]]));
+                }
+            }
+        }
+        img
+    };
+    make_2x2(
+        "BEFORE V1",
+        Rgb([255, 175, 130]),
+        &b_g_cine,
+        &b_g_anam,
+        &b_n_cine,
+        &b_n_yuyv,
+    )
+    .save(cache_dir.join("frame_0.png"))
+    .unwrap();
+    make_2x2(
+        "AFTER V2",
+        Rgb([155, 240, 175]),
+        &g_cine,
+        &g_anam,
+        &n_cine,
+        &n_yuyv_rgb,
+    )
+    .save(cache_dir.join("frame_1.png"))
+    .unwrap();
+
+    // 3. Glitch Rack 4-workload benchmark showcase (exact 4 masks locked by bench_fx_opt.py).
+    let mural_img =
+        image::open(root.join("docs/media/fuji_samples/fuji_mural_classic_neg_strong.jpg"))
+            .unwrap()
+            .to_rgb8();
+    let mural = image::imageops::resize(&mural_img, W, H, FilterType::Lanczos3).into_raw();
+    let run_glitch = |mask: u32| {
+        let mut buf = mural.clone();
+        let rack = GlitchRack {
+            enabled_mask: mask,
+            seed: 0x1337,
+            ..GlitchRack::default()
+        };
+        apply_glitch_rack_rgb8(&mut buf, W as usize, H as usize, rack);
+        buf
+    };
+    let g_bent = run_glitch((1 << 5) | (1 << 8) | (1 << 2));
+    let g_dig = run_glitch((1 << 0) | (1 << 1) | (1 << 4));
+    let g_ana = run_glitch((1 << 7) | (1 << 9) | (1 << 10));
+    let g_warp = run_glitch((1 << 14) | (1 << 15) | (1 << 17));
+    let g_tiles: [(&str, &[u8], Rgb<u8>); 4] = [
+        ("BENT CMOS (58 INSN/PX)", &g_bent, Rgb([255, 214, 130])),
+        ("DIGITAL 3-STAGE (62)", &g_dig, Rgb([255, 214, 130])),
+        ("ANALOG 3-STAGE (112)", &g_ana, Rgb([255, 214, 130])),
+        ("WARP 3-STAGE (354)", &g_warp, Rgb([255, 145, 130])),
+    ];
+    let mut g_canvas = RgbImage::from_pixel(4 * W, H + HDR, Rgb([18, 19, 22]));
+    for (idx, (lbl, buf, accent)) in g_tiles.iter().enumerate() {
+        let x0 = (idx as u32) * W;
+        for y in 0..HDR {
+            for x in x0..x0 + W {
+                g_canvas.put_pixel(x, y, Rgb([26, 28, 33]));
+            }
+        }
+        draw_label(&mut g_canvas, x0 + 8, 8, lbl, *accent);
+        for y in 0..H {
+            for x in 0..W {
+                let p = ((y * W + x) * 3) as usize;
+                g_canvas.put_pixel(x0 + x, HDR + y, Rgb([buf[p], buf[p + 1], buf[p + 2]]));
+            }
+        }
+    }
+    let g_out = root.join("docs/media/pr_glitch_bench_workloads.png");
+    g_canvas.save(&g_out).unwrap();
+    println!("Wrote {} ({}x{})", g_out.display(), 4 * W, H + HDR);
 }
