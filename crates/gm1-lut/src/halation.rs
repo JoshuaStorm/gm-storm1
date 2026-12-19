@@ -370,6 +370,9 @@ fn highlight_energy(y: u8, threshold: u8) -> u16 {
 fn iir_exp_horiz_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
     const _: () = assert!(FIELD_H.is_multiple_of(4));
     for quad in buf.as_chunks_mut::<{ 4 * FIELD_W }>().0 {
+        if quad.iter().all(|&v| v == 0) {
+            continue;
+        }
         let (r01, r23) = quad.split_at_mut(2 * FIELD_W);
         let (r0, r1) = r01.split_at_mut(FIELD_W);
         let (r2, r3) = r23.split_at_mut(FIELD_W);
@@ -647,18 +650,125 @@ struct ScatterScratch {
 }
 
 fn expand_row(field: &HalationField, row: usize, horizontal: FieldAxis, dst: &mut [[u16; 2]]) {
+    let base = row * FIELD_W;
+    let in_row = &field.inner[base..base + FIELD_W];
+    let out_row = &field.outer[base..base + FIELD_W];
+    if dst.len() == FIELD_W * 2 && horizontal.0 == 16384 {
+        // Exact 720-wide fast path: FieldAxis::new(180, 720) == 16384, so pair centers fall
+        // identically at f=0 (pair 0), alternating f=64 / f=192 across interior cells, and f=64 at last.
+        dst[0] = [in_row[0], out_row[0]];
+        for k in 0..FIELD_W - 1 {
+            let ia = u32::from(in_row[k]);
+            let ib = u32::from(in_row[k + 1]);
+            let oa = u32::from(out_row[k]);
+            let ob = u32::from(out_row[k + 1]);
+            if (ia | ib | oa | ob) == 0 {
+                dst[k * 2 + 1] = [0, 0];
+                dst[k * 2 + 2] = [0, 0];
+            } else {
+                dst[k * 2 + 1] = [((3 * ia + ib) >> 2) as u16, ((3 * oa + ob) >> 2) as u16];
+                dst[k * 2 + 2] = [((ia + 3 * ib) >> 2) as u16, ((oa + 3 * ob) >> 2) as u16];
+            }
+        }
+        dst[FIELD_W * 2 - 1] = [in_row[FIELD_W - 1], out_row[FIELD_W - 1]];
+        return;
+    }
     for (x, pair) in dst.iter_mut().enumerate() {
         let fx = horizontal.q8(x * 2, 2);
-        let left = (fx / 256).min(FIELD_W - 1);
+        let left = (fx >> 8).min(FIELD_W - 1);
         let right = (left + 1).min(FIELD_W - 1);
-        let f = (fx % 256) as u32;
-        let blend = |plane: &[u16; FIELD_LEN]| {
-            let a = u32::from(plane[row * FIELD_W + left]);
-            let b = u32::from(plane[row * FIELD_W + right]);
-            ((a * (256 - f) + b * f) / 256) as u16
-        };
-        *pair = [blend(&field.inner), blend(&field.outer)];
+        let f = (fx & 0xFF) as u32;
+        let inv_f = 256 - f;
+        let ia = u32::from(in_row[left]);
+        let ib = u32::from(in_row[right]);
+        let oa = u32::from(out_row[left]);
+        let ob = u32::from(out_row[right]);
+        *pair = [
+            ((ia * inv_f + ib * f) >> 8) as u16,
+            ((oa * inv_f + ob * f) >> 8) as u16,
+        ];
     }
+}
+
+/// Exact 4x4 YUYV downsample for 720x480 live view (`FIELD_W * 4` x `FIELD_H * 4`),
+/// bit-for-bit identical to `extract_field`. Skips dark rows using the exact upper bound
+/// `max(v_bias) = ((255 - 128) * 3) >> 3 = 47`.
+fn extract_field_yuyv_4x4(
+    field: &mut HalationField,
+    yuyv: &[u8],
+    energy: &[u16; 256],
+    thresh: u8,
+    red_trigger: bool,
+) -> bool {
+    const ROW_BYTES: usize = FIELD_W * 4 * 2;
+    let y_floor = if red_trigger {
+        thresh.saturating_sub(47)
+    } else {
+        thresh
+    };
+    let mut any_nonzero = 0u16;
+    for fy in 0..FIELD_H {
+        let base = fy * 4 * ROW_BYTES;
+        let r0 = yuyv[base..base + ROW_BYTES].as_chunks::<8>().0;
+        let r1 = yuyv[base + ROW_BYTES..base + 2 * ROW_BYTES]
+            .as_chunks::<8>()
+            .0;
+        let r2 = yuyv[base + 2 * ROW_BYTES..base + 3 * ROW_BYTES]
+            .as_chunks::<8>()
+            .0;
+        let r3 = yuyv[base + 3 * ROW_BYTES..base + 4 * ROW_BYTES]
+            .as_chunks::<8>()
+            .0;
+        let dst_row = &mut field.inner[fy * FIELD_W..(fy + 1) * FIELD_W];
+        for fx in 0..FIELD_W {
+            let b0 = &r0[fx];
+            let b1 = &r1[fx];
+            let b2 = &r2[fx];
+            let b3 = &r3[fx];
+            // Exact bitwise upper bound: max(a, b) <= a | b for all unsigned bytes, so
+            // (y0 | ... | y15) <= y_floor proves every pixel's Y <= y_floor (energy == 0).
+            let o0 = b0[0] | b0[2] | b0[4] | b0[6];
+            let o1 = b1[0] | b1[2] | b1[4] | b1[6];
+            let o2 = b2[0] | b2[2] | b2[4] | b2[6];
+            let o3 = b3[0] | b3[2] | b3[4] | b3[6];
+            if (o0 | o1 | o2 | o3) <= y_floor {
+                dst_row[fx] = 0;
+                continue;
+            }
+            let mut sum = 0u32;
+            let mut peak = 0u16;
+            for (b, o) in [(b0, o0), (b1, o1), (b2, o2), (b3, o3)] {
+                if o <= y_floor {
+                    continue;
+                }
+                if red_trigger {
+                    let vb0 = ((b[3] as i32 - 128) * 3) >> 3;
+                    let vb1 = ((b[7] as i32 - 128) * 3) >> 3;
+                    let e0 = energy[(b[0] as i32 + vb0).clamp(0, 255) as usize];
+                    let e1 = energy[(b[2] as i32 + vb0).clamp(0, 255) as usize];
+                    let e2 = energy[(b[4] as i32 + vb1).clamp(0, 255) as usize];
+                    let e3 = energy[(b[6] as i32 + vb1).clamp(0, 255) as usize];
+                    sum += u32::from(e0) + u32::from(e1) + u32::from(e2) + u32::from(e3);
+                    peak = peak.max(e0).max(e1).max(e2).max(e3);
+                } else {
+                    let e0 = energy[b[0] as usize];
+                    let e1 = energy[b[2] as usize];
+                    let e2 = energy[b[4] as usize];
+                    let e3 = energy[b[6] as usize];
+                    sum += u32::from(e0) + u32::from(e1) + u32::from(e2) + u32::from(e3);
+                    peak = peak.max(e0).max(e1).max(e2).max(e3);
+                }
+            }
+            let val = if peak == 0 {
+                0
+            } else {
+                ((3 * (sum >> 4) + u32::from(peak)) >> 2) as u16
+            };
+            dst_row[fx] = val;
+            any_nonzero |= val;
+        }
+    }
+    any_nonzero != 0
 }
 
 fn apply_halation_yuyv_with_field(
@@ -685,6 +795,7 @@ fn apply_halation_yuyv_with_field(
         *e = highlight_energy(i as u8, thresh);
     }
     if (width, height) == (FIELD_W, FIELD_H) {
+        let mut any = 0u16;
         if red_trigger {
             for (dst_pair, pair) in field
                 .inner
@@ -694,15 +805,25 @@ fn apply_halation_yuyv_with_field(
                 .zip(yuyv.as_chunks::<4>().0.iter())
             {
                 let v_bias = ((pair[3] as i32 - 128) * 3) >> 3;
-                let e0 = (pair[0] as i32 + v_bias).clamp(0, 255) as usize;
-                let e1 = (pair[2] as i32 + v_bias).clamp(0, 255) as usize;
-                dst_pair[0] = energy[e0];
-                dst_pair[1] = energy[e1];
+                let e0 = energy[(pair[0] as i32 + v_bias).clamp(0, 255) as usize];
+                let e1 = energy[(pair[2] as i32 + v_bias).clamp(0, 255) as usize];
+                dst_pair[0] = e0;
+                dst_pair[1] = e1;
+                any |= e0 | e1;
             }
         } else {
             for (dst, px) in field.inner.iter_mut().zip(yuyv.as_chunks::<2>().0.iter()) {
-                *dst = energy[px[0] as usize];
+                let e = energy[px[0] as usize];
+                *dst = e;
+                any |= e;
             }
+        }
+        if any == 0 {
+            return;
+        }
+    } else if (width, height) == (FIELD_W * 4, FIELD_H * 4) {
+        if !extract_field_yuyv_4x4(field, yuyv, energy, thresh, red_trigger) {
+            return;
         }
     } else if red_trigger {
         extract_field(field, width, height, |i| {
@@ -711,8 +832,14 @@ fn apply_halation_yuyv_with_field(
             let eff = (yv + (((v - 128) * 3) >> 3)).clamp(0, 255) as usize;
             energy[eff]
         });
+        if field.inner.iter().all(|&v| v == 0) {
+            return;
+        }
     } else {
         extract_field(field, width, height, |i| energy[yuyv[i * 2] as usize]);
+        if field.inner.iter().all(|&v| v == 0) {
+            return;
+        }
     }
 
     // 2. Solve dual-scale exponential IIR scatter
@@ -720,23 +847,61 @@ fn apply_halation_yuyv_with_field(
 
     // 3. Bilinearly upsample and screen-blend optical bloom/flare into YUYV macropixels
     let (tin, tout) = tuning.tint_q8(mode);
+    let in_gain = u32::from(inner_gain);
+    let out_gain = u32::from(outer_gain);
+    let in_min: u16 = if in_gain == 0 {
+        u16::MAX
+    } else {
+        65536_u32.div_ceil(in_gain).min(u16::MAX as u32) as u16
+    };
+    let out_min: u16 = if out_gain == 0 {
+        u16::MAX
+    } else {
+        65536_u32.div_ceil(out_gain).min(u16::MAX as u32) as u16
+    };
+    // Precompute exact (dy, du_raw, dv_raw) for outer-only skirt pixels (h_in == 0, ~75% of halo area).
+    let mut outer_lut = [(0u8, 0i8, 0i8); 256];
+    for (h, slot) in outer_lut.iter_mut().enumerate().skip(1) {
+        let h_out = h as u32;
+        let hr = ((h_out * tout[0]) >> 8).min(255) as i32;
+        let hg = ((h_out * tout[1]) >> 8).min(255) as i32;
+        let hb = ((h_out * tout[2]) >> 8).min(255) as i32;
+        let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8;
+        let du_raw = ((-43 * hr - 85 * hg + 128 * hb) >> 8) as i8;
+        let dv_raw = ((128 * hr - 107 * hg - 21 * hb) >> 8) as i8;
+        *slot = (dy, du_raw, dv_raw);
+    }
     let blend_pair = |pair: &mut [u8; 4], inner: u32, outer: u32| {
-        let h_in = (inner * u32::from(inner_gain)) >> 16;
-        let h_out = (outer * u32::from(outer_gain)) >> 16;
-        if (h_in + h_out) > 0 {
+        let h_in = (inner * in_gain) >> 16;
+        let h_out = (outer * out_gain) >> 16;
+        let (dy, du_raw, dv_raw) = if h_in == 0 {
+            if h_out == 0 {
+                return;
+            }
+            let (d, u, v) = outer_lut[h_out.min(255) as usize];
+            (d as u32, u as i32, v as i32)
+        } else {
             let hr = ((h_in * tin[0] + h_out * tout[0]) >> 8).min(255) as i32;
             let hg = ((h_in * tin[1] + h_out * tout[1]) >> 8).min(255) as i32;
             let hb = ((h_in * tin[2] + h_out * tout[2]) >> 8).min(255) as i32;
-            let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8).clamp(0, 255) as u32;
-            let y0 = pair[0];
-            let y1 = pair[2];
-            pair[0] = screen_blend_u8(y0, dy);
-            pair[2] = screen_blend_u8(y1, dy);
-            let y_avg = ((y0 as u32 + y1 as u32) >> 1).min(255);
-            let atten = (255 - ((y_avg * 245) >> 8)) as i32;
-            let du = ((((-43 * hr - 85 * hg + 128 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
-            let dv = ((((128 * hr - 107 * hg - 21 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
+            (
+                ((77 * hr + 150 * hg + 29 * hb) >> 8) as u32,
+                (-43 * hr - 85 * hg + 128 * hb) >> 8,
+                (128 * hr - 107 * hg - 21 * hb) >> 8,
+            )
+        };
+        let y0 = pair[0];
+        let y1 = pair[2];
+        pair[0] = (y0 as u32 + (((255 - y0 as u32) * dy + 128) >> 8)) as u8;
+        pair[2] = (y1 as u32 + (((255 - y1 as u32) * dy + 128) >> 8)) as u8;
+        let y_avg = (y0 as u32 + y1 as u32) >> 1;
+        let atten = (255 - ((y_avg * 245) >> 8)) as i32;
+        if du_raw != 0 {
+            let du = ((du_raw * atten) >> 8).clamp(-127, 127);
             pair[1] = (pair[1] as i32 + du).clamp(0, 255) as u8;
+        }
+        if dv_raw != 0 {
+            let dv = ((dv_raw * atten) >> 8).clamp(-127, 127);
             pair[3] = (pair[3] as i32 + dv).clamp(0, 255) as u8;
         }
     };
@@ -766,6 +931,27 @@ fn apply_halation_yuyv_with_field(
     let vertical = FieldAxis::new(FIELD_H, height);
     let pairs = width / 2;
     let use_cache = height > FIELD_H && pairs <= MAX_PAIRS;
+    let exact_2x = pairs == FIELD_W * 2 && horizontal.0 == 16384;
+    // Per field row, store exact active horizontal column span (lo, hi) inclusive; lo > hi = inactive.
+    let mut row_bounds = [(FIELD_W as u16, 0u16); FIELD_H];
+    if use_cache {
+        for (fy, bounds) in row_bounds.iter_mut().enumerate() {
+            let base = fy * FIELD_W;
+            let in_r = &field.inner[base..base + FIELD_W];
+            let out_r = &field.outer[base..base + FIELD_W];
+            let mut lo = FIELD_W;
+            let mut hi = 0usize;
+            for (fx, (&iv, &ov)) in in_r.iter().zip(out_r.iter()).enumerate() {
+                if iv >= in_min || ov >= out_min {
+                    if lo == FIELD_W {
+                        lo = fx;
+                    }
+                    hi = fx;
+                }
+            }
+            *bounds = (lo as u16, hi as u16);
+        }
+    }
     let mut cached = [usize::MAX; 2];
     for sy in 0..height {
         let fy_q8 = vertical.q8(sy, 1);
@@ -773,6 +959,11 @@ fn apply_halation_yuyv_with_field(
         if use_cache {
             let top = (fy_q8 >> 8).min(FIELD_H - 1);
             let bottom = (top + 1).min(FIELD_H - 1);
+            let (t_lo, t_hi) = row_bounds[top];
+            let (b_lo, b_hi) = row_bounds[bottom];
+            if t_lo > t_hi && b_lo > b_hi {
+                continue;
+            }
             for y in [top, bottom] {
                 let slot = y & 1;
                 if cached[slot] != y {
@@ -780,17 +971,25 @@ fn apply_halation_yuyv_with_field(
                     cached[slot] = y;
                 }
             }
+            let (p_lo, p_hi) = if exact_2x {
+                let fx_lo = t_lo.min(b_lo) as usize;
+                let fx_hi = t_hi.max(b_hi) as usize;
+                ((fx_lo * 2).saturating_sub(1), (fx_hi * 2 + 3).min(pairs))
+            } else {
+                (0, pairs)
+            };
             let f = (fy_q8 & 0xFF) as u32;
             let inv_f = 256 - f;
-            let row_a = &rows[top & 1][..pairs];
-            let row_b = &rows[bottom & 1][..pairs];
-            for ((pair, a), b) in row
-                .as_chunks_mut::<4>()
-                .0
+            let row_a = &rows[top & 1][p_lo..p_hi];
+            let row_b = &rows[bottom & 1][p_lo..p_hi];
+            for ((pair, a), b) in row.as_chunks_mut::<4>().0[p_lo..p_hi]
                 .iter_mut()
                 .zip(row_a.iter())
                 .zip(row_b.iter())
             {
+                if a[0] < in_min && b[0] < in_min && a[1] < out_min && b[1] < out_min {
+                    continue;
+                }
                 let inner = (u32::from(a[0]) * inv_f + u32::from(b[0]) * f) >> 8;
                 let outer = (u32::from(a[1]) * inv_f + u32::from(b[1]) * f) >> 8;
                 blend_pair(pair, inner, outer);
@@ -1455,5 +1654,87 @@ mod tests {
             cyan_rim_r, 12,
             "pure cyan neon should not trigger red halation"
         );
+    }
+
+    #[test]
+    fn fast_720x480_extract_and_expand_match_generic_bit_for_bit() {
+        let (w, h) = (FIELD_W * 4, FIELD_H * 4);
+        let mut yuyv = vec![0u8; w * h * 2];
+        for y in 0..h {
+            for x in (0..w).step_by(2) {
+                let idx = (y * w + x) * 2;
+                let spot = (x == 0 && y == 0)
+                    || (196..264).contains(&x) && (116..184).contains(&y)
+                    || (712..720).contains(&x) && (472..480).contains(&y);
+                let (y0, u, y1, v) = if spot {
+                    (248, 108, 232, 196)
+                } else {
+                    (
+                        ((x.wrapping_mul(7) ^ y.wrapping_mul(13)) & 0xFF) as u8,
+                        128,
+                        ((x.wrapping_mul(11) + y.wrapping_mul(5)) & 0xFF) as u8,
+                        ((x + y * 3) & 0xFF) as u8,
+                    )
+                };
+                yuyv[idx..idx + 4].copy_from_slice(&[y0, u, y1, v]);
+            }
+        }
+        for &red_trigger in &[false, true] {
+            for &thresh in &[140u8, 170, 200, 225] {
+                let mut energy = [0u16; 256];
+                for (i, e) in energy.iter_mut().enumerate() {
+                    *e = highlight_energy(i as u8, thresh);
+                }
+                let mut fast = HalationField::zeroed();
+                let mut generic = HalationField::zeroed();
+                let any = extract_field_yuyv_4x4(&mut fast, &yuyv, &energy, thresh, red_trigger);
+                if red_trigger {
+                    extract_field(&mut generic, w, h, |i| {
+                        let yv = yuyv[i * 2] as i32;
+                        let v = yuyv[(i & !1) * 2 + 3] as i32;
+                        let eff = (yv + (((v - 128) * 3) >> 3)).clamp(0, 255) as usize;
+                        energy[eff]
+                    });
+                } else {
+                    extract_field(&mut generic, w, h, |i| energy[yuyv[i * 2] as usize]);
+                }
+                assert_eq!(fast.inner, generic.inner);
+                assert_eq!(any, generic.inner.iter().any(|&v| v != 0));
+            }
+        }
+        // Verify expand_row 720-wide fast path matches generic FieldAxis interpolation bit-for-bit.
+        let mut field = HalationField::zeroed();
+        for (i, slot) in field.inner.iter_mut().enumerate() {
+            *slot = if i % 7 == 0 {
+                ((i * 97) & 0x7FFF) as u16
+            } else {
+                0
+            };
+        }
+        for (i, slot) in field.outer.iter_mut().enumerate() {
+            *slot = if i % 5 == 0 {
+                ((i * 131) & 0x7FFF) as u16
+            } else {
+                0
+            };
+        }
+        let horiz = FieldAxis::new(FIELD_W, w);
+        let mut fast_row = vec![[0u16; 2]; w / 2];
+        for fy in [0usize, 1, 59, FIELD_H - 1] {
+            expand_row(&field, fy, horiz, &mut fast_row);
+            for (x, got) in fast_row.iter().enumerate() {
+                let fx = horiz.q8(x * 2, 2);
+                let left = (fx >> 8).min(FIELD_W - 1);
+                let right = (left + 1).min(FIELD_W - 1);
+                let f = (fx & 0xFF) as u32;
+                let ref_in = ((u32::from(field.inner[fy * FIELD_W + left]) * (256 - f)
+                    + u32::from(field.inner[fy * FIELD_W + right]) * f)
+                    >> 8) as u16;
+                let ref_out = ((u32::from(field.outer[fy * FIELD_W + left]) * (256 - f)
+                    + u32::from(field.outer[fy * FIELD_W + right]) * f)
+                    >> 8) as u16;
+                assert_eq!(*got, [ref_in, ref_out], "row {fy} pair {x}");
+            }
+        }
     }
 }

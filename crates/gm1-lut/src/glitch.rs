@@ -1354,6 +1354,13 @@ fn glitch_pin_matrix_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: 
     }
 }
 
+#[inline(never)]
+fn fill_pin_matrix_lut(dst: &mut [u8; 256], topo: u32, mix: u32) {
+    for (v, slot) in dst.iter_mut().enumerate() {
+        *slot = lerp_u8(v as u8, short_bus_byte(v as u8, topo), mix);
+    }
+}
+
 fn glitch_pin_matrix_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     let amt32 = amt as u32;
     let mix = ((amt32 * 256) / 100).min(256);
@@ -1363,6 +1370,12 @@ fn glitch_pin_matrix_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
     let thresh = 70 + amt32 * 2;
     let salt = seed.wrapping_mul(0x045D_9F3B);
     let stride = w * 2;
+
+    // Precompute at most 8 tiny 256-byte LUTs (4 topologies x 2 mix levels), built lazily per band.
+    // Replaces 691,200 short_bus_byte + lerp_u8 calls on 720x480 with bounds-check-free table lookups.
+    let mut luts = [[0u8; 256]; 8];
+    let mut built_mask = 0u8;
+
     let mut y = 0usize;
     let mut row = 0usize;
     let mut bi = 0u32;
@@ -1378,43 +1391,47 @@ fn glitch_pin_matrix_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
             topo
         };
         let m = if on { mix } else { soft };
-        let t0 = base;
-        let t1 = base + 1;
-        let t2 = base + 2;
-        let span = bh * stride;
-        let mut band = &mut yuyv[row..row + span];
-        while band.len() >= 8 {
-            let p = &mut band[..4];
-            let a = p[0];
-            let b = p[1];
-            let c = p[2];
-            let d = p[3];
-            p[0] = lerp_u8(a, short_bus_byte(a, t0), m);
-            p[1] = lerp_u8(b, short_bus_byte(b, t1), m);
-            p[2] = lerp_u8(c, short_bus_byte(c, t0), m);
-            p[3] = lerp_u8(d, short_bus_byte(d, t2), m);
-            let q = &mut band[4..8];
-            let e = q[0];
-            let f = q[1];
-            let g = q[2];
-            let i = q[3];
-            q[0] = lerp_u8(e, short_bus_byte(e, t0), m);
-            q[1] = lerp_u8(f, short_bus_byte(f, t1), m);
-            q[2] = lerp_u8(g, short_bus_byte(g, t0), m);
-            q[3] = lerp_u8(i, short_bus_byte(i, t2), m);
-            band = &mut band[8..];
+        let bank = if on { 4usize } else { 0usize };
+        let t0 = base as usize;
+        let t1 = ((base + 1) & 3) as usize;
+        let t2 = ((base + 2) & 3) as usize;
+        for t in [t0, t1, t2] {
+            let idx = bank + t;
+            let bit = 1u8 << idx;
+            if (built_mask & bit) == 0 {
+                fill_pin_matrix_lut(&mut luts[idx], t as u32, m);
+                built_mask |= bit;
+            }
         }
-        while band.len() >= 4 {
-            let p = &mut band[..4];
-            let a = p[0];
-            let b = p[1];
-            let c = p[2];
-            let d = p[3];
-            p[0] = lerp_u8(a, short_bus_byte(a, t0), m);
-            p[1] = lerp_u8(b, short_bus_byte(b, t1), m);
-            p[2] = lerp_u8(c, short_bus_byte(c, t0), m);
-            p[3] = lerp_u8(d, short_bus_byte(d, t2), m);
-            band = &mut band[4..];
+        let l0 = &luts[bank + t0];
+        let l1 = &luts[bank + t1];
+        let l2 = &luts[bank + t2];
+        let span = bh * stride;
+        let band = &mut yuyv[row..row + span];
+        let (blocks, tail) = band.as_chunks_mut::<16>();
+        for blk in blocks {
+            blk[0] = l0[blk[0] as usize];
+            blk[1] = l1[blk[1] as usize];
+            blk[2] = l0[blk[2] as usize];
+            blk[3] = l2[blk[3] as usize];
+            blk[4] = l0[blk[4] as usize];
+            blk[5] = l1[blk[5] as usize];
+            blk[6] = l0[blk[6] as usize];
+            blk[7] = l2[blk[7] as usize];
+            blk[8] = l0[blk[8] as usize];
+            blk[9] = l1[blk[9] as usize];
+            blk[10] = l0[blk[10] as usize];
+            blk[11] = l2[blk[11] as usize];
+            blk[12] = l0[blk[12] as usize];
+            blk[13] = l1[blk[13] as usize];
+            blk[14] = l0[blk[14] as usize];
+            blk[15] = l2[blk[15] as usize];
+        }
+        for p in tail.as_chunks_mut::<4>().0 {
+            p[0] = l0[p[0] as usize];
+            p[1] = l1[p[1] as usize];
+            p[2] = l0[p[2] as usize];
+            p[3] = l2[p[3] as usize];
         }
         row += span;
         bi += 1;
@@ -1470,28 +1487,77 @@ fn glitch_bayer_slip_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: 
 fn glitch_bayer_slip_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     let band_h = (h / 20).max(2);
     let prob = (45 + amt * 2).min(220) as u32;
-    for y in 0..h {
-        let bh = hash32((y / band_h) as u32 ^ seed.wrapping_mul(0x27D4_EB2D));
-        let slip_band = (bh & 255) < prob;
-        let base = y * w * 2;
-        for x in (0..w).step_by(2) {
-            let i = base + x * 2;
-            if slip_band {
-                let u = yuyv[i + 1];
-                let v = yuyv[i + 3];
-                if ((x >> 1) ^ y) & 1 == 0 {
-                    yuyv[i + 1] = 255u8.saturating_sub(v);
-                    yuyv[i + 3] = 255u8.saturating_sub(u);
+    let pairs = w / 2;
+    let row_bytes = w * 2;
+    let band_salt = seed.wrapping_mul(0x27D4_EB2D);
+    let col_salt = seed.wrapping_mul(0x1656_67B1);
+    let streak_thresh = (amt as u32 / 12).max(1);
+
+    // 1. Apply band-wide CFA chroma zipper only on active bands (zero per-row hashing).
+    let mut y = 0usize;
+    let mut bi = 0u32;
+    while y < h {
+        let stop = (y + band_h).min(h);
+        let bh = hash32(bi ^ band_salt);
+        if (bh & 255) < prob {
+            for ry in y..stop {
+                let base = ry * row_bytes;
+                let cells = yuyv[base..base + row_bytes].as_chunks_mut::<4>().0;
+                let (pair_blocks, rem) = cells.as_chunks_mut::<2>();
+                if (ry & 1) == 0 {
+                    for blk in pair_blocks {
+                        let u0 = blk[0][1];
+                        let v0 = blk[0][3];
+                        blk[0][1] = 255u8.wrapping_sub(v0);
+                        blk[0][3] = 255u8.wrapping_sub(u0);
+                        let u1 = blk[1][1];
+                        let v1 = blk[1][3];
+                        blk[1][1] = v1;
+                        blk[1][3] = u1;
+                    }
+                    if let Some(last) = rem.first_mut() {
+                        let u0 = last[1];
+                        let v0 = last[3];
+                        last[1] = 255u8.wrapping_sub(v0);
+                        last[3] = 255u8.wrapping_sub(u0);
+                    }
                 } else {
-                    yuyv[i + 1] = v;
-                    yuyv[i + 3] = u;
+                    for blk in pair_blocks {
+                        let u0 = blk[0][1];
+                        let v0 = blk[0][3];
+                        blk[0][1] = v0;
+                        blk[0][3] = u0;
+                        let u1 = blk[1][1];
+                        let v1 = blk[1][3];
+                        blk[1][1] = 255u8.wrapping_sub(v1);
+                        blk[1][3] = 255u8.wrapping_sub(u1);
+                    }
+                    if let Some(last) = rem.first_mut() {
+                        let u0 = last[1];
+                        let v0 = last[3];
+                        last[1] = v0;
+                        last[3] = u0;
+                    }
                 }
             }
-            let col_h = hash32((x >> 1) as u32 ^ seed.wrapping_mul(0x1656_67B1));
-            if (col_h & 511) < (amt as u32 / 12).max(1) {
-                let streak = ((col_h >> 10) & 63) as u8;
-                yuyv[i] = yuyv[i].saturating_add(streak);
-                yuyv[i + 2] = yuyv[i + 2].saturating_add(streak);
+        }
+        bi += 1;
+        y = stop;
+    }
+
+    // 2. Column-amp bleed streaks only depend on column index `x >> 1`, never `y`.
+    // Hash each column once (~360 hashes instead of 172,800) and touch only the ~1% active columns.
+    for col in 0..pairs {
+        let col_h = hash32(col as u32 ^ col_salt);
+        if (col_h & 511) < streak_thresh {
+            let streak = ((col_h >> 10) & 63) as u8;
+            if streak != 0 {
+                let mut off = col * 4;
+                for _ in 0..h {
+                    yuyv[off] = yuyv[off].saturating_add(streak);
+                    yuyv[off + 2] = yuyv[off + 2].saturating_add(streak);
+                    off += row_bytes;
+                }
             }
         }
     }
@@ -1522,17 +1588,40 @@ fn glitch_rgb_split_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u
 fn glitch_rgb_split_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     let pairs = w / 2;
     let max_dp = ((pairs * (2 + amt / 5)) / 360).max(1).min(pairs / 4);
-    for y in 0..h {
+    let row_bytes = w * 2;
+    let mut y = 0usize;
+    while y < h {
+        let band_end = (y + 6).min(h);
         let wave = hash32(((y / 6) as u32).wrapping_add(seed)) & 3;
         let dp = (max_dp + wave as usize).min(pairs - 1);
-        let base = y * w * 2;
-        // Shift V rightward and U leftward in-place
-        for p in (dp..pairs).rev() {
-            yuyv[base + p * 4 + 3] = yuyv[base + (p - dp) * 4 + 3];
+        for ry in y..band_end {
+            let base = ry * row_bytes;
+            let cells = yuyv[base..base + row_bytes].as_chunks_mut::<4>().0;
+            // Shift V rightward in-place via disjoint dp-sized slices (noalias, zero bounds checks).
+            let mut end = pairs;
+            while end > dp {
+                let chunk = dp.min(end - dp);
+                let dst_start = end - chunk;
+                let (left, right) = cells[..end].split_at_mut(dst_start);
+                let src = &left[dst_start - dp..dst_start - dp + chunk];
+                for (d, s) in right.iter_mut().zip(src.iter()) {
+                    d[3] = s[3];
+                }
+                end = dst_start;
+            }
+            // Shift U leftward in-place via disjoint dp-sized slices (noalias, zero bounds checks).
+            let mut pos = 0usize;
+            let limit = pairs - dp;
+            while pos < limit {
+                let chunk = dp.min(limit - pos);
+                let (left, right) = cells[pos..].split_at_mut(dp);
+                for (d, s) in left[..chunk].iter_mut().zip(right[..chunk].iter()) {
+                    d[1] = s[1];
+                }
+                pos += chunk;
+            }
         }
-        for p in 0..(pairs - dp) {
-            yuyv[base + p * 4 + 1] = yuyv[base + (p + dp) * 4 + 1];
-        }
+        y = band_end;
     }
 }
 
@@ -3296,5 +3385,97 @@ mod tests {
             h_combo_yuyv, 0xd13f_823a_14ed_6f21,
             "glitch 3-stage combo YUYV golden hash mismatch"
         );
+    }
+
+    #[test]
+    fn yuyv_fast_paths_match_scalar_reference_across_sizes() {
+        for &(w, h) in &[(10usize, 9usize), (64, 32), (66, 35), (720, 480)] {
+            let src: std::vec::Vec<u8> = (0..w * h * 2)
+                .map(|i| ((i.wrapping_mul(37) ^ (i >> 3)) & 0xFF) as u8)
+                .collect();
+            let (amt, seed) = (72usize, 0x1337u32);
+
+            // 1. PinMatrix LUT vs scalar reference
+            let mut got = src.clone();
+            glitch_pin_matrix_yuyv(&mut got, w, h, amt, seed);
+            let mut want = src.clone();
+            let mix = ((amt as u32 * 256) / 100).min(256);
+            let band_h = (h / 18).max(2);
+            let topo = seed & 3;
+            for y in 0..h {
+                let bh = hash32((y / band_h) as u32 ^ seed.wrapping_mul(0x045D_9F3B));
+                let on = (bh & 255) < (70 + amt as u32 * 2);
+                let rt = if on { (topo + (bh >> 8)) & 3 } else { topo };
+                let rm = if on { mix } else { mix >> 2 };
+                let base = y * w * 2;
+                for x in (0..w).step_by(2) {
+                    let i = base + x * 2;
+                    want[i] = lerp_u8(want[i], short_bus_byte(want[i], rt), rm);
+                    want[i + 1] = lerp_u8(
+                        want[i + 1],
+                        short_bus_byte(want[i + 1], rt.wrapping_add(1)),
+                        rm,
+                    );
+                    want[i + 2] = lerp_u8(want[i + 2], short_bus_byte(want[i + 2], rt), rm);
+                    want[i + 3] = lerp_u8(
+                        want[i + 3],
+                        short_bus_byte(want[i + 3], rt.wrapping_add(2)),
+                        rm,
+                    );
+                }
+            }
+            assert_eq!(got, want, "PinMatrix mismatch at {w}x{h}");
+
+            // 2. BayerSlip vs scalar reference
+            let mut got = src.clone();
+            glitch_bayer_slip_yuyv(&mut got, w, h, amt, seed);
+            let mut want = src.clone();
+            let band_h = (h / 20).max(2);
+            let prob = (45 + amt * 2).min(220) as u32;
+            for y in 0..h {
+                let bh = hash32((y / band_h) as u32 ^ seed.wrapping_mul(0x27D4_EB2D));
+                let slip = (bh & 255) < prob;
+                let base = y * w * 2;
+                for x in (0..w).step_by(2) {
+                    let i = base + x * 2;
+                    if slip {
+                        let (u, v) = (want[i + 1], want[i + 3]);
+                        if ((x >> 1) ^ y) & 1 == 0 {
+                            want[i + 1] = 255u8.saturating_sub(v);
+                            want[i + 3] = 255u8.saturating_sub(u);
+                        } else {
+                            want[i + 1] = v;
+                            want[i + 3] = u;
+                        }
+                    }
+                    let ch = hash32((x >> 1) as u32 ^ seed.wrapping_mul(0x1656_67B1));
+                    if (ch & 511) < (amt as u32 / 12).max(1) {
+                        let s = ((ch >> 10) & 63) as u8;
+                        want[i] = want[i].saturating_add(s);
+                        want[i + 2] = want[i + 2].saturating_add(s);
+                    }
+                }
+            }
+            assert_eq!(got, want, "BayerSlip mismatch at {w}x{h}");
+
+            // 3. RgbSplit vs scalar reference
+            let mut got = src.clone();
+            glitch_rgb_split_yuyv(&mut got, w, h, amt, seed);
+            let mut want = src;
+            let pairs = w / 2;
+            let max_dp = ((pairs * (2 + amt / 5)) / 360).max(1).min(pairs / 4);
+            for y in 0..h {
+                let wave = hash32(((y / 6) as u32).wrapping_add(seed)) & 3;
+                let dp = (max_dp + wave as usize).min(pairs - 1);
+                let base = y * w * 2;
+                for p in (dp..pairs).rev() {
+                    want[base + p * 4 + 3] = want[base + (p - dp) * 4 + 3];
+                }
+                for p in 0..(pairs - dp) {
+                    want[base + p * 4 + 1] = want[base + (p + dp) * 4 + 1];
+                }
+            }
+            assert_eq!(got, want, "RgbSplit mismatch at {w}x{h}");
+        }
     }
 }
