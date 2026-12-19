@@ -973,6 +973,8 @@ mod tests {
         let weak_s = measure(128, GrainStrength::Weak, GrainSize::Small);
         let strong_s = measure(128, GrainStrength::Strong, GrainSize::Small);
         let strong_l = measure(128, GrainStrength::Strong, GrainSize::Large);
+        let shadow_s = measure(32, GrainStrength::Strong, GrainSize::Small);
+        let hilite_s = measure(208, GrainStrength::Strong, GrainSize::Small);
         let spec_s = measure(252, GrainStrength::Strong, GrainSize::Small);
 
         // Exact 2:1 Strong/Weak amplitude scaling matching X-T30 III differential pairs.
@@ -983,10 +985,20 @@ mod tests {
         );
         // Midtone RMS calibrated to X-T30 III (~8.7 Weak+Small, ~17.7 Strong+Small).
         assert!(
-            (7.0..=10.5).contains(&weak_s.sigma_y) && (14.5..=20.5).contains(&strong_s.sigma_y),
+            (7.5..=11.0).contains(&weak_s.sigma_y) && (15.5..=21.0).contains(&strong_s.sigma_y),
             "FujiXTrans Small RMS out of X-T30 III range: weak={:.2}, strong={:.2}",
             weak_s.sigma_y,
             strong_s.sigma_y
+        );
+        // Dedicated Fuji flat-plateau envelope holds >=75% midtone RMS into deep shadows (Y=32)
+        // and deep highlights (Y=208), rolling off cleanly only near specular white (Y=252).
+        assert!(
+            shadow_s.sigma_y >= strong_s.sigma_y * 0.75
+                && hilite_s.sigma_y >= strong_s.sigma_y * 0.75,
+            "FujiXTrans plateau must hold into deep shadows/highlights: sh={:.2}, mid={:.2}, hi={:.2}",
+            shadow_s.sigma_y,
+            strong_s.sigma_y,
+            hilite_s.sigma_y
         );
         // Strictly achromatic luma grain + clean band-pass clump correlation Small < Large.
         assert!(strong_s.chroma_ratio < 0.01 && strong_l.chroma_ratio < 0.01);

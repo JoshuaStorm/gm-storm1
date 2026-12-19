@@ -858,13 +858,26 @@ fn uses_asymmetric_curve(algo: GrainAlgorithm) -> bool {
 fn quad_amplitude(algo: GrainAlgorithm, amp: i32) -> i32 {
     if algo == GrainAlgorithm::FujiXTrans {
         // Calibrated directly to Fujifilm X-T30 III Weak/Strong RMS (8.7 / 17.7 Small, 4.5 / 8.8 Large),
-        // staying strictly <= 124 so ARMv7-A NEON `vmull.s8` never overflows signed `i8`.
-        ((amp * 7) >> 1).min(124)
+        // staying strictly <= 124 so ARMv7-A paths never overflow signed `i8`.
+        ((amp * 15) >> 2).min(124)
     } else if uses_asymmetric_curve(algo) {
         (amp * 31) >> 4
     } else {
         amp * 2
     }
+}
+
+/// Builds a 256-entry Fujifilm X-Processor 5 flat-plateau grain density LUT:
+/// preserves full shadow/midtone grain through Zone I–VI, tapers gently across highlights,
+/// and rolls off cleanly to `0` at pure black (`0`) and specular white (`>= 253`).
+#[inline]
+fn build_fuji_plateau_lut(amp: i32) -> [u16; 256] {
+    let mut lut = [0u16; 256];
+    let amp_u16 = amp.clamp(0, u16::MAX as i32) as u16;
+    for (y, slot) in lut.iter_mut().enumerate() {
+        *slot = crate::verified_kernels::grain_fuji_plateau_scale(y as u8, amp_u16);
+    }
+    lut
 }
 
 /// Builds a 256-entry authentic film-density response LUT:
@@ -1578,6 +1591,51 @@ fn apply_luma_rows_arm<const ASYM: bool>(
     }
 }
 
+/// ARMv7-A YUYV luma grain using the dedicated Fujifilm flat-plateau density LUT
+/// (keeps `FujiXTrans` shadow/highlight roll-off exact without altering other grain profiles).
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+fn apply_luma_rows_fuji_arm(
+    yuyv: &mut [u8],
+    row_bytes: usize,
+    height: usize,
+    cache: &GrainTileCache,
+    amp: i32,
+) {
+    let scale_lut = build_fuji_plateau_lut(amp);
+    for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+        let p0 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[0], LUMA_STRIDES[0], LUMA_DIMS[0], y) };
+        let p1 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[1], LUMA_STRIDES[1], LUMA_DIMS[1], y) };
+        let p2 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[2], LUMA_STRIDES[2], LUMA_DIMS[2], y) };
+        let p3 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[3], LUMA_STRIDES[3], LUMA_DIMS[3], y) };
+        let mut tx0 = 0usize;
+        let mut tx1 = 0usize;
+        let mut tx2 = 0usize;
+        let mut tx3 = 0usize;
+        for pair in row.as_chunks_mut::<4>().0 {
+            let g0 = unsafe {
+                quad_avg(
+                    *p0.add(tx0) as i32,
+                    *p1.add(tx1) as i32,
+                    *p2.add(tx2) as i32,
+                    *p3.add(tx3) as i32,
+                )
+            };
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+            let g1 = unsafe {
+                quad_avg(
+                    *p0.add(tx0) as i32,
+                    *p1.add(tx1) as i32,
+                    *p2.add(tx2) as i32,
+                    *p3.add(tx3) as i32,
+                )
+            };
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+            pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
+            pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
+        }
+    }
+}
+
 /// ARMv7-A YUYV `ColorDyeCloud` grain over four luma tiles plus dual U/V chroma tiles.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 fn apply_dye_rows_arm(
@@ -1743,7 +1801,9 @@ fn apply_grain_yuyv_host(
     let row_bytes = width * 2;
     let tiles = build_host_tiles(cfg.algo, cfg.size, cfg.seed);
     let asym = uses_asymmetric_curve(cfg.algo);
-    let scale_y = if asym {
+    let scale_y = if cfg.algo == GrainAlgorithm::FujiXTrans {
+        build_fuji_plateau_lut(amp_luma)
+    } else if asym {
         build_asymmetric_film_lut(amp_luma)
     } else {
         build_luma_scale_lut(amp_luma)
@@ -1826,6 +1886,8 @@ pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Grain
         if uses_chroma_tiles(cfg.algo) {
             let amp_chroma = (((amp >> 2).max(2)) * 11) >> 3;
             apply_dye_rows_arm(yuyv, row_bytes, height, cache, amp_luma, amp_chroma);
+        } else if cfg.algo == GrainAlgorithm::FujiXTrans {
+            apply_luma_rows_fuji_arm(yuyv, row_bytes, height, cache, amp_luma);
         } else if asym {
             apply_luma_rows_arm::<true>(yuyv, row_bytes, height, cache, amp_luma);
         } else {
@@ -1850,7 +1912,9 @@ pub fn apply_grain_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: GrainC
     let tiles = build_host_tiles(cfg.algo, cfg.size, cfg.seed);
     let asym = uses_asymmetric_curve(cfg.algo);
     let amp_luma = quad_amplitude(cfg.algo, amp);
-    let scale_y = if asym {
+    let scale_y = if cfg.algo == GrainAlgorithm::FujiXTrans {
+        build_fuji_plateau_lut(amp_luma)
+    } else if asym {
         build_asymmetric_film_lut(amp_luma)
     } else {
         build_luma_scale_lut(amp_luma)
