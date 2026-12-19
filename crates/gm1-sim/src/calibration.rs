@@ -616,6 +616,10 @@ pub fn benchmark_all_grain_profiles() -> Vec<GrainZoneBenchmark> {
         ("Algo:BlueNoise", GrainAlgorithm::BlueNoiseDither),
         ("Algo:HalideCoprime", GrainAlgorithm::HalideCoprime),
         ("Algo:ColorDyeCloud", GrainAlgorithm::ColorDyeCloud),
+        ("Algo:FujiXTrans", GrainAlgorithm::FujiXTrans),
+        ("Algo:PoissonBoolean", GrainAlgorithm::PoissonBoolean),
+        ("Algo:AnisoGabor", GrainAlgorithm::AnisoGabor),
+        ("Algo:TripackCmy", GrainAlgorithm::TripackCmy),
     ];
     let mut rows = Vec::new();
     for (name, algo) in algos {
@@ -707,6 +711,10 @@ pub fn match_grain_reference(ref_sig: GrainSignature) -> Vec<GrainMatchCandidate
         GrainAlgorithm::BlueNoiseDither,
         GrainAlgorithm::HalideCoprime,
         GrainAlgorithm::ColorDyeCloud,
+        GrainAlgorithm::FujiXTrans,
+        GrainAlgorithm::PoissonBoolean,
+        GrainAlgorithm::AnisoGabor,
+        GrainAlgorithm::TripackCmy,
     ];
     let strengths = [
         GrainStrength::Trace,
@@ -913,9 +921,9 @@ mod tests {
     }
 
     #[test]
-    fn grain_zone_benchmark_covers_all_26_profiles_with_clean_highlights() {
+    fn grain_zone_benchmark_covers_all_34_profiles_with_clean_highlights() {
         let rows = benchmark_all_grain_profiles();
-        assert_eq!(rows.len(), 26, "expected 10 core algos + 16 grain textures");
+        assert_eq!(rows.len(), 34, "expected 18 core algos + 16 grain textures");
         for row in &rows {
             assert!(
                 row.midtone_sig.sigma_y > 1.0,
@@ -942,5 +950,123 @@ mod tests {
                 row.midtone_sig.peak_to_mean_fft
             );
         }
+    }
+
+    #[test]
+    fn fuji_xtrans_replica_matches_xt30_iii_differential_targets() {
+        let measure = |luma: u8, strength: GrainStrength, size: GrainSize| {
+            let mut patch = vec![luma; 128 * 128 * 3];
+            apply_grain_rgb8(
+                &mut patch,
+                128,
+                128,
+                GrainConfig {
+                    algo: GrainAlgorithm::FujiXTrans,
+                    strength,
+                    size,
+                    seed: 42,
+                },
+            );
+            analyze_grain_patch(&patch, 128, 128)
+        };
+
+        let weak_s = measure(128, GrainStrength::Weak, GrainSize::Small);
+        let strong_s = measure(128, GrainStrength::Strong, GrainSize::Small);
+        let strong_l = measure(128, GrainStrength::Strong, GrainSize::Large);
+        let shadow_s = measure(32, GrainStrength::Strong, GrainSize::Small);
+        let hilite_s = measure(208, GrainStrength::Strong, GrainSize::Small);
+        let spec_s = measure(252, GrainStrength::Strong, GrainSize::Small);
+
+        // Exact 2:1 Strong/Weak amplitude scaling matching X-T30 III differential pairs.
+        assert!(
+            (strong_s.sigma_y / weak_s.sigma_y - 2.0).abs() < 0.15,
+            "FujiXTrans Strong/Weak ratio {:.2} drifted from 2.0",
+            strong_s.sigma_y / weak_s.sigma_y
+        );
+        // Midtone RMS calibrated to X-T30 III (~8.7 Weak+Small, ~17.7 Strong+Small).
+        assert!(
+            (7.5..=11.0).contains(&weak_s.sigma_y) && (15.5..=21.0).contains(&strong_s.sigma_y),
+            "FujiXTrans Small RMS out of X-T30 III range: weak={:.2}, strong={:.2}",
+            weak_s.sigma_y,
+            strong_s.sigma_y
+        );
+        // Dedicated Fuji flat-plateau envelope holds >=75% midtone RMS into deep shadows (Y=32)
+        // and deep highlights (Y=208), rolling off cleanly only near specular white (Y=252).
+        assert!(
+            shadow_s.sigma_y >= strong_s.sigma_y * 0.75
+                && hilite_s.sigma_y >= strong_s.sigma_y * 0.75,
+            "FujiXTrans plateau must hold into deep shadows/highlights: sh={:.2}, mid={:.2}, hi={:.2}",
+            shadow_s.sigma_y,
+            strong_s.sigma_y,
+            hilite_s.sigma_y
+        );
+        // Strictly achromatic luma grain + clean band-pass clump correlation Small < Large.
+        assert!(strong_s.chroma_ratio < 0.01 && strong_l.chroma_ratio < 0.01);
+        assert!(
+            (0.08..=0.28).contains(&strong_s.lag1_h),
+            "FujiXTrans Small R1_h={:.3} out of band-pass target",
+            strong_s.lag1_h
+        );
+        assert!(
+            (0.50..=0.76).contains(&strong_l.lag1_h),
+            "FujiXTrans Large R1_h={:.3} out of 2x clump target",
+            strong_l.lag1_h
+        );
+        assert!(
+            spec_s.sigma_y < strong_s.sigma_y * 0.20,
+            "FujiXTrans specular highlight taper failed: spec={:.2} vs mid={:.2}",
+            spec_s.sigma_y,
+            strong_s.sigma_y
+        );
+    }
+
+    #[test]
+    fn novel_grain_algorithms_have_distinct_physical_signatures() {
+        let measure = |algo: GrainAlgorithm, size: GrainSize| {
+            let mut patch = vec![128u8; 128 * 128 * 3];
+            apply_grain_rgb8(
+                &mut patch,
+                128,
+                128,
+                GrainConfig {
+                    algo,
+                    strength: GrainStrength::Strong,
+                    size,
+                    seed: 42,
+                },
+            );
+            analyze_grain_patch(&patch, 128, 128)
+        };
+
+        // 1. PoissonBoolean: overlapping micro-crystal disks, Small < Large clump correlation.
+        let p_s = measure(GrainAlgorithm::PoissonBoolean, GrainSize::Small);
+        let p_l = measure(GrainAlgorithm::PoissonBoolean, GrainSize::Large);
+        assert!(p_s.sigma_y > 3.0 && p_l.sigma_y > 3.0);
+        assert!(
+            p_l.lag1_h > p_s.lag1_h + 0.10,
+            "PoissonBoolean Large must clump more than Small ({:.3} vs {:.3})",
+            p_l.lag1_h,
+            p_s.lag1_h
+        );
+        assert!(p_s.chroma_ratio < 0.01);
+
+        // 2. AnisoGabor: genuine directional horizontal anisotropy (lag1_h > lag1_v).
+        let g_s = measure(GrainAlgorithm::AnisoGabor, GrainSize::Small);
+        let g_l = measure(GrainAlgorithm::AnisoGabor, GrainSize::Large);
+        assert!(
+            g_s.lag1_h > g_s.lag1_v + 0.15,
+            "AnisoGabor Small must be directionally anisotropic (h={:.3}, v={:.3})",
+            g_s.lag1_h,
+            g_s.lag1_v
+        );
+        assert!(g_l.sigma_y > 2.0 && g_l.chroma_ratio < 0.01);
+
+        // 3. TripackCmy: multi-layer color-negative chroma dye clouds.
+        let t_l = measure(GrainAlgorithm::TripackCmy, GrainSize::Large);
+        assert!(
+            t_l.chroma_ratio >= 0.08,
+            "TripackCmy must emit realistic CMY chroma dye clouds (ratio={:.3})",
+            t_l.chroma_ratio
+        );
     }
 }

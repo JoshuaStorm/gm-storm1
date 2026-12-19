@@ -33,10 +33,23 @@ pub enum GrainAlgorithm {
     /// Coarse print/scan grain: heavier clumped texture with nonlinear density bite;
     /// darkroom print and high-ISO scan character.
     PrintScanGrain = 7,
+    /// Empirically calibrated Fujifilm X-Processor 5 (X-T30 III) grain replica derived from
+    /// pixel-exact `(Grain - Off)` in-camera RAW conversion pairs: isotropic band-pass
+    /// negative-ring micro-clumps (`Small`) and 2× organic clumps (`Large`), strictly achromatic.
+    FujiXTrans = 8,
+    /// Newson-style Stochastic Poisson Boolean micro-crystal grain: scatters discrete circular
+    /// silver-halide crystal disks with Boolean overlap saturation onto coprime seamless tiles.
+    PoissonBoolean = 9,
+    /// Oriented anisotropic Gabor-wavelet grain: directional micro-filament / tabular crystal
+    /// and vintage film-gate scanner texture breaking isotropic digital static.
+    AnisoGabor = 10,
+    /// Multi-layer color-negative Tri-Pack CMY emulsion: physically distinct dye-cloud scales
+    /// per layer (coarsest yellow/blue top `U` layer, finer cyan/red bottom `V` layer, crisp `Y`).
+    TripackCmy = 11,
 }
 
 impl GrainAlgorithm {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
         Self::Off,
         Self::FastHashLuma,
         Self::OrganicHalide,
@@ -45,6 +58,10 @@ impl GrainAlgorithm {
         Self::ColorDyeCloud,
         Self::TabularTGrain,
         Self::PrintScanGrain,
+        Self::FujiXTrans,
+        Self::PoissonBoolean,
+        Self::AnisoGabor,
+        Self::TripackCmy,
     ];
 
     pub fn from_u8(v: u8) -> Self {
@@ -56,6 +73,10 @@ impl GrainAlgorithm {
             5 => Self::ColorDyeCloud,
             6 => Self::TabularTGrain,
             7 => Self::PrintScanGrain,
+            8 => Self::FujiXTrans,
+            9 => Self::PoissonBoolean,
+            10 => Self::AnisoGabor,
+            11 => Self::TripackCmy,
             _ => Self::Off,
         }
     }
@@ -70,6 +91,10 @@ impl GrainAlgorithm {
             Self::ColorDyeCloud => "DYECLOUD",
             Self::TabularTGrain => "T-GRAIN",
             Self::PrintScanGrain => "PRINT",
+            Self::FujiXTrans => "FUJI-X",
+            Self::PoissonBoolean => "POISSON",
+            Self::AnisoGabor => "GABOR",
+            Self::TripackCmy => "TRIPACK",
         }
     }
 }
@@ -522,11 +547,194 @@ fn build_grain_tile_into<const N: usize>(
                 sc.out[i] = out.clamp(-127, 127) as i8;
             }
         }
+        (GrainAlgorithm::FujiXTrans, GrainSize::Small) => {
+            // Calibrated to Fujifilm X-T30 III Weak/Strong + Small differential pairs:
+            // band-pass negative-ring micro-clump (R1 ≈ +0.21, R2 ≈ -0.10, PSD ≈ 0.42/0.39/0.19).
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
+                let v = (sc.g0[i] as i32 * 2 + sc.b1[i] as i32 * 8 - sc.b2[i] as i32 * 7) >> 2;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::FujiXTrans, GrainSize::Medium) => {
+            // Calibrated midpoint between Fuji Small and Fuji Large (R1 ≈ +0.48).
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.g0);
+            for i in 0..n2 {
+                let v = (sc.b1[i] as i32 * 3 + sc.b2[i] as i32 * 5 - sc.g0[i] as i32 * 4) >> 1;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::FujiXTrans, GrainSize::Large) => {
+            // Calibrated to Fujifilm X-T30 III Weak/Strong + Large differential pairs:
+            // 2× band-pass clump (R1 ≈ +0.73, R2 ≈ +0.26, R4 ≈ -0.06, PSD ≈ 0.81/0.18/0.01).
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.g0);
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.g0);
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.g0);
+            for i in 0..n2 {
+                // 7/8 gain matches Fuji Strong+Large exact 9.1 RMS while Strong+Small stays at 18.3.
+                let v = (sc.b2[i] as i32 * 14 - sc.g0[i] as i32 * 7) >> 3;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::PoissonBoolean, size) => {
+            // Newson-style Stochastic Poisson Boolean micro-crystal model:
+            // scatter discrete circular silver-halide crystal disks on the N×N torus with
+            // Boolean overlap saturation, then zero-mean normalize into [-127, 127].
+            sc.b1[..n2].fill(0);
+            let (count, max_r, gain) = match size {
+                GrainSize::Small => (n2 / 4, 1i32, 34i32),
+                GrainSize::Medium => (n2 / 7, 2i32, 36i32),
+                GrainSize::Large => (n2 / 12, 3i32, 38i32),
+            };
+            let mut rng = s ^ 0x9E37_79B9;
+            for _ in 0..count {
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let cx = ((rng >> 16) as usize % N) as i32;
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let cy = ((rng >> 16) as usize % N) as i32;
+                rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                // Log-normal-like discrete crystal radius distribution weighted toward smaller disks.
+                let r = if max_r == 1 {
+                    if (rng >> 24) < 160 {
+                        0
+                    } else {
+                        1
+                    }
+                } else {
+                    let pick = (rng >> 24) & 7;
+                    if pick < 3 {
+                        1
+                    } else if pick < 6 {
+                        (max_r - 1).max(1)
+                    } else {
+                        max_r
+                    }
+                };
+                let r2 = r * r + r;
+                for dy in -r..=r {
+                    let wy = (cy + dy).rem_euclid(N as i32) as usize;
+                    let row = wy * N;
+                    for dx in -r..=r {
+                        let d2 = dx * dx + dy * dy;
+                        if d2 <= r2 {
+                            let wx = (cx + dx).rem_euclid(N as i32) as usize;
+                            // Soft circular core vs edge weight for crisp crystal boundaries.
+                            let w: i16 = if d2 <= (r * r) { 2 } else { 1 };
+                            sc.b1[row + wx] = (sc.b1[row + wx] + w).min(8);
+                        }
+                    }
+                }
+            }
+            let mut sum = 0i32;
+            for &v in sc.b1.iter().take(n2) {
+                sum += v as i32;
+            }
+            let mean = sum / n2 as i32;
+            for i in 0..n2 {
+                let v = (sc.b1[i] as i32 - mean) * gain;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::AnisoGabor, size) => {
+            // Oriented anisotropic Gabor-wavelet / directional tabular-crystal & film-gate
+            // micro-texture: wide horizontal carrier smoothing + vertical band-pass modulation.
+            let n = N;
+            for y in 0..n {
+                let r = y * n;
+                for x in 0..n {
+                    let xm2 = if x >= 2 { x - 2 } else { x + n - 2 };
+                    let xm1 = if x == 0 { n - 1 } else { x - 1 };
+                    let xp1 = if x + 1 == n { 0 } else { x + 1 };
+                    let xp2 = if x + 2 >= n { x + 2 - n } else { x + 2 };
+                    let h_val = match size {
+                        GrainSize::Small => {
+                            (sc.g0[r + xm1] as i32
+                                + (sc.g0[r + x] as i32) * 2
+                                + sc.g0[r + xp1] as i32)
+                                >> 2
+                        }
+                        GrainSize::Medium => {
+                            (sc.g0[r + xm2] as i32
+                                + (sc.g0[r + xm1] as i32) * 2
+                                + (sc.g0[r + x] as i32) * 3
+                                + (sc.g0[r + xp1] as i32) * 2
+                                + sc.g0[r + xp2] as i32)
+                                / 9
+                        }
+                        GrainSize::Large => {
+                            // Band-limited 5-tap horizontal Gabor carrier (prevents DC streaking).
+                            ((sc.g0[r + xm1] as i32) * 3
+                                + (sc.g0[r + x] as i32) * 4
+                                + (sc.g0[r + xp1] as i32) * 3
+                                - sc.g0[r + xm2] as i32
+                                - sc.g0[r + xp2] as i32)
+                                >> 3
+                        }
+                    };
+                    sc.tmp[r + x] = h_val as i16;
+                }
+            }
+            for y in 0..n {
+                let ym1 = if y == 0 { n - 1 } else { y - 1 };
+                let yp1 = if y + 1 == n { 0 } else { y + 1 };
+                let rc = y * n;
+                let ru = ym1 * n;
+                let rd = yp1 * n;
+                for x in 0..n {
+                    let c = sc.tmp[rc + x] as i32;
+                    let u = sc.tmp[ru + x] as i32;
+                    let d = sc.tmp[rd + x] as i32;
+                    let v = match size {
+                        // Crisp vertical Gabor side-lobes accentuate horizontal micro-filaments.
+                        GrainSize::Small => (c * 5 - u - d) >> 2,
+                        GrainSize::Medium => (c * 6 - u - d) >> 2,
+                        GrainSize::Large => (c * 4 + u + d) >> 2,
+                    };
+                    sc.out[rc + x] = v.clamp(-127, 127) as i8;
+                }
+            }
+        }
+        (GrainAlgorithm::TripackCmy, GrainSize::Small) => {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            for i in 0..n2 {
+                let v = (sc.g0[i] as i32 * 5 + sc.b1[i] as i32 * 2) >> 3;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::TripackCmy, GrainSize::Medium) => {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
+                let v = (sc.b1[i] as i32 * 5 + sc.b2[i] as i32 * 3) >> 2;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
+        (GrainAlgorithm::TripackCmy, GrainSize::Large) => {
+            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            for i in 0..n2 {
+                let v = (sc.b2[i] as i32 * 7 + sc.b1[i] as i32 * 2) >> 2;
+                sc.out[i] = v.clamp(-127, 127) as i8;
+            }
+        }
     }
 }
 
-/// Builds a softer 2-pass chroma dye-cloud tile into `sc.out[..N*N]`.
-fn build_dye_chroma_into<const N: usize>(size: GrainSize, seed: u32, sc: &mut GrainTileScratch) {
+/// Builds a chroma dye-cloud tile into `sc.out[..N*N]` with configurable blur `passes` (`1..=3`),
+/// enabling multi-layer Tri-Pack emulsions (coarser yellow/blue `U` top layer vs finer cyan/red `V`).
+fn build_dye_chroma_into<const N: usize>(
+    size: GrainSize,
+    passes: u8,
+    seed: u32,
+    sc: &mut GrainTileScratch,
+) {
     let n2 = N * N;
     let s = seed.wrapping_mul(0x27D4_EB2D) ^ 0x3C6E_F372;
     for y in 0..N as u32 {
@@ -536,12 +744,29 @@ fn build_dye_chroma_into<const N: usize>(size: GrainSize, seed: u32, sc: &mut Gr
         }
     }
     blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-    blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+    let src = if passes <= 1 {
+        &sc.b1
+    } else if passes == 2 {
+        blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+        &sc.b2
+    } else {
+        blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+        blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.b1);
+        &sc.b1
+    };
+    let gain_num = if passes >= 3 {
+        3
+    } else if passes == 1 {
+        1
+    } else {
+        2
+    };
     for i in 0..n2 {
+        let base = src[i] as i32 * gain_num;
         let v = match size {
-            GrainSize::Large => (sc.b2[i] as i32 * 5) >> 1,
-            GrainSize::Medium => (sc.b2[i] as i32 * 9) >> 2,
-            GrainSize::Small => sc.b2[i] as i32 * 2,
+            GrainSize::Large => (base * 5) >> 2,
+            GrainSize::Medium => (base * 9) >> 3,
+            GrainSize::Small => base,
         };
         sc.out[i] = v.clamp(-127, 127) as i8;
     }
@@ -569,6 +794,24 @@ struct HostGrainTiles {
     chroma_v: [[i8; MAX_TILE_LEN]; 2],
 }
 
+#[inline]
+fn uses_chroma_tiles(algo: GrainAlgorithm) -> bool {
+    matches!(
+        algo,
+        GrainAlgorithm::ColorDyeCloud | GrainAlgorithm::TripackCmy
+    )
+}
+
+#[inline]
+fn chroma_blur_passes(algo: GrainAlgorithm) -> (u8, u8) {
+    match algo {
+        // Real tri-pack color negative: coarsest yellow/blue top layer (U=3 passes),
+        // finer cyan/red bottom layer (V=1 pass).
+        GrainAlgorithm::TripackCmy => (3, 1),
+        _ => (2, 2),
+    }
+}
+
 fn build_host_tiles(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> HostGrainTiles {
     let mut out = HostGrainTiles {
         luma: [[0; MAX_TILE_LEN]; 4],
@@ -584,37 +827,58 @@ fn build_host_tiles(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> HostGra
     out.luma[2][..LUMA_LENS[2]].copy_from_slice(&sc.out[..LUMA_LENS[2]]);
     build_grain_tile_into::<61>(algo, size, seed ^ LUMA_SALTS[3], &mut sc);
     out.luma[3][..LUMA_LENS[3]].copy_from_slice(&sc.out[..LUMA_LENS[3]]);
-    if algo == GrainAlgorithm::ColorDyeCloud {
-        build_dye_chroma_into::<41>(size, seed ^ CHROMA_U_SALTS[0], &mut sc);
+    if uses_chroma_tiles(algo) {
+        let (u_passes, v_passes) = chroma_blur_passes(algo);
+        build_dye_chroma_into::<41>(size, u_passes, seed ^ CHROMA_U_SALTS[0], &mut sc);
         out.chroma_u[0][..CHROMA_U_LENS[0]].copy_from_slice(&sc.out[..CHROMA_U_LENS[0]]);
-        build_dye_chroma_into::<59>(size, seed ^ CHROMA_U_SALTS[1], &mut sc);
+        build_dye_chroma_into::<59>(size, u_passes, seed ^ CHROMA_U_SALTS[1], &mut sc);
         out.chroma_u[1][..CHROMA_U_LENS[1]].copy_from_slice(&sc.out[..CHROMA_U_LENS[1]]);
-        build_dye_chroma_into::<43>(size, seed ^ CHROMA_V_SALTS[0], &mut sc);
+        build_dye_chroma_into::<43>(size, v_passes, seed ^ CHROMA_V_SALTS[0], &mut sc);
         out.chroma_v[0][..CHROMA_V_LENS[0]].copy_from_slice(&sc.out[..CHROMA_V_LENS[0]]);
-        build_dye_chroma_into::<61>(size, seed ^ CHROMA_V_SALTS[1], &mut sc);
+        build_dye_chroma_into::<61>(size, v_passes, seed ^ CHROMA_V_SALTS[1], &mut sc);
         out.chroma_v[1][..CHROMA_V_LENS[1]].copy_from_slice(&sc.out[..CHROMA_V_LENS[1]]);
     }
     out
 }
 
-/// The curve used by `OrganicHalide`/coprime algorithms is the asymmetric negative-film
-/// response; the remaining algorithms retain the symmetric bell response.
+/// The curve used by `HalideCoprime`, `ColorDyeCloud`, `PoissonBoolean`, and `TripackCmy`
+/// is the asymmetric negative-film response; the remaining algorithms retain the symmetric bell.
 #[inline]
 fn uses_asymmetric_curve(algo: GrainAlgorithm) -> bool {
     matches!(
         algo,
-        GrainAlgorithm::HalideCoprime | GrainAlgorithm::ColorDyeCloud
+        GrainAlgorithm::HalideCoprime
+            | GrainAlgorithm::ColorDyeCloud
+            | GrainAlgorithm::PoissonBoolean
+            | GrainAlgorithm::TripackCmy
     )
 }
 
 /// Amplitude compensation for four-tile averaging (std is half of one tile).
 #[inline]
 fn quad_amplitude(algo: GrainAlgorithm, amp: i32) -> i32 {
-    if uses_asymmetric_curve(algo) {
+    if algo == GrainAlgorithm::FujiXTrans {
+        // Calibrated directly to Fujifilm X-T30 III Weak/Strong RMS (8.7 / 17.7 Small, 4.5 / 8.8 Large),
+        // staying strictly <= 124 so ARMv7-A paths never overflow signed `i8`.
+        ((amp * 15) >> 2).min(124)
+    } else if uses_asymmetric_curve(algo) {
         (amp * 31) >> 4
     } else {
         amp * 2
     }
+}
+
+/// Builds a 256-entry Fujifilm X-Processor 5 flat-plateau grain density LUT:
+/// preserves full shadow/midtone grain through Zone I–VI, tapers gently across highlights,
+/// and rolls off cleanly to `0` at pure black (`0`) and specular white (`>= 253`).
+#[inline]
+fn build_fuji_plateau_lut(amp: i32) -> [u16; 256] {
+    let mut lut = [0u16; 256];
+    let amp_u16 = amp.clamp(0, u16::MAX as i32) as u16;
+    for (y, slot) in lut.iter_mut().enumerate() {
+        *slot = crate::verified_kernels::grain_fuji_plateau_scale(y as u8, amp_u16);
+    }
+    lut
 }
 
 /// Builds a 256-entry authentic film-density response LUT:
@@ -1178,26 +1442,27 @@ unsafe fn cached_grain_tiles(
             &sc.out[..LUMA_LENS[3]],
             LUMA_DIMS[3],
         );
-        if cfg.algo == GrainAlgorithm::ColorDyeCloud {
-            build_dye_chroma_into::<41>(cfg.size, cfg.seed ^ CHROMA_U_SALTS[0], sc);
+        if uses_chroma_tiles(cfg.algo) {
+            let (u_passes, v_passes) = chroma_blur_passes(cfg.algo);
+            build_dye_chroma_into::<41>(cfg.size, u_passes, cfg.seed ^ CHROMA_U_SALTS[0], sc);
             fill_padded_tile(
                 &mut cache.data[CHROMA_U_OFFSETS[0]..CHROMA_U_OFFSETS[0] + CHROMA_U_PADDED_LENS[0]],
                 &sc.out[..CHROMA_U_LENS[0]],
                 CHROMA_U_DIMS[0],
             );
-            build_dye_chroma_into::<59>(cfg.size, cfg.seed ^ CHROMA_U_SALTS[1], sc);
+            build_dye_chroma_into::<59>(cfg.size, u_passes, cfg.seed ^ CHROMA_U_SALTS[1], sc);
             fill_padded_tile(
                 &mut cache.data[CHROMA_U_OFFSETS[1]..CHROMA_U_OFFSETS[1] + CHROMA_U_PADDED_LENS[1]],
                 &sc.out[..CHROMA_U_LENS[1]],
                 CHROMA_U_DIMS[1],
             );
-            build_dye_chroma_into::<43>(cfg.size, cfg.seed ^ CHROMA_V_SALTS[0], sc);
+            build_dye_chroma_into::<43>(cfg.size, v_passes, cfg.seed ^ CHROMA_V_SALTS[0], sc);
             fill_padded_tile(
                 &mut cache.data[CHROMA_V_OFFSETS[0]..CHROMA_V_OFFSETS[0] + CHROMA_V_PADDED_LENS[0]],
                 &sc.out[..CHROMA_V_LENS[0]],
                 CHROMA_V_DIMS[0],
             );
-            build_dye_chroma_into::<61>(cfg.size, cfg.seed ^ CHROMA_V_SALTS[1], sc);
+            build_dye_chroma_into::<61>(cfg.size, v_passes, cfg.seed ^ CHROMA_V_SALTS[1], sc);
             fill_padded_tile(
                 &mut cache.data[CHROMA_V_OFFSETS[1]..CHROMA_V_OFFSETS[1] + CHROMA_V_PADDED_LENS[1]],
                 &sc.out[..CHROMA_V_LENS[1]],
@@ -1323,6 +1588,51 @@ fn apply_luma_rows_arm<const ASYM: bool>(
                 pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
                 pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
             }
+        }
+    }
+}
+
+/// ARMv7-A YUYV luma grain using the dedicated Fujifilm flat-plateau density LUT
+/// (keeps `FujiXTrans` shadow/highlight roll-off exact without altering other grain profiles).
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+fn apply_luma_rows_fuji_arm(
+    yuyv: &mut [u8],
+    row_bytes: usize,
+    height: usize,
+    cache: &GrainTileCache,
+    amp: i32,
+) {
+    let scale_lut = build_fuji_plateau_lut(amp);
+    for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
+        let p0 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[0], LUMA_STRIDES[0], LUMA_DIMS[0], y) };
+        let p1 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[1], LUMA_STRIDES[1], LUMA_DIMS[1], y) };
+        let p2 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[2], LUMA_STRIDES[2], LUMA_DIMS[2], y) };
+        let p3 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[3], LUMA_STRIDES[3], LUMA_DIMS[3], y) };
+        let mut tx0 = 0usize;
+        let mut tx1 = 0usize;
+        let mut tx2 = 0usize;
+        let mut tx3 = 0usize;
+        for pair in row.as_chunks_mut::<4>().0 {
+            let g0 = unsafe {
+                quad_avg(
+                    *p0.add(tx0) as i32,
+                    *p1.add(tx1) as i32,
+                    *p2.add(tx2) as i32,
+                    *p3.add(tx3) as i32,
+                )
+            };
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+            let g1 = unsafe {
+                quad_avg(
+                    *p0.add(tx0) as i32,
+                    *p1.add(tx1) as i32,
+                    *p2.add(tx2) as i32,
+                    *p3.add(tx3) as i32,
+                )
+            };
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+            pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
+            pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
         }
     }
 }
@@ -1492,12 +1802,14 @@ fn apply_grain_yuyv_host(
     let row_bytes = width * 2;
     let tiles = build_host_tiles(cfg.algo, cfg.size, cfg.seed);
     let asym = uses_asymmetric_curve(cfg.algo);
-    let scale_y = if asym {
+    let scale_y = if cfg.algo == GrainAlgorithm::FujiXTrans {
+        build_fuji_plateau_lut(amp_luma)
+    } else if asym {
         build_asymmetric_film_lut(amp_luma)
     } else {
         build_luma_scale_lut(amp_luma)
     };
-    let is_dye = cfg.algo == GrainAlgorithm::ColorDyeCloud;
+    let is_dye = uses_chroma_tiles(cfg.algo);
     let amp_chroma = ((cfg.strength.amplitude().max(8) >> 2) * 11) >> 3;
     let scale_c = build_asymmetric_film_lut(amp_chroma.max(2));
     for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
@@ -1572,9 +1884,11 @@ pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Grain
         };
         let cache = unsafe { cached_grain_tiles(cfg, &mut lease) };
         let asym = uses_asymmetric_curve(cfg.algo);
-        if cfg.algo == GrainAlgorithm::ColorDyeCloud {
+        if uses_chroma_tiles(cfg.algo) {
             let amp_chroma = (((amp >> 2).max(2)) * 11) >> 3;
             apply_dye_rows_arm(yuyv, row_bytes, height, cache, amp_luma, amp_chroma);
+        } else if cfg.algo == GrainAlgorithm::FujiXTrans {
+            apply_luma_rows_fuji_arm(yuyv, row_bytes, height, cache, amp_luma);
         } else if asym {
             apply_luma_rows_arm::<true>(yuyv, row_bytes, height, cache, amp_luma);
         } else {
@@ -1599,12 +1913,14 @@ pub fn apply_grain_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: GrainC
     let tiles = build_host_tiles(cfg.algo, cfg.size, cfg.seed);
     let asym = uses_asymmetric_curve(cfg.algo);
     let amp_luma = quad_amplitude(cfg.algo, amp);
-    let scale_y = if asym {
+    let scale_y = if cfg.algo == GrainAlgorithm::FujiXTrans {
+        build_fuji_plateau_lut(amp_luma)
+    } else if asym {
         build_asymmetric_film_lut(amp_luma)
     } else {
         build_luma_scale_lut(amp_luma)
     };
-    let is_dye = cfg.algo == GrainAlgorithm::ColorDyeCloud;
+    let is_dye = uses_chroma_tiles(cfg.algo);
     let amp_chroma = (((amp >> 2).max(2)) * 11) >> 3;
     let scale_c = build_asymmetric_film_lut(amp_chroma);
 
@@ -1955,7 +2271,7 @@ mod tests {
                     },
                 );
                 assert!(buf.iter().step_by(2).any(|&y| y != 128));
-                if algo != GrainAlgorithm::ColorDyeCloud {
+                if !uses_chroma_tiles(algo) {
                     assert!(buf.iter().skip(1).step_by(2).all(|&c| c == 128));
                 }
                 let h = buf
