@@ -1355,34 +1355,70 @@ fn glitch_pin_matrix_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: 
 }
 
 fn glitch_pin_matrix_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
-    let mix = ((amt as u32 * 256) / 100).min(256);
+    let amt32 = amt as u32;
+    let mix = ((amt32 * 256) / 100).min(256);
+    let soft = mix >> 2;
     let band_h = (h / 18).max(2);
     let topo = seed & 3;
-    for y in 0..h {
-        let band_hsh = hash32((y / band_h) as u32 ^ seed.wrapping_mul(0x045D_9F3B));
-        let band_active = (band_hsh & 255) < (70 + amt as u32 * 2);
-        let row_topo = if band_active {
+    let thresh = 70 + amt32 * 2;
+    let salt = seed.wrapping_mul(0x045D_9F3B);
+    let stride = w * 2;
+    let mut y = 0usize;
+    let mut row = 0usize;
+    let mut bi = 0u32;
+    while y < h {
+        let rem = h - y;
+        let bh = if band_h < rem { band_h } else { rem };
+        let stop = y + bh;
+        let band_hsh = hash32(bi ^ salt);
+        let on = (band_hsh & 255) < thresh;
+        let base = if on {
             (topo + (band_hsh >> 8)) & 3
         } else {
             topo
         };
-        let row_mix = if band_active { mix } else { mix >> 2 };
-        let base = y * w * 2;
-        for x in (0..w).step_by(2) {
-            let i = base + x * 2;
-            yuyv[i] = lerp_u8(yuyv[i], short_bus_byte(yuyv[i], row_topo), row_mix);
-            yuyv[i + 1] = lerp_u8(
-                yuyv[i + 1],
-                short_bus_byte(yuyv[i + 1], row_topo.wrapping_add(1)),
-                row_mix,
-            );
-            yuyv[i + 2] = lerp_u8(yuyv[i + 2], short_bus_byte(yuyv[i + 2], row_topo), row_mix);
-            yuyv[i + 3] = lerp_u8(
-                yuyv[i + 3],
-                short_bus_byte(yuyv[i + 3], row_topo.wrapping_add(2)),
-                row_mix,
-            );
+        let m = if on { mix } else { soft };
+        let t0 = base;
+        let t1 = base + 1;
+        let t2 = base + 2;
+        let span = bh * stride;
+        let mut band = &mut yuyv[row..row + span];
+        while band.len() >= 8 {
+            let p = &mut band[..4];
+            let a = p[0];
+            let b = p[1];
+            let c = p[2];
+            let d = p[3];
+            p[0] = lerp_u8(a, short_bus_byte(a, t0), m);
+            p[1] = lerp_u8(b, short_bus_byte(b, t1), m);
+            p[2] = lerp_u8(c, short_bus_byte(c, t0), m);
+            p[3] = lerp_u8(d, short_bus_byte(d, t2), m);
+            let q = &mut band[4..8];
+            let e = q[0];
+            let f = q[1];
+            let g = q[2];
+            let i = q[3];
+            q[0] = lerp_u8(e, short_bus_byte(e, t0), m);
+            q[1] = lerp_u8(f, short_bus_byte(f, t1), m);
+            q[2] = lerp_u8(g, short_bus_byte(g, t0), m);
+            q[3] = lerp_u8(i, short_bus_byte(i, t2), m);
+            band = &mut band[8..];
         }
+        while band.len() >= 4 {
+            let p = &mut band[..4];
+            let a = p[0];
+            let b = p[1];
+            let c = p[2];
+            let d = p[3];
+            p[0] = lerp_u8(a, short_bus_byte(a, t0), m);
+            p[1] = lerp_u8(b, short_bus_byte(b, t1), m);
+            p[2] = lerp_u8(c, short_bus_byte(c, t0), m);
+            p[3] = lerp_u8(d, short_bus_byte(d, t2), m);
+            band = &mut band[4..];
+        }
+        row += span;
+        bi += 1;
+        y = stop;
     }
 }
 

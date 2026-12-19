@@ -853,15 +853,17 @@ fn eval_shaper_q12(curve: &[u16; SHAPER_LEN], x: u16) -> u16 {
 }
 
 fn invert_monotonic_curve_q16(curve: &[u32; SHAPER_LEN], target_y: u32) -> u16 {
-    if target_y <= curve[0] {
+    let first = curve[0];
+    let last = curve[SHAPER_LEN - 1];
+    if target_y <= first {
         return 0;
     }
-    if target_y >= curve[SHAPER_LEN - 1] {
+    if target_y >= last {
         return Q12_ONE;
     }
     let mut lo = 0usize;
     let mut hi = SHAPER_LEN - 1;
-    while lo + 1 < hi {
+    while hi - lo > 1 {
         let mid = (lo + hi) >> 1;
         if curve[mid] <= target_y {
             lo = mid;
@@ -870,16 +872,11 @@ fn invert_monotonic_curve_q16(curve: &[u32; SHAPER_LEN], target_y: u32) -> u16 {
         }
     }
     let y0 = curve[lo];
-    let y1 = curve[hi];
-    // Fractional position within bin `lo..lo+1` in Q12 (0..=4096)
-    let frac_q12 = if y1 > y0 {
-        (((target_y - y0) as u64) << 12) / ((y1 - y0) as u64)
-    } else {
-        0
-    };
-    let pos_q12 = ((lo as u64) << 12) + frac_q12.min(4096);
-    // Map [0..255*4096] -> [0..Q12_ONE]
-    ((pos_q12 + 127) / ((SHAPER_LEN - 1) as u64)).min(Q12_ONE as u64) as u16
+    let den = curve[hi] - y0;
+    let d = target_y - y0;
+    let frac_q12 = if d < (1 << 20) { (d << 12) / den } else { 0 };
+    let pos_q12 = ((lo as u32) << 12) + frac_q12;
+    ((pos_q12 + 127) / 255) as u16
 }
 
 /// Fujifilm-inspired Color Chrome Effect: deepens luminance on hyper-saturated colors (vivid reds,
@@ -1491,26 +1488,32 @@ pub fn tetrahedral_sample_q12_17(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
 /// rounding bias by 16 is exact because every original weight is a multiple of 16.
 #[inline(always)]
 fn tetrahedral_sample_q12_17_interior(data: &[[u16; 3]], [r, g, b]: [u16; 3]) -> [u16; 3] {
-    let base = (usize::from(b) / 256 * 17 + usize::from(g) / 256) * 17 + usize::from(r) / 256;
-    let (_, a, b, x, y, z) = select_cell::<17>(
-        base,
-        i32::from(r % 256),
-        i32::from(g % 256),
-        i32::from(b % 256),
-    );
-    let cell = &data[base..base + 308];
-    let p = cell[0];
-    let q = cell[a];
-    let t = cell[b];
-    let u = cell[307];
-    let channel = |i: usize| {
-        let sum = (256 - x) * i32::from(p[i])
-            + (x - y) * i32::from(q[i])
-            + (y - z) * i32::from(t[i])
-            + z * i32::from(u[i]);
-        ((sum + 128) >> 8) as u16
-    };
-    [channel(0), channel(1), channel(2)]
+    let ri = r as u32;
+    let gi = g as u32;
+    let bi = b as u32;
+    let rx = (ri >> 8) as usize;
+    let ry = (gi >> 8) as usize;
+    let rz = (bi >> 8) as usize;
+    let xf = (ri & 255) as i32;
+    let yf = (gi & 255) as i32;
+    let zf = (bi & 255) as i32;
+    let base = (rz * 17 + ry) * 17 + rx;
+    let (_, ia, ib, xa, ya, za) = select_cell::<17>(base, xf, yf, zf);
+    let wa = 256 - xa;
+    let wb = xa - ya;
+    let wc = ya - za;
+    let p = data[base];
+    let q = data[base + ia];
+    let t = data[base + ib];
+    let u = data[base + 307];
+    let s0 = wa * p[0] as i32 + wb * q[0] as i32 + wc * t[0] as i32 + za * u[0] as i32;
+    let s1 = wa * p[1] as i32 + wb * q[1] as i32 + wc * t[1] as i32 + za * u[1] as i32;
+    let s2 = wa * p[2] as i32 + wb * q[2] as i32 + wc * t[2] as i32 + za * u[2] as i32;
+    [
+        ((s0 + 128) >> 8) as u16,
+        ((s1 + 128) >> 8) as u16,
+        ((s2 + 128) >> 8) as u16,
+    ]
 }
 
 /// Applies an L1-cache-resident `17³` Q12 LUT in-place to a YUYV buffer (`ModeB17_L1Cache`).
@@ -1526,23 +1529,27 @@ pub fn apply_mode_b17_yuyv(lut_17: &[[u16; 3]], yuyv: &mut [u8]) {
         let bu = (454 * u + 128) >> 8;
 
         let y0 = chunk[0] as i32;
-        let rgb0 = [
-            ((y0 + rv).clamp(0, 255) as u16) * 16,
-            ((y0 - guv).clamp(0, 255) as u16) * 16,
-            ((y0 + bu).clamp(0, 255) as u16) * 16,
-        ];
+        let c0r = ((y0 + rv).clamp(0, 255) as u32) << 4;
+        let c0g = ((y0 - guv).clamp(0, 255) as u32) << 4;
+        let c0b = ((y0 + bu).clamp(0, 255) as u32) << 4;
         let y1 = chunk[2] as i32;
-        let rgb1 = [
-            ((y1 + rv).clamp(0, 255) as u16) * 16,
-            ((y1 - guv).clamp(0, 255) as u16) * 16,
-            ((y1 + bu).clamp(0, 255) as u16) * 16,
-        ];
-        let o0 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17_interior(lut_17, rgb0));
-        let o1 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17_interior(lut_17, rgb1));
+        let c1r = ((y1 + rv).clamp(0, 255) as u32) << 4;
+        let c1g = ((y1 - guv).clamp(0, 255) as u32) << 4;
+        let c1b = ((y1 + bu).clamp(0, 255) as u32) << 4;
+
+        let o0 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17_interior(
+            lut_17,
+            [c0r as u16, c0g as u16, c0b as u16],
+        ));
+        let o1 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17_interior(
+            lut_17,
+            [c1r as u16, c1g as u16, c1b as u16],
+        ));
+
         chunk[0] = o0[0];
-        chunk[1] = ((o0[1] as u16 + o1[1] as u16 + 1) >> 1) as u8;
+        chunk[1] = (((o0[1] as u32) + (o1[1] as u32) + 1) >> 1) as u8;
         chunk[2] = o1[0];
-        chunk[3] = ((o0[2] as u16 + o1[2] as u16 + 1) >> 1) as u8;
+        chunk[3] = (((o0[2] as u32) + (o1[2] as u32) + 1) >> 1) as u8;
     }
 }
 
