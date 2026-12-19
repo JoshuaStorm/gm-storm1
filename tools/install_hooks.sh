@@ -18,7 +18,8 @@ if [[ "${GM1_SKIP_PERF_LOG:-0}" != "1" ]]; then
     [[ -x "$PYTHON" ]] || PYTHON="python3"
     "$PYTHON" tools/perf_bench.py --append-log notes/PERF_LOG.md --label "pre-commit"
     "$PYTHON" tools/plot_perf_log.py
-    git add notes/PERF_LOG.md docs/media/perf_history.svg
+    "$PYTHON" tools/plot_verification_coverage.py
+    git add notes/PERF_LOG.md docs/media/perf_history.svg docs/media/verification_coverage.svg
 fi
 EOF
 

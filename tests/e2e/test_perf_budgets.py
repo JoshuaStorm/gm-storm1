@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -55,14 +56,41 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["grain_organic_halide_large"]["insns"], 1_650_000)
         self.assertLess(metrics["grain_halide_coprime_large"]["insns"], 1_900_000)
         self.assertLess(metrics["grain_color_dye_cloud_large"]["insns"], 3_750_000)
-        self.assertLess(metrics["grain_fuji_xtrans_small"]["insns"], 14_500_000)
-        self.assertLess(metrics["grain_fuji_xtrans_large"]["insns"], 14_500_000)
+        self.assertLess(metrics["grain_tabular_tgrain_large"]["insns"], 1_650_000)
+        self.assertLess(metrics["grain_print_scan_grain_large"]["insns"], 1_900_000)
+        self.assertLess(metrics["grain_fuji_xtrans_small"]["insns"], 9_500_000)
+        self.assertLess(metrics["grain_fuji_xtrans_large"]["insns"], 9_500_000)
         self.assertLess(metrics["grain_poisson_boolean_large"]["insns"], 1_900_000)
         self.assertLess(metrics["grain_aniso_gabor_large"]["insns"], 1_650_000)
         self.assertLess(metrics["grain_tripack_cmy_large"]["insns"], 3_750_000)
         self.assertLess(metrics["fx_halation_cine800t"]["insns"], 53_000_000)
         self.assertLess(metrics["fx_light_leak_dual"]["insns"], 14_000_000)
         self.assertLess(metrics["fx_glitch_bent_cmos"]["insns"], 23_000_000)
+
+    def test_all_grain_algorithms_have_perf_benchmarks(self) -> None:
+        """Guard: every non-Off GrainAlgorithm discriminant must be benchmarked in perf_bench.py."""
+        grain_rs = (ROOT / "crates" / "gm1-lut" / "src" / "grain.rs").read_text(encoding="utf-8")
+        m_enum = re.search(r"pub enum GrainAlgorithm\s*\{([^}]+)\}", grain_rs, re.S)
+        self.assertIsNotNone(m_enum, "GrainAlgorithm enum not found in grain.rs")
+        assert m_enum is not None
+        algos = {
+            int(v): name
+            for name, v in re.findall(r"^\s*([A-Za-z0-9_]+)\s*=\s*(\d+)\s*,", m_enum.group(1), re.M)
+            if int(v) != 0
+        }
+        bench_src = (ROOT / "tools" / "perf_bench.py").read_text(encoding="utf-8")
+        m_cases = re.search(r"grain_cases\s*=\s*\[(.*?)\]", bench_src, re.S)
+        self.assertIsNotNone(m_cases, "grain_cases not found in perf_bench.py")
+        assert m_cases is not None
+        benchmarked = {
+            int(v) for v in re.findall(r'\("[^"]+",\s*(\d+),\s*\d+,\s*\d+\)', m_cases.group(1))
+        }
+        missing = {k: v for k, v in algos.items() if k not in benchmarked}
+        self.assertEqual(
+            missing,
+            {},
+            f"New GrainAlgorithm variants missing from tools/perf_bench.py grain_cases: {missing}",
+        )
 
 
 if __name__ == "__main__":

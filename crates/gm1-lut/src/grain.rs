@@ -1594,8 +1594,10 @@ fn apply_luma_rows_arm<const ASYM: bool>(
     }
 }
 
-/// ARMv7-A YUYV luma grain using the dedicated Fujifilm flat-plateau density LUT
-/// (keeps `FujiXTrans` shadow/highlight roll-off exact without altering other grain profiles).
+/// ARMv7-A YUYV luma grain using the dedicated Fujifilm flat-plateau density LUT.
+/// Processes 16 pixels per phase wrap (`advance_phase16`) with contiguous 16-byte tile slices
+/// so LLVM auto-vectorizes the 4-tile `quad_avg` into NEON while keeping `grain_fuji_plateau_scale`
+/// bit-for-bit exact across all 256 luminance levels.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 fn apply_luma_rows_fuji_arm(
     yuyv: &mut [u8],
@@ -1614,7 +1616,31 @@ fn apply_luma_rows_fuji_arm(
         let mut tx1 = 0usize;
         let mut tx2 = 0usize;
         let mut tx3 = 0usize;
-        for pair in row.as_chunks_mut::<4>().0 {
+        let mut off = 0usize;
+        let n32 = row.len() & !31;
+        while off < n32 {
+            // SAFETY: tile rows have >= 16-byte wraparound padding past LUMA_DIMS[k],
+            // and `off + 32 <= row.len()`.
+            unsafe {
+                let dst = row.as_mut_ptr().add(off);
+                let q0 = p0.add(tx0);
+                let q1 = p1.add(tx1);
+                let q2 = p2.add(tx2);
+                let q3 = p3.add(tx3);
+                for k in 0..16 {
+                    let g = (*q0.add(k) as i32
+                        + *q1.add(k) as i32
+                        + *q2.add(k) as i32
+                        + *q3.add(k) as i32)
+                        >> 2;
+                    let yp = dst.add(k * 2);
+                    *yp = add_delta_u8(*yp, g, &scale_lut);
+                }
+            }
+            off += 32;
+            advance_phase16(&mut tx0, &mut tx1, &mut tx2, &mut tx3);
+        }
+        for pair in row[off..].as_chunks_mut::<4>().0 {
             let g0 = unsafe {
                 quad_avg(
                     *p0.add(tx0) as i32,
