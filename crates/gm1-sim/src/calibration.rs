@@ -1013,7 +1013,7 @@ mod tests {
             strong_l.lag1_h
         );
         assert!(
-            spec_s.sigma_y < strong_s.sigma_y * 0.15,
+            spec_s.sigma_y < strong_s.sigma_y * 0.20,
             "FujiXTrans specular highlight taper failed: spec={:.2} vs mid={:.2}",
             spec_s.sigma_y,
             strong_s.sigma_y

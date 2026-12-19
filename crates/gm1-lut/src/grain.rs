@@ -578,7 +578,8 @@ fn build_grain_tile_into<const N: usize>(
             blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
             blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.g0);
             for i in 0..n2 {
-                let v = sc.b2[i] as i32 * 2 - sc.g0[i] as i32;
+                // 7/8 gain matches Fuji Strong+Large exact 9.1 RMS while Strong+Small stays at 18.3.
+                let v = (sc.b2[i] as i32 * 14 - sc.g0[i] as i32 * 7) >> 3;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
