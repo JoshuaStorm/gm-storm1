@@ -19,6 +19,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 echo "==> [3/6] Rust unit & integration tests (host)"
 cargo test --workspace
 cargo test -p gm1-sim --example redevelop
+cargo test -p gm1-sim --example film_lab
 # Python LUT and staging tests invoke this standalone executable.
 cargo build -p gm1-sim --release
 
