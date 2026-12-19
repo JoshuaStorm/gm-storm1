@@ -348,27 +348,28 @@ const MAX_TILE_SIDE: usize = 64;
 const MAX_TILE_LEN: usize = MAX_TILE_SIDE * MAX_TILE_SIDE;
 
 /// Single separable periodic `[1, 2, 1] / 4` isotropic 3×3 Gaussian blur pass over an `N×N` tile.
-fn blur_tile_pass<const N: usize>(
+fn blur_tile_pass(
+    n: usize,
     src: &[i16; MAX_TILE_LEN],
     tmp: &mut [i16; MAX_TILE_LEN],
     dst: &mut [i16; MAX_TILE_LEN],
 ) {
-    for y in 0..N {
-        let r = y * N;
-        for x in 0..N {
-            let xl = if x == 0 { N - 1 } else { x - 1 };
-            let xr = if x + 1 == N { 0 } else { x + 1 };
+    for y in 0..n {
+        let r = y * n;
+        for x in 0..n {
+            let xl = if x == 0 { n - 1 } else { x - 1 };
+            let xr = if x + 1 == n { 0 } else { x + 1 };
             let l = src[r + xl] as i32;
             let c = src[r + x] as i32;
             let ri = src[r + xr] as i32;
             tmp[r + x] = ((l + (c << 1) + ri + 2) >> 2) as i16;
         }
     }
-    for y in 0..N {
-        let ru = (if y == 0 { N - 1 } else { y - 1 }) * N;
-        let rc = y * N;
-        let rd = (if y + 1 == N { 0 } else { y + 1 }) * N;
-        for x in 0..N {
+    for y in 0..n {
+        let ru = (if y == 0 { n - 1 } else { y - 1 }) * n;
+        let rc = y * n;
+        let rd = (if y + 1 == n { 0 } else { y + 1 }) * n;
+        for x in 0..n {
             let u = tmp[ru + x] as i32;
             let c = tmp[rc + x] as i32;
             let d = tmp[rd + x] as i32;
@@ -382,17 +383,18 @@ fn blur_tile_pass<const N: usize>(
 /// All sizes are variance-calibrated to avoid integer clipping (which previously created
 /// harsh salt-and-pepper aliasing at Extra strength) and to make spatial correlation increase
 /// cleanly from Small -> Medium -> Large.
-fn build_grain_tile_into<const N: usize>(
+fn build_grain_tile_into(
+    n: usize,
     algo: GrainAlgorithm,
     size: GrainSize,
     seed: u32,
     sc: &mut GrainTileScratch,
 ) {
-    let n2 = N * N;
+    let n2 = n * n;
     let s = seed.wrapping_mul(0xC2B2_AE3D);
-    for y in 0..N as u32 {
-        let r = (y as usize) * N;
-        for x in 0..N as u32 {
+    for y in 0..n as u32 {
+        let r = (y as usize) * n;
+        for x in 0..n as u32 {
             sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
         }
     }
@@ -407,14 +409,14 @@ fn build_grain_tile_into<const N: usize>(
             }
         }
         (GrainAlgorithm::FastHashLuma, GrainSize::Medium) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..n2 {
                 let v = (sc.g0[i] as i32 * 5 + sc.b1[i] as i32 * 3) >> 3;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::FastHashLuma, GrainSize::Large) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..n2 {
                 sc.out[i] = ((sc.b1[i] as i32 * 3) >> 1).clamp(-127, 127) as i8;
             }
@@ -425,7 +427,7 @@ fn build_grain_tile_into<const N: usize>(
             | GrainAlgorithm::ColorDyeCloud,
             GrainSize::Small,
         ) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..n2 {
                 let v = (sc.g0[i] as i32 * 5 + sc.b1[i] as i32) >> 3;
                 sc.out[i] = v.clamp(-127, 127) as i8;
@@ -437,8 +439,8 @@ fn build_grain_tile_into<const N: usize>(
             | GrainAlgorithm::ColorDyeCloud,
             GrainSize::Medium,
         ) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let v = (sc.b1[i] as i32 * 5 + sc.b2[i] as i32 * 3) >> 2;
                 sc.out[i] = v.clamp(-127, 127) as i8;
@@ -450,23 +452,23 @@ fn build_grain_tile_into<const N: usize>(
             | GrainAlgorithm::ColorDyeCloud,
             GrainSize::Large,
         ) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let v = (sc.b2[i] as i32 * 7 + sc.b1[i] as i32 * 2) >> 2;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::BlueNoiseDither, GrainSize::Small) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..n2 {
                 let hp = (sc.g0[i] as i32 - sc.b1[i] as i32) * 7;
                 sc.out[i] = (hp >> 3).clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::BlueNoiseDither, GrainSize::Medium) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let hp = sc.g0[i] as i32 - sc.b1[i] as i32;
                 let dog = sc.b1[i] as i32 - sc.b2[i] as i32;
@@ -474,30 +476,30 @@ fn build_grain_tile_into<const N: usize>(
             }
         }
         (GrainAlgorithm::BlueNoiseDither, GrainSize::Large) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let dog = (sc.b1[i] as i32 - sc.b2[i] as i32) * 7;
                 sc.out[i] = (dog >> 1).clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::TabularTGrain, GrainSize::Small) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..n2 {
                 let v = (sc.g0[i] as i32 * 7 - sc.b1[i] as i32 * 3) >> 3;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::TabularTGrain, GrainSize::Medium) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..n2 {
                 let v = (sc.g0[i] as i32 * 3 + sc.b1[i] as i32 * 5) >> 3;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::TabularTGrain, GrainSize::Large) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let band = sc.b1[i] as i32 - sc.b2[i] as i32;
                 let v = (sc.b1[i] as i32 + band * 3) >> 1;
@@ -505,8 +507,8 @@ fn build_grain_tile_into<const N: usize>(
             }
         }
         (GrainAlgorithm::PrintScanGrain, GrainSize::Small) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let clump = sc.b2[i] as i32;
                 let bite = if clump > 10 {
@@ -521,17 +523,17 @@ fn build_grain_tile_into<const N: usize>(
             }
         }
         (GrainAlgorithm::PrintScanGrain, GrainSize::Medium) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let v = (sc.b2[i] as i32 * 2 + sc.b1[i] as i32) >> 1;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::PrintScanGrain, GrainSize::Large) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.g0);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.b2, &mut sc.tmp, &mut sc.g0);
             for i in 0..n2 {
                 let coarse = sc.g0[i] as i32;
                 let mid = sc.b2[i] as i32;
@@ -550,8 +552,8 @@ fn build_grain_tile_into<const N: usize>(
         (GrainAlgorithm::FujiXTrans, GrainSize::Small) => {
             // Calibrated to Fujifilm X-T30 III Weak/Strong + Small differential pairs:
             // band-pass negative-ring micro-clump (R1 ≈ +0.21, R2 ≈ -0.10, PSD ≈ 0.42/0.39/0.19).
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let v = (sc.g0[i] as i32 * 2 + sc.b1[i] as i32 * 8 - sc.b2[i] as i32 * 7) >> 2;
                 sc.out[i] = v.clamp(-127, 127) as i8;
@@ -559,9 +561,9 @@ fn build_grain_tile_into<const N: usize>(
         }
         (GrainAlgorithm::FujiXTrans, GrainSize::Medium) => {
             // Calibrated midpoint between Fuji Small and Fuji Large (R1 ≈ +0.48).
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.g0);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.b2, &mut sc.tmp, &mut sc.g0);
             for i in 0..n2 {
                 let v = (sc.b1[i] as i32 * 3 + sc.b2[i] as i32 * 5 - sc.g0[i] as i32 * 4) >> 1;
                 sc.out[i] = v.clamp(-127, 127) as i8;
@@ -570,13 +572,13 @@ fn build_grain_tile_into<const N: usize>(
         (GrainAlgorithm::FujiXTrans, GrainSize::Large) => {
             // Calibrated to Fujifilm X-T30 III Weak/Strong + Large differential pairs:
             // 2× band-pass clump (R1 ≈ +0.73, R2 ≈ +0.26, R4 ≈ -0.06, PSD ≈ 0.81/0.18/0.01).
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
-            blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.g0);
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.g0);
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.g0);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.b2, &mut sc.tmp, &mut sc.g0);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.g0);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.g0);
             for i in 0..n2 {
                 // 7/8 gain matches Fuji Strong+Large exact 9.1 RMS while Strong+Small stays at 18.3.
                 let v = (sc.b2[i] as i32 * 14 - sc.g0[i] as i32 * 7) >> 3;
@@ -596,9 +598,9 @@ fn build_grain_tile_into<const N: usize>(
             let mut rng = s ^ 0x9E37_79B9;
             for _ in 0..count {
                 rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let cx = ((rng >> 16) as usize % N) as i32;
+                let cx = ((rng >> 16) as usize % n) as i32;
                 rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let cy = ((rng >> 16) as usize % N) as i32;
+                let cy = ((rng >> 16) as usize % n) as i32;
                 rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 // Log-normal-like discrete crystal radius distribution weighted toward smaller disks.
                 let r = if max_r == 1 {
@@ -619,12 +621,12 @@ fn build_grain_tile_into<const N: usize>(
                 };
                 let r2 = r * r + r;
                 for dy in -r..=r {
-                    let wy = (cy + dy).rem_euclid(N as i32) as usize;
-                    let row = wy * N;
+                    let wy = (cy + dy).rem_euclid(n as i32) as usize;
+                    let row = wy * n;
                     for dx in -r..=r {
                         let d2 = dx * dx + dy * dy;
                         if d2 <= r2 {
-                            let wx = (cx + dx).rem_euclid(N as i32) as usize;
+                            let wx = (cx + dx).rem_euclid(n as i32) as usize;
                             // Soft circular core vs edge weight for crisp crystal boundaries.
                             let w: i16 = if d2 <= (r * r) { 2 } else { 1 };
                             sc.b1[row + wx] = (sc.b1[row + wx] + w).min(8);
@@ -645,7 +647,6 @@ fn build_grain_tile_into<const N: usize>(
         (GrainAlgorithm::AnisoGabor, size) => {
             // Oriented anisotropic Gabor-wavelet / directional tabular-crystal & film-gate
             // micro-texture: wide horizontal carrier smoothing + vertical band-pass modulation.
-            let n = N;
             for y in 0..n {
                 let r = y * n;
                 for x in 0..n {
@@ -702,23 +703,23 @@ fn build_grain_tile_into<const N: usize>(
             }
         }
         (GrainAlgorithm::TripackCmy, GrainSize::Small) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
             for i in 0..n2 {
                 let v = (sc.g0[i] as i32 * 5 + sc.b1[i] as i32 * 2) >> 3;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::TripackCmy, GrainSize::Medium) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let v = (sc.b1[i] as i32 * 5 + sc.b2[i] as i32 * 3) >> 2;
                 sc.out[i] = v.clamp(-127, 127) as i8;
             }
         }
         (GrainAlgorithm::TripackCmy, GrainSize::Large) => {
-            blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
-            blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+            blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
+            blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
             for i in 0..n2 {
                 let v = (sc.b2[i] as i32 * 7 + sc.b1[i] as i32 * 2) >> 2;
                 sc.out[i] = v.clamp(-127, 127) as i8;
@@ -729,29 +730,30 @@ fn build_grain_tile_into<const N: usize>(
 
 /// Builds a chroma dye-cloud tile into `sc.out[..N*N]` with configurable blur `passes` (`1..=3`),
 /// enabling multi-layer Tri-Pack emulsions (coarser yellow/blue `U` top layer vs finer cyan/red `V`).
-fn build_dye_chroma_into<const N: usize>(
+fn build_dye_chroma_into(
+    n: usize,
     size: GrainSize,
     passes: u8,
     seed: u32,
     sc: &mut GrainTileScratch,
 ) {
-    let n2 = N * N;
+    let n2 = n * n;
     let s = seed.wrapping_mul(0x27D4_EB2D) ^ 0x3C6E_F372;
-    for y in 0..N as u32 {
-        let r = (y as usize) * N;
-        for x in 0..N as u32 {
+    for y in 0..n as u32 {
+        let r = (y as usize) * n;
+        for x in 0..n as u32 {
             sc.g0[r + x as usize] = gauss_2d_i16(x, y, s);
         }
     }
-    blur_tile_pass::<N>(&sc.g0, &mut sc.tmp, &mut sc.b1);
+    blur_tile_pass(n, &sc.g0, &mut sc.tmp, &mut sc.b1);
     let src = if passes <= 1 {
         &sc.b1
     } else if passes == 2 {
-        blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
+        blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
         &sc.b2
     } else {
-        blur_tile_pass::<N>(&sc.b1, &mut sc.tmp, &mut sc.b2);
-        blur_tile_pass::<N>(&sc.b2, &mut sc.tmp, &mut sc.b1);
+        blur_tile_pass(n, &sc.b1, &mut sc.tmp, &mut sc.b2);
+        blur_tile_pass(n, &sc.b2, &mut sc.tmp, &mut sc.b1);
         &sc.b1
     };
     let gain_num = if passes >= 3 {
@@ -819,23 +821,23 @@ fn build_host_tiles(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> HostGra
         chroma_v: [[0; MAX_TILE_LEN]; 2],
     };
     let mut sc = GrainTileScratch::zeroed();
-    build_grain_tile_into::<37>(algo, size, seed ^ LUMA_SALTS[0], &mut sc);
+    build_grain_tile_into(37, algo, size, seed ^ LUMA_SALTS[0], &mut sc);
     out.luma[0][..LUMA_LENS[0]].copy_from_slice(&sc.out[..LUMA_LENS[0]]);
-    build_grain_tile_into::<47>(algo, size, seed ^ LUMA_SALTS[1], &mut sc);
+    build_grain_tile_into(47, algo, size, seed ^ LUMA_SALTS[1], &mut sc);
     out.luma[1][..LUMA_LENS[1]].copy_from_slice(&sc.out[..LUMA_LENS[1]]);
-    build_grain_tile_into::<53>(algo, size, seed ^ LUMA_SALTS[2], &mut sc);
+    build_grain_tile_into(53, algo, size, seed ^ LUMA_SALTS[2], &mut sc);
     out.luma[2][..LUMA_LENS[2]].copy_from_slice(&sc.out[..LUMA_LENS[2]]);
-    build_grain_tile_into::<61>(algo, size, seed ^ LUMA_SALTS[3], &mut sc);
+    build_grain_tile_into(61, algo, size, seed ^ LUMA_SALTS[3], &mut sc);
     out.luma[3][..LUMA_LENS[3]].copy_from_slice(&sc.out[..LUMA_LENS[3]]);
     if uses_chroma_tiles(algo) {
         let (u_passes, v_passes) = chroma_blur_passes(algo);
-        build_dye_chroma_into::<41>(size, u_passes, seed ^ CHROMA_U_SALTS[0], &mut sc);
+        build_dye_chroma_into(41, size, u_passes, seed ^ CHROMA_U_SALTS[0], &mut sc);
         out.chroma_u[0][..CHROMA_U_LENS[0]].copy_from_slice(&sc.out[..CHROMA_U_LENS[0]]);
-        build_dye_chroma_into::<59>(size, u_passes, seed ^ CHROMA_U_SALTS[1], &mut sc);
+        build_dye_chroma_into(59, size, u_passes, seed ^ CHROMA_U_SALTS[1], &mut sc);
         out.chroma_u[1][..CHROMA_U_LENS[1]].copy_from_slice(&sc.out[..CHROMA_U_LENS[1]]);
-        build_dye_chroma_into::<43>(size, v_passes, seed ^ CHROMA_V_SALTS[0], &mut sc);
+        build_dye_chroma_into(43, size, v_passes, seed ^ CHROMA_V_SALTS[0], &mut sc);
         out.chroma_v[0][..CHROMA_V_LENS[0]].copy_from_slice(&sc.out[..CHROMA_V_LENS[0]]);
-        build_dye_chroma_into::<61>(size, v_passes, seed ^ CHROMA_V_SALTS[1], &mut sc);
+        build_dye_chroma_into(61, size, v_passes, seed ^ CHROMA_V_SALTS[1], &mut sc);
         out.chroma_v[1][..CHROMA_V_LENS[1]].copy_from_slice(&sc.out[..CHROMA_V_LENS[1]]);
     }
     out
@@ -1418,25 +1420,25 @@ unsafe fn cached_grain_tiles(
     let a = cfg.algo as u8;
     let s = cfg.size as u8;
     if !cache.valid || cache.algo != a || cache.size != s || cache.seed != cfg.seed {
-        build_grain_tile_into::<37>(cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[0], sc);
+        build_grain_tile_into(37, cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[0], sc);
         fill_padded_tile(
             &mut cache.data[LUMA_OFFSETS[0]..LUMA_OFFSETS[0] + LUMA_PADDED_LENS[0]],
             &sc.out[..LUMA_LENS[0]],
             LUMA_DIMS[0],
         );
-        build_grain_tile_into::<47>(cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[1], sc);
+        build_grain_tile_into(47, cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[1], sc);
         fill_padded_tile(
             &mut cache.data[LUMA_OFFSETS[1]..LUMA_OFFSETS[1] + LUMA_PADDED_LENS[1]],
             &sc.out[..LUMA_LENS[1]],
             LUMA_DIMS[1],
         );
-        build_grain_tile_into::<53>(cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[2], sc);
+        build_grain_tile_into(53, cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[2], sc);
         fill_padded_tile(
             &mut cache.data[LUMA_OFFSETS[2]..LUMA_OFFSETS[2] + LUMA_PADDED_LENS[2]],
             &sc.out[..LUMA_LENS[2]],
             LUMA_DIMS[2],
         );
-        build_grain_tile_into::<61>(cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[3], sc);
+        build_grain_tile_into(61, cfg.algo, cfg.size, cfg.seed ^ LUMA_SALTS[3], sc);
         fill_padded_tile(
             &mut cache.data[LUMA_OFFSETS[3]..LUMA_OFFSETS[3] + LUMA_PADDED_LENS[3]],
             &sc.out[..LUMA_LENS[3]],
@@ -1444,25 +1446,25 @@ unsafe fn cached_grain_tiles(
         );
         if uses_chroma_tiles(cfg.algo) {
             let (u_passes, v_passes) = chroma_blur_passes(cfg.algo);
-            build_dye_chroma_into::<41>(cfg.size, u_passes, cfg.seed ^ CHROMA_U_SALTS[0], sc);
+            build_dye_chroma_into(41, cfg.size, u_passes, cfg.seed ^ CHROMA_U_SALTS[0], sc);
             fill_padded_tile(
                 &mut cache.data[CHROMA_U_OFFSETS[0]..CHROMA_U_OFFSETS[0] + CHROMA_U_PADDED_LENS[0]],
                 &sc.out[..CHROMA_U_LENS[0]],
                 CHROMA_U_DIMS[0],
             );
-            build_dye_chroma_into::<59>(cfg.size, u_passes, cfg.seed ^ CHROMA_U_SALTS[1], sc);
+            build_dye_chroma_into(59, cfg.size, u_passes, cfg.seed ^ CHROMA_U_SALTS[1], sc);
             fill_padded_tile(
                 &mut cache.data[CHROMA_U_OFFSETS[1]..CHROMA_U_OFFSETS[1] + CHROMA_U_PADDED_LENS[1]],
                 &sc.out[..CHROMA_U_LENS[1]],
                 CHROMA_U_DIMS[1],
             );
-            build_dye_chroma_into::<43>(cfg.size, v_passes, cfg.seed ^ CHROMA_V_SALTS[0], sc);
+            build_dye_chroma_into(43, cfg.size, v_passes, cfg.seed ^ CHROMA_V_SALTS[0], sc);
             fill_padded_tile(
                 &mut cache.data[CHROMA_V_OFFSETS[0]..CHROMA_V_OFFSETS[0] + CHROMA_V_PADDED_LENS[0]],
                 &sc.out[..CHROMA_V_LENS[0]],
                 CHROMA_V_DIMS[0],
             );
-            build_dye_chroma_into::<61>(cfg.size, v_passes, cfg.seed ^ CHROMA_V_SALTS[1], sc);
+            build_dye_chroma_into(61, cfg.size, v_passes, cfg.seed ^ CHROMA_V_SALTS[1], sc);
             fill_padded_tile(
                 &mut cache.data[CHROMA_V_OFFSETS[1]..CHROMA_V_OFFSETS[1] + CHROMA_V_PADDED_LENS[1]],
                 &sc.out[..CHROMA_V_LENS[1]],
