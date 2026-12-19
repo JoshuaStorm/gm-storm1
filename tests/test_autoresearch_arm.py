@@ -14,6 +14,7 @@ from tools.autoresearch import arm
 def report(count):
     return {
         "payload_bytes": 350000,
+        "benchmarks": {"hud": {"ms_cons": 4.91}},
         "stack_bytes": 6000,
         "cases": {
             "pin": {
@@ -149,7 +150,7 @@ class ArmRunner(unittest.TestCase):
             patch.object(arm, "Session", return_value=self.session),
             patch.object(self.session, "task", return_value=self.task),
             patch.object(runner.splash, "request") as inference,
-            patch("sys.argv", ["runner"]),
+            patch("sys.argv", ["runner", "--task", "glitch"]),
         ):
             runner.main()
             inference.assert_not_called()
@@ -183,6 +184,37 @@ class ArmRunner(unittest.TestCase):
         ):
             runner.main()
         build.assert_called_once()
-        (folder,) = (self.root / "build/autoresearch").glob("arm-*")
+        (folder,) = (self.root / "build/autoresearch").glob("metrics-*")
         self.assertEqual((folder / "glitch.rs").read_text().strip(), code)
         self.assertTrue((folder / "baseline.json").exists())
+
+    def test_compare_rejects_payload_growth_and_benchmark_regression(self):
+        base = report(1000)
+        bigger = report(990)
+        bigger["payload_bytes"] = base["payload_bytes"] + 4
+        with self.assertRaises(ValueError):
+            arm.compare("glitch", base, bigger)
+
+        slower = report(990)
+        slower["benchmarks"]["hud"]["ms_cons"] = 4.92
+        with self.assertRaises(ValueError):
+            arm.compare("glitch", base, slower)
+
+    def test_metrics_review_prompts_and_gains(self):
+        from tools.autoresearch import metrics
+
+        rev = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=arm.ROOT, text=True
+        ).strip()
+        for group in ("performance", "workflows", "host-coverage", "arm-coverage", "formal", "ci"):
+            prompt = metrics.review_prompt(group, rev, "")
+            self.assertIn(group, prompt)
+            self.assertIn(metrics.GROUPS[group], prompt)
+
+        before = report(1000)
+        after = report(990)
+        after["payload_bytes"] = before["payload_bytes"] - 16
+        self.assertEqual(
+            set(metrics.gains("glitch", before, after, fewer_instructions=True)),
+            {"payload", "performance"},
+        )

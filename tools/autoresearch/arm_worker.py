@@ -29,7 +29,15 @@ GUARD = bytes([GUARD_BYTE]) * GUARD_LEN
 def profiles(binary):
     counter = perf_bench.native_counter()
     results = {}
-    for group in ("halation", "glitch", "grain", "lut", "diffusion"):
+    for group in (
+        "halation",
+        "glitch",
+        "grain",
+        "lut",
+        "mode33",
+        "rebake",
+        "diffusion",
+    ):
         profile_group(group, binary, counter, results)
     for name, expected in GOLDEN_ARM_SHA256.items():
         if results[name]["sha256"][:16] != expected:
@@ -57,7 +65,7 @@ def profile_group(group, binary, counter, results):
         )
         p.mu.mem_write(base, GUARD + buf + GUARD)
         ptr = base + len(GUARD)
-        params = (ptr, n) if group == "lut" else (ptr, w, h, *args)
+        params = (ptr, n) if group in ("lut", "mode33") else (ptr, w, h, *args)
         rc, count, _ = p.profile_call(entry, *params)
         if rc != (1 << 16 if group == "diffusion" else 0):
             raise ValueError(f"{name}: invalid return {rc}")
@@ -86,7 +94,33 @@ def profile_group(group, binary, counter, results):
             cfg = 0x42000200 | algo
             for phase in ("cold", "warm"):
                 run(f"grain-{algo}-{phase}", p.fn_apply_grain, 128, 64, cfg, seed=1)
-    elif group == "lut":
+    elif group == "rebake":
+        banks = (
+            (perf_bench.MOCK_SHAPER_ADDR, 3 * 256 * 2),
+            (perf_bench.MOCK_RESIDUAL_ADDR, 3 * 1000 * 2),
+        )
+        for opacity, contrast in ((80, 15), (100, 0), (25, 35)):
+            for addr, size in banks:
+                p.mu.mem_write(addr - len(GUARD), GUARD + bytes(size) + GUARD)
+            rc, count, _ = p.profile_call(
+                p.fn_slider_rebake, banks[0][0], banks[1][0], opacity, contrast
+            )
+            if rc:
+                raise ValueError("rebake failed")
+            outputs = hashlib.sha256()
+            for addr, size in banks:
+                raw = bytes(p.mu.mem_read(addr - len(GUARD), size + 2 * len(GUARD)))
+                if not raw.startswith(GUARD) or not raw.endswith(GUARD):
+                    raise ValueError("rebake guard overwritten")
+                outputs.update(raw)
+            results[f"rebake-{opacity}-{contrast}"] = {
+                "group": group,
+                "rc": rc,
+                "insns": count,
+                "pixels": 0,
+                "sha256": outputs.hexdigest(),
+            }
+    elif group in ("lut", "mode33"):
         # Exercise interpolation against a non-neutral transform, including a cold cache.
         rc, _, _ = p.profile_call(
             p.fn_slider_rebake,
@@ -98,7 +132,10 @@ def profile_group(group, binary, counter, results):
         if rc:
             raise ValueError("LUT preparation failed")
         for w in (64, 98, 128):
-            run(f"lut17-{w}", p.fn_apply_mode_b17, w, 32, seed=1)
+            if group == "mode33":
+                run(f"mode33-{w}", p.fn_process_yuv, w, 32, seed=1)
+            else:
+                run(f"lut17-{w}", p.fn_apply_mode_b17, w, 32, seed=1)
     else:
         for grade in (1, 4):
             sector = bytearray(512)
@@ -136,7 +173,16 @@ def measure():
         ],
         check=True,
     )
+    chart = {}
+    for metric in perf_bench.run_all_benchmarks(binary):
+        if metric["name"] == "payload_size_bytes":
+            continue
+        values = {k: metric[k] for k in ("insns", "ms_cons", "ms_opt")}
+        if "insns/px" in metric["value"]:
+            values["ipp"] = float(metric["value"].split()[0])
+        chart[metric["name"]] = values
     return {
+        "benchmarks": chart,
         "cases": profiles(binary),
         "payload_bytes": memory["payload_bytes"],
         "bss_bytes": memory["bss_bytes"],

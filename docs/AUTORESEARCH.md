@@ -1,17 +1,18 @@
-# Autoresearch for ARMv7-A
+# Autoresearch for ARMv7-A & README Metrics
 
-The default queue optimizes six GM-STORM1 functions. Each attempt changes one function in a temporary copy of committed HEAD. Results stay under `build/autoresearch/`. The runner never edits tracked sources, pushes changes, packages firmware or contacts the camera.
+The default queue covers eight ARMv7-A GM-STORM1 functions (`performance`, `workflows`, `payload`) plus reviewable Markdown proposals for `host-coverage`, `arm-coverage`, `formal`, and `ci` metrics (`--list-metrics`). Each ARM attempt changes one function in a temporary copy of committed HEAD. Results stay under `build/autoresearch/`. The runner never edits tracked sources, pushes changes, packages firmware or contacts the camera.
 
 ## Offline checks
 
 On macOS use Python 3.9+, rustup with `armv7a-none-eabi` and `llvm-tools-preview`, a C compiler, Git, tar, and the project's virtual environment with Unicorn and z3-solver. Populate the Cargo cache with `cargo fetch --locked` before the first offline build. Run from the repository root.
 
 ```sh
+.venv/bin/python -m tools.autoresearch --list-metrics
 .venv/bin/python -m tools.autoresearch
 .venv/bin/python -m unittest -v tests.test_autoresearch tests.test_autoresearch_arm
 ```
 
-The first command builds the ARM payload, checks its resources and runs 19 Unicorn workloads. It exits before contacting Splash.
+The second command checks all review contexts, builds the ARM payload, checks its resources and runs 25 Unicorn workloads plus `perf_bench.py`. It exits before contacting Splash.
 
 ## Start manually
 
@@ -36,13 +37,15 @@ The runner checks the model and reasoning support on port 8000 (override with `-
 | halation | Vertical IIR scatter |
 | glitch | PIN MATRIX YUYV |
 | grain | Toroidal grain tile blur |
+| mode33 | Packed 33³ tetrahedron selector |
+| rebake | Monotonic shaper curve inversion |
 | tetra | 17³ tetrahedral interpolation |
 | yuv | Mode B17 YUYV conversion |
 | diffusion | Two-dimensional optical diffusion |
 
 The runner requests safe, allocation-free Rust. It restricts submissions to one function without assembly, unsafe blocks or macro calls. These filters do not provide a security boundary. The ARM worker runs offline Cargo builds with two jobs and a 180-second deadline in a disposable tree outside the checkout. It compiles candidates only for ARM. A timeout kills the worker process group and the runner restores the original source after each attempt.
 
-Each candidate must pass the static stack audit, arena and 365,000-byte payload budgets, NEON caller-saved audit, locked [effects hashes](../tools/bench_fx_opt.py), guard bytes, return status and SHA-256 output comparisons. All 19 workloads must stay at or below the current winner's instruction counts, and the selected group's total must decrease. Each task starts independently. Unicorn instruction counts estimate work. Measuring latency requires physical hardware.
+Each candidate must pass the static stack audit, arena and 365,000-byte payload budgets (with zero payload growth), NEON caller-saved audit, locked [effects hashes](../tools/bench_fx_opt.py), guard bytes, return status, `perf_bench.py` non-regression checks, and SHA-256 output comparisons. All 25 workloads must stay at or below the current winner's instruction counts, and a selected objective must improve. Each task starts independently. Unicorn instruction counts estimate work. Measuring latency requires physical hardware.
 
 `baseline.json` records the revision, resources and workloads. A saved function is a proposal for review. Before integration, run additional image and edge-case checks, the full gate and all applicable Lean or Z3 proofs. The measurements cover the listed fixtures and cannot prove equivalence on all inputs.
 

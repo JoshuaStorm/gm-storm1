@@ -1,6 +1,7 @@
 """Frozen ARM release builds for candidate-only experiments. Never install an image."""
 
 import json
+import math
 import os
 import re
 import signal
@@ -31,6 +32,18 @@ TARGETS = {
         "blur_tile_pass",
         "grain",
         "Separable toroidal tile blur. Preserve tmp and dst, including intermediate rounding.",
+    ),
+    "mode33": (
+        "pipeline",
+        "select_tetrahedron_33_packed",
+        "mode33",
+        "Q12 RGB <=4095. Preserve packed byte strides, weights, and R > G > B ties. Keep the proved arithmetic.",
+    ),
+    "rebake": (
+        "pipeline",
+        "invert_monotonic_curve_q16",
+        "rebake",
+        "SHAPER_LEN=256, Q12_ONE=4096. Preserve plateau selection, boundaries and exact integer rounding.",
     ),
     "tetra": (
         "pipeline",
@@ -93,6 +106,17 @@ def validate(original, code):
 
 
 def compare(name, reference, result):
+    if not 0 < result["payload_bytes"] <= reference["payload_bytes"]:
+        raise ValueError("payload grew or is empty")
+    expected = reference["benchmarks"]
+    if not expected or expected.keys() != result["benchmarks"].keys():
+        raise ValueError("benchmark set changed")
+    for key, base in expected.items():
+        cur = result["benchmarks"][key]
+        if base.keys() != cur.keys() or any(
+            not math.isfinite(cur[k]) or not 0 < cur[k] <= v for k, v in base.items()
+        ):
+            raise ValueError(f"{key}: invalid or regressed benchmark")
     cases = result["cases"]
     if cases.keys() != reference["cases"].keys():
         raise ValueError("workload set changed")

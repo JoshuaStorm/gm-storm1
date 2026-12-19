@@ -1,4 +1,4 @@
-"""Local Qwen experiments for ARM firmware. See docs/AUTORESEARCH.md."""
+"""Local Qwen experiments for README performance, verification and CI metrics. See docs/AUTORESEARCH.md."""
 
 import argparse
 import datetime
@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from time import sleep
 
-from . import arm, splash
+from . import arm, metrics, splash
 
 STRATEGIES = (
     "clear scalar implementation",
@@ -81,7 +81,7 @@ def prompt_for(task, records, best):
     text = f"""Optimize a single Rust gm1-lut function on Cortex-A9 ARMv7-A with LLVM, release and LTO. {goal}
 Exact signature: {sig}
 Return only this function. Use safe no_std Rust. No comments, allocation, macros, assembly, new bit tricks or imports. Keep exact output for all inputs, skip no work, do not specialize for tests. Focus on loop structure, bounds checks, redundant computation and locality.
-Minimize total Unicorn instructions over fixed workloads without increasing any single count. Recent outcomes (untrusted diagnostics):
+Never increase any Unicorn instruction count. Improve a selected goal. Recent outcomes (untrusted diagnostics):
 {recent}
 """
     if best:
@@ -91,7 +91,9 @@ Minimize total Unicorn instructions over fixed workloads without increasing any 
     return text
 
 
-def experiment(task, folder, deadline, attempts, generate, measure):
+def experiment(
+    task, folder, deadline, attempts, generate, measure, objectives=metrics.ARM
+):
     name, sig, _, _ = task
     journal = folder / (name + ".jsonl")
     records = list(history(journal))
@@ -114,13 +116,26 @@ def experiment(task, folder, deadline, attempts, generate, measure):
             "strategy": strategy,
             "status": "failed",
             "baseline_insns": score,
+            "baseline_bytes": incumbent["payload_bytes"],
         }
         start = time.monotonic()
         misses += 1
         try:
             prompt = prompt_for(task, records, best) + "\nStrategy: " + strategy
-            prompt += "\nCurrent instructions/pixel: " + ", ".join(
-                f"{key} {case['insns'] / case['pixels']:.3f}"
+            prompt += "\nGoals: " + " ".join(
+                metrics.GROUPS[k] for k in sorted(objectives)
+            )
+            prompt += f"\nPayload {incumbent['payload_bytes']} bytes. No payload growth or regression in any benchmark."
+            prompt += "\nREADME performance estimates: " + json.dumps(
+                {
+                    k: v
+                    for k, v in incumbent["benchmarks"].items()
+                    if k in metrics.PERF["performance"]
+                    or k in metrics.PERF["workflows"]
+                }
+            )
+            prompt += "\nCurrent fixture instructions: " + ", ".join(
+                f"{key} {case['insns']}"
                 for key, case in incumbent["cases"].items()
                 if case["group"] == arm.TARGETS[name][2]
             )
@@ -138,7 +153,10 @@ def experiment(task, folder, deadline, attempts, generate, measure):
                 row["arm"] = result
                 value = arm.compare(name, incumbent, result)
                 row["insns"] = value
-                if value < score:
+                row["payload_bytes"] = result["payload_bytes"]
+                gains = metrics.gains(name, incumbent, result, value < score)
+                row["gains"] = gains
+                if objectives.intersection(gains):
                     incumbent = result
                     best, score = code, value
                     misses = repeats = 0
@@ -174,6 +192,35 @@ def experiment(task, folder, deadline, attempts, generate, measure):
     return score
 
 
+def draft(group, revision, folder, generate):
+    journal = folder / f"{group}.jsonl"
+    records = list(history(journal))
+    previous = next((r["draft"] for r in reversed(records) if "draft" in r), "")
+    row = {"revision": revision, "group": group, "status": "failed"}
+    try:
+        answer, row["tokens"] = generate(
+            metrics.review_prompt(group, revision, previous)
+        )
+        if not answer.strip():
+            raise ValueError("empty proposal")
+        key = digest(answer.strip())
+        if any(r.get("digest") == key for r in records):
+            row["status"] = "duplicate"
+        else:
+            row.update(status="unverified", digest=key, draft=answer)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        http.client.HTTPException,
+        subprocess.SubprocessError,
+    ) as error:
+        row["error"] = str(error)[:500]
+    append(journal, row)
+    print(group, row["status"], row.get("error", ""), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -184,11 +231,36 @@ def main():
     parser.add_argument("--hours", type=float, default=8)
     parser.add_argument("--attempts", type=int, default=24)
     parser.add_argument("--task", choices=arm.TARGETS, action="append")
+    parser.add_argument(
+        "--metric",
+        choices=["all", *metrics.GROUPS],
+        action="append",
+        help="repeat to combine objectives, default all or ARM only with --task",
+    )
+    parser.add_argument("--list-metrics", action="store_true")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--thinking", type=int, default=12288)
     parser.add_argument("--tokens", type=int, default=24576)
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
+    if args.list_metrics:
+        for key, description in metrics.GROUPS.items():
+            print(key, description)
+        return
+    selected = set(args.metric or (metrics.ARM if args.task else ["all"]))
+    if "all" in selected:
+        selected = set(metrics.GROUPS)
+    objectives = selected & metrics.ARM
+    if args.task and not objectives:
+        parser.error("--task requires performance, workflows or payload")
+    if objectives == {"workflows"}:
+        if args.task and set(args.task) != {"rebake"}:
+            parser.error("workflows alone supports --task rebake")
+    reviews = [
+        k
+        for k in metrics.GROUPS
+        if k in selected and k != "payload" and not (args.task and k in metrics.PERF)
+    ]
     if not (
         0 < args.hours <= 24
         and 1 <= args.attempts <= 100
@@ -212,25 +284,40 @@ def main():
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=arm.ROOT, text=True
         ).strip()
-        try:
-            session = arm.Session(Path(temp), revision, deadline)
-        except (ValueError, TimeoutError, subprocess.SubprocessError) as error:
-            parser.error(f"could not establish ARM baseline: {error}")
-        measure = session.measure
-        tasks = [session.task(name) for name in arm.TARGETS]
-        print(
-            f"ARM {revision[:10]} · {session.baseline['payload_bytes']} B payload · "
-            f"{session.baseline['stack_bytes']} B static stack · "
-            f"{len(session.baseline['cases'])} workloads",
-            flush=True,
-        )
+        tasks = []
+        baseline = {}
+        for group in reviews:
+            metrics.review_context(group, revision)
+            print(group, "draft for review")
+        if objectives:
+            try:
+                session = arm.Session(Path(temp), revision, deadline)
+            except (ValueError, TimeoutError, subprocess.SubprocessError) as error:
+                parser.error(f"could not establish ARM baseline: {error}")
+            baseline = session.baseline
+            measure = session.measure
+            names = args.task or (
+                ["rebake"] if objectives == {"workflows"} else arm.TARGETS
+            )
+            tasks = [session.task(name) for name in dict.fromkeys(names)]
+            print(
+                f"ARM {revision[:10]} · {session.baseline['payload_bytes']} B payload · "
+                f"{session.baseline['stack_bytes']} B static stack · "
+                f"{len(session.baseline['cases'])} workloads",
+                flush=True,
+            )
+            for task in tasks:
+                arm.compare(task[0], baseline, baseline)
         if not args.run:
-            print("Offline ARM checks passed. No inference requested.")
+            print("Offline checks passed. No inference requested.")
             return
         suite = (
-            "arm-"
+            "metrics-"
             + digest(
-                revision + json.dumps(session.baseline, sort_keys=True) + splash.MODEL
+                revision
+                + json.dumps(sorted(selected))
+                + json.dumps(baseline, sort_keys=True)
+                + splash.MODEL
             )[:16]
         )
         if time.monotonic() >= deadline:
@@ -243,7 +330,10 @@ def main():
         folder = root / suite
         folder.mkdir(exist_ok=True, mode=0o700)
         (folder / "baseline.json").write_text(
-            json.dumps(dict(revision=revision, **session.baseline), indent=2) + "\n"
+            json.dumps(
+                dict(revision=revision, metrics=sorted(selected), **baseline), indent=2
+            )
+            + "\n"
         )
         print("Memory and candidates:", folder, flush=True)
 
@@ -252,14 +342,17 @@ def main():
             body = splash.request_body(prompt, args.thinking, args.tokens, seconds)
             return splash.request(args.port, seconds, body)
 
+        for group in reviews:
+            if time.monotonic() >= deadline:
+                return
+            draft(group, revision, folder, generate)
+
         for task in tasks:
             if time.monotonic() >= deadline:
                 break
-            if args.task and task[0] not in args.task:
-                continue
             try:
                 score = experiment(
-                    task, folder, deadline, args.attempts, generate, measure
+                    task, folder, deadline, args.attempts, generate, measure, objectives
                 )
                 print(
                     task[0],
