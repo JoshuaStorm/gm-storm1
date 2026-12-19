@@ -413,20 +413,46 @@ fn iir_exp_vert_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
         let (prev, curr) = buf.split_at_mut(y * FIELD_W);
         let p_row = &prev[(y - 1) * FIELD_W..];
         let c_row = &mut curr[..FIELD_W];
-        for (c, &p) in c_row.iter_mut().zip(p_row.iter()) {
-            let acc = p as i32;
-            let v = *c as i32;
-            *c = (acc + ((v - acc) >> SHIFT)) as u16;
+        for ci in (0..FIELD_W).step_by(4) {
+            let q0 = p_row[ci] as i32;
+            let q1 = p_row[ci + 1] as i32;
+            let q2 = p_row[ci + 2] as i32;
+            let q3 = p_row[ci + 3] as i32;
+            let mut v0 = c_row[ci] as i32;
+            let mut v1 = c_row[ci + 1] as i32;
+            let mut v2 = c_row[ci + 2] as i32;
+            let mut v3 = c_row[ci + 3] as i32;
+            v0 = q0 + ((v0 - q0) >> SHIFT);
+            v1 = q1 + ((v1 - q1) >> SHIFT);
+            v2 = q2 + ((v2 - q2) >> SHIFT);
+            v3 = q3 + ((v3 - q3) >> SHIFT);
+            c_row[ci] = v0 as u16;
+            c_row[ci + 1] = v1 as u16;
+            c_row[ci + 2] = v2 as u16;
+            c_row[ci + 3] = v3 as u16;
         }
     }
     for y in (0..FIELD_H - 1).rev() {
         let (head, tail) = buf.split_at_mut((y + 1) * FIELD_W);
         let c_row = &mut head[y * FIELD_W..];
         let n_row = &tail[..FIELD_W];
-        for (c, &n) in c_row.iter_mut().zip(n_row.iter()) {
-            let acc = n as i32;
-            let v = *c as i32;
-            *c = (acc + ((v - acc) >> SHIFT)) as u16;
+        for ci in (0..FIELD_W).step_by(4) {
+            let n0 = n_row[ci] as i32;
+            let n1 = n_row[ci + 1] as i32;
+            let n2 = n_row[ci + 2] as i32;
+            let n3 = n_row[ci + 3] as i32;
+            let mut v0 = c_row[ci] as i32;
+            let mut v1 = c_row[ci + 1] as i32;
+            let mut v2 = c_row[ci + 2] as i32;
+            let mut v3 = c_row[ci + 3] as i32;
+            v0 = n0 + ((v0 - n0) >> SHIFT);
+            v1 = n1 + ((v1 - n1) >> SHIFT);
+            v2 = n2 + ((v2 - n2) >> SHIFT);
+            v3 = n3 + ((v3 - n3) >> SHIFT);
+            c_row[ci] = v0 as u16;
+            c_row[ci + 1] = v1 as u16;
+            c_row[ci + 2] = v2 as u16;
+            c_row[ci + 3] = v3 as u16;
         }
     }
 }
