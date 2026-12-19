@@ -354,27 +354,41 @@ fn blur_tile_pass(
     tmp: &mut [i16; MAX_TILE_LEN],
     dst: &mut [i16; MAX_TILE_LEN],
 ) {
-    for y in 0..n {
-        let r = y * n;
-        for x in 0..n {
-            let xl = if x == 0 { n - 1 } else { x - 1 };
-            let xr = if x + 1 == n { 0 } else { x + 1 };
-            let l = src[r + xl] as i32;
-            let c = src[r + x] as i32;
-            let ri = src[r + xr] as i32;
-            tmp[r + x] = ((l + (c << 1) + ri + 2) >> 2) as i16;
+    if n > 1 {
+        for y in 0..n {
+            let r = y * n;
+            let mut l = src[r + n - 1] as i32;
+            let mut c = src[r] as i32;
+            let mut ri = src[r + 1] as i32;
+            tmp[r] = ((l + (c << 1) + ri + 2) >> 2) as i16;
+            for x in 1..n - 1 {
+                l = c;
+                c = ri;
+                ri = src[r + x + 1] as i32;
+                tmp[r + x] = ((l + (c << 1) + ri + 2) >> 2) as i16;
+            }
+            l = c;
+            c = ri;
+            ri = src[r] as i32;
+            tmp[r + n - 1] = ((l + (c << 1) + ri + 2) >> 2) as i16;
         }
-    }
-    for y in 0..n {
-        let ru = (if y == 0 { n - 1 } else { y - 1 }) * n;
-        let rc = y * n;
-        let rd = (if y + 1 == n { 0 } else { y + 1 }) * n;
-        for x in 0..n {
-            let u = tmp[ru + x] as i32;
-            let c = tmp[rc + x] as i32;
-            let d = tmp[rd + x] as i32;
-            dst[rc + x] = ((u + (c << 1) + d + 2) >> 2) as i16;
+        for y in 0..n {
+            let ru = if y == 0 { n - 1 } else { y - 1 };
+            let rc = y;
+            let rd = if y + 1 == n { 0 } else { y + 1 };
+            let up = ru * n;
+            let cp = rc * n;
+            let dp = rd * n;
+            for x in 0..n {
+                let u = tmp[up + x] as i32;
+                let c = tmp[cp + x] as i32;
+                let d = tmp[dp + x] as i32;
+                dst[cp + x] = ((u + (c << 1) + d + 2) >> 2) as i16;
+            }
         }
+    } else {
+        tmp[..n].copy_from_slice(&src[..n]);
+        dst[..n].copy_from_slice(&src[..n]);
     }
 }
 
