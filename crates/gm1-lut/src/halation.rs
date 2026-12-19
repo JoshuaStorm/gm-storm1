@@ -304,23 +304,41 @@ fn extract_field(
         }
         return;
     }
+    let mut x_bounds = [0usize; FIELD_W + 1];
+    for (fx, slot) in x_bounds.iter_mut().enumerate() {
+        *slot = fx * width / FIELD_W;
+    }
     for fy in 0..FIELD_H {
         let y0 = fy * height / FIELD_H;
         let y1 = ((fy + 1) * height / FIELD_H).max(y0 + 1);
-        for fx in 0..FIELD_W {
-            let x0 = fx * width / FIELD_W;
-            let x1 = ((fx + 1) * width / FIELD_W).max(x0 + 1);
-            let mut sum = 0u64;
-            let mut peak = 0;
+        let dy = y1 - y0;
+        let row_out = &mut field.inner[fy * FIELD_W..(fy + 1) * FIELD_W];
+        for (fx, dst) in row_out.iter_mut().enumerate() {
+            let x0 = x_bounds[fx];
+            let x1 = x_bounds[fx + 1].max(x0 + 1);
+            let count = (x1 - x0) * dy;
+            if count == 1 {
+                *dst = energy(y0 * width + x0);
+                continue;
+            }
+            let mut sum = 0u32;
+            let mut peak = 0u16;
             for y in y0..y1 {
+                let row_off = y * width;
                 for x in x0..x1 {
-                    let v = energy(y * width + x);
-                    sum += u64::from(v);
-                    peak = peak.max(v);
+                    let v = energy(row_off + x);
+                    sum += u32::from(v);
+                    if v > peak {
+                        peak = v;
+                    }
                 }
             }
-            let mean = (sum / ((x1 - x0) * (y1 - y0)) as u64) as u32;
-            field.inner[fy * FIELD_W + fx] = ((3 * mean + u32::from(peak)) / 4) as u16;
+            let mean = if count.is_power_of_two() {
+                sum >> count.trailing_zeros()
+            } else {
+                sum / count as u32
+            };
+            *dst = ((3 * mean + u32::from(peak)) >> 2) as u16;
         }
     }
 }
@@ -333,43 +351,81 @@ fn highlight_energy(y: u8, threshold: u8) -> u16 {
     ((norm * norm / 256) * 256) as u16
 }
 
+/// Const-shift horizontal forward + backward exponential IIR pass over `FIELD_W × FIELD_H`.
+/// Processes 4 independent rows in lockstep (`FIELD_H = 120 = 30 × 4`) so LLVM auto-vectorizes
+/// the `i32` recurrence into 4-lane ARMv7-A NEON (`vsub.i32`/`vshr.s32`/`vadd.i32`).
+/// Invariant: inputs in `0..=65280` stay strictly in `0..=65280` without clamping.
+#[inline(never)]
+fn iir_exp_horiz_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
+    const _: () = assert!(FIELD_H.is_multiple_of(4));
+    for quad in buf.as_chunks_mut::<{ 4 * FIELD_W }>().0 {
+        let (r01, r23) = quad.split_at_mut(2 * FIELD_W);
+        let (r0, r1) = r01.split_at_mut(FIELD_W);
+        let (r2, r3) = r23.split_at_mut(FIELD_W);
+        let mut acc = [r0[0] as i32, r1[0] as i32, r2[0] as i32, r3[0] as i32];
+        for x in 1..FIELD_W {
+            let v = [r0[x] as i32, r1[x] as i32, r2[x] as i32, r3[x] as i32];
+            for k in 0..4 {
+                acc[k] += (v[k] - acc[k]) >> SHIFT;
+            }
+            r0[x] = acc[0] as u16;
+            r1[x] = acc[1] as u16;
+            r2[x] = acc[2] as u16;
+            r3[x] = acc[3] as u16;
+        }
+        let last = FIELD_W - 1;
+        let mut acc = [
+            r0[last] as i32,
+            r1[last] as i32,
+            r2[last] as i32,
+            r3[last] as i32,
+        ];
+        for x in (0..last).rev() {
+            let v = [r0[x] as i32, r1[x] as i32, r2[x] as i32, r3[x] as i32];
+            for k in 0..4 {
+                acc[k] += (v[k] - acc[k]) >> SHIFT;
+            }
+            r0[x] = acc[0] as u16;
+            r1[x] = acc[1] as u16;
+            r2[x] = acc[2] as u16;
+            r3[x] = acc[3] as u16;
+        }
+    }
+}
+
+/// Const-shift row-major vertical forward + backward exponential IIR pass over `FIELD_W × FIELD_H`.
+/// Row-major traversal is bit-for-bit identical to column-major while keeping L1 access contiguous
+/// and enabling ARMv7-A NEON auto-vectorization (`vshr.s16` requires a compile-time shift).
+#[inline(never)]
+fn iir_exp_vert_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
+    for y in 1..FIELD_H {
+        let (prev, curr) = buf.split_at_mut(y * FIELD_W);
+        let p_row = &prev[(y - 1) * FIELD_W..];
+        let c_row = &mut curr[..FIELD_W];
+        for (c, &p) in c_row.iter_mut().zip(p_row.iter()) {
+            let acc = p as i32;
+            let v = *c as i32;
+            *c = (acc + ((v - acc) >> SHIFT)) as u16;
+        }
+    }
+    for y in (0..FIELD_H - 1).rev() {
+        let (head, tail) = buf.split_at_mut((y + 1) * FIELD_W);
+        let c_row = &mut head[y * FIELD_W..];
+        let n_row = &tail[..FIELD_W];
+        for (c, &n) in c_row.iter_mut().zip(n_row.iter()) {
+            let acc = n as i32;
+            let v = *c as i32;
+            *c = (acc + ((v - acc) >> SHIFT)) as u16;
+        }
+    }
+}
+
 /// 2D forward + backward exponential IIR filter in-place over a `FIELD_W × FIELD_H` Q8 field.
 /// `shift` controls decay radius (`shift = 1` -> tight core, `shift = 3` -> wide skirt).
 /// Strictly O(1) per pixel, overflow-free (`u16` in `0..=65280`), zero divisions.
 fn iir_exp_2d_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
-    // Horizontal forward + backward
-    for y in 0..FIELD_H {
-        let row = y * FIELD_W;
-        let mut acc = buf[row] as i32;
-        for x in 0..FIELD_W {
-            let v = buf[row + x] as i32;
-            acc += (v - acc) >> shift;
-            buf[row + x] = acc.clamp(0, 65280) as u16;
-        }
-        acc = buf[row + FIELD_W - 1] as i32;
-        for x in (0..FIELD_W).rev() {
-            let v = buf[row + x] as i32;
-            acc += (v - acc) >> shift;
-            buf[row + x] = acc.clamp(0, 65280) as u16;
-        }
-    }
-    // Vertical forward + backward
-    for x in 0..FIELD_W {
-        let mut acc = buf[x] as i32;
-        for y in 0..FIELD_H {
-            let idx = y * FIELD_W + x;
-            let v = buf[idx] as i32;
-            acc += (v - acc) >> shift;
-            buf[idx] = acc.clamp(0, 65280) as u16;
-        }
-        acc = buf[(FIELD_H - 1) * FIELD_W + x] as i32;
-        for y in (0..FIELD_H).rev() {
-            let idx = y * FIELD_W + x;
-            let v = buf[idx] as i32;
-            acc += (v - acc) >> shift;
-            buf[idx] = acc.clamp(0, 65280) as u16;
-        }
-    }
+    iir_exp_horiz_q8(buf, shift);
+    iir_exp_vert_q8(buf, shift);
 }
 
 /// Bilinearly samples a `FIELD_W × FIELD_H` Q8 scatter field at `(fx_q8, fy_q8)`.
@@ -408,39 +464,58 @@ fn screen_blend_u8(dst: u8, halo: u32) -> u8 {
 
 /// 1D horizontal forward + backward exponential IIR filter for long cinema anamorphic streak flares.
 fn iir_exp_horiz_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
-    for y in 0..FIELD_H {
-        let row = y * FIELD_W;
-        let mut acc = buf[row] as i32;
-        for x in 0..FIELD_W {
-            let v = buf[row + x] as i32;
-            acc += (v - acc) >> shift;
-            buf[row + x] = acc.clamp(0, 65280) as u16;
-        }
-        acc = buf[row + FIELD_W - 1] as i32;
-        for x in (0..FIELD_W).rev() {
-            let v = buf[row + x] as i32;
-            acc += (v - acc) >> shift;
-            buf[row + x] = acc.clamp(0, 65280) as u16;
+    match shift {
+        1 => iir_exp_horiz_const::<1>(buf),
+        2 => iir_exp_horiz_const::<2>(buf),
+        3 => iir_exp_horiz_const::<3>(buf),
+        4 => iir_exp_horiz_const::<4>(buf),
+        _ => {
+            for row in buf.as_chunks_mut::<FIELD_W>().0 {
+                let mut acc = row[0] as i32;
+                for c in &mut row[1..] {
+                    let v = *c as i32;
+                    acc += (v - acc) >> shift;
+                    *c = acc as u16;
+                }
+                let mut acc = row[FIELD_W - 1] as i32;
+                for c in row[..FIELD_W - 1].iter_mut().rev() {
+                    let v = *c as i32;
+                    acc += (v - acc) >> shift;
+                    *c = acc as u16;
+                }
+            }
         }
     }
 }
 
 /// 1D vertical forward + backward exponential IIR filter for vertical anamorphic streaks.
 fn iir_exp_vert_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
-    for x in 0..FIELD_W {
-        let mut acc = buf[x] as i32;
-        for y in 0..FIELD_H {
-            let idx = y * FIELD_W + x;
-            let v = buf[idx] as i32;
-            acc += (v - acc) >> shift;
-            buf[idx] = acc.clamp(0, 65280) as u16;
-        }
-        acc = buf[(FIELD_H - 1) * FIELD_W + x] as i32;
-        for y in (0..FIELD_H).rev() {
-            let idx = y * FIELD_W + x;
-            let v = buf[idx] as i32;
-            acc += (v - acc) >> shift;
-            buf[idx] = acc.clamp(0, 65280) as u16;
+    match shift {
+        1 => iir_exp_vert_const::<1>(buf),
+        2 => iir_exp_vert_const::<2>(buf),
+        3 => iir_exp_vert_const::<3>(buf),
+        4 => iir_exp_vert_const::<4>(buf),
+        _ => {
+            for y in 1..FIELD_H {
+                let (prev, curr) = buf.split_at_mut(y * FIELD_W);
+                let p_row = &prev[(y - 1) * FIELD_W..];
+                let c_row = &mut curr[..FIELD_W];
+                for (c, &p) in c_row.iter_mut().zip(p_row.iter()) {
+                    let acc = p as i32;
+                    let v = *c as i32;
+                    *c = (acc + ((v - acc) >> shift)) as u16;
+                }
+            }
+            for y in (0..FIELD_H - 1).rev() {
+                let (head, tail) = buf.split_at_mut((y + 1) * FIELD_W);
+                let c_row = &mut head[y * FIELD_W..];
+                let n_row = &tail[..FIELD_W];
+                for (c, &n) in c_row.iter_mut().zip(n_row.iter()) {
+                    let acc = n as i32;
+                    let v = *c as i32;
+                    *c = (acc + ((v - acc) >> shift)) as u16;
+                }
+            }
         }
     }
 }
@@ -568,64 +643,100 @@ fn apply_halation_yuyv_with_field(
     for (i, e) in energy.iter_mut().enumerate() {
         *e = highlight_energy(i as u8, thresh);
     }
-    extract_field(field, width, height, |i| energy[yuyv[i * 2] as usize]);
+    if (width, height) == (FIELD_W, FIELD_H) {
+        for (dst, px) in field.inner.iter_mut().zip(yuyv.as_chunks::<2>().0.iter()) {
+            *dst = energy[px[0] as usize];
+        }
+    } else {
+        extract_field(field, width, height, |i| energy[yuyv[i * 2] as usize]);
+    }
 
     // 2. Solve dual-scale exponential IIR scatter
     solve_dual_scale_field(field, mode, tuning);
 
     // 3. Bilinearly upsample and screen-blend optical bloom/flare into YUYV macropixels
     let (tin, tout) = tuning.tint_q8(mode);
+    let blend_pair = |pair: &mut [u8; 4], inner: u32, outer: u32| {
+        let h_in = (inner * u32::from(inner_gain)) >> 16;
+        let h_out = (outer * u32::from(outer_gain)) >> 16;
+        if (h_in + h_out) > 0 {
+            let hr = ((h_in * tin[0] + h_out * tout[0]) >> 8).min(255) as i32;
+            let hg = ((h_in * tin[1] + h_out * tout[1]) >> 8).min(255) as i32;
+            let hb = ((h_in * tin[2] + h_out * tout[2]) >> 8).min(255) as i32;
+            let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8).clamp(0, 255) as u32;
+            let y0 = pair[0];
+            let y1 = pair[2];
+            pair[0] = screen_blend_u8(y0, dy);
+            pair[2] = screen_blend_u8(y1, dy);
+            let y_avg = ((y0 as u32 + y1 as u32) >> 1).min(255);
+            let atten = (255 - ((y_avg * 165) >> 8)) as i32;
+            let du = ((((-43 * hr - 85 * hg + 128 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
+            let dv = ((((128 * hr - 107 * hg - 21 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
+            pair[1] = (pair[1] as i32 + du).clamp(0, 255) as u8;
+            pair[3] = (pair[3] as i32 + dv).clamp(0, 255) as u8;
+        }
+    };
+
+    if (width, height) == (FIELD_W, FIELD_H) {
+        // Exact 1:1 field-to-frame path: pair x centers sit halfway between 2x and 2x+1.
+        for sy in 0..FIELD_H {
+            let row = &mut yuyv[sy * row_bytes..sy * row_bytes + row_bytes];
+            let in_row = &field.inner[sy * FIELD_W..(sy + 1) * FIELD_W];
+            let out_row = &field.outer[sy * FIELD_W..(sy + 1) * FIELD_W];
+            for ((pair, in_pair), out_pair) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(in_row.as_chunks::<2>().0.iter())
+                .zip(out_row.as_chunks::<2>().0.iter())
+            {
+                let inner = (u32::from(in_pair[0]) + u32::from(in_pair[1])) >> 1;
+                let outer = (u32::from(out_pair[0]) + u32::from(out_pair[1])) >> 1;
+                blend_pair(pair, inner, outer);
+            }
+        }
+        return;
+    }
+
     let horizontal = FieldAxis::new(FIELD_W, width);
     let vertical = FieldAxis::new(FIELD_H, height);
     let pairs = width / 2;
+    let use_cache = height > FIELD_H && pairs <= MAX_PAIRS;
     let mut cached = [usize::MAX; 2];
     for sy in 0..height {
         let fy_q8 = vertical.q8(sy, 1);
         let row = &mut yuyv[sy * row_bytes..sy * row_bytes + row_bytes];
-        let top = (fy_q8 / 256).min(FIELD_H - 1);
-        let bottom = (top + 1).min(FIELD_H - 1);
-        let use_cache = height > FIELD_H && pairs <= MAX_PAIRS;
         if use_cache {
+            let top = (fy_q8 >> 8).min(FIELD_H - 1);
+            let bottom = (top + 1).min(FIELD_H - 1);
             for y in [top, bottom] {
-                let slot = y % 2;
+                let slot = y & 1;
                 if cached[slot] != y {
                     expand_row(field, y, horizontal, &mut rows[slot][..pairs]);
                     cached[slot] = y;
                 }
             }
-        }
-        for (x, pair) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let (inner, outer) = if use_cache {
-                let f = (fy_q8 % 256) as u32;
-                let a = rows[top % 2][x];
-                let b = rows[bottom % 2][x];
-                let mix = |i: usize| (u32::from(a[i]) * (256 - f) + u32::from(b[i]) * f) / 256;
-                (mix(0), mix(1))
-            } else {
+            let f = (fy_q8 & 0xFF) as u32;
+            let inv_f = 256 - f;
+            let row_a = &rows[top & 1][..pairs];
+            let row_b = &rows[bottom & 1][..pairs];
+            for ((pair, a), b) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(row_a.iter())
+                .zip(row_b.iter())
+            {
+                let inner = (u32::from(a[0]) * inv_f + u32::from(b[0]) * f) >> 8;
+                let outer = (u32::from(a[1]) * inv_f + u32::from(b[1]) * f) >> 8;
+                blend_pair(pair, inner, outer);
+            }
+        } else {
+            for (x, pair) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let fx = horizontal.q8(x * 2, 2);
-                (
-                    u32::from(sample_field_q8(&field.inner, fx, fy_q8)),
-                    u32::from(sample_field_q8(&field.outer, fx, fy_q8)),
-                )
-            };
-            let h_in = (inner * u32::from(inner_gain)) >> 16;
-            let h_out = (outer * u32::from(outer_gain)) >> 16;
-            let total = (h_in + h_out).min(255);
-            if total > 0 {
-                let hr = ((h_in * tin[0] + h_out * tout[0]) >> 8).min(255) as i32;
-                let hg = ((h_in * tin[1] + h_out * tout[1]) >> 8).min(255) as i32;
-                let hb = ((h_in * tin[2] + h_out * tout[2]) >> 8).min(255) as i32;
-                let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8).clamp(0, 255) as u32;
-                let y0 = pair[0];
-                let y1 = pair[2];
-                pair[0] = screen_blend_u8(y0, dy);
-                pair[2] = screen_blend_u8(y1, dy);
-                let y_avg = ((y0 as u32 + y1 as u32) >> 1).min(255);
-                let atten = (255 - ((y_avg * 165) >> 8)) as i32;
-                let du = ((((-43 * hr - 85 * hg + 128 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
-                let dv = ((((128 * hr - 107 * hg - 21 * hb) >> 8) * atten) >> 8).clamp(-127, 127);
-                pair[1] = (pair[1] as i32 + du).clamp(0, 255) as u8;
-                pair[3] = (pair[3] as i32 + dv).clamp(0, 255) as u8;
+                let inner = u32::from(sample_field_q8(&field.inner, fx, fy_q8));
+                let outer = u32::from(sample_field_q8(&field.outer, fx, fy_q8));
+                blend_pair(pair, inner, outer);
             }
         }
     }
@@ -1093,5 +1204,53 @@ mod tests {
             },
         );
         assert_eq!(off_gain, base_rgb);
+    }
+
+    #[test]
+    fn optimized_iir_exp_2d_matches_naive_column_major_bit_for_bit() {
+        let mut seed: u32 = 0x51A7_E01D;
+        let mut init = [0u16; FIELD_LEN];
+        for slot in &mut init {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *slot = ((seed >> 16) % 65281) as u16;
+        }
+        for shift in 1..=4 {
+            let mut fast = init;
+            iir_exp_2d_q8(&mut fast, shift);
+
+            let mut naive = init;
+            for y in 0..FIELD_H {
+                let row = y * FIELD_W;
+                let mut acc = naive[row] as i32;
+                for x in 0..FIELD_W {
+                    let v = naive[row + x] as i32;
+                    acc += (v - acc) >> shift;
+                    naive[row + x] = acc.clamp(0, 65280) as u16;
+                }
+                acc = naive[row + FIELD_W - 1] as i32;
+                for x in (0..FIELD_W).rev() {
+                    let v = naive[row + x] as i32;
+                    acc += (v - acc) >> shift;
+                    naive[row + x] = acc.clamp(0, 65280) as u16;
+                }
+            }
+            for x in 0..FIELD_W {
+                let mut acc = naive[x] as i32;
+                for y in 0..FIELD_H {
+                    let idx = y * FIELD_W + x;
+                    let v = naive[idx] as i32;
+                    acc += (v - acc) >> shift;
+                    naive[idx] = acc.clamp(0, 65280) as u16;
+                }
+                acc = naive[(FIELD_H - 1) * FIELD_W + x] as i32;
+                for y in (0..FIELD_H).rev() {
+                    let idx = y * FIELD_W + x;
+                    let v = naive[idx] as i32;
+                    acc += (v - acc) >> shift;
+                    naive[idx] = acc.clamp(0, 65280) as u16;
+                }
+            }
+            assert_eq!(fast, naive, "bit-exact mismatch for shift={shift}");
+        }
     }
 }
