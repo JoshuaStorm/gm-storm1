@@ -194,6 +194,18 @@ class ArmRunner(unittest.TestCase):
         bigger["payload_bytes"] = base["payload_bytes"] + 4
         with self.assertRaises(ValueError):
             arm.compare("glitch", base, bigger)
+        self.assertEqual(
+            arm.compare(
+                "glitch", base, bigger, max_payload_growth=arm.PERF_PAYLOAD_GROWTH
+            ),
+            990,
+        )
+        over_cap = report(990)
+        over_cap["payload_bytes"] = arm.PAYLOAD_LIMIT + 4
+        with self.assertRaises(ValueError):
+            arm.compare(
+                "glitch", base, over_cap, max_payload_growth=arm.PERF_PAYLOAD_GROWTH * 10
+            )
 
         slower = report(990)
         slower["benchmarks"]["hud"]["ms_cons"] = 4.92

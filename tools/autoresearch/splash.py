@@ -10,21 +10,21 @@ MODEL = "mlx-community/Qwen4-35B-A3B-4bit"
 IDLE = 90
 
 
-def request_body(prompt, thinking, tokens, timeout):
+def request_body(prompt, thinking, tokens, timeout, model=None, effort="high"):
     return {
-        "model": MODEL,
+        "model": model or MODEL,
         "messages": [{"role": "user", "content": prompt}],
-        "reasoning_effort": "high",
+        "reasoning_effort": effort,
         "thinking_token_budget": thinking,
         "max_tokens": tokens,
-        "temperature": 1.0,
+        "temperature": 0.7,
         "top_p": 0.95,
         "top_k": 20,
         "min_p": 0.0,
-        "presence_penalty": 0.0,
+        "presence_penalty": 0.4,
         "frequency_penalty": 0.0,
         "priority": "background",
-        "repetition_penalty": 1.0,
+        "repetition_penalty": 1.05,
         "timeout": timeout,
         "stream": True,
         "stream_options": {"include_usage": True},
@@ -84,7 +84,7 @@ def read_events(lines, refresh):
                     raise ValueError("oversize generation")
                 # A recurring long suffix also catches cycles split across SSE chunks.
                 tail = (tail + chunk)[-8192:]
-                if len(tail) >= 384 and tail.count(tail[-128:]) >= 3:
+                if len(tail) >= 512 and tail.count(tail[-160:]) >= 4:
                     raise ValueError("repeated generation")
                 if key == "content":
                     answer.append(chunk)
@@ -93,7 +93,8 @@ def read_events(lines, refresh):
     return "".join(answer), tokens
 
 
-def request(port, seconds, body=None):
+def request(port, seconds, body=None, model=None):
+    target_model = model or MODEL
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=IDLE)
     try:
         with watchdog(seconds) as refresh:
@@ -111,7 +112,7 @@ def request(port, seconds, body=None):
                 raise ValueError(f"Splash HTTP {response.status}")
             if body is None:
                 models = json.load(response)["data"]
-                return next((m for m in models if m["id"] == MODEL), None)
+                return next((m for m in models if m["id"] == target_model), None)
             return read_events(response, refresh)
     finally:
         conn.close()

@@ -52,7 +52,14 @@ class Splash(unittest.TestCase):
         self.assertEqual(body["priority"], "background")
         self.assertEqual(body["reasoning_effort"], "high")
         self.assertEqual(
-            (body["temperature"], body["top_p"], body["top_k"]), (1, 0.95, 20)
+            (
+                body["temperature"],
+                body["top_p"],
+                body["top_k"],
+                body["presence_penalty"],
+                body["repetition_penalty"],
+            ),
+            (0.7, 0.95, 20, 0.4, 1.05),
         )
         with patch.object(splash.http.client, "HTTPConnection") as client:
             reply = client.return_value.getresponse.return_value

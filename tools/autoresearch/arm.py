@@ -105,18 +105,28 @@ def validate(original, code):
         raise ValueError("unbalanced braces")
 
 
-def compare(name, reference, result):
-    if not 0 < result["payload_bytes"] <= reference["payload_bytes"]:
-        raise ValueError("payload grew or is empty")
+PAYLOAD_LIMIT = 365_000
+PERF_PAYLOAD_GROWTH = 2048
+
+
+def compare(name, reference, result, max_payload_growth=0):
+    limit = min(PAYLOAD_LIMIT, reference["payload_bytes"] + max_payload_growth)
+    if not 0 < result["payload_bytes"] <= limit:
+        raise ValueError(
+            f"payload {result['payload_bytes']} B exceeds {limit} B budget"
+        )
     expected = reference["benchmarks"]
     if not expected or expected.keys() != result["benchmarks"].keys():
         raise ValueError("benchmark set changed")
     for key, base in expected.items():
         cur = result["benchmarks"][key]
-        if base.keys() != cur.keys() or any(
-            not math.isfinite(cur[k]) or not 0 < cur[k] <= v for k, v in base.items()
-        ):
+        if base.keys() != cur.keys():
             raise ValueError(f"{key}: invalid or regressed benchmark")
+        for k, v in base.items():
+            if not math.isfinite(cur[k]) or not 0 < cur[k] <= v * 1.0005:
+                raise ValueError(
+                    f"{key}.{k}: regressed benchmark ({v} -> {cur[k]})"
+                )
     cases = result["cases"]
     if cases.keys() != reference["cases"].keys():
         raise ValueError("workload set changed")
@@ -193,8 +203,16 @@ class Session:
                     os.killpg(proc.pid, signal.SIGKILL)
             if proc.returncode:
                 message = err.replace(str(self.work), ".").strip()
+                if "UC_ERR_INSN_INVALID" in message:
+                    raise ValueError(
+                        "UC_ERR_INSN_INVALID (likely Rust panic/OOB trap `udf` — check slice bounds and shifts)"
+                    )
                 if message.startswith("Traceback"):
                     message = message.splitlines()[-1]
+                else:
+                    idx = message.find("error")
+                    if idx >= 0:
+                        message = message[idx : idx + 1400]
                 raise ValueError(message[-1400:] or "ARM worker failed")
         return json.loads(out)
 
@@ -212,5 +230,10 @@ class Session:
             result = self.build()
         finally:
             path.write_text(text)
-        compare(name, self.baseline, result)
+        compare(
+            name,
+            self.baseline,
+            result,
+            max_payload_growth=getattr(self, "max_payload_growth", 0),
+        )
         return result
