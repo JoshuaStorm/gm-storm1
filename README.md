@@ -109,6 +109,10 @@ This project was developed with AI code assistance by a professional low-latency
 
 ![Formal Methods & Testing Coverage](docs/media/verification_coverage.svg)
 
+**CI runtime on main** tracks elapsed time from the first job starting to the last finishing. The [plot generator](tools/update_plots.sh) updates all three charts after CI succeeds on main. Blue shows individual runs and green shows the trailing five-run median. Only successful first attempts with all five required jobs count. Review [runtime history](notes/CI_RUNTIME.json) alongside coverage and test scope before treating a faster run as an improvement.
+
+![GitHub Actions CI runtime on main](docs/media/ci_runtime.svg)
+
 ## Quickstart (macOS)
 ```sh
 # 1. Run the interactive desktop simulator on a sample photo (JPEG, PNG, .ARW, or .RW2)
