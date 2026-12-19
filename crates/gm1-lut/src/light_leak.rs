@@ -66,17 +66,20 @@ const fn hash32(mut x: u32) -> u32 {
 /// `(nx, ny)` in `0..=255`. Zero floating point, zero heap allocation.
 #[inline(always)]
 fn eval_leak_rgb(nx: u32, ny: u32, mode: LightLeakMode, seed: u32) -> (u32, u32, u32) {
-    // Organic vertical wave so the leak edge undulates naturally like a real film door seam
-    let wave = ((ny.wrapping_mul(3) + (seed & 0x3F)) & 0xFF) as i32 - 128;
-    let wobble = (wave.abs() >> 4) as u32; // 0..=8
+    // Smooth C1 parabolic vertical undulation (in Q4 sub-units of nx, 0..=128 = 0..=8.0 nx)
+    // so the leak edge curves organically with zero triangular cusps or horizontal stair-steps.
+    let phase = (ny.wrapping_mul(2) + (seed & 0xFF)) & 0xFF; // 0..=255
+    let tri = if phase < 128 { phase } else { 255 - phase }; // 0..=127
+    let wobble_q4 = (tri * (256 - tri)) >> 7; // smooth C1 raised-cosine curve, 0..=128
 
     let eval_edge =
         |dist_from_edge: u32, span: u32, inv_span_q16: u32, hot_core: bool| -> (u32, u32, u32) {
-            let d = dist_from_edge.saturating_add(wobble);
-            if d >= span {
+            let span_q4 = span << 4;
+            let d_q4 = (dist_from_edge << 4).saturating_add(wobble_q4);
+            if d_q4 >= span_q4 {
                 return (0, 0, 0);
             }
-            let t = (((span - d) * inv_span_q16) >> 16).min(255); // 0..=255 (255 at edge)
+            let t = (((span_q4 - d_q4) * inv_span_q16) >> 20).min(255); // 0..=255 (255 at edge)
             let falloff = (t * t) >> 8; // smooth quadratic falloff
                                         // Vertical falloff: strongest through upper/mid frame, softer at corners
             let v_center = ny.abs_diff(118);
@@ -226,5 +229,29 @@ mod tests {
         }
         assert_eq!(LightLeakMode::Off.cycle(1), LightLeakMode::LeftWarm);
         assert_eq!(LightLeakMode::Off.cycle(-1), LightLeakMode::Random);
+    }
+
+    #[test]
+    fn light_leak_vertical_edge_is_smooth_without_stair_steps() {
+        let (w, h) = (160, 120);
+        let mut rgb = vec![64u8; w * h * 3];
+        apply_light_leak_rgb8(&mut rgb, w, h, LightLeakMode::LeftWarm, 17);
+        let mut max_row_jump = 0u8;
+        for y in 1..h {
+            for x in 0..w {
+                let p0 = ((y - 1) * w + x) * 3;
+                let p1 = (y * w + x) * 3;
+                for c in 0..3 {
+                    let d = rgb[p0 + c].abs_diff(rgb[p1 + c]);
+                    if d > max_row_jump {
+                        max_row_jump = d;
+                    }
+                }
+            }
+        }
+        assert!(
+            max_row_jump <= 6,
+            "vertical light leak edge has stair-step jump of {max_row_jump}"
+        );
     }
 }

@@ -4043,6 +4043,11 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `fx_glitch_bent_cmos`: 58.3 insns/px | 720x480: 63.4-135.1 ms
 - `lab_tape_sensor_echo_64x32`: 2,511,306 insns for warm 64x32 preview
 
+## 2026-12-18 21:15 — `b8e23b0` (pre-commit; staged: film_stock.rs, light_leak.rs, render_optics_audit.rs, pr_diffusion_audit.png, +2 more)
+- `payload_size_bytes`: 387312 B (85.96% of 440 KiB cave)
+- `workflow_boot_init`: 1,565,579 insns | est 4.89-10.44 ms
+- `workflow_1btn_iso_dial_tick`: 642 insns | est 0.0020-0.0043 ms
+- `workflow_hud_render_720x480`: 616,006 insns (194,397 px, 20,070 DCCMVAC) | est 2.33-4.91 ms
 ## 2026-12-18 21:04 — `b8e23b0` (pre-commit; staged: cube.rs, test_perf_budgets.py, perf_bench.py)
 - `payload_size_bytes`: 352032 B (78.13% of 440 KiB cave)
 - `workflow_boot_init`: 1,565,579 insns | est 4.89-10.44 ms
@@ -4063,6 +4068,9 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `grain_halide_coprime_large`: 4.7 insns/px | 720x480: 5.5-11.6 ms | 16MP: 251-534 ms
 - `grain_color_dye_cloud_small`: 9.8 insns/px | 720x480: 11.0-23.4 ms | 16MP: 505-1074 ms
 - `grain_color_dye_cloud_large`: 9.8 insns/px | 720x480: 11.0-23.4 ms | 16MP: 505-1074 ms
+- `workflow_mode_b17_l1_est`: 156.1 insns/px | 720x480: 169.0-360.4 ms | 16MP: 7741-16512 ms
+- `fx_halation_cine800t`: 224.2 insns/px | 720x480: 242.6-517.5 ms
+- `fx_light_leak_dual`: 37.6 insns/px | 720x480: 41.0-87.4 ms
 - `grain_fuji_xtrans_small`: 38.8 insns/px | 720x480: 42.3-90.2 ms | 16MP: 1938-4132 ms
 - `grain_fuji_xtrans_large`: 38.8 insns/px | 720x480: 42.3-90.2 ms | 16MP: 1938-4132 ms
 - `grain_poisson_boolean_large`: 4.7 insns/px | 720x480: 5.5-11.6 ms | 16MP: 251-534 ms
