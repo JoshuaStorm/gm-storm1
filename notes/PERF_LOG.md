@@ -4546,3 +4546,38 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `live_hud_720x480`: 1,084,633 insns (43,200 DCCMVAC) | est 4.25-8.96 ms
 - `live_peaking_720x480`: 2,886,533 insns (43,200 DCCMVAC) | est 9.88-20.97 ms
 
+## 2026-12-20 15:19 — `c8757fc` (pre-commit; staged: 20261220.md, exposure_sheet.py)
+- `payload_size_bytes`: 360704 B (80.06% of 440 KiB cave)
+- `workflow_boot_init`: 1,565,579 insns | est 4.89-10.44 ms
+- `workflow_1btn_iso_dial_tick`: 642 insns | est 0.0020-0.0043 ms
+- `workflow_hud_render_720x480`: 612,630 insns (194,397 px, 20,070 DCCMVAC) | est 2.32-4.89 ms
+- `workflow_isp_lut_upload_10x10x10`: 8,369 insns (236 DCCMVAC) | est 0.031-0.065 ms
+- `workflow_slider_preview_10_fast`: 58,369 insns | est 0.187-0.399 ms
+- `workflow_slider_rebake_33_and_solve`: 566,487 insns | est 1.77-3.79 ms
+- `workflow_mode_b_yuyv_720x480_est`: 91.2 insns/px (31,535,662 insns) | est 99.0-211.1 ms
+- `workflow_mode_b_still_16mp_est`: 91.2 insns/px (1,444,765,497 insns) | est 4535-9671 ms
+- `grain_fast_hash_small`: 4.1 insns/px | 720x480: 4.9-10.3 ms | 16MP: 223-473 ms
+- `grain_fast_hash_large`: 4.1 insns/px | 720x480: 4.9-10.3 ms | 16MP: 223-473 ms
+- `grain_organic_halide_small`: 4.1 insns/px | 720x480: 4.9-10.3 ms | 16MP: 223-473 ms
+- `grain_organic_halide_large`: 4.1 insns/px | 720x480: 4.9-10.3 ms | 16MP: 223-473 ms
+- `grain_blue_noise_small`: 4.1 insns/px | 720x480: 4.9-10.3 ms | 16MP: 223-473 ms
+- `grain_blue_noise_large`: 4.1 insns/px | 720x480: 4.9-10.3 ms | 16MP: 223-473 ms
+- `grain_halide_coprime_small`: 4.7 insns/px | 720x480: 5.5-11.6 ms | 16MP: 250-531 ms
+- `grain_halide_coprime_large`: 4.7 insns/px | 720x480: 5.5-11.6 ms | 16MP: 250-531 ms
+- `grain_color_dye_cloud_small`: 9.7 insns/px | 720x480: 10.9-23.3 ms | 16MP: 501-1067 ms
+- `grain_color_dye_cloud_large`: 9.7 insns/px | 720x480: 10.9-23.3 ms | 16MP: 501-1067 ms
+- `grain_tabular_tgrain_large`: 4.1 insns/px | 720x480: 4.9-10.3 ms | 16MP: 223-473 ms
+- `grain_print_scan_grain_large`: 4.1 insns/px | 720x480: 4.9-10.3 ms | 16MP: 223-473 ms
+- `grain_fuji_xtrans_small`: 24.9 insns/px | 720x480: 27.4-58.3 ms | 16MP: 1254-2672 ms
+- `grain_fuji_xtrans_large`: 24.9 insns/px | 720x480: 27.4-58.3 ms | 16MP: 1254-2672 ms
+- `grain_poisson_boolean_large`: 4.7 insns/px | 720x480: 5.5-11.6 ms | 16MP: 250-531 ms
+- `grain_aniso_gabor_large`: 4.1 insns/px | 720x480: 4.9-10.3 ms | 16MP: 223-473 ms
+- `grain_tripack_cmy_large`: 9.7 insns/px | 720x480: 10.9-23.3 ms | 16MP: 501-1067 ms
+- `workflow_mode_b17_l1_est`: 144.9 insns/px | 720x480: 156.9-334.7 ms | 16MP: 7190-15335 ms
+- `fx_halation_cine800t`: 133.8 insns/px | 720x480: 145.0-309.2 ms
+- `fx_light_leak_dual`: 37.6 insns/px | 720x480: 41.0-87.4 ms
+- `fx_glitch_bent_cmos`: 28.0 insns/px | 720x480: 30.7-65.4 ms
+- `lab_tape_sensor_echo_64x32`: 2,511,300 insns for warm 64x32 preview
+- `live_hud_720x480`: 1,084,633 insns (43,200 DCCMVAC) | est 4.25-8.96 ms
+- `live_peaking_720x480`: 2,886,533 insns (43,200 DCCMVAC) | est 9.88-20.97 ms
+
