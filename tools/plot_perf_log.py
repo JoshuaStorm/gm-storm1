@@ -117,7 +117,7 @@ def _render_panel(
 
     def map_x(idx: int) -> float:
         if n_commits <= 1:
-            return px0
+            return px0 + pw / 2
         return px0 + (idx / (n_commits - 1)) * pw
 
     def map_y(val: float) -> float:
@@ -166,11 +166,13 @@ def _render_panel(
     )
 
     # X-axis date ticks (start, 25%, 50%, 75%, end)
-    if n_commits > 1:
+    if n_commits:
         tick_indices = sorted({0, n_commits // 4, n_commits // 2, (3 * n_commits) // 4, n_commits - 1})
         for ti in tick_indices:
             xx = map_x(ti)
             date_lbl = entries[ti].timestamp[5:10]  # MM-DD
+            if entries[0].timestamp[:10] == entries[-1].timestamp[:10]:
+                date_lbl = entries[ti].timestamp[11:16]  # HH:MM
             out.append(
                 f'<line x1="{xx:.1f}" y1="{py0 + ph:.1f}" x2="{xx:.1f}" y2="{py0 + ph + 4:.1f}" '
                 f'stroke="#30363d" stroke-width="1"/>'
@@ -261,7 +263,18 @@ def render_svg(entries: list[PerfEntry]) -> str:
     def extract_ms(key: str) -> list[tuple[int, float]]:
         return [(i, e.ms_opt[key]) for i, e in enumerate(entries) if key in e.ms_opt and e.ms_opt[key] > 0]
 
+    # These full callbacks were added later than the standalone benchmarks.
+    # Share the same time window and vertical scale across the two panels.
+    callbacks = [
+        ("live_hud_720x480", "Live HUD"),
+        ("live_peaking_720x480", "Live HUD + focus peaking"),
+    ]
+    live = [e for e in entries if any(key in e.ms_opt for key, _ in callbacks)]
+    pw, ph = 538.0, 302.0
+    gap = 16.0
     w, h = 1140.0, 712.0
+    if live:
+        h += ph + gap
     parts: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {int(w)} {int(h)}" '
         f'width="{int(w)}" height="{int(h)}" '
@@ -272,13 +285,11 @@ def render_svg(entries: list[PerfEntry]) -> str:
         'GM-STORM1 ARMv7-A Performance History</text>',
         f'<text x="24" y="54" fill="#8b949e" font-size="11.5">'
         f'Auto-generated from notes/PERF_LOG.md · {n} logged commits ({start_date} → {end_date}) · '
-        f'Unicorn ARMv7-A instruction counts &amp; 320 MIPS latency model</text>',
+        f'Unicorn ARMv7-A instruction counts and modeled latency</text>',
         f'<text x="{w - 24:.0f}" y="36" fill="#58a6ff" font-size="12" font-weight="600" '
         f'text-anchor="end">Latest `{html.escape(latest_sha)}` · {latest_kib:.1f} / 440 KiB ({cave_pct:.1f}%)</text>',
     ]
 
-    pw, ph = 538.0, 302.0
-    gap = 16.0
     top_y = 72.0
     bot_y = top_y + ph + gap
     left_x = 24.0
@@ -323,7 +334,7 @@ def render_svg(entries: list[PerfEntry]) -> str:
             ref_line=(16.67, "16.7 ms (60 fps frame)", "#3fb950"),
             series=[
                 ("33³ Rebake", "#f0883e", extract_ms("workflow_slider_rebake_33_and_solve")),
-                ("HUD 720×480", "#58a6ff", extract_ms("workflow_hud_render_720x480")),
+                ("HUD draw only", "#58a6ff", extract_ms("workflow_hud_render_720x480")),
                 ("10³ Preview", "#a5d6ff", extract_ms("workflow_slider_preview_10_fast")),
                 ("ISP Upload", "#3fb950", extract_ms("workflow_isp_lut_upload_10x10x10")),
             ],
@@ -377,6 +388,30 @@ def render_svg(entries: list[PerfEntry]) -> str:
             entries=entries,
         )
     )
+
+    if live:
+        peak_ms = max(e.ms_cons.get(key, 0) for e in live for key, _ in callbacks)
+        step = max(5, math.ceil(peak_ms / 5))
+        for x, (key, label) in zip((left_x, right_x), callbacks):
+            fast = [(i, e.ms_opt[key]) for i, e in enumerate(live) if key in e.ms_opt]
+            slow = [(i, e.ms_cons[key]) for i, e in enumerate(live) if key in e.ms_cons]
+            parts.extend(
+                _render_panel(
+                    x0=x,
+                    y0=bot_y + ph + gap,
+                    w=pw,
+                    h=ph,
+                    title=f"{label} · 720×480",
+                    subtitle="Full callback · estimated ms",
+                    y_unit="ms",
+                    log_scale=False,
+                    n_commits=len(live),
+                    y_ticks=[step * i for i in range(6)],
+                    ref_line=(1000 / 60, "16.67 ms (60 fps)", "#3fb950"),
+                    series=[("320 MIPS", "#58a6ff", fast), ("150 MIPS", "#f0883e", slow)],
+                    entries=live,
+                )
+            )
 
     parts.append("</svg>\n")
     return "\n".join(parts)

@@ -27,6 +27,26 @@ class TestPerfPlot(unittest.TestCase):
         self.assertIn("440 KiB Code-Cave Limit", svg)
         self.assertNotIn("&amp;amp;", svg)
 
+    def test_live_callbacks_use_both_models_and_only_logged_samples(self) -> None:
+        entries = [
+            plot_perf_log.PerfEntry("2026-12-19 10:00", "abc1234", 0),
+            plot_perf_log.PerfEntry(
+                "2026-12-20 10:00", "def1234", 1,
+                ms_opt={"live_hud_720x480": 4.25, "live_peaking_720x480": 9.88},
+                ms_cons={"live_hud_720x480": 8.96, "live_peaking_720x480": 20.97},
+            ),
+        ]
+        self.assertNotIn("Full callback", plot_perf_log.render_svg(entries[:1]))
+        svg = plot_perf_log.render_svg(entries)
+        root = ET.fromstring(svg)
+        self.assertEqual(svg.count("16.67 ms (60 fps)"), 2)
+        self.assertEqual(len(root.findall("{*}circle")), 4)
+        hud, peaking = svg.split("Live HUD + focus peaking")
+        self.assertIn("320 MIPS: 4.25 ms", hud)
+        self.assertIn("150 MIPS: 8.96 ms", hud)
+        self.assertIn("320 MIPS: 9.88 ms", peaking)
+        self.assertIn("150 MIPS: 21.0 ms", peaking)
+
     def test_renders_valid_verification_coverage_svg(self) -> None:
         import json
 
