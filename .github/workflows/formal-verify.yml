@@ -41,6 +41,7 @@ jobs:
         run: |
           cargo test --workspace
           cargo test -p gm1-sim --example redevelop
+          cargo test -p gm1-sim --example film_lab
 
       - name: Upload E2E failure evidence on test failure
         if: failure()

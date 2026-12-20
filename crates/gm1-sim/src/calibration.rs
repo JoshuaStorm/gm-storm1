@@ -190,7 +190,7 @@ pub fn apply_hybrid_isp_rgb8(hybrid: &HybridIspLut, rgb: &mut [u8]) {
 }
 
 /// Evaluates exact `f64` tetrahedral interpolation on a `33³` Q12 LUT for an `RGB888` buffer.
-fn apply_f64_ref_rgb8(lut_33: &[[u16; 3]], rgb: &mut [u8]) {
+pub fn apply_f64_ref_rgb8(lut_33: &[[u16; 3]], rgb: &mut [u8]) {
     let lut_at = |r: usize, g: usize, b: usize| -> [f64; 3] {
         let p = lut_33[(b * 33 + g) * 33 + r];
         [
