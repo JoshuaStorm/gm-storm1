@@ -536,7 +536,15 @@ impl DrawTarget for OsdArgb8888Target<'_> {
             let start = (y * OSD_WIDTH + x0) as usize;
             #[cfg(all(target_arch = "arm", target_os = "none"))]
             unsafe {
-                Self::fill_u32_neon(self.fb.as_mut_ptr().add(start), span, argb);
+                if span == 4 {
+                    let p = self.fb.as_mut_ptr().add(start);
+                    p.write(argb);
+                    p.add(1).write(argb);
+                    p.add(2).write(argb);
+                    p.add(3).write(argb);
+                } else {
+                    Self::fill_u32_neon(self.fb.as_mut_ptr().add(start), span, argb);
+                }
             }
             #[cfg(not(all(target_arch = "arm", target_os = "none")))]
             {

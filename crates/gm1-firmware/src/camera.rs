@@ -1026,6 +1026,15 @@ pub(super) unsafe fn check_shared_grade_parity() {
 }
 
 unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
+    const U8_TO_Q12_FLOOR: [u16; 256] = {
+        let mut table = [0u16; 256];
+        let mut i = 0usize;
+        while i < 256 {
+            table[i] = ((i as u32 * 4096) / 255) as u16;
+            i += 1;
+        }
+        table
+    };
     let rt = runtime_mut();
     let settings = rt.ui.studio().exposure();
     let frame = core::slice::from_raw_parts(f.data, f.bytes);
@@ -1034,27 +1043,35 @@ unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
         drawn_pixels: 0,
         dirty_rows: [0; 15],
     };
+    let is_osd_size = f.width == 720 && f.height == 480;
     let sample = |x: usize, y: usize| -> [u8; 3] {
-        let i = if f.width == 720 && f.height == 480 {
+        let i = if is_osd_size {
             y * 720 + x
         } else {
             (y * f.height / 480) * f.width + x * f.width / 720
         };
-        let j = i / 2 * 4;
+        let j = (i & !1) * 2;
         gm1_lut::glitch::yuv_to_rgb_u8(frame[i * 2], frame[j + 1], frame[j + 3]).into()
     };
-    let _ = gm1_ui_theme::scopes::draw(&mut target, settings, |x, y| {
-        let rgb = sample(x, y);
-        if settings[8] == 0 {
-            return rgb;
-        }
-        gm1_lut::pipeline::tetrahedral_sample_q12(
-            &rt.working_lut_33,
-            33,
-            rgb.map(|v| (u32::from(v) * 4096 / 255) as u16),
-        )
-        .map(|v| ((u32::from(v) * 255 + 2048) / 4096) as u8)
-    });
+    if gm1_ui_theme::scopes::active(settings) {
+        let post = settings[8] != 0;
+        let lut = &rt.working_lut_33;
+        let _ = gm1_ui_theme::scopes::draw(&mut target, settings, |x, y| {
+            let rgb = sample(x, y);
+            if !post {
+                return rgb;
+            }
+            gm1_lut::pipeline::tetrahedral_sample_q12_33(
+                lut,
+                [
+                    U8_TO_Q12_FLOOR[rgb[0] as usize],
+                    U8_TO_Q12_FLOOR[rgb[1] as usize],
+                    U8_TO_Q12_FLOOR[rgb[2] as usize],
+                ],
+            )
+            .map(|c| ((u32::from(c) * 255 + 2048) >> 12) as u8)
+        });
+    }
     let _ = gm1_ui_theme::sheets::draw(
         &mut target,
         rt.ui.studio(),
