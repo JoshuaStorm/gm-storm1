@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -166,6 +167,55 @@ class ArmProfiler:
             self.mu.hook_del(code_hook)
         ret = int(self.mu.reg_read(UC_ARM_REG_R0))
         return ret, self.native.value if self.native is not None else self._insns, self._dccmvac
+
+
+def live_preview_benchmarks(payload_path: Path) -> list[dict]:
+    """Time full gm1_live_frame transactions with and without the PEAK overlay."""
+    prof = ArmProfiler(payload_path, native_counter=native_counter())
+    cold, live = struct.unpack_from("<2I", prof.payload, 30 * 4)
+    assert prof.profile_call(cold)[0] == prof.magic
+    desc, frame, overlay = 0x34000000, 0x34001000, 0x34180000
+    prof.mu.mem_map(desc, 0x300000)
+    source = hashlib.shake_256(b"preview").digest(GM1_OSD_PIXELS * 2)
+    prof.mu.mem_write(frame, source)
+    size = GM1_OSD_PIXELS * 4
+
+    # Hook only A32 cache-clean sites. Tracing every instruction in a full
+    # preview frame would make this prohibitively slow for autoresearch.
+    lines = 0
+
+    def clean(_uc, _address, _size, _data):
+        nonlocal lines
+        lines += 1
+
+    for offset in range(0, len(prof.payload) - 3, 4):
+        word = struct.unpack_from("<I", prof.payload, offset)[0]
+        if word & INSN_DCCMVAC_MASK == INSN_DCCMVAC_VAL:
+            pc = CODE_BASE + offset
+            prof.mu.hook_add(UC_HOOK_CODE, clean, begin=pc, end=pc)
+
+    results = []
+    for name, event, x, y in (("hud", -1, 0, 0), ("peaking", 3, 540, 22)):
+        prof.mu.mem_write(overlay, bytes([83]) * size)
+        prof.mu.mem_write(desc, struct.pack(
+            "<5I4s10I2i", frame, len(source), 720, 480, 1440, b"YUYV", 1,
+            overlay, size, 250, 800, 0, 80, 120, 0, event & 0xffffffff, x, y,
+        ))
+        lines = 0
+        rc, count, _ = prof.profile_call(live, desc)
+        assert rc < 0xfffffffe and not (rc & 1)
+        assert prof.mu.mem_read(frame, len(source)) == source
+        slow, fast = estimate_ms(count, lines)
+        results.append({
+            "name": f"live_{name}_720x480",
+            "insns": count,
+            "cleans": lines,
+            "sha256": hashlib.sha256(prof.mu.mem_read(overlay, size)).hexdigest(),
+            "ms_cons": slow,
+            "ms_opt": fast,
+            "value": f"{count:,} insns ({lines:,} DCCMVAC) | est {fast:.2f}-{slow:.2f} ms",
+        })
+    return results
 
 
 def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
@@ -437,6 +487,7 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
     slow, fast = estimate_ms(total)
     metrics.append(dict(name="lab_tape_sensor_echo_64x32", insns=total, ms_cons=slow, ms_opt=fast,
                         value=f"{total:,} insns for warm 64x32 preview"))
+    metrics.extend(live_preview_benchmarks(payload_path))
     return metrics
 
 

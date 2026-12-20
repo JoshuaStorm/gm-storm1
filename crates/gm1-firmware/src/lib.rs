@@ -11,6 +11,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 }
 
 mod camera;
+mod peaking;
 pub use camera::*;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -419,19 +420,22 @@ impl OsdArgb8888Target<'_> {
     unsafe fn flush_dirty_rows(&self, fb_base: *const u8) {
         let row_bytes = (OSD_WIDTH as usize) * 4;
         let mut y = 0usize;
+        // Consume entire runs in each dirty mask, merging across word boundaries.
         while y < OSD_HEIGHT as usize {
-            let word = self.dirty_rows[y >> 5];
+            let word = self.dirty_rows[y / 32] >> (y % 32);
             if word == 0 {
-                y = (y & !31) + 32;
+                y = (y / 32 + 1) * 32;
                 continue;
             }
-            if (word & (1u32 << (y & 31))) == 0 {
-                y += 1;
-                continue;
-            }
+            y += word.trailing_zeros() as usize;
             let start_y = y;
-            while y < OSD_HEIGHT as usize && (self.dirty_rows[y >> 5] & (1u32 << (y & 31))) != 0 {
-                y += 1;
+            while y < OSD_HEIGHT as usize {
+                let rest = self.dirty_rows[y / 32] >> (y % 32);
+                let run = rest.trailing_ones() as usize;
+                y += run;
+                if run == 0 || !y.is_multiple_of(32) {
+                    break;
+                }
             }
             Armv7CacheControl
                 .clean_dcache_range(fb_base.add(start_y * row_bytes), (y - start_y) * row_bytes);
@@ -703,9 +707,9 @@ pub unsafe extern "C" fn gm1_render_osd_frame(fb_argb8888: *mut u32) -> u32 {
     let Some(_lease) = RuntimeLease::acquire() else {
         return 0;
     };
-    render_osd_frame(fb_argb8888)
+    render_osd_frame(fb_argb8888, true)
 }
-unsafe fn render_osd_frame(fb_argb8888: *mut u32) -> u32 {
+unsafe fn render_osd_frame(fb_argb8888: *mut u32, flush: bool) -> u32 {
     if !valid_osd(fb_argb8888) {
         return 0;
     }
@@ -719,7 +723,7 @@ unsafe fn render_osd_frame(fb_argb8888: *mut u32) -> u32 {
         dirty_rows: [0u32; 15],
     };
     let _ = MinimalHighContrastTheme.render(&vm, &mut target);
-    if target.drawn_pixels > 0 {
+    if flush && target.drawn_pixels > 0 {
         target.flush_dirty_rows(fb_argb8888 as *const u8);
     }
     target.drawn_pixels
@@ -1608,13 +1612,14 @@ pub unsafe extern "C" fn gm1_render_focus_peaking_osd(
     let Some(_lease) = RuntimeLease::acquire() else {
         return 0;
     };
-    render_focus_peaking_osd(yuyv_ptr, fb_argb8888, width, height)
+    render_focus_peaking_osd(yuyv_ptr, fb_argb8888, width, height, true)
 }
 unsafe fn render_focus_peaking_osd(
     yuyv_ptr: *const u8,
     fb_argb8888: *mut u32,
     width: usize,
     height: usize,
+    flush: bool,
 ) -> u32 {
     if !valid_frame(yuyv_ptr, width, height)
         || !valid_osd(fb_argb8888)
@@ -1644,41 +1649,60 @@ unsafe fn render_focus_peaking_osd(
     let yuyv =
         core::slice::from_raw_parts(yuyv_ptr, width.saturating_mul(height).saturating_mul(2));
     let fb = core::slice::from_raw_parts_mut(fb_argb8888, (OSD_WIDTH * OSD_HEIGHT) as usize);
-    let max_w = width.min(OSD_WIDTH as usize);
-    let max_h = height.min(OSD_HEIGHT as usize);
-    let mut hits = 0u32;
-
-    for y in 1..(max_h - 1) {
-        let r_prev = (y - 1) * width * 2;
-        let r_curr = y * width * 2;
-        let r_next = (y + 1) * width * 2;
-        let fb_row = y * (OSD_WIDTH as usize);
-        for x in 1..(max_w - 1) {
-            let x2 = x * 2;
-            let tl = yuyv[r_prev + x2 - 2] as i32;
-            let tc = yuyv[r_prev + x2] as i32;
-            let tr = yuyv[r_prev + x2 + 2] as i32;
-            let ml = yuyv[r_curr + x2 - 2] as i32;
-            let mr = yuyv[r_curr + x2 + 2] as i32;
-            let bl = yuyv[r_next + x2 - 2] as i32;
-            let bc = yuyv[r_next + x2] as i32;
-            let br = yuyv[r_next + x2 + 2] as i32;
-
-            let gx = (tr + (mr << 1) + br) - (tl + (ml << 1) + bl);
-            let gy = (bl + (bc << 1) + br) - (tl + (tc << 1) + tr);
-            if gx.abs() + gy.abs() > 165 {
-                fb[fb_row + x] = peak_argb;
-                hits += 1;
-            }
-        }
-    }
-    if hits > 0 {
+    let hits = peaking::paint(yuyv, fb, width, height, peak_argb);
+    if flush && hits > 0 {
         Armv7CacheControl.clean_dcache_range(
             fb_argb8888 as *const u8,
             (OSD_WIDTH * OSD_HEIGHT) as usize * 4,
         );
     }
     hits
+}
+
+#[inline(always)]
+fn live_histogram(yuyv: &[u8], width: usize, height: usize) -> ([u8; 16], bool, bool) {
+    let mut counts = [0u32; 16];
+    let mut shadows = 0u32;
+    let mut highlights = 0u32;
+    let stride = width * 2;
+    let step = stride * 4;
+    let limit = stride * height;
+    let mut off = 0usize;
+    while off < limit {
+        let row = &yuyv[off..off + stride];
+        let mut i = 0usize;
+        while i < row.len() {
+            let luma = row[i];
+            counts[(luma >> 4) as usize] += 1;
+            if luma <= 4 {
+                shadows += 1;
+            } else if luma >= 248 {
+                highlights += 1;
+            }
+            i += 8;
+        }
+        off += step;
+    }
+    let mut max_bin = 1u32;
+    let mut b = 0usize;
+    while b < 16 {
+        let c = counts[b];
+        if c > max_bin {
+            max_bin = c;
+        }
+        b += 1;
+    }
+    let mut bins = [0u8; 16];
+    b = 0;
+    while b < 16 {
+        bins[b] = ((counts[b] * 64) / max_bin) as u8;
+        b += 1;
+    }
+    let total = (height.div_ceil(4) * width.div_ceil(4)) as u32;
+    let clip_thresh = (total / 100).max(1);
+    let shadow_clip = shadows >= clip_thresh;
+    let highlight_clip = highlights >= clip_thresh;
+    (bins, shadow_clip, highlight_clip)
 }
 
 /// Computes a 16-bin live luma histogram + shadow/highlight clipping flags directly from a
@@ -1707,36 +1731,7 @@ unsafe fn update_histogram_yuyv(yuyv_ptr: *const u8, width: usize, height: usize
     }
     let yuyv =
         core::slice::from_raw_parts(yuyv_ptr, width.saturating_mul(height).saturating_mul(2));
-    let mut counts = [0u32; 16];
-    let mut shadows = 0u32;
-    let mut highlights = 0u32;
-    let mut total = 0u32;
-
-    let mut y = 0usize;
-    while y < height {
-        let row = y * width * 2;
-        let mut x = 0usize;
-        while x < width {
-            let luma = yuyv[row + x * 2];
-            counts[(luma >> 4) as usize] += 1;
-            if luma <= 4 {
-                shadows += 1;
-            } else if luma >= 248 {
-                highlights += 1;
-            }
-            total += 1;
-            x += 4;
-        }
-        y += 4;
-    }
-    let max_bin = counts.iter().copied().max().unwrap_or(1).max(1);
-    let mut bins = [0u8; 16];
-    for (dst, &c) in bins.iter_mut().zip(counts.iter()) {
-        *dst = ((c * 64) / max_bin).min(64) as u8;
-    }
-    let clip_thresh = (total / 100).max(1);
-    let shadow_clip = shadows >= clip_thresh;
-    let highlight_clip = highlights >= clip_thresh;
+    let (bins, shadow_clip, highlight_clip) = live_histogram(yuyv, width, height);
     runtime_mut()
         .ui
         .update_histogram(bins, shadow_clip, highlight_clip);

@@ -873,17 +873,14 @@ fn invert_monotonic_curve_q16(curve: &[u32; SHAPER_LEN], target_y: u32) -> u16 {
     }
     let y0 = curve[lo];
     let y1 = curve[hi];
-    let frac_q12 = if y1 > y0 {
-        let den = y1 - y0;
-        let d = target_y.saturating_sub(y0);
-        let q = if d < (1 << 20) {
-            (d << 12) / den
-        } else {
-            (((d as u64) << 12) / (den as u64)).min(4096) as u32
-        };
-        q.min(4096)
+    // The two endpoint checks and each bisection maintain
+    // y0 <= target_y < y1, even on plateaus. Hence 0 <= d < den.
+    let den = y1 - y0;
+    let d = target_y - y0;
+    let frac_q12 = if d < (1 << 20) {
+        (d << 12) / den
     } else {
-        0
+        (((d as u64) << 12) / (den as u64)) as u32
     };
     let pos_q12 = ((lo as u32) << 12) + frac_q12;
     ((pos_q12 + 127) / ((SHAPER_LEN - 1) as u32)).min(Q12_ONE as u32) as u16
@@ -1539,22 +1536,19 @@ pub fn apply_mode_b17_yuyv(lut_17: &[[u16; 3]], yuyv: &mut [u8]) {
         let bu = (454 * u + 128) >> 8;
 
         let y0 = chunk[0] as i32;
-        let c0r = ((y0 + rv).clamp(0, 255) as u32) << 4;
-        let c0g = ((y0 - guv).clamp(0, 255) as u32) << 4;
-        let c0b = ((y0 + bu).clamp(0, 255) as u32) << 4;
-        let y1 = chunk[2] as i32;
-        let c1r = ((y1 + rv).clamp(0, 255) as u32) << 4;
-        let c1g = ((y1 - guv).clamp(0, 255) as u32) << 4;
-        let c1b = ((y1 + bu).clamp(0, 255) as u32) << 4;
+        let p0r = ((y0 + rv).clamp(0, 255) as u32) << 4;
+        let p0g = ((y0 - guv).clamp(0, 255) as u32) << 4;
+        let p0b = ((y0 + bu).clamp(0, 255) as u32) << 4;
 
-        let o0 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17_interior(
-            lut_17,
-            [c0r as u16, c0g as u16, c0b as u16],
-        ));
-        let o1 = rgb_q12_to_yuv8(tetrahedral_sample_q12_17_interior(
-            lut_17,
-            [c1r as u16, c1g as u16, c1b as u16],
-        ));
+        let y1 = chunk[2] as i32;
+        let p1r = ((y1 + rv).clamp(0, 255) as u32) << 4;
+        let p1g = ((y1 - guv).clamp(0, 255) as u32) << 4;
+        let p1b = ((y1 + bu).clamp(0, 255) as u32) << 4;
+
+        let q0 = tetrahedral_sample_q12_17_interior(lut_17, [p0r as u16, p0g as u16, p0b as u16]);
+        let q1 = tetrahedral_sample_q12_17_interior(lut_17, [p1r as u16, p1g as u16, p1b as u16]);
+        let o0 = rgb_q12_to_yuv8(q0);
+        let o1 = rgb_q12_to_yuv8(q1);
 
         chunk[0] = o0[0];
         chunk[1] = (((o0[1] as u32) + (o1[1] as u32) + 1) >> 1) as u8;
@@ -1729,6 +1723,21 @@ mod tests {
     use std::vec;
 
     use super::*;
+
+    #[test]
+    fn inverse_shaper_uses_last_plateau_sample_and_wide_interpolation() {
+        let curve = core::array::from_fn(|i| ((i as u32 / 4) + 1) << 22);
+        let last = curve[SHAPER_LEN - 1];
+        assert_eq!(invert_monotonic_curve_q16(&curve, curve[0]), 0);
+        assert_eq!(invert_monotonic_curve_q16(&curve, last), Q12_ONE);
+        for target in [curve[0] + 1, curve[4], curve[4] + (1 << 20), last - 1] {
+            let lo = curve.iter().rposition(|&v| v <= target).unwrap();
+            let fraction =
+                u64::from(target - curve[lo]) * 4096 / u64::from(curve[lo + 1] - curve[lo]);
+            let expected = (lo as u64 * 4096 + fraction + 127) / (SHAPER_LEN as u64 - 1);
+            assert_eq!(invert_monotonic_curve_q16(&curve, target), expected as u16);
+        }
+    }
     use crate::{parse_cube_into_33, Lut3DQ12, LutArena, LutError, MAX_LUT_ARENA_BYTES};
 
     /// 24 standard Macbeth ColorChecker sRGB patches (0..=255).

@@ -176,10 +176,15 @@ pub unsafe extern "C" fn gm1_live_frame(desc: *const LiveFrame) -> u32 {
     }
     tick_live_view();
     update_histogram_yuyv(f.data, f.width, f.height);
+    // The CPU owns the whole back buffer through all three drawing passes.
+    // Publish once at the end, including pixels cleared from the prior frame.
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    OsdArgb8888Target::fill_u32_neon(d.overlay, OSD_BYTES / 4, 0);
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     d.overlay.write_bytes(0, OSD_BYTES / 4);
     draw_exposure(f, d.overlay);
-    render_osd_frame(d.overlay);
-    render_focus_peaking_osd(f.data, d.overlay, f.width, f.height);
+    render_osd_frame(d.overlay, false);
+    render_focus_peaking_osd(f.data, d.overlay, f.width, f.height, false);
     // Include rows erased since the previous frame.
     Armv7CacheControl.clean_dcache_range(d.overlay.cast(), OSD_BYTES);
     state
@@ -1029,11 +1034,17 @@ unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
         drawn_pixels: 0,
         dirty_rows: [0; 15],
     };
-    let _ = gm1_ui_theme::scopes::draw(&mut target, settings, |x, y| {
-        let i = (y * f.height / 480) * f.width + x * f.width / 720;
+    let sample = |x: usize, y: usize| -> [u8; 3] {
+        let i = if f.width == 720 && f.height == 480 {
+            y * 720 + x
+        } else {
+            (y * f.height / 480) * f.width + x * f.width / 720
+        };
         let j = i / 2 * 4;
-        let rgb: [u8; 3] =
-            gm1_lut::glitch::yuv_to_rgb_u8(frame[i * 2], frame[j + 1], frame[j + 3]).into();
+        gm1_lut::glitch::yuv_to_rgb_u8(frame[i * 2], frame[j + 1], frame[j + 3]).into()
+    };
+    let _ = gm1_ui_theme::scopes::draw(&mut target, settings, |x, y| {
+        let rgb = sample(x, y);
         if settings[8] == 0 {
             return rgb;
         }
@@ -1049,11 +1060,7 @@ unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
         rt.ui.studio(),
         rt.ui.config.active_slot,
         &rt.sheet,
-        |x, y| {
-            let i = (y * f.height / 480) * f.width + x * f.width / 720;
-            let j = i / 2 * 4;
-            gm1_lut::glitch::yuv_to_rgb_u8(frame[i * 2], frame[j + 1], frame[j + 3]).into()
-        },
+        sample,
     );
 }
 

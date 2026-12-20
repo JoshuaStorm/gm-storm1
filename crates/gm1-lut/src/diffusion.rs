@@ -313,28 +313,41 @@ fn iir_2d(field: &mut [u16; FN], decay_q8: u16) {
     }
 }
 
-/// Bilinearly samples a `180×120` field at exact cell-center coordinates `(x, y)` in `(w, h)`.
+/// Q8 center coordinate. Clamp negatives before division because the final
+/// result is nonnegative. Camera dimensions (up to 8192) fit in 32 bits.
 #[inline(always)]
-fn sample_bilinear(field: &[u16; FN], x: usize, y: usize, w: usize, h: usize) -> u32 {
-    let max_fx = ((FW - 1) * 256) as i64;
-    let max_fy = ((FH - 1) * 256) as i64;
-    let fx_q8 =
-        ((((2 * x + 1) * FW) as i64 - w as i64) * 128 / w.max(1) as i64).clamp(0, max_fx) as u64;
-    let fy_q8 =
-        ((((2 * y + 1) * FH) as i64 - h as i64) * 128 / h.max(1) as i64).clamp(0, max_fy) as u64;
-    let x0 = (fx_q8 >> 8) as usize;
-    let y0 = (fy_q8 >> 8) as usize;
+fn field_coord(pos: usize, size: usize, cells: usize) -> usize {
+    let max = (cells - 1) * 256;
+    if size == 4 * cells {
+        // ((2*pos + 1) - 4) * 128 / 4
+        return (pos * 64).saturating_sub(96).min(max);
+    }
+    if size <= 8192 {
+        return (((2 * pos + 1) * cells).saturating_sub(size) * 128 / size).min(max);
+    }
+    let scaled = ((2 * pos as u64 + 1) * cells as u64).saturating_sub(size as u64);
+    (scaled * 128 / size as u64).min(max as u64) as usize
+}
+
+#[inline(always)]
+fn sample_bilinear(field: &[u16; FN], fx_q8: usize, fy_q8: usize) -> u32 {
+    let x0 = fx_q8 >> 8;
+    let y0 = fy_q8 >> 8;
     let x1 = (x0 + 1).min(FW - 1);
     let y1 = (y0 + 1).min(FH - 1);
     let tx = (fx_q8 & 0xFF) as u32;
     let ty = (fy_q8 & 0xFF) as u32;
-    let c00 = u32::from(field[y0 * FW + x0]);
-    let c10 = u32::from(field[y0 * FW + x1]);
-    let c01 = u32::from(field[y1 * FW + x0]);
-    let c11 = u32::from(field[y1 * FW + x1]);
-    let top = (c00 * (256 - tx) + c10 * tx) >> 8;
-    let bot = (c01 * (256 - tx) + c11 * tx) >> 8;
-    (top * (256 - ty) + bot * ty) >> 8
+    let rx = 256 - tx;
+    let ry = 256 - ty;
+    let i0 = y0 * FW;
+    let i1 = y1 * FW;
+    let c00 = u32::from(field[i0 + x0]);
+    let c10 = u32::from(field[i0 + x1]);
+    let c01 = u32::from(field[i1 + x0]);
+    let c11 = u32::from(field[i1 + x1]);
+    let top = (c00 * rx + c10 * tx) >> 8;
+    let bot = (c01 * rx + c11 * tx) >> 8;
+    (top * ry + bot * ty) >> 8
 }
 
 /// Suppresses broad uniform bright regions when `edge_aware` is enabled by measuring
@@ -434,9 +447,11 @@ pub fn apply_diffusion_rgb8(
     iir_2d(&mut sc.outer, spec.outer_decay);
 
     for y in 0..height {
+        let fy = field_coord(y, height, FH);
         for x in 0..width {
-            let inn = sample_bilinear(&sc.inner, x, y, width, height);
-            let out = sample_bilinear(&sc.outer, x, y, width, height);
+            let fx = field_coord(x, width, FW);
+            let inn = sample_bilinear(&sc.inner, fx, fy);
+            let out = sample_bilinear(&sc.outer, fx, fy);
             let i = (y * width + x) * 3;
             for c in 0..3 {
                 let g_in = (inn * spec.inner_w * spec.inner_tint_q8[c]) >> 20;
@@ -507,14 +522,16 @@ pub fn apply_diffusion_yuyv(
     iir_2d(&mut sc.outer, spec.outer_decay);
 
     for y in 0..height {
+        let fy = field_coord(y, height, FH);
         for x in (0..width).step_by(2) {
             let idx = (y * width + x) * 2;
             let (u, v) = (yuyv[idx + 1], yuyv[idx + 3]);
             let mut p0: [u8; 3] = yuv_to_rgb_u8(yuyv[idx], u, v).into();
             let mut p1: [u8; 3] = yuv_to_rgb_u8(yuyv[idx + 2], u, v).into();
             for (dx, px) in [(0usize, &mut p0), (1usize, &mut p1)] {
-                let inn = sample_bilinear(&sc.inner, x + dx, y, width, height);
-                let out = sample_bilinear(&sc.outer, x + dx, y, width, height);
+                let fx = field_coord(x + dx, width, FW);
+                let inn = sample_bilinear(&sc.inner, fx, fy);
+                let out = sample_bilinear(&sc.outer, fx, fy);
                 for (c, ch) in px.iter_mut().enumerate() {
                     let g_in = (inn * spec.inner_w * spec.inner_tint_q8[c]) >> 20;
                     let g_out = (out * spec.outer_w * spec.outer_tint_q8[c]) >> 20;
@@ -532,6 +549,19 @@ pub fn apply_diffusion_yuyv(
 #[cfg(test)]
 mod tests {
     extern crate std;
+    #[test]
+    fn coordinates_match_signed_interpolation() {
+        for size in [4, 5, 63, 180, 480, 720, 1024, 8192, 8193, 100001] {
+            for cells in [FW, FH] {
+                for pos in 0..size {
+                    let delta = ((2 * pos + 1) * cells) as i64 - size as i64;
+                    let expected = (delta * 128 / size as i64).clamp(0, ((cells - 1) * 256) as i64);
+                    assert_eq!(field_coord(pos, size, cells), expected as usize);
+                }
+            }
+        }
+    }
+
     use super::*;
     use std::vec;
 

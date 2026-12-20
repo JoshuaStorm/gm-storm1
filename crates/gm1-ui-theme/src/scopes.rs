@@ -22,8 +22,24 @@ fn luma([r, g, b]: [u8; 3]) -> usize {
 /// Approximate one-stop zones on a display-referred signal, with zone V at 118.
 /// A single 8-bit display channel cannot resolve the last three highlight zones.
 fn zone(y: usize) -> usize {
-    [5, 13, 28, 53, 87, 140, 193, 226, 245, 253].partition_point(|&t| y >= t)
+    const TABLE: [u8; 256] = {
+        let thresholds = [5, 13, 28, 53, 87, 140, 193, 226, 245, 253];
+        let mut table = [0; 256];
+        let mut value = 0;
+        let mut level = 0;
+        while value < 256 {
+            if level < thresholds.len() && value == thresholds[level] {
+                level += 1;
+            }
+            table[value] = level as u8;
+            value += 1;
+        }
+        table
+    };
+    TABLE[y.min(255)] as usize
 }
+
+#[inline(always)]
 fn pixel<D: DrawTarget<Color = Rgb888>>(
     target: &mut D,
     x: i32,
@@ -177,4 +193,12 @@ fn draw_signal<D: DrawTarget<Color = Rgb888>>(
         }
     }
     Ok(())
+}
+
+#[test]
+fn zone_table_matches_thresholds() {
+    let thresholds = [5, 13, 28, 53, 87, 140, 193, 226, 245, 253];
+    for y in (0..=256).chain([usize::MAX]) {
+        assert_eq!(zone(y), thresholds.partition_point(|&t| y >= t));
+    }
 }
