@@ -4,9 +4,10 @@ use gm1_lut::{
     apply_grain_rgb8,
     diffusion::{apply_diffusion_rgb8, DiffusionGrade, DiffusionProfile},
     film_stock::{apply_film_stock_lut33, FilmDevConfig, FilmStock},
+    generate_recipe_lut_33,
     halation::{apply_halation_rgb8, HalationMode},
     pipeline::{apply_mode_b_rgb8, HybridIspLut},
-    GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, WORKING_LUT_ENTRIES,
+    FilmRecipe, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, WORKING_LUT_ENTRIES,
 };
 use gm1_sim::calibration::{apply_f64_ref_rgb8, apply_hybrid_isp_rgb8, identity_lut_33};
 use std::io::{Read, Write};
@@ -90,6 +91,11 @@ fn render(rgb: &mut [u8], w: usize, h: usize, args: &[String]) {
                     );
                     lut
                 }
+                "classic-chrome" => {
+                    let mut lut = identity_lut_33();
+                    generate_recipe_lut_33(FilmRecipe::ClassicChrome, &mut lut);
+                    lut
+                }
                 file => cube(&std::fs::read(file).unwrap()),
             };
             match args[2].as_str() {
@@ -165,4 +171,21 @@ fn host_stock_selectors_match_their_reference_settings() {
         render(&mut rgb, 256, 1, &["color".into(), name.into(), "a".into()]);
         assert_eq!(rgb, expected, "{name}");
     }
+}
+
+#[test]
+fn classic_chrome_matches_catalog_lut() {
+    let mut lut = identity_lut_33();
+    generate_recipe_lut_33(FilmRecipe::ClassicChrome, &mut lut);
+    let mut input = [20, 40, 80, 224, 140, 90, 100, 128, 150];
+    let mut expected = input;
+    apply_f64_ref_rgb8(&lut, &mut expected);
+    assert_ne!(input, expected);
+    render(
+        &mut input,
+        3,
+        1,
+        &["color".into(), "classic-chrome".into(), "full".into()],
+    );
+    assert_eq!(input, expected);
 }
