@@ -7,11 +7,7 @@ pub mod splash;
 use core::fmt::Write;
 
 use embedded_graphics::{
-    mono_font::{ascii::FONT_9X18_BOLD, MonoTextStyleBuilder},
-    pixelcolor::Rgb888,
-    prelude::*,
-    primitives::Rectangle,
-    text::Text,
+    mono_font::ascii::FONT_9X18_BOLD, pixelcolor::Rgb888, prelude::*, primitives::Rectangle,
 };
 use gm1_lut::{GrainAlgorithm, GrainStrength, LutEngineMode};
 use gm1_ui_core::{
@@ -201,6 +197,8 @@ impl ThemeColors {
         }
     }
 
+    /// Fast bit-exact `FONT_9X18_BOLD` transparent text blitter matching `embedded_graphics::text::Text`
+    /// pixel-for-pixel while skipping empty glyph rows/bits via `leading_zeros()`.
     fn draw_text<D: DrawTarget<Color = Rgb888>>(
         target: &mut D,
         x: i32,
@@ -208,11 +206,72 @@ impl ThemeColors {
         color: Rgb888,
         text: &str,
     ) -> Result<(), D::Error> {
-        let style = MonoTextStyleBuilder::new()
-            .font(&FONT_9X18_BOLD)
-            .text_color(color)
-            .build();
-        Text::new(text, Point::new(x, y), style).draw(target)?;
+        const FONT_9X18_RAW: &[u8; 1944] = include_bytes!("font_9x18_bold.raw");
+        const GLYPH_W: usize = 9;
+        const GLYPH_H: usize = 18;
+        const CHARS_PER_ROW: usize = 16;
+        const STRIDE_BYTES: usize = (CHARS_PER_ROW * GLYPH_W) / 8; // 18 bytes/row (144 px)
+        let top_y = y - FONT_9X18_BOLD.baseline as i32;
+
+        struct GlyphFgIter {
+            data: &'static [u8; 1944],
+            byte_x: usize,
+            bit_shift: u32,
+            img_y: usize,
+            row: usize,
+            bits: u16,
+            cx: i32,
+            top_y: i32,
+            fg: Rgb888,
+        }
+
+        impl Iterator for GlyphFgIter {
+            type Item = Pixel<Rgb888>;
+            #[inline(always)]
+            fn next(&mut self) -> Option<Pixel<Rgb888>> {
+                loop {
+                    if self.bits != 0 {
+                        let col = self.bits.leading_zeros();
+                        self.bits &= !(0x8000u16 >> col);
+                        return Some(Pixel(
+                            Point::new(self.cx + col as i32, self.top_y + (self.row - 1) as i32),
+                            self.fg,
+                        ));
+                    }
+                    if self.row >= GLYPH_H {
+                        return None;
+                    }
+                    let off = (self.img_y + self.row) * STRIDE_BYTES + self.byte_x;
+                    let w = u16::from_be_bytes([self.data[off], self.data[off + 1]]);
+                    self.bits = (w << self.bit_shift) & 0xFF80;
+                    self.row += 1;
+                }
+            }
+        }
+
+        let mut cx = x;
+        for ch in text.chars() {
+            let code = ch as u32;
+            let idx = if (0x20..=0x7E).contains(&code) {
+                (code - 0x20) as usize
+            } else {
+                (b'?' - 0x20) as usize
+            };
+            let gx_px = (idx & (CHARS_PER_ROW - 1)) * GLYPH_W;
+            let gy_px = (idx / CHARS_PER_ROW) * GLYPH_H;
+            target.draw_iter(GlyphFgIter {
+                data: FONT_9X18_RAW,
+                byte_x: gx_px >> 3,
+                bit_shift: (gx_px & 7) as u32,
+                img_y: gy_px,
+                row: 0,
+                bits: 0,
+                cx,
+                top_y,
+                fg: color,
+            })?;
+            cx += GLYPH_W as i32;
+        }
         Ok(())
     }
 
@@ -1768,17 +1827,46 @@ mod tests {
             let mut fast_buf = TestOsdBuffer::new();
             let mut ref_buf = TestOsdBuffer::new();
             ThemeColors::draw_text_bg(&mut fast_buf, 16, 40, fg, bg, s).unwrap();
-            let style = MonoTextStyleBuilder::new()
+            let style = embedded_graphics::mono_font::MonoTextStyleBuilder::new()
                 .font(&FONT_9X18_BOLD)
                 .text_color(fg)
                 .background_color(bg)
                 .build();
-            Text::new(s, Point::new(16, 40), style)
+            embedded_graphics::text::Text::new(s, Point::new(16, 40), style)
                 .draw(&mut ref_buf)
                 .unwrap();
             assert_eq!(
                 fast_buf.pixels, ref_buf.pixels,
                 "fast draw_text_bg diverged from FONT_9X18_BOLD on '{s}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_fast_draw_text_fg_bit_exact_parity_with_embedded_graphics() {
+        let fg = Rgb888::new(255, 196, 36);
+        let mut all_ascii = [0u8; 95];
+        for (i, b) in all_ascii.iter_mut().enumerate() {
+            *b = 0x20u8 + i as u8;
+        }
+        for chunk in all_ascii.chunks(32) {
+            let s = core::str::from_utf8(chunk).unwrap();
+            let mut fast_buf = TestOsdBuffer::new();
+            let mut ref_buf = TestOsdBuffer::new();
+            // Pre-fill with a non-zero pattern to prove transparent pixels are untouched.
+            fast_buf.pixels.fill(Rgb888::new(0x11, 0x22, 0x33));
+            ref_buf.pixels.fill(Rgb888::new(0x11, 0x22, 0x33));
+            ThemeColors::draw_text(&mut fast_buf, 16, 40, fg, s).unwrap();
+            let style = embedded_graphics::mono_font::MonoTextStyleBuilder::new()
+                .font(&FONT_9X18_BOLD)
+                .text_color(fg)
+                .build();
+            embedded_graphics::text::Text::new(s, Point::new(16, 40), style)
+                .draw(&mut ref_buf)
+                .unwrap();
+            assert_eq!(
+                fast_buf.pixels, ref_buf.pixels,
+                "fast draw_text diverged from FONT_9X18_BOLD on '{s}'"
             );
         }
     }

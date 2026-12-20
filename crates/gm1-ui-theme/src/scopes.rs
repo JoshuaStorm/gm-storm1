@@ -16,11 +16,13 @@ const ZONES: [[u8; 3]; 11] = [
     [247, 37, 60],
     [255, 248, 255],
 ];
+#[inline(always)]
 fn luma([r, g, b]: [u8; 3]) -> usize {
     (54 * r as usize + 183 * g as usize + 19 * b as usize) >> 8
 }
 /// Approximate one-stop zones on a display-referred signal, with zone V at 118.
 /// A single 8-bit display channel cannot resolve the last three highlight zones.
+#[inline(always)]
 fn zone(y: usize) -> usize {
     const TABLE: [u8; 256] = {
         let thresholds = [5, 13, 28, 53, 87, 140, 193, 226, 245, 253];
@@ -69,19 +71,71 @@ pub fn draw<D: DrawTarget<Color = Rgb888>>(
         let w = (480 * a / b).min(719);
         let h = (720 * b / a).min(479);
         let (x, y) = ((719 - w) / 2, (479 - h) / 2);
-        for i in x..=x + w {
-            for j in [y, y + h] {
-                pixel(target, i, j, [255; 3])?;
-            }
-        }
-        for i in y..=y + h {
-            for j in [x, x + w] {
-                pixel(target, j, i, [255; 3])?;
-            }
-        }
+        let white = Rgb888::new(255, 255, 255);
+        target.fill_solid(
+            &embedded_graphics::primitives::Rectangle::new(
+                Point::new(x, y),
+                Size::new((w + 1) as u32, 1),
+            ),
+            white,
+        )?;
+        target.fill_solid(
+            &embedded_graphics::primitives::Rectangle::new(
+                Point::new(x, y + h),
+                Size::new((w + 1) as u32, 1),
+            ),
+            white,
+        )?;
+        target.fill_solid(
+            &embedded_graphics::primitives::Rectangle::new(
+                Point::new(x, y),
+                Size::new(1, (h + 1) as u32),
+            ),
+            white,
+        )?;
+        target.fill_solid(
+            &embedded_graphics::primitives::Rectangle::new(
+                Point::new(x + w, y),
+                Size::new(1, (h + 1) as u32),
+            ),
+            white,
+        )?;
     }
     Ok(())
 }
+
+/// Iterator over set bits in a 128-row scope column mask (`[u32; 4]` = native 32-bit ARM ops).
+struct ScopeColIter {
+    words: [u32; 4],
+    word_idx: usize,
+    x: i32,
+    color: Rgb888,
+}
+
+impl Iterator for ScopeColIter {
+    type Item = Pixel<Rgb888>;
+    #[inline(always)]
+    fn next(&mut self) -> Option<Pixel<Rgb888>> {
+        while self.word_idx < 4 {
+            let bits = self.words[self.word_idx];
+            if bits != 0 {
+                let tz = bits.trailing_zeros();
+                self.words[self.word_idx] = bits & (bits - 1);
+                let bit = ((self.word_idx as u32) << 5) + tz;
+                return Some(Pixel(Point::new(self.x, 380 - bit as i32), self.color));
+            }
+            self.word_idx += 1;
+        }
+        None
+    }
+}
+
+#[inline(always)]
+fn set_scope_bit(words: &mut [u32; 4], level: u8) {
+    let bit = (level >> 1) as usize;
+    words[bit >> 5] |= 1u32 << (bit & 31);
+}
+
 fn draw_signal<D: DrawTarget<Color = Rgb888>>(
     target: &mut D,
     settings: [u8; 10],
@@ -89,60 +143,144 @@ fn draw_signal<D: DrawTarget<Color = Rgb888>>(
 ) -> Result<(), D::Error> {
     let [mode, skin, high, spot, sx, sy, shadow, clip, post, _] = settings;
     let (mut low, mut peak) = (255, 0);
-    for y in 0..120 {
+
+    if high == 0 && skin == 0 && mode == 3 {
+        // Pure Waveform: column-major scan with a native 16-byte [u32; 4] bitmask.
+        let color = Rgb888::new(72, 255, 180);
         for x in 0..180 {
-            let rgb = sample(x * 4, y * 4);
-            let lum = luma(rgb);
-            let [r, g, b] = rgb.map(i32::from);
-            let brightest = r.max(g).max(b);
-            low = low.min(lum);
-            peak = peak.max(brightest);
-            let color = if high > 0 && brightest >= 256 - 4 * high as i32 && (x + y) % 4 < 2 {
-                Some([255, 38, 35])
-            } else if skin > 0
-                && r > g
-                && g > b
-                && r - b > 16
-                && (lum as i32 - 100 - 8 * skin as i32).abs() <= 12
-                && (x + 3 * y) % 4 < 2
-            {
-                Some([49, 255, 160])
-            } else if mode == 1 {
-                Some(ZONES[zone(lum)])
-            } else if mode == 2 {
-                Some([zone(lum) as u8 * 25; 3])
-            } else {
-                None
-            };
-            if let Some(c) = color {
+            let mut col_mask = [0u32; 4];
+            let px = x * 4;
+            for y in 0..120 {
+                let rgb = sample(px, y * 4);
+                let lum = luma(rgb);
+                let brightest = rgb[0].max(rgb[1]).max(rgb[2]) as i32;
+                low = low.min(lum);
+                peak = peak.max(brightest);
+                set_scope_bit(&mut col_mask, lum as u8);
+            }
+            target.draw_iter(ScopeColIter {
+                words: col_mask,
+                word_idx: 0,
+                x: 20 + x as i32,
+                color,
+            })?;
+        }
+    } else if high == 0 && skin == 0 && mode == 4 {
+        // Pure RGB Parade: pair-of-columns outer loop with native 48-byte [[u32; 4]; 3] bitmasks.
+        let tints = [
+            Rgb888::new(255, 48, 48),
+            Rgb888::new(48, 255, 48),
+            Rgb888::new(48, 48, 255),
+        ];
+        for col in 0..90 {
+            let mut masks = [[0u32; 4]; 3];
+            let x0 = col * 8;
+            let x1 = x0 + 4;
+            for y in 0..120 {
+                let py = y * 4;
+                for px in [x0, x1] {
+                    let rgb = sample(px, py);
+                    let lum = luma(rgb);
+                    let brightest = rgb[0].max(rgb[1]).max(rgb[2]) as i32;
+                    low = low.min(lum);
+                    peak = peak.max(brightest);
+                    set_scope_bit(&mut masks[0], rgb[0]);
+                    set_scope_bit(&mut masks[1], rgb[1]);
+                    set_scope_bit(&mut masks[2], rgb[2]);
+                }
+            }
+            for (channel, &words) in masks.iter().enumerate() {
+                target.draw_iter(ScopeColIter {
+                    words,
+                    word_idx: 0,
+                    x: 15 + (col + channel * 100) as i32,
+                    color: tints[channel],
+                })?;
+            }
+        }
+    } else {
+        let high_thresh = 256 - 4 * high as i32;
+        let skin_target = 100 + 8 * skin as i32;
+        for y in 0..120 {
+            let py = y * 4;
+            let mut run_color: Option<[u8; 3]> = None;
+            let mut run_start = 0usize;
+            for x in 0..180 {
+                let rgb = sample(x * 4, py);
+                let lum = luma(rgb);
+                let [r, g, b] = rgb.map(i32::from);
+                let brightest = r.max(g).max(b);
+                low = low.min(lum);
+                peak = peak.max(brightest);
+                let color = if high > 0 && brightest >= high_thresh && (x + y) & 3 < 2 {
+                    Some([255, 38, 35])
+                } else if skin > 0
+                    && r > g
+                    && g > b
+                    && r - b > 16
+                    && (lum as i32 - skin_target).abs() <= 12
+                    && (x + 3 * y) & 3 < 2
+                {
+                    Some([49, 255, 160])
+                } else if mode == 1 {
+                    Some(ZONES[zone(lum)])
+                } else if mode == 2 {
+                    Some([zone(lum) as u8 * 25; 3])
+                } else {
+                    None
+                };
+                if mode == 3 || mode == 4 {
+                    // Preserve exact draw order when combined with zebra/skin 4x4 overlays.
+                    if let Some(c) = color {
+                        target.fill_solid(
+                            &embedded_graphics::primitives::Rectangle::new(
+                                Point::new((4 * x) as i32, py as i32),
+                                Size::new(4, 4),
+                            ),
+                            Rgb888::new(c[0], c[1], c[2]),
+                        )?;
+                    }
+                    if mode == 3 {
+                        pixel(
+                            target,
+                            20 + x as i32,
+                            380 - (lum >> 1) as i32,
+                            [72, 255, 180],
+                        )?;
+                    } else {
+                        for (channel, value) in rgb.into_iter().enumerate() {
+                            let mut tint = [48; 3];
+                            tint[channel] = 255;
+                            pixel(
+                                target,
+                                15 + (x / 2 + channel * 100) as i32,
+                                380 - i32::from(value >> 1),
+                                tint,
+                            )?;
+                        }
+                    }
+                } else if color != run_color {
+                    if let Some(c) = run_color {
+                        target.fill_solid(
+                            &embedded_graphics::primitives::Rectangle::new(
+                                Point::new((4 * run_start) as i32, py as i32),
+                                Size::new((4 * (x - run_start)) as u32, 4),
+                            ),
+                            Rgb888::new(c[0], c[1], c[2]),
+                        )?;
+                    }
+                    run_color = color;
+                    run_start = x;
+                }
+            }
+            if let Some(c) = run_color {
                 target.fill_solid(
                     &embedded_graphics::primitives::Rectangle::new(
-                        Point::new((4 * x) as i32, (4 * y) as i32),
-                        Size::new(4, 4),
+                        Point::new((4 * run_start) as i32, py as i32),
+                        Size::new((4 * (180 - run_start)) as u32, 4),
                     ),
                     Rgb888::new(c[0], c[1], c[2]),
                 )?;
-            }
-            match mode {
-                3 => pixel(
-                    target,
-                    20 + x as i32,
-                    380 - (lum / 2) as i32,
-                    [72, 255, 180],
-                )?,
-                4 => {
-                    for (channel, value) in rgb.into_iter().enumerate() {
-                        let mut tint = [48; 3];
-                        tint[channel] = 255;
-                        pixel(
-                            target,
-                            15 + (x / 2 + channel * 100) as i32,
-                            380 - i32::from(value) / 2,
-                            tint,
-                        )?;
-                    }
-                }
-                _ => {}
             }
         }
     }

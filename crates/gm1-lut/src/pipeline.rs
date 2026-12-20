@@ -271,7 +271,7 @@ fn select_tetrahedron_33_packed(rgb: [u16; 3]) -> (usize, u32, u32, u32) {
 /// Since `rgb[c] <= 4095`, `sr = rgb[c] << 5 <= 131_040 < 32 * 4096`, so `r0, g0, b0 <= 31`
 /// unconditionally and `base + 1123 <= 35_936 < 35_937` with zero boundary branches.
 #[inline(always)]
-fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
+pub fn tetrahedral_sample_q12_33(data: &[[u16; 3]], rgb: [u16; 3]) -> [u16; 3] {
     debug_assert!(data.len() >= WORKING_LUT_ENTRIES);
     let (base, o1, o2, d1, d2, d3) = select_tetrahedron_33(rgb);
 
