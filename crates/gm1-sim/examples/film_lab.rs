@@ -65,10 +65,11 @@ fn render(rgb: &mut [u8], w: usize, h: usize, args: &[String]) {
         }
         "color" => {
             let lut = match args[1].as_str() {
-                "portra" | "gold" | "trix" => {
+                "portra" | "gold" | "velvia50" | "trix" => {
                     let stock = match args[1].as_str() {
                         "portra" => FilmStock::Portra400,
                         "gold" => FilmStock::Gold200,
+                        "velvia50" => FilmStock::Velvia50,
                         _ => FilmStock::TriX400,
                     };
                     let mut lut = identity_lut_33();
@@ -133,4 +134,26 @@ fn grain_and_effects_off_are_exact() {
         render(&mut rgb, 32, 32, &args);
         assert_eq!(rgb, vec![123; 32 * 32 * 3]);
     }
+}
+
+#[test]
+fn velvia50_uses_the_physical_stock_recipe() {
+    let mut rgb: Vec<_> = (0..=255u8).flat_map(|v| [v; 3]).collect();
+    let mut expected = rgb.clone();
+    let mut lut = identity_lut_33();
+    apply_film_stock_lut33(
+        FilmDevConfig {
+            stock: FilmStock::Velvia50,
+            ..Default::default()
+        },
+        &mut lut,
+    );
+    apply_hybrid_isp_rgb8(&HybridIspLut::solve_from_33(&lut), &mut expected);
+    render(
+        &mut rgb,
+        256,
+        1,
+        &["color".into(), "velvia50".into(), "a".into()],
+    );
+    assert_eq!(rgb, expected);
 }
