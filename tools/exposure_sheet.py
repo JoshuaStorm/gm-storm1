@@ -21,10 +21,16 @@ def summarize(image, boxes):
 
 def portra():
     # Center crops of the positive thumbnails in the 2560 × 648 guide.
-    return [(9-i, (62 + i * 177, 352, 120, 170)) for i in range(14)]
+    return [(9 - i, (62 + i * 177, 352, 120, 170)) for i in range(14)]
+
+
+def trix():
+    # The Tri-X guide starts one stop later and has wider thumbnails.
+    return [(8 - i, (78 + 189 * i, 382, 126, 175)) for i in range(13)]
 
 
 GUIDES = {
+    "trix": ("bd7de128a4d8bff85dadf2060735b75d5329a3b04f550bd0d81b31e3ae8928a0", trix),
     "portra": ("93a356bf939225d07f09cd471f9d7cf19df34f47d2ec1237ffbd7ab4c6de97e5", portra),
 }
 
