@@ -55,4 +55,26 @@ def vqmovunS16 (x : BitVec 16) : BitVec 8 :=
   else if BitVec.slt 255#16 x then 255#8
   else x.truncate 8
 
+/-- NEON `VQADD.U8`: unsigned saturating 8-bit add (`min(a + b, 255)`). -/
+def vqaddU8 (a b : BitVec 8) : BitVec 8 :=
+  let s : BitVec 9 := a.zeroExtend 9 + b.zeroExtend 9
+  if BitVec.ult 255#9 s then 255#8 else s.truncate 8
+
+/-- NEON `VQSUB.U8`: unsigned saturating 8-bit subtract (`max(a - b, 0)`). -/
+def vqsubU8 (a b : BitVec 8) : BitVec 8 :=
+  if BitVec.ult a b then 0#8 else a - b
+
+/-- NEON `VQSUB.U16`: unsigned saturating 16-bit subtract (`max(a - b, 0)`). -/
+def vqsubU16 (a b : BitVec 16) : BitVec 16 :=
+  if BitVec.ult a b then 0#16 else a - b
+
+/-- NEON `VQSHRN.U16 #6`: unsigned logical shift right by 6 with saturation to `u8`. -/
+def vqshrnU16_6 (x : BitVec 16) : BitVec 8 :=
+  let s : BitVec 16 := x >>> 6
+  if BitVec.ult 255#16 s then 255#8 else s.truncate 8
+
+/-- NEON `VMIN.U8`: unsigned 8-bit lane minimum. -/
+def vminU8 (a b : BitVec 8) : BitVec 8 :=
+  if BitVec.ule a b then a else b
+
 end Gm1Formal.Armv7Neon
