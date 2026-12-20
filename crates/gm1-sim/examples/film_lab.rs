@@ -65,17 +65,25 @@ fn render(rgb: &mut [u8], w: usize, h: usize, args: &[String]) {
         }
         "color" => {
             let lut = match args[1].as_str() {
-                "portra" | "gold" | "velvia50" | "trix" => {
+                "portra" | "gold" | "cine800t" | "velvia50" | "trix" => {
                     let stock = match args[1].as_str() {
                         "portra" => FilmStock::Portra400,
+                        "cine800t" => FilmStock::Cinestill800T,
                         "gold" => FilmStock::Gold200,
                         "velvia50" => FilmStock::Velvia50,
                         _ => FilmStock::TriX400,
+                    };
+                    // Preserve the Dec 19 baseline for the other stock experiments.
+                    let iso_speed = if stock == FilmStock::Cinestill800T {
+                        stock.box_iso()
+                    } else {
+                        FilmDevConfig::default().iso_speed
                     };
                     let mut lut = identity_lut_33();
                     apply_film_stock_lut33(
                         FilmDevConfig {
                             stock,
+                            iso_speed,
                             ..Default::default()
                         },
                         &mut lut,
@@ -137,23 +145,24 @@ fn grain_and_effects_off_are_exact() {
 }
 
 #[test]
-fn velvia50_uses_the_physical_stock_recipe() {
-    let mut rgb: Vec<_> = (0..=255u8).flat_map(|v| [v; 3]).collect();
-    let mut expected = rgb.clone();
-    let mut lut = identity_lut_33();
-    apply_film_stock_lut33(
-        FilmDevConfig {
-            stock: FilmStock::Velvia50,
-            ..Default::default()
-        },
-        &mut lut,
-    );
-    apply_hybrid_isp_rgb8(&HybridIspLut::solve_from_33(&lut), &mut expected);
-    render(
-        &mut rgb,
-        256,
-        1,
-        &["color".into(), "velvia50".into(), "a".into()],
-    );
-    assert_eq!(rgb, expected);
+fn host_stock_selectors_match_their_reference_settings() {
+    for (name, stock, iso_speed) in [
+        ("velvia50", FilmStock::Velvia50, 200),
+        ("cine800t", FilmStock::Cinestill800T, 800),
+    ] {
+        let mut rgb: Vec<_> = (0..=255u8).flat_map(|v| [v; 3]).collect();
+        let mut expected = rgb.clone();
+        let mut lut = identity_lut_33();
+        apply_film_stock_lut33(
+            FilmDevConfig {
+                stock,
+                iso_speed,
+                ..Default::default()
+            },
+            &mut lut,
+        );
+        apply_hybrid_isp_rgb8(&HybridIspLut::solve_from_33(&lut), &mut expected);
+        render(&mut rgb, 256, 1, &["color".into(), name.into(), "a".into()]);
+        assert_eq!(rgb, expected, "{name}");
+    }
 }
