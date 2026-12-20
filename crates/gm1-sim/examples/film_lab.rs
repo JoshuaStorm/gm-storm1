@@ -1,12 +1,15 @@
 //! Host renderer for tools/film_lab.py. Input and output are packed RGB8 except
 //! for the candidate cube (33³ little-endian RGB16, red varying fastest).
+#[path = "film_lab/media.rs"]
+mod media;
 use gm1_lut::{
     apply_grain_rgb8,
     diffusion::{apply_diffusion_rgb8, DiffusionGrade, DiffusionProfile},
     film_stock::{apply_film_stock_lut33, FilmDevConfig, FilmStock},
+    generate_recipe_lut_33,
     halation::{apply_halation_rgb8, HalationMode},
     pipeline::{apply_mode_b_rgb8, HybridIspLut},
-    GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, WORKING_LUT_ENTRIES,
+    FilmRecipe, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, WORKING_LUT_ENTRIES,
 };
 use gm1_sim::calibration::{apply_f64_ref_rgb8, apply_hybrid_isp_rgb8, identity_lut_33};
 use std::io::{Read, Write};
@@ -65,21 +68,34 @@ fn render(rgb: &mut [u8], w: usize, h: usize, args: &[String]) {
         }
         "color" => {
             let lut = match args[1].as_str() {
-                "portra" | "gold" | "velvia50" | "trix" => {
+                "portra" | "gold" | "cine800t" | "velvia50" | "trix" => {
                     let stock = match args[1].as_str() {
                         "portra" => FilmStock::Portra400,
+                        "cine800t" => FilmStock::Cinestill800T,
                         "gold" => FilmStock::Gold200,
                         "velvia50" => FilmStock::Velvia50,
                         _ => FilmStock::TriX400,
+                    };
+                    // Preserve the Dec 19 baseline for the other stock experiments.
+                    let iso_speed = if stock == FilmStock::Cinestill800T {
+                        stock.box_iso()
+                    } else {
+                        FilmDevConfig::default().iso_speed
                     };
                     let mut lut = identity_lut_33();
                     apply_film_stock_lut33(
                         FilmDevConfig {
                             stock,
+                            iso_speed,
                             ..Default::default()
                         },
                         &mut lut,
                     );
+                    lut
+                }
+                "classic-chrome" => {
+                    let mut lut = identity_lut_33();
+                    generate_recipe_lut_33(FilmRecipe::ClassicChrome, &mut lut);
                     lut
                 }
                 file => cube(&std::fs::read(file).unwrap()),
@@ -96,6 +112,9 @@ fn render(rgb: &mut [u8], w: usize, h: usize, args: &[String]) {
 }
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args[0] == "media" {
+        return media::generate(std::path::Path::new(&args[1]));
+    }
     // Preserve the final twelve bits for the offline quantizer screen.
     if args[0] == "ramp" {
         let lut = cube(&std::fs::read(&args[1]).unwrap());
@@ -137,23 +156,41 @@ fn grain_and_effects_off_are_exact() {
 }
 
 #[test]
-fn velvia50_uses_the_physical_stock_recipe() {
-    let mut rgb: Vec<_> = (0..=255u8).flat_map(|v| [v; 3]).collect();
-    let mut expected = rgb.clone();
+fn host_stock_selectors_match_their_reference_settings() {
+    for (name, stock, iso_speed) in [
+        ("velvia50", FilmStock::Velvia50, 200),
+        ("cine800t", FilmStock::Cinestill800T, 800),
+    ] {
+        let mut rgb: Vec<_> = (0..=255u8).flat_map(|v| [v; 3]).collect();
+        let mut expected = rgb.clone();
+        let mut lut = identity_lut_33();
+        apply_film_stock_lut33(
+            FilmDevConfig {
+                stock,
+                iso_speed,
+                ..Default::default()
+            },
+            &mut lut,
+        );
+        apply_hybrid_isp_rgb8(&HybridIspLut::solve_from_33(&lut), &mut expected);
+        render(&mut rgb, 256, 1, &["color".into(), name.into(), "a".into()]);
+        assert_eq!(rgb, expected, "{name}");
+    }
+}
+
+#[test]
+fn classic_chrome_matches_catalog_lut() {
     let mut lut = identity_lut_33();
-    apply_film_stock_lut33(
-        FilmDevConfig {
-            stock: FilmStock::Velvia50,
-            ..Default::default()
-        },
-        &mut lut,
-    );
-    apply_hybrid_isp_rgb8(&HybridIspLut::solve_from_33(&lut), &mut expected);
+    generate_recipe_lut_33(FilmRecipe::ClassicChrome, &mut lut);
+    let mut input = [20, 40, 80, 224, 140, 90, 100, 128, 150];
+    let mut expected = input;
+    apply_f64_ref_rgb8(&lut, &mut expected);
+    assert_ne!(input, expected);
     render(
-        &mut rgb,
-        256,
+        &mut input,
+        3,
         1,
-        &["color".into(), "velvia50".into(), "a".into()],
+        &["color".into(), "classic-chrome".into(), "full".into()],
     );
-    assert_eq!(rgb, expected);
+    assert_eq!(input, expected);
 }
