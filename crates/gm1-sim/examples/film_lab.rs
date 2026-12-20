@@ -1,5 +1,7 @@
 //! Host renderer for tools/film_lab.py. Input and output are packed RGB8 except
 //! for the candidate cube (33³ little-endian RGB16, red varying fastest).
+#[path = "film_lab/media.rs"]
+mod media;
 use gm1_lut::{
     apply_grain_rgb8,
     diffusion::{apply_diffusion_rgb8, DiffusionGrade, DiffusionProfile},
@@ -110,6 +112,9 @@ fn render(rgb: &mut [u8], w: usize, h: usize, args: &[String]) {
 }
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args[0] == "media" {
+        return media::generate(std::path::Path::new(&args[1]));
+    }
     // Preserve the final twelve bits for the offline quantizer screen.
     if args[0] == "ramp" {
         let lut = cube(&std::fs::read(&args[1]).unwrap());
