@@ -105,4 +105,61 @@ theorem dye_chroma_preserves_black_and_white (uv uvNoise0 uvNoise1 ampC : BitVec
   unfold neonDyeChroma neonAsymWeightRaw vmullU8 vmullS8 vqdmulhS16 vqmovunS16 vhaddS8
   bv_decide
 
+/-- Reference scalar Fujifilm X-Processor 5 flat-plateau weight (`grain_fuji_plateau_scale(y, 16)`
+    in `crates/gm1-lut/src/verified_kernels.rs`). -/
+def fujiPlateauWeightRef (y : BitVec 8) : BitVec 8 :=
+  let yi : BitVec 32 := y.zeroExtend 32
+  let w : BitVec 32 :=
+    if yi == 0#32 || yi == 255#32 then 0#32
+    else if BitVec.ule yi 64#32 then 165#32 + (yi * 90#32) / 64#32
+    else if BitVec.ule yi 208#32 then 255#32 - ((yi - 64#32) * 20#32) / 144#32
+    else if BitVec.ule yi 240#32 then 235#32 - ((yi - 208#32) * 27#32) / 32#32
+    else ((255#32 - yi) * 208#32) / 15#32
+  w.truncate 8
+
+/-- Exact ARMv7-A NEON instruction sequence for the Fujifilm X-Processor 5 flat-plateau weight
+    in `apply_grain_yuyv_16px_quad_fuji_neon` (`crates/gm1-lut/src/grain.rs`). -/
+def neonFujiWeightRaw (y : BitVec 8) : BitVec 8 :=
+  let l1 : BitVec 8 := vqaddU8 (vqshrnU16_6 (vmullU8 y 90#8)) 165#8
+  let k2 : BitVec 8 := vqsubU8 y 64#8
+  let l2 : BitVec 8 := ~~~((vqdmulhS16 (k2.zeroExtend 16) 4552#16).truncate 8)
+  let k3 : BitVec 8 := vqsubU8 y 184#8
+  let l3 : BitVec 8 := ~~~(((vqsubU16 (vmullU8 k3 27#8) 8#16) >>> 5).truncate 8)
+  let inv : BitVec 8 := vminU8 (~~~y) 19#8
+  let l4 : BitVec 8 := vqmovunS16 (vqdmulhS16 (inv.zeroExtend 16 <<< 4) 28399#16)
+  let w : BitVec 8 := vminU8 (vminU8 (vminU8 l1 l2) l3) l4
+  if y == 0#8 then 0#8 else w
+
+/-- Exact four-coprime `FujiXTrans` luma lane transformation (`apply_grain_yuyv_16px_quad_fuji_neon`). -/
+def neonQuadFujiGrainY (y n0 n1 n2 n3 amp : BitVec 8) : BitVec 8 :=
+  let g : BitVec 8 := neonQuadAvg n0 n1 n2 n3
+  let q3 : BitVec 16 := vmullS8 g amp
+  let q2 : BitVec 16 := (neonFujiWeightRaw y).zeroExtend 16 <<< 7
+  let delta : BitVec 16 := (vqdmulhS16 q3 q2).sshiftRight 7
+  vqmovunS16 (y.zeroExtend 16 + delta)
+
+/-- Theorem 6: `neonFujiWeightRaw` is 100% bit-exact to `grain_fuji_plateau_scale(y, 16)`
+    for EVERY `y : BitVec 8` (`0..=255`). -/
+theorem fuji_weight_exact (y : BitVec 8) :
+    neonFujiWeightRaw y = fujiPlateauWeightRef y := by
+  unfold neonFujiWeightRaw fujiPlateauWeightRef vqaddU8 vqsubU8 vqsubU16 vqshrnU16_6 vminU8
+    vmullU8 vqdmulhS16 vqmovunS16
+  bv_decide
+
+/-- Theorem 7: `neonFujiWeightRaw y <<< 7` stays strictly `< 32768` (always non-negative `i16`),
+    so `vqdmulh.s16` never hits signed overflow or `-32768²` saturation. -/
+theorem fuji_weight_no_s16_overflow (y : BitVec 8) :
+    ((neonFujiWeightRaw y).zeroExtend 16 <<< 7) < 32768#16 := by
+  unfold neonFujiWeightRaw vqaddU8 vqsubU8 vqsubU16 vqshrnU16_6 vminU8 vmullU8 vqdmulhS16 vqmovunS16
+  bv_decide
+
+/-- Theorem 8: Specular white (`Y = 255`) and pure black (`Y = 0`) stay untouched for
+    ALL four-coprime `FujiXTrans` noise/amplitude inputs. -/
+theorem quad_fuji_preserves_black_and_white (n0 n1 n2 n3 amp : BitVec 8) :
+    neonQuadFujiGrainY 0#8 n0 n1 n2 n3 amp = 0#8 ∧
+    neonQuadFujiGrainY 255#8 n0 n1 n2 n3 amp = 255#8 := by
+  unfold neonQuadFujiGrainY neonFujiWeightRaw neonQuadAvg vqaddU8 vqsubU8 vqsubU16 vqshrnU16_6
+    vminU8 vmullU8 vmullS8 vqdmulhS16 vqmovunS16 vhaddS8
+  bv_decide
+
 end Gm1Formal.GrainNeon

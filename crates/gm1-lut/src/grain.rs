@@ -933,6 +933,7 @@ fn build_asymmetric_film_lut(amp: i32) -> [u16; 256] {
     lut
 }
 
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[inline(always)]
 fn add_delta_u8(val: u8, g: i32, scale_lut: &[u16; 256]) -> u8 {
     // SAFETY: `val` is `u8` (0..=255), always in bounds of `scale_lut: [u16; 256]`.
@@ -1587,11 +1588,7 @@ fn apply_luma_rows_arm<const ASYM: bool>(
             advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 8);
         }
         if off < row.len() {
-            let scale_lut = if ASYM {
-                build_asymmetric_film_lut(amp)
-            } else {
-                build_luma_scale_lut(amp)
-            };
+            let amp_u16 = amp.clamp(0, u16::MAX as i32) as u16;
             for pair in row[off..].as_chunks_mut::<4>().0 {
                 let g0 = unsafe {
                     quad_avg(
@@ -1611,19 +1608,140 @@ fn apply_luma_rows_arm<const ASYM: bool>(
                     )
                 };
                 advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
-                pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
-                pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
+                let s0 = if ASYM {
+                    crate::verified_kernels::grain_asym_film_scale(pair[0], amp_u16)
+                } else {
+                    crate::verified_kernels::grain_luma_bell_scale(pair[0], amp_u16)
+                } as i32;
+                let s1 = if ASYM {
+                    crate::verified_kernels::grain_asym_film_scale(pair[2], amp_u16)
+                } else {
+                    crate::verified_kernels::grain_luma_bell_scale(pair[2], amp_u16)
+                } as i32;
+                pair[0] = (pair[0] as i32 + ((g0 * s0) >> 11)).clamp(0, 255) as u8;
+                pair[2] = (pair[2] as i32 + ((g1 * s1) >> 11)).clamp(0, 255) as u8;
             }
         }
     }
 }
 
-/// ARMv7-A YUYV luma grain using the dedicated Fujifilm flat-plateau density LUT.
-/// Processes 16 pixels per phase wrap (`advance_phase16`) with contiguous 16-byte tile slices
-/// so LLVM auto-vectorizes the 4-tile `quad_avg` into NEON while keeping `grain_fuji_plateau_scale`
-/// bit-for-bit exact across all 256 luminance levels.
+/// ARMv7-A NEON 16-pixel (32-byte YUYV) four-coprime `FujiXTrans` luma kernel.
+///
+/// Computes the exact 4-segment concave Fujifilm X-Processor 5 flat-plateau density weight
+/// `w(y) = grain_fuji_plateau_scale(y, 16)` in parallel across all 16 pixels via pointwise
+/// `vmin.u8` of 4 linear bounds + `vceq #0`/`vbic` zero endpoint, proven bit-exact for all
+/// `y: BitVec 8` in `formal/Gm1Formal/GrainNeon.lean`. Uses only caller-saved NEON registers
+/// (`q0..q3`, `q8..q15`; never touches callee-saved `d8..d15` / `q4..q7`).
+///
+/// # Safety
+/// - `yuyv_ptr` must point to at least 32 writable bytes.
+/// - Each noise pointer must point to at least 16 readable `i8` bytes.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline(always)]
+unsafe fn apply_grain_yuyv_16px_quad_fuji_neon(
+    yuyv_ptr: *mut u8,
+    n0: *const i8,
+    n1: *const i8,
+    n2: *const i8,
+    n3: *const i8,
+    amp: i32,
+) {
+    let c4552: u32 = 4552;
+    let c28399: u32 = 28399;
+    core::arch::asm!(
+        ".fpu neon",
+        "vld2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
+        "vld1.8 {{q8}}, [{n0}]",
+        "vld1.8 {{q9}}, [{n1}]",
+        "vld1.8 {{q12}}, [{n2}]",
+        "vld1.8 {{q13}}, [{n3}]",
+        "vhadd.s8 q8, q8, q9",
+        "vhadd.s8 q12, q12, q13",
+        "vhadd.s8 q8, q8, q12",
+        "vdup.8 d24, {amp}",
+        "vdup.16 q14, {c4552}",
+        "vdup.16 q15, {c28399}",
+        // L1(y) = min(255, 165 + ((y * 90) >> 6)) -> q9
+        "vmov.u8 d25, #90",
+        "vmull.u8 q2, d0, d25",
+        "vqshrn.u16 d18, q2, #6",
+        "vmull.u8 q2, d1, d25",
+        "vqshrn.u16 d19, q2, #6",
+        "vmov.u8 q10, #165",
+        "vqadd.u8 q9, q9, q10",
+        // L2(y) = 255 - vqdmulh.s16(vqsub.u8(y, 64), 4552) -> min into q9
+        "vmov.u8 q10, #64",
+        "vqsub.u8 q10, q0, q10",
+        "vmovl.u8 q2, d20",
+        "vqdmulh.s16 q2, q2, q14",
+        "vmovl.u8 q3, d21",
+        "vqdmulh.s16 q3, q3, q14",
+        "vmovn.i16 d20, q2",
+        "vmovn.i16 d21, q3",
+        "vmvn q10, q10",
+        "vmin.u8 q9, q9, q10",
+        // L3(y) = 255 - (vqsub.u16(vqsub.u8(y, 184) * 27, 8) >> 5) -> min into q9
+        "vmov.u8 q10, #184",
+        "vqsub.u8 q10, q0, q10",
+        "vmov.u8 d26, #27",
+        "vmov.i16 q11, #8",
+        "vmull.u8 q2, d20, d26",
+        "vqsub.u16 q2, q2, q11",
+        "vshrn.i16 d20, q2, #5",
+        "vmull.u8 q2, d21, d26",
+        "vqsub.u16 q2, q2, q11",
+        "vshrn.i16 d21, q2, #5",
+        "vmvn q10, q10",
+        "vmin.u8 q9, q9, q10",
+        // L4(y) = clamp(vqdmulh.s16(min(255 - y, 19) << 4, 28399), 0, 255) -> min into q9
+        "vmvn q10, q0",
+        "vmov.u8 q11, #19",
+        "vmin.u8 q10, q10, q11",
+        "vshll.u8 q2, d20, #4",
+        "vqdmulh.s16 q2, q2, q15",
+        "vqmovun.s16 d20, q2",
+        "vshll.u8 q3, d21, #4",
+        "vqdmulh.s16 q3, q3, q15",
+        "vqmovun.s16 d21, q3",
+        "vmin.u8 q9, q9, q10",
+        // Zero endpoint at y == 0 (y == 255 is already 0 via L4)
+        "vceq.i8 q10, q0, #0",
+        "vbic q9, q9, q10",
+        // Lower 8 pixels (d0, noise d16, weight d18)
+        "vshll.u8 q2, d18, #7",
+        "vmull.s8 q3, d16, d24",
+        "vqdmulh.s16 q3, q3, q2",
+        "vshr.s16 q3, q3, #7",
+        "vmovl.u8 q2, d0",
+        "vadd.i16 q2, q2, q3",
+        "vqmovun.s16 d0, q2",
+        // Upper 8 pixels (d1, noise d17, weight d19)
+        "vshll.u8 q2, d19, #7",
+        "vmull.s8 q3, d17, d24",
+        "vqdmulh.s16 q3, q3, q2",
+        "vshr.s16 q3, q3, #7",
+        "vmovl.u8 q2, d1",
+        "vadd.i16 q2, q2, q3",
+        "vqmovun.s16 d1, q2",
+        "vst2.8 {{d0, d1, d2, d3}}, [{yuyv}]",
+        yuyv = in(reg) yuyv_ptr,
+        n0 = in(reg) n0,
+        n1 = in(reg) n1,
+        n2 = in(reg) n2,
+        n3 = in(reg) n3,
+        amp = in(reg) amp,
+        c4552 = in(reg) c4552,
+        c28399 = in(reg) c28399,
+        options(nostack),
+    );
+}
+
+/// ARMv7-A YUYV luma grain using the dedicated Fujifilm flat-plateau density curve.
+/// Processes 16 pixels per phase wrap (`advance_phase16`) via the formally verified
+/// `apply_grain_yuyv_16px_quad_fuji_neon` SIMD kernel, falling back to direct
+/// `grain_fuji_plateau_scale` evaluation only for any trailing `< 16`-pixel remainder.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(never)]
 fn apply_luma_rows_fuji_arm(
     yuyv: &mut [u8],
     row_bytes: usize,
@@ -1631,7 +1749,6 @@ fn apply_luma_rows_fuji_arm(
     cache: &GrainTileCache,
     amp: i32,
 ) {
-    let scale_lut = build_fuji_plateau_lut(amp);
     for (y, row) in yuyv.chunks_exact_mut(row_bytes).take(height).enumerate() {
         let p0 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[0], LUMA_STRIDES[0], LUMA_DIMS[0], y) };
         let p1 = unsafe { tile_row_ptr(cache, LUMA_OFFSETS[1], LUMA_STRIDES[1], LUMA_DIMS[1], y) };
@@ -1647,36 +1764,34 @@ fn apply_luma_rows_fuji_arm(
             // SAFETY: tile rows have >= 16-byte wraparound padding past LUMA_DIMS[k],
             // and `off + 32 <= row.len()`.
             unsafe {
-                let dst = row.as_mut_ptr().add(off);
-                let q0 = p0.add(tx0);
-                let q1 = p1.add(tx1);
-                let q2 = p2.add(tx2);
-                let q3 = p3.add(tx3);
-                for k in 0..16 {
-                    let g = (*q0.add(k) as i32
-                        + *q1.add(k) as i32
-                        + *q2.add(k) as i32
-                        + *q3.add(k) as i32)
-                        >> 2;
-                    let yp = dst.add(k * 2);
-                    *yp = add_delta_u8(*yp, g, &scale_lut);
-                }
+                apply_grain_yuyv_16px_quad_fuji_neon(
+                    row.as_mut_ptr().add(off),
+                    p0.add(tx0),
+                    p1.add(tx1),
+                    p2.add(tx2),
+                    p3.add(tx3),
+                    amp,
+                );
             }
             off += 32;
             advance_phase16(&mut tx0, &mut tx1, &mut tx2, &mut tx3);
         }
-        // The same wrap padding covers every remaining luma in this row.
-        for (k, yp) in row[off..].iter_mut().step_by(2).enumerate() {
-            // SAFETY: k < 16 and each phase is in bounds before the padded tail.
-            let g = unsafe {
-                quad_avg(
-                    *p0.add(tx0 + k) as i32,
-                    *p1.add(tx1 + k) as i32,
-                    *p2.add(tx2 + k) as i32,
-                    *p3.add(tx3 + k) as i32,
-                )
-            };
-            *yp = add_delta_u8(*yp, g, &scale_lut);
+        // The same wrap padding covers every remaining luma in this row (< 16 pixels).
+        if off < row.len() {
+            let amp_u16 = amp.clamp(0, u16::MAX as i32) as u16;
+            for (k, yp) in row[off..].iter_mut().step_by(2).enumerate() {
+                // SAFETY: k < 16 and each phase is in bounds before the padded tail.
+                let g = unsafe {
+                    quad_avg(
+                        *p0.add(tx0 + k) as i32,
+                        *p1.add(tx1 + k) as i32,
+                        *p2.add(tx2 + k) as i32,
+                        *p3.add(tx3 + k) as i32,
+                    )
+                };
+                let scale = crate::verified_kernels::grain_fuji_plateau_scale(*yp, amp_u16) as i32;
+                *yp = (*yp as i32 + ((g * scale) >> 11)).clamp(0, 255) as u8;
+            }
         }
     }
 }
@@ -1790,8 +1905,8 @@ fn apply_dye_rows_arm(
             step_tx(&mut txv1, 4, CHROMA_V_DIMS[1]);
         }
         if off < row.len() {
-            let scale_y = build_asymmetric_film_lut(amp_luma);
-            let scale_c = build_asymmetric_film_lut(amp_chroma);
+            let amp_l = amp_luma.clamp(0, u16::MAX as i32) as u16;
+            let amp_c = amp_chroma.clamp(0, u16::MAX as i32) as u16;
             for pair in row[off..].as_chunks_mut::<4>().0 {
                 let y0 = pair[0];
                 let y1 = pair[2];
@@ -1813,15 +1928,19 @@ fn apply_dye_rows_arm(
                     )
                 };
                 advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
-                pair[0] = add_delta_u8(y0, g0, &scale_y);
-                pair[2] = add_delta_u8(y1, g1, &scale_y);
+                let sy0 = crate::verified_kernels::grain_asym_film_scale(y0, amp_l) as i32;
+                let sy1 = crate::verified_kernels::grain_asym_film_scale(y1, amp_l) as i32;
+                let sc0 = crate::verified_kernels::grain_asym_film_scale(y0, amp_c) as i32;
+                let sc1 = crate::verified_kernels::grain_asym_film_scale(y1, amp_c) as i32;
+                pair[0] = (y0 as i32 + ((g0 * sy0) >> 11)).clamp(0, 255) as u8;
+                pair[2] = (y1 as i32 + ((g1 * sy1) >> 11)).clamp(0, 255) as u8;
                 let cu = (pair_avg(unsafe { *pu0.add(txu0) as i32 }, unsafe {
                     *pu1.add(txu1) as i32
-                }) * scale_c[y0 as usize] as i32)
+                }) * sc0)
                     >> 11;
                 let cv = (pair_avg(unsafe { *pv0.add(txv0) as i32 }, unsafe {
                     *pv1.add(txv1) as i32
-                }) * scale_c[y1 as usize] as i32)
+                }) * sc1)
                     >> 11;
                 step_tx(&mut txu0, 1, CHROMA_U_DIMS[0]);
                 step_tx(&mut txu1, 1, CHROMA_U_DIMS[1]);

@@ -67,6 +67,10 @@
     "sha256": "c4327feb92b6f1fa9ef4493cee48d2432e901b1428bd29784584d80b8183a4e5",
     "category": "NEON lane semantics in GrainNeon.lean"
   },
+  "crates/gm1-lut/src/grain.rs::apply_grain_yuyv_16px_quad_fuji_neon#1": {
+    "sha256": "5ef0ca3bec870ded53f4054ccbb96dcac1b004a2871b1a75e3de49c942667b66",
+    "category": "NEON lane semantics in GrainNeon.lean"
+  },
   "crates/gm1-firmware/src/peaking.rs::sobel8#1": {
     "sha256": "4cd14f76520a5442d04284fd2bdcae110ac512159ddd3d6b75f5e6a529564c30",
     "category": "NEON Sobel lane semantics in Peaking.lean + Unicorn overlay parity"
