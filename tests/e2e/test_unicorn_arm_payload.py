@@ -1,6 +1,7 @@
 """Unicorn ARMv7-A CPU emulation tests for compiled `gm1-payload.bin`."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 import struct
 import unittest
@@ -110,6 +111,35 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.reg_write(UC_ARM_REG_R3, r3)
         self.mu.emu_start(fn_addr, SENTINEL_LR)
         return int(self.mu.reg_read(UC_ARM_REG_R0))
+
+    def test_sobel_overlay_matches_scalar(self):
+        cold = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        self.assertEqual(self._call(cold), self.magic)
+        for color in (0xFF00F0FF, 0xFFFFAA00, 0xFFFF2828, None):
+            self._call(self.fn_on_input, 3, 540, 22)
+            for w, h in ((4, 4), (14, 5), (16, 6), (26, 9), (32, 7), (718, 5), (720, 5), (722, 5)):
+                with self.subTest(color=color, width=w, height=h):
+                    src = hashlib.shake_256(b"sobel").digest(w * h * 2)
+                    expected = bytearray(hashlib.shake_256(b"overlay").digest(720 * (h + 1) * 4))
+                    self.mu.mem_write(MOCK_YUYV_ADDR, src)
+                    self.mu.mem_write(OSD_FB_BASE, bytes(expected))
+                    lum = src[::2]
+                    hits = 0
+                    for y in range(1, h - 1):
+                        for x in range(1, min(w, 720) - 1):
+                            i = y * w + x
+                            a, b, c = lum[i-w-1:i-w+2]
+                            d, _, f = lum[i-1:i+2]
+                            g, j, k = lum[i+w-1:i+w+2]
+                            gx = c + 2*f + k - a - 2*d - g
+                            gy = g + 2*j + k - a - 2*b - c
+                            if color and abs(gx) + abs(gy) > 165:
+                                struct.pack_into("<I", expected, (720*y + x)*4, color)
+                                hits += 1
+                    actual = self._call(self.fn_render_focus_peaking_osd, MOCK_YUYV_ADDR, OSD_FB_BASE, w, h)
+                    self.assertEqual(actual, hits)
+                    self.assertEqual(self.mu.mem_read(OSD_FB_BASE, len(expected)), expected)
+                    self.assertEqual(self.mu.mem_read(MOCK_YUYV_ADDR, len(src)), src)
 
     def test_packed_photographic_parity(self):
         import os

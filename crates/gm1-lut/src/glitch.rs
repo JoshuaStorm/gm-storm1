@@ -1371,8 +1371,6 @@ fn glitch_pin_matrix_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
     let salt = seed.wrapping_mul(0x045D_9F3B);
     let stride = w * 2;
 
-    // Precompute at most 8 tiny 256-byte LUTs (4 topologies x 2 mix levels), built lazily per band.
-    // Replaces 691,200 short_bus_byte + lerp_u8 calls on 720x480 with bounds-check-free table lookups.
     let mut luts = [[0u8; 256]; 8];
     let mut built_mask = 0u8;
 
@@ -1395,17 +1393,24 @@ fn glitch_pin_matrix_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
         let t0 = base as usize;
         let t1 = ((base + 1) & 3) as usize;
         let t2 = ((base + 2) & 3) as usize;
-        for t in [t0, t1, t2] {
-            let idx = bank + t;
-            let bit = 1u8 << idx;
-            if (built_mask & bit) == 0 {
-                fill_pin_matrix_lut(&mut luts[idx], t as u32, m);
-                built_mask |= bit;
-            }
+        let i0 = bank + t0;
+        let i1 = bank + t1;
+        let i2 = bank + t2;
+        if (built_mask & (1u8 << i0)) == 0 {
+            fill_pin_matrix_lut(&mut luts[i0], t0 as u32, m);
+            built_mask |= 1u8 << i0;
         }
-        let l0 = &luts[bank + t0];
-        let l1 = &luts[bank + t1];
-        let l2 = &luts[bank + t2];
+        if (built_mask & (1u8 << i1)) == 0 {
+            fill_pin_matrix_lut(&mut luts[i1], t1 as u32, m);
+            built_mask |= 1u8 << i1;
+        }
+        if (built_mask & (1u8 << i2)) == 0 {
+            fill_pin_matrix_lut(&mut luts[i2], t2 as u32, m);
+            built_mask |= 1u8 << i2;
+        }
+        let l0 = &luts[i0];
+        let l1 = &luts[i1];
+        let l2 = &luts[i2];
         let span = bh * stride;
         let band = &mut yuyv[row..row + span];
         let (blocks, tail) = band.as_chunks_mut::<16>();

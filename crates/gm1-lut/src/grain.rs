@@ -889,10 +889,20 @@ fn quad_amplitude(algo: GrainAlgorithm, amp: i32) -> i32 {
 /// and rolls off cleanly to `0` at pure black (`0`) and specular white (`>= 253`).
 #[inline]
 fn build_fuji_plateau_lut(amp: i32) -> [u16; 256] {
+    // At amplitude 16 the verified scale returns the unscaled 8-bit weight.
+    const WEIGHTS: [u8; 256] = {
+        let mut values = [0; 256];
+        let mut i = 0;
+        while i < 256 {
+            values[i] = crate::verified_kernels::grain_fuji_plateau_scale(i as u8, 16) as u8;
+            i += 1;
+        }
+        values
+    };
+    let amp = amp.clamp(0, u16::MAX as i32) as u32;
     let mut lut = [0u16; 256];
-    let amp_u16 = amp.clamp(0, u16::MAX as i32) as u16;
-    for (y, slot) in lut.iter_mut().enumerate() {
-        *slot = crate::verified_kernels::grain_fuji_plateau_scale(y as u8, amp_u16);
+    for (slot, &weight) in lut.iter_mut().zip(WEIGHTS.iter()) {
+        *slot = ((amp * u32::from(weight)) >> 4) as u16;
     }
     lut
 }
@@ -1613,6 +1623,7 @@ fn apply_luma_rows_arm<const ASYM: bool>(
 /// so LLVM auto-vectorizes the 4-tile `quad_avg` into NEON while keeping `grain_fuji_plateau_scale`
 /// bit-for-bit exact across all 256 luminance levels.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(always)]
 fn apply_luma_rows_fuji_arm(
     yuyv: &mut [u8],
     row_bytes: usize,
@@ -1654,27 +1665,18 @@ fn apply_luma_rows_fuji_arm(
             off += 32;
             advance_phase16(&mut tx0, &mut tx1, &mut tx2, &mut tx3);
         }
-        for pair in row[off..].as_chunks_mut::<4>().0 {
-            let g0 = unsafe {
+        // The same wrap padding covers every remaining luma in this row.
+        for (k, yp) in row[off..].iter_mut().step_by(2).enumerate() {
+            // SAFETY: k < 16 and each phase is in bounds before the padded tail.
+            let g = unsafe {
                 quad_avg(
-                    *p0.add(tx0) as i32,
-                    *p1.add(tx1) as i32,
-                    *p2.add(tx2) as i32,
-                    *p3.add(tx3) as i32,
+                    *p0.add(tx0 + k) as i32,
+                    *p1.add(tx1 + k) as i32,
+                    *p2.add(tx2 + k) as i32,
+                    *p3.add(tx3 + k) as i32,
                 )
             };
-            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
-            let g1 = unsafe {
-                quad_avg(
-                    *p0.add(tx0) as i32,
-                    *p1.add(tx1) as i32,
-                    *p2.add(tx2) as i32,
-                    *p3.add(tx3) as i32,
-                )
-            };
-            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
-            pair[0] = add_delta_u8(pair[0], g0, &scale_lut);
-            pair[2] = add_delta_u8(pair[2], g1, &scale_lut);
+            *yp = add_delta_u8(*yp, g, &scale_lut);
         }
     }
 }
@@ -2025,6 +2027,18 @@ pub fn apply_grain_rgb8(rgb: &mut [u8], width: usize, height: usize, cfg: GrainC
 mod tests {
     extern crate std;
     use std::vec;
+
+    #[test]
+    fn fuji_weights_match_verified_kernel() {
+        for amp in [0, 1, 16, 127, 255, 65535] {
+            for (y, scale) in build_fuji_plateau_lut(amp).into_iter().enumerate() {
+                assert_eq!(
+                    scale,
+                    crate::verified_kernels::grain_fuji_plateau_scale(y as u8, amp as u16)
+                );
+            }
+        }
+    }
 
     use super::*;
 

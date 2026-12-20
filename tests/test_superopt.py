@@ -13,6 +13,9 @@ import cegis_arm  # noqa: E402
 
 
 class TestSuperoptAndNeonAbi(unittest.TestCase):
+    def test_dirty_run(self):
+        self.assertTrue(cegis_arm.verify_dirty_run()["verified"])
+
     def test_cegis_to_q12(self) -> None:
         res = cegis_arm.cegis_to_q12()
         self.assertTrue(res["verified"])

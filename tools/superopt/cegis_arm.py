@@ -262,6 +262,29 @@ def verify_bake_opacity_bounds() -> dict:
     }
 
 
+def verify_dirty_run() -> dict:
+    """A nonempty suffix of the dirty-row mask yields its first maximal run."""
+    word = z3.BitVec("suffix", 32)
+
+    def trailing(value, bit):
+        count = z3.BitVecVal(32, 32)
+        for i in reversed(range(32)):
+            count = z3.If(z3.Extract(i, i, value) == bit, count, z3.BitVecVal(i, 32))
+        return count
+
+    start = trailing(word, 0)
+    end = start + trailing(z3.LShR(word, start), 1)
+    i = z3.BitVec("index", 32)
+    dirty = (z3.LShR(word, i) & 1) == 1
+    solver = z3.Solver()
+    solver.add(word != 0, z3.ULT(i, 32))
+    solver.add(z3.Or(start >= end, end > 32,
+                     z3.And(i <= end, dirty != z3.And(i >= start, i < end))))
+    if solver.check() != z3.unsat:
+        raise AssertionError("dirty row range verification failed")
+    return {"verified": True, "dirty_mask_bits": 32}
+
+
 def audit_neon_asm_abi(files=None) -> dict:
     """Audit all inline ARMv7-A NEON `asm!` blocks in `crates/gm1-lut/src/` to ensure:
     1. ZERO callee-saved NEON/VFP registers (`d8..d15`, `q4..q7`, `s16..s31`) are touched.
@@ -306,6 +329,7 @@ def main() -> int:
         verify_grain_scale_bounds(),
         verify_glitch_twirl_bounds(),
         verify_bake_opacity_bounds(),
+        verify_dirty_run(),
         audit_neon_asm_abi(),
     ]
     if not args.quiet:

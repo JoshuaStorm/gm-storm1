@@ -34,6 +34,18 @@ class TestArmPerfBudgets(unittest.TestCase):
     def test_realistic_workflow_instruction_budgets(self) -> None:
         metrics = {m["name"]: m for m in perf_bench.run_all_benchmarks()}
 
+        # Full callbacks, including erase, telemetry, histogram and cache publication.
+        hud = metrics["live_hud_720x480"]
+        peak = metrics["live_peaking_720x480"]
+        self.assertEqual(hud["sha256"], "c32b67a27773e989437db09044b55d3b6ae8693c826c03a850d6c2aa5479657d")
+        self.assertEqual(peak["sha256"], "974bc01ad6696433cdbf616651ae67e7b907e2814263dffd92f51d29db91b946")
+        for frame in (hud, peak):
+            self.assertEqual(frame["cleans"], 720 * 480 * 4 // 32)
+        self.assertLess(hud["insns"], 1_250_000)
+        self.assertLess(peak["insns"], 3_200_000)
+        self.assertLess(hud["ms_cons"], 1000 / 60)
+        self.assertLess(peak["ms_opt"], 1000 / 60)
+
         self.assertLess(metrics["lab_tape_sensor_echo_64x32"]["insns"], 3_200_000)
         self.assertGreater(metrics["workflow_mode_b17_l1_est"]["insns"], 720 * 480)
         self.assertLess(metrics["workflow_mode_b17_l1_est"]["insns"], 58_000_000)
