@@ -11,8 +11,8 @@ use embedded_graphics::{
 };
 use gm1_lut::{GrainAlgorithm, GrainStrength, LutEngineMode};
 use gm1_ui_core::{
-    ActiveScreen, DirectControlFocus, EditorTab, FocusPeakingMode, HudDensity, LutEditorField,
-    QuickMenuMode, ShellMode, UiPalette, UiViewModel,
+    ActiveScreen, CaptureUiState, DirectControlFocus, EditorTab, FocusPeakingMode, HudDensity,
+    LutEditorField, QuickMenuMode, ShellMode, UiPalette, UiViewModel,
 };
 
 pub const OSD_WIDTH: u32 = 720;
@@ -581,6 +581,7 @@ impl ThemeColors {
                 self.draw_split_pill(target, true)?;
                 self.draw_split_badges(target)?;
             }
+            self.draw_capture_state_banner(target, vm)?;
             Self::draw_box(target, 10, 442, 376, 28, self.bg_bar, Some(self.border))?;
             let mut exp = StackStr::<44>::new();
             let s_mark = if vm.direct_focus == DirectControlFocus::None {
@@ -634,28 +635,87 @@ impl ThemeColors {
             self.bg_bar,
             badge.as_str(),
         )?;
-        let mut roll = StackStr::<18>::new();
-        if vm.studio.limit() > 0 {
-            let state = if vm.studio.used() >= vm.studio.limit() {
-                "FULL"
-            } else if vm.studio.locked() {
-                "ADVANCE"
-            } else {
-                "ROLL"
-            };
-            let _ = write!(roll, "{} {}/{}", state, vm.studio.used(), vm.studio.limit());
-        }
+        let mut status_buf = StackStr::<22>::new();
+        let chem_len = vm.lab.roll_length();
+        let status_color = match vm.capture_ui_state() {
+            CaptureUiState::RollComplete { used, limit } => {
+                if chem_len > 0 {
+                    let _ = write!(
+                        status_buf,
+                        "FULL {}/{} C:{}/{}",
+                        used,
+                        limit,
+                        vm.roll_shot % chem_len + 1,
+                        chem_len
+                    );
+                } else {
+                    let _ = write!(status_buf, "FULL {}/{}", used, limit);
+                }
+                self.clip_red
+            }
+            CaptureUiState::AdvanceRequired { used, limit } => {
+                if chem_len > 0 {
+                    let _ = write!(
+                        status_buf,
+                        "ADV {}/{} C:{}/{}",
+                        used,
+                        limit,
+                        vm.roll_shot % chem_len + 1,
+                        chem_len
+                    );
+                } else {
+                    let _ = write!(status_buf, "ADVANCE {}/{}", used, limit);
+                }
+                self.accent_amber
+            }
+            CaptureUiState::Writing => {
+                let _ = write!(status_buf, "WRITING...");
+                self.accent_amber
+            }
+            CaptureUiState::Saved | CaptureUiState::Ready => {
+                if vm.studio.limit() > 0 && chem_len > 0 {
+                    let _ = write!(
+                        status_buf,
+                        "LIM {}/{} CHM {}/{}",
+                        vm.studio.used(),
+                        vm.studio.limit(),
+                        vm.roll_shot % chem_len + 1,
+                        chem_len
+                    );
+                    self.accent_cyan
+                } else if vm.studio.limit() > 0 {
+                    let _ = write!(
+                        status_buf,
+                        "ROLL {}/{}",
+                        vm.studio.used(),
+                        vm.studio.limit()
+                    );
+                    self.text_muted
+                } else if chem_len > 0 {
+                    let _ = write!(
+                        status_buf,
+                        "CHEM {:02}/{}",
+                        vm.roll_shot % chem_len + 1,
+                        chem_len
+                    );
+                    self.accent_cyan
+                } else {
+                    let _ = write!(
+                        status_buf,
+                        "{}",
+                        Self::truncate_ascii(vm.status_toast.as_str(), 15)
+                    );
+                    self.text_muted
+                }
+            }
+        };
         Self::draw_text_bg(
             target,
             378,
             27,
-            self.text_muted,
+            status_color,
             self.bg_bar,
-            if vm.studio.limit() > 0 {
-                roll.as_str()
-            } else {
-                vm.status_toast.as_str()
-            },
+            status_buf.as_str(),
         )?;
         self.draw_header_pill(
             target,
@@ -681,32 +741,8 @@ impl ThemeColors {
             self.draw_hyperfocal_bar(target, vm)?;
         }
 
-        // Non-blocking post-shot "SAVING STILL..." progress bar when a shot is processing
-        if vm.capture_busy_frames > 0 && vm.capture_total_frames > 0 {
-            let done = vm
-                .capture_total_frames
-                .saturating_sub(vm.capture_busy_frames) as u32;
-            let total = vm.capture_total_frames as u32;
-            let bar_w = ((done * 212) / total.max(1)).min(212);
-            Self::draw_box(
-                target,
-                240,
-                52,
-                240,
-                38,
-                self.panel_bg,
-                Some(self.accent_amber),
-            )?;
-            let mut lbl = StackStr::<28>::new();
-            let s_whole = vm.estimated_shot_ms / 1000;
-            let s_tenth = (vm.estimated_shot_ms % 1000) / 100;
-            let _ = write!(lbl, "SAVING STILL ~{}.{}s", s_whole, s_tenth);
-            Self::draw_text(target, 254, 70, self.accent_amber, lbl.as_str())?;
-            Self::draw_box(target, 254, 78, 212, 6, self.border, None)?;
-            if bar_w > 0 {
-                Self::draw_box(target, 254, 78, bar_w, 6, self.accent_cyan, None)?;
-            }
-        }
+        // Actionable shutter-blocked or non-blocking post-shot "SAVING STILL..." banner
+        self.draw_capture_state_banner(target, vm)?;
 
         // Live 16-bin histogram in top-right below status bar
         let hx = 560;
@@ -1257,6 +1293,62 @@ impl ThemeColors {
             _ => "DIAL:<->  DISP:SAVE  RST:SLOT",
         };
         Self::draw_text(target, 374, 474, self.accent_cyan, footer)?;
+        Ok(())
+    }
+
+    fn draw_capture_state_banner<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        target: &mut D,
+        vm: &UiViewModel,
+    ) -> Result<(), D::Error> {
+        match vm.capture_ui_state() {
+            CaptureUiState::RollComplete { used, limit } => {
+                Self::draw_box(target, 180, 52, 360, 38, self.panel_bg, Some(self.clip_red))?;
+                let mut lbl = StackStr::<38>::new();
+                let _ = write!(lbl, "ROLL FULL ({}/{}): NEW ROLL", used, limit);
+                Self::draw_text(target, 196, 76, self.clip_red, lbl.as_str())?;
+            }
+            CaptureUiState::AdvanceRequired { used, limit } => {
+                Self::draw_box(
+                    target,
+                    180,
+                    52,
+                    360,
+                    38,
+                    self.panel_bg,
+                    Some(self.accent_amber),
+                )?;
+                let mut lbl = StackStr::<38>::new();
+                let _ = write!(lbl, "ADVANCE REQUIRED ({}/{})", used, limit);
+                Self::draw_text(target, 206, 76, self.accent_amber, lbl.as_str())?;
+            }
+            CaptureUiState::Writing => {
+                let done = vm
+                    .capture_total_frames
+                    .saturating_sub(vm.capture_busy_frames) as u32;
+                let total = vm.capture_total_frames as u32;
+                let bar_w = ((done * 212) / total.max(1)).min(212);
+                Self::draw_box(
+                    target,
+                    240,
+                    52,
+                    240,
+                    38,
+                    self.panel_bg,
+                    Some(self.accent_amber),
+                )?;
+                let mut lbl = StackStr::<28>::new();
+                let s_whole = vm.estimated_shot_ms / 1000;
+                let s_tenth = (vm.estimated_shot_ms % 1000) / 100;
+                let _ = write!(lbl, "WRITING STILL ~{}.{}s", s_whole, s_tenth);
+                Self::draw_text(target, 250, 70, self.accent_amber, lbl.as_str())?;
+                Self::draw_box(target, 254, 78, 212, 6, self.border, None)?;
+                if bar_w > 0 {
+                    Self::draw_box(target, 254, 78, bar_w, 6, self.accent_cyan, None)?;
+                }
+            }
+            CaptureUiState::Ready | CaptureUiState::Saved => {}
+        }
         Ok(())
     }
 

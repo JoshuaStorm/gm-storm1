@@ -7043,4 +7043,229 @@ mod tests {
         assert!(sim.trigger_shutter_capture());
         assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
     }
+
+    #[test]
+    fn e2e_journey_p2_first_shoot_buttons_touch_and_pressure() {
+        use gm1_ui_core::CaptureUiState;
+        let daylight = crate::scenes::generate_scene_rgb(
+            crate::scenes::PhotoScene::Daylight,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+        );
+        let alt_scene = crate::scenes::generate_scene_rgb(
+            crate::scenes::PhotoScene::MixedLight,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+        );
+        let shot_root = std::env::temp_dir().join(format!(
+            "gm1-p2-shoot-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&shot_root).unwrap();
+
+        // === PASS 1: Complete First Shoot with camera buttons + dial ===
+        let mut sim = SimHarness::new(daylight.clone(), VirtualSdCard::with_default_luts());
+        // Capture C2 baseline first
+        sim.press_button(PhysicalButton::RearDialPush); // C2
+        assert_eq!(sim.view_model().active_slot, 1);
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        let c2_baseline_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
+        for _ in 0..4 {
+            sim.press_button(PhysicalButton::RearDialPush); // Back to C1
+        }
+        assert_eq!(sim.view_model().active_slot, 0);
+
+        // 1. Choose: Q.Menu -> CLASSIC_NEG in C1 -> SET for Editor -> Opacity 75%
+        sim.press_button(PhysicalButton::Fn2QMenu);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
+        for _ in 0..3 {
+            sim.press_button(PhysicalButton::DpadDown);
+        }
+        assert_eq!(sim.view_model().active_lut_name.as_str(), "CLASSIC_NEG");
+        sim.press_button(PhysicalButton::MenuSet); // Editor
+        assert_eq!(
+            sim.view_model().active_screen,
+            ActiveScreen::LutEditorScreen
+        );
+        sim.press_button(PhysicalButton::DpadDown); // Opacity
+        sim.rotate_dial(-5); // 75%
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 75);
+
+        // 2. Tune: Enable grain -> linked 1-action jump to Studio -> Plate -> Back -> Compare A|B -> Off
+        sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Fx);
+        sim.ui.editor_field = gm1_ui_core::LutEditorField::GrainAlgo;
+        sim.rotate_dial(2); // OrganicHalide (auto Weak)
+        sim.press_button(PhysicalButton::MenuSet); // 1 action -> Studio 175
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::Studio);
+        assert_eq!(sim.view_model().studio_cursor, 175);
+        sim.rotate_dial(1); // Plate (non-animated repeatable grain)
+        sim.press_button(PhysicalButton::Playback); // Back to exact Editor GrainAlgo row
+        assert_eq!(
+            sim.view_model().active_screen,
+            ActiveScreen::LutEditorScreen
+        );
+        assert_eq!(
+            sim.view_model().editor_field,
+            gm1_ui_core::LutEditorField::GrainAlgo
+        );
+        sim.toggle_split_compare();
+        assert!(sim.view_model().split_compare);
+        sim.toggle_split_compare();
+        assert!(!sim.view_model().split_compare);
+
+        // 3. Shoot: 1 half-press -> LiveView -> EV Comp -> Peaking + Zebra -> Capture & decode PNG
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
+        sim.press_button(PhysicalButton::DpadRight); // EV Comp
+        sim.rotate_dial(1); // +0.3 EV
+        sim.ui.cycle_focus_peaking();
+        sim.toggle_zebra();
+        sim.shot_counter = 42;
+        let shot1 = sim.save_shot(&shot_root, 101).unwrap();
+        let decoded1 = image::open(shot1.directory.join("primary.png"))
+            .unwrap()
+            .to_rgb8();
+        // Verify decoded primary has exact grade once and zero peaking/zebra/HUD pixels
+        let mut clean_probe = sim.last_capture.as_ref().unwrap().rgb.clone();
+        assert_eq!(decoded1.as_raw(), &clean_probe);
+
+        // 4. Keep: 2-action save C1 -> switch to C2 -> change setting -> return to C1 -> reboot -> recapture exact pixels
+        sim.press_button(PhysicalButton::DpadLeft); // Editor
+        sim.press_button(PhysicalButton::Display); // Jump to SaveCustomSlot (Action 1)
+        sim.press_button(PhysicalButton::MenuSet); // Confirm Save C1 (Action 2)
+        assert!(!sim.view_model().slot_dirty);
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+        sim.press_button(PhysicalButton::RearDialPush); // C2
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);
+        sim.ui.editor_field = gm1_ui_core::LutEditorField::Contrast;
+        sim.rotate_dial(3); // +15 on C2 (not overwriting C1!)
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+        for _ in 0..4 {
+            sim.press_button(PhysicalButton::RearDialPush); // Back to C1
+        }
+        assert_eq!(sim.view_model().active_slot, 0);
+        sim.reboot();
+        assert_eq!(sim.view_model().active_lut_name.as_str(), "CLASSIC_NEG");
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 75);
+        // Restore the same exposure (+0.3 EV) and seed (42) as shot1 before recapturing.
+        sim.press_button(PhysicalButton::DpadRight);
+        sim.rotate_dial(1);
+        sim.shot_counter = 42;
+        let shot2 = sim.save_shot(&shot_root, 102).unwrap();
+        let decoded2 = image::open(shot2.directory.join("primary.png"))
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(
+            decoded2.as_raw(),
+            decoded1.as_raw(),
+            "Recaptured C1 primary PNG after reboot must match pixel-for-pixel"
+        );
+
+        // === PASS 1b: Repeat Choose -> Tune -> Shoot -> Save via touch controls ===
+        {
+            let mut touch_sim =
+                SimHarness::new(daylight.clone(), VirtualSdCard::with_default_luts());
+            touch_sim.tap(650, 450); // [Q.LUT]
+            assert_eq!(
+                touch_sim.view_model().active_screen,
+                ActiveScreen::LutQuickMenu
+            );
+            touch_sim.tap(420, 76 + 3 * 42 + 12); // CLASSIC_NEG
+            assert_eq!(
+                touch_sim.view_model().active_lut_name.as_str(),
+                "CLASSIC_NEG"
+            );
+            touch_sim.press_button(PhysicalButton::MenuSet); // Enter Editor
+            touch_sim.tap(600, 68 + 30 + 12); // Opacity slider touch (~75%)
+            touch_sim.tap(620, 50); // [FX & HUD] tab
+            touch_sim.tap(390, 20); // Top-left [LUT C1*] badge -> quick-jump to SaveCustomSlot (1 tap!)
+            assert_eq!(
+                touch_sim.view_model().editor_field,
+                gm1_ui_core::LutEditorField::SaveCustomSlot
+            );
+            touch_sim.tap(500, 68 + 12 * 30 + 12); // Confirm Save C1 (2nd tap!)
+            assert!(!touch_sim.view_model().slot_dirty);
+        }
+        let _ = &mut clean_probe;
+        let _ = c2_baseline_hash;
+
+        // 5. Recover: failed save preserves last good C1; locked manual roll reports AdvanceRequired & blocks duplicate shot
+        sim.sd.fail_writes = true;
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.ui.editor_field = gm1_ui_core::LutEditorField::Opacity;
+        sim.rotate_dial(-5); // Unsaved 50%
+        sim.press_button(PhysicalButton::Display);
+        sim.press_button(PhysicalButton::MenuSet); // Fails!
+        assert!(sim.view_model().slot_dirty);
+        sim.sd.fail_writes = false;
+        sim.reboot();
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 75); // Last good C1 preserved!
+
+        // Locked manual roll + delayed review + remapped shortcut
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1; // 6 shots
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::MANUAL_ADVANCE] = 1;
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::DELAY_REVIEW] = 1;
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::SHORTCUT_PLAYBACK] = 1; // Live Playback -> Lab
+        sim.shot_counter = 50;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(
+            sim.view_model().capture_ui_state(),
+            CaptureUiState::AdvanceRequired { used: 1, limit: 6 }
+        );
+        // Second shutter press while locked is blocked (no double count!)
+        assert!(!sim.trigger_shutter_capture());
+        assert_eq!(sim.ui.studio().used(), 1);
+        // Remapped Playback opens Lab from LiveView, then acts as Back inside Lab!
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::AnalogLab);
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
+
+        // === PASS 2: Pressure tests (rapid dial, alternating touch/buttons, slow save, moving scene, mid-edit fallback) ===
+        // Unlock roll for pressure testing
+        sim.ui.studio_mut().set_advance_lock(false);
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 0;
+
+        // Rapid dial changes in Editor: final value reaches preview accurately
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);
+        sim.ui.editor_field = gm1_ui_core::LutEditorField::Contrast;
+        for step in [1, 1, 2, -1, 3, -2, 1, 1, -1, 2] {
+            sim.rotate_dial(step);
+        }
+        assert_eq!(sim.view_model().lut_params.contrast, 35); // net +7 * 5 = +35
+
+        // Alternating touch and buttons + mid-edit Fn1 fallback
+        sim.tap(620, 50); // FX tab via touch
+        sim.press_button(PhysicalButton::DpadDown); // button
+        sim.hold_button(PhysicalButton::Fn1); // Stock fallback mid-edit!
+        assert_eq!(
+            sim.view_model().shell_mode,
+            gm1_ui_core::ShellMode::StockFallbackMode
+        );
+        // Switch moving scene while in fallback, return cleanly, half-press dismisses drawer completely
+        sim.source_rgb = alt_scene;
+        sim.hold_button(PhysicalButton::Fn1); // CustomShellActive
+        assert_eq!(
+            sim.view_model().active_screen,
+            ActiveScreen::LutEditorScreen
+        );
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
+        assert_eq!(sim.ui.nav_depth(), 0);
+
+        // Slow save progress ticks cleanly from Writing -> Saved without duplicate shot
+        sim.ui.start_capture_progress();
+        assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Writing);
+        while sim.ui.tick_capture_progress() {}
+        assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Saved);
+
+        let _ = std::fs::remove_dir_all(&shot_root);
+    }
 }

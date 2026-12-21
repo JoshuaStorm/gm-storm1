@@ -780,6 +780,16 @@ impl Default for FocusPoint {
     }
 }
 
+/// Prioritized shutter & capture status rendered where the photographer looks before shooting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureUiState {
+    Ready,
+    Writing,
+    Saved,
+    AdvanceRequired { used: u8, limit: u8 },
+    RollComplete { used: u8, limit: u8 },
+}
+
 /// Pure, immutable frame snapshot passed to `gm1-ui-theme::ThemeRenderer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiViewModel {
@@ -834,6 +844,30 @@ pub struct UiViewModel {
     pub level_enabled: bool,
     pub roll_tenths_deg: i16,
     pub status_toast: FixedName,
+}
+
+impl UiViewModel {
+    /// Returns the prioritized shutter/capture state (`RollComplete` / `AdvanceRequired` > `Writing` > `Saved` > `Ready`).
+    pub fn capture_ui_state(&self) -> CaptureUiState {
+        let limit = self.studio.limit();
+        let used = self.studio.used();
+        if limit > 0 {
+            if used >= limit {
+                return CaptureUiState::RollComplete { used, limit };
+            }
+            if self.studio.locked() {
+                return CaptureUiState::AdvanceRequired { used, limit };
+            }
+        }
+        if self.capture_busy_frames > 0 && self.capture_total_frames > 0 {
+            return CaptureUiState::Writing;
+        }
+        let toast = self.status_toast.as_str();
+        if toast.starts_with("STILL SAVED") || toast.starts_with("SAVED ") {
+            return CaptureUiState::Saved;
+        }
+        CaptureUiState::Ready
+    }
 }
 
 /// Saved screen and cursor state pushed onto the heap-free navigation return stack.
@@ -1587,10 +1621,10 @@ impl UiController {
         if (560..=706).contains(&x) && ((54..=108).contains(&y) || (112..=134).contains(&y)) {
             return UiSideEffect::None;
         }
-        // Drawn capture-busy banner (240..480, 52..90).
-        if self.capture_busy_frames > 0
-            && self.capture_total_frames > 0
-            && (240..=480).contains(&x)
+        // Drawn capture-busy or shutter-blocked banner (180..540, 52..90).
+        if ((self.capture_busy_frames > 0 && self.capture_total_frames > 0)
+            || self.studio().locked())
+            && (180..=540).contains(&x)
             && (52..=90).contains(&y)
         {
             return UiSideEffect::None;

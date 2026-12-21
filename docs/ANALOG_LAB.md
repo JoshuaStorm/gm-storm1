@@ -6,7 +6,7 @@ Run the simulator with a photograph.
 cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
 ```
 
-Press **A** or tap **LAB** in the Glitch Rack. On the camera input map, hold **DISP**. Press **D** or tap the page title to advance. Use up/down to select, left/right or brackets to adjust, Enter to zero one setting, and Backspace to return to the rack. Tap the left or right side of a row to decrease or increase it. RESET clears the lab settings for the current slot. The roll counter survives a settings reset. Use **C** for a simulated shutter event, **N/P** to change photos and **V** to toggle the focus distance display.
+Press **A** or tap **LAB** in the Glitch Rack. On the camera input map, hold **DISP**. Press **D** or tap the page title to advance. Use up/down to select, left/right or brackets to adjust, Enter to zero one setting, **Backspace** / **Esc** to retrace back to the caller (live view when opened directly, or Glitch Rack when opened from the rack), and **Space** (shutter half-press) to return straight to live view without firing or resetting. Tap the left or right side of a row to decrease or increase it. **RST LAB** clears the lab settings for the current slot while preserving the roll counter. Use **C** for a simulated shutter event, **N** / **P** to change photos (navigation only — never exports a file), **K** for focus peaking, **W** for highlight zebra, **O** for a 1:1 print proof, **G** to freeze a `.gm1r` recipe, **V** to toggle the focus distance display, and `--keys` to print the complete desktop shortcut guide.
 
 ## First experiments
 
