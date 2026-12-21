@@ -5283,7 +5283,9 @@ mod tests {
             .get_bytes("/PRIVATE/LUMIX/LUTS/CUSTOM/CUSTOM_C1.cube")
             .is_some());
 
-        // Return to Live View and capture baseline hash
+        // Return via Back: retraces entry route (Editor -> QuickMenu -> LiveView)
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
         sim.press_button(PhysicalButton::Playback);
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
 
@@ -6729,5 +6731,91 @@ mod tests {
         assert_eq!(sim.ui.ext().lens_profile, LensProfile::Off);
         assert_eq!(sim.ui.ext().aspect_ratio, None);
         assert_eq!(sim.ui.ext().reactive.patch, ReactivePatch::Off);
+    }
+
+    #[test]
+    fn e2e_journey_p0_predictable_controls_navigation_and_touch_hygiene() {
+        let mut sim = SimHarness::new(
+            generate_test_scene_rgb(),
+            VirtualSdCard::with_default_luts(),
+        );
+        // Baseline clean shutter image before any HUD/menu navigation
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        let baseline_clean_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
+
+        // 1. Direct exposure target selection & visibility before first dial turn
+        sim.press_button(PhysicalButton::DpadUp); // ISO
+        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
+        let iso_hud_hash = sim.framebuffer().pixel_hash();
+        sim.press_button(PhysicalButton::DpadDown); // Aperture
+        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Aperture);
+        assert_ne!(sim.framebuffer().pixel_hash(), iso_hud_hash);
+
+        // 2. Full tool chain & Back retracing with cursor + dial target restoration
+        sim.press_button(PhysicalButton::Fn2QMenu);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
+        sim.press_button(PhysicalButton::MenuSet);
+        assert_eq!(
+            sim.view_model().active_screen,
+            ActiveScreen::LutEditorScreen
+        );
+        sim.tap(620, 50); // FX & HUD tab
+        sim.tap(500, 68 + 6 * 30 + 12); // GlitchRack [OPEN >]
+        assert_eq!(
+            sim.view_model().active_screen,
+            ActiveScreen::GlitchRackScreen
+        );
+        sim.tap(540, 15); // [LAB]
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::AnalogLab);
+        sim.tap(575, 459); // [STUDIO]
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::Studio);
+
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::AnalogLab);
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(
+            sim.view_model().active_screen,
+            ActiveScreen::GlitchRackScreen
+        );
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(
+            sim.view_model().active_screen,
+            ActiveScreen::LutEditorScreen
+        );
+        assert_eq!(sim.view_model().editor_tab, gm1_ui_core::EditorTab::Fx);
+        assert_eq!(
+            sim.view_model().editor_field,
+            gm1_ui_core::LutEditorField::GlitchRack
+        );
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
+        sim.press_button(PhysicalButton::Playback);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
+        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Aperture);
+
+        // 3. One half-press from Studio returns to LiveView without firing or saving
+        sim.hold_button(PhysicalButton::Display); // Lab
+        sim.hold_button(PhysicalButton::Display); // Studio
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::Studio);
+        let shots_before = sim.shot_counter;
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
+        assert_eq!(sim.shot_counter, shots_before);
+
+        // 4. Touch on HUD labels/histogram/hyperfocal bar never moves AF point
+        let fp = sim.view_model().focus_point;
+        for (x, y) in [(380, 20), (600, 80), (600, 120), (300, 412)] {
+            sim.tap(x, y);
+            assert_eq!(sim.view_model().focus_point, fp);
+        }
+
+        // 5. Clean shutter image remains completely unaffected by HUD/menu navigation
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(
+            sim.last_capture.as_ref().unwrap().pixel_hash(),
+            baseline_clean_hash
+        );
     }
 }

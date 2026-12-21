@@ -1,7 +1,5 @@
 //! Per-slot photographic tools. Separate CRC sector preserves STM1 compatibility.
-use super::{
-    crc32_ieee, ActiveScreen, CameraAction, Crc32, UiController, UiSideEffect, CUSTOM_SLOT_COUNT,
-};
+use super::{crc32_ieee, CameraAction, Crc32, UiController, UiSideEffect, CUSTOM_SLOT_COUNT};
 
 pub const PAGES: &[&str] = &[
     "EXPOSURE",
@@ -582,9 +580,8 @@ impl UiController {
             | TouchAt {
                 x: 360..=450,
                 y: 0..=39,
-            }
-            | ShutterHalfPress => {
-                self.active_screen = ActiveScreen::LiveViewHud;
+            } => {
+                self.pop_screen();
                 return UiSideEffect::None;
             }
             ToggleQuickMenuMode
@@ -1027,7 +1024,7 @@ fn golden_five_bank_sector_and_legacy_decoding_are_pinned() {
 #[test]
 fn halation_page_edits_only_tuning_bytes_and_resets() {
     let mut ui = UiController {
-        active_screen: ActiveScreen::Studio,
+        active_screen: super::ActiveScreen::Studio,
         studio_cursor: 170,
         ..UiController::default()
     };
