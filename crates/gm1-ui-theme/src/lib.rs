@@ -427,6 +427,24 @@ impl ThemeColors {
         }
     }
 
+    fn draw_split_badges<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        target: &mut D,
+    ) -> Result<(), D::Error> {
+        Self::draw_box(target, 296, 48, 56, 22, self.bg_bar, Some(self.border))?;
+        Self::draw_text_bg(target, 306, 64, self.text_white, self.bg_bar, "ORIG")?;
+        Self::draw_box(
+            target,
+            368,
+            48,
+            66,
+            22,
+            self.bg_bar,
+            Some(self.accent_amber),
+        )?;
+        Self::draw_text_bg(target, 378, 64, self.accent_amber, self.bg_bar, "GRADE")
+    }
+
     fn draw_split_pill<D: DrawTarget<Color = Rgb888>>(
         &self,
         target: &mut D,
@@ -523,10 +541,12 @@ impl ThemeColors {
         };
         let max_name = if grain_tag.is_empty() { 14 } else { 10 };
         let name = Self::truncate_ascii(vm.active_lut_name.as_str(), max_name);
+        let dirty = if vm.slot_dirty { "*" } else { "" };
         let _ = write!(
             badge,
-            "C{} | {} [{}] {}%{}",
+            "C{}{} | {} [{}] {}%{}",
             vm.active_slot + 1,
+            dirty,
             name,
             mode_tag,
             vm.lut_params.opacity_pct,
@@ -559,6 +579,7 @@ impl ThemeColors {
             )?;
             if vm.split_compare {
                 self.draw_split_pill(target, true)?;
+                self.draw_split_badges(target)?;
             }
             Self::draw_box(target, 10, 442, 376, 28, self.bg_bar, Some(self.border))?;
             let mut exp = StackStr::<44>::new();
@@ -645,6 +666,9 @@ impl ThemeColors {
         )?;
         self.draw_header_pill(target, 584, 56, vm.zebra_enabled, "ZEB")?;
         self.draw_split_pill(target, vm.split_compare)?;
+        if vm.split_compare {
+            self.draw_split_badges(target)?;
+        }
         self.draw_focus_reticle(target, vm.focus_point)?;
 
         // Electronic Level (Horizon Gauge) centered on Live View
@@ -975,8 +999,13 @@ impl ThemeColors {
             Some(self.border),
         )?;
         let mut hdr = StackStr::<16>::new();
-        let _ = write!(hdr, "LUT C{}", vm.active_slot + 1);
-        Self::draw_text(target, 374, 26, self.accent_cyan, hdr.as_str())?;
+        let _ = write!(
+            hdr,
+            "LUT C{}{}",
+            vm.active_slot + 1,
+            if vm.slot_dirty { "*" } else { "" }
+        );
+        Self::draw_text(target, 370, 26, self.accent_cyan, hdr.as_str())?;
 
         // 16 MP CPU processing targets: Street <250 ms, Film <1 s, Darkroom otherwise.
         let ms = vm.estimated_shot_ms;
@@ -1151,7 +1180,12 @@ impl ThemeColors {
                 }
                 LutEditorField::SaveCustomSlot => {
                     is_action_row = true;
-                    let _ = write!(val, "[SET:SAVE C{}]", vm.active_slot + 1);
+                    let _ = write!(
+                        val,
+                        "[SET:SAVE C{}{}]",
+                        vm.active_slot + 1,
+                        if vm.slot_dirty { "*" } else { "" }
+                    );
                 }
                 LutEditorField::UiPalette => {
                     let _ = write!(val, "{}", vm.ui_palette.label());
@@ -1212,13 +1246,17 @@ impl ThemeColors {
                 Self::draw_text(target, 514, y + 19, color, val.as_str())?;
             }
         }
-        // Bottom action hint bar clarifying SET and RST scope
+        // Bottom action hint bar clarifying linked Studio jumps, Save destination, and RST scope
         let footer = match vm.editor_field {
-            LutEditorField::SaveCustomSlot => "DIAL:SLOT  SET:SAVE SLOT  BACK",
-            LutEditorField::GlitchRack => "SET:OPEN RACK  RST:SLOT  BACK",
-            _ => "DIAL:<->  RST:SLOT  BACK:RET",
+            LutEditorField::SaveCustomSlot => "SET:SAVE SLOT+CUBE  DIAL:SLOT",
+            LutEditorField::GlitchRack => "SET:OPEN RACK  DISP:SAVE  BACK",
+            LutEditorField::GrainAlgo
+            | LutEditorField::GrainStrength
+            | LutEditorField::GrainSize => "SET:GRAIN STUDIO  DISP:SAVE",
+            LutEditorField::Halation => "SET:HALO STUDIO   DISP:SAVE",
+            _ => "DIAL:<->  DISP:SAVE  RST:SLOT",
         };
-        Self::draw_text(target, 376, 474, self.accent_cyan, footer)?;
+        Self::draw_text(target, 374, 474, self.accent_cyan, footer)?;
         Ok(())
     }
 
@@ -1488,13 +1526,47 @@ impl ThemeColors {
                 Self::draw_text(target, 566, y + 24, color, val_buf.as_str())?;
             }
         }
-        let set_hint = match Studio::setting_index(vm.studio_cursor) {
-            Some(158) => "SET:RANDOM  DISP:PG",
-            Some(163) => "SET:ADVANCE DISP:PG",
-            Some(164) => "SET:NEW ROLL DISP:PG",
-            _ => "SET:RST VAL DISP:PG",
+        let mut hint_buf = StackStr::<32>::new();
+        let hint_color = if (170..=174).contains(&vm.studio_cursor) {
+            if vm.lut_params.halation == gm1_lut::HalationMode::Off {
+                let _ = write!(hint_buf, "HALO:OFF [Q/TAP:ON]");
+                self.accent_amber
+            } else {
+                let _ = write!(
+                    hint_buf,
+                    "HALO:{} [Q:OFF]",
+                    Self::truncate_ascii(vm.lut_params.halation.label(), 8)
+                );
+                self.af_lock_green
+            }
+        } else if (175..=177).contains(&vm.studio_cursor) {
+            let grain_on = vm.lut_params.grain_algo != GrainAlgorithm::Off
+                && vm.lut_params.grain_strength != GrainStrength::Off;
+            if !grain_on {
+                let _ = write!(hint_buf, "GRAIN:OFF [Q/TAP:ON]");
+                self.accent_amber
+            } else {
+                let _ = write!(
+                    hint_buf,
+                    "GRAIN:{} [Q:OFF]",
+                    Self::truncate_ascii(vm.lut_params.grain_algo.label(), 8)
+                );
+                self.af_lock_green
+            }
+        } else if page == 15 && vm.studio.0[Studio::BRACKET] > 0 {
+            let _ = write!(hint_buf, "BRACKET:ISOLATED LOOKS");
+            self.accent_amber
+        } else {
+            let s = match Studio::setting_index(vm.studio_cursor) {
+                Some(158) => "SET:RANDOM  DISP:PG",
+                Some(163) => "SET:ADVANCE DISP:PG",
+                Some(164) => "SET:NEW ROLL DISP:PG",
+                _ => "SET:RST VAL DISP:PG",
+            };
+            let _ = write!(hint_buf, "{}", s);
+            self.accent_cyan
         };
-        Self::draw_text(target, 374, 466, self.accent_cyan, set_hint)?;
+        Self::draw_text(target, 374, 466, hint_color, hint_buf.as_str())?;
         Self::draw_box(target, 632, 446, 80, 28, self.bg_bar, Some(self.border))?;
         Self::draw_text_bg(target, 642, 466, self.accent_amber, self.bg_bar, "RST PG")
     }
@@ -1544,13 +1616,12 @@ impl ThemeColors {
                 Self::draw_text(target, 565, y + 24, color, value.as_str())?;
             }
         }
-        Self::draw_text(
-            target,
-            372,
-            466,
-            self.accent_cyan,
-            vm.preview_quality.label(),
-        )?;
+        let q_lbl = match vm.preview_quality {
+            gm1_lut::lab::Quality::Live => "LIVE:BASE",
+            gm1_lut::lab::Quality::Enhanced => "ENH:180P",
+            gm1_lut::lab::Quality::Proof => "PROOF:FULL",
+        };
+        Self::draw_text(target, 372, 466, self.accent_cyan, q_lbl)?;
         Self::draw_text(target, 534, 466, self.text_white, "STUDIO")?;
         Self::draw_box(target, 632, 446, 80, 28, self.bg_bar, Some(self.border))?;
         Self::draw_text_bg(target, 638, 466, self.accent_amber, self.bg_bar, "RST LAB")?;

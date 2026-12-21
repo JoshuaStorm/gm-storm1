@@ -39,6 +39,16 @@ pub fn draw<D: DrawTarget<Color = Rgb888>>(
             }
         }
     } else if studio.browser() {
+        target.fill_solid(
+            &Rectangle::new(Point::new(0, 42), Size::new(360, 18)),
+            Rgb888::new(18, 16, 24),
+        )?;
+        let banner = if gm1_lut::local::active(&studio.0) {
+            "ISOLATED LOOKS (PRIMARY ALSO HAS LOCAL)"
+        } else {
+            "ISOLATED LOOKS (INPUT PREVIEW ONLY)"
+        };
+        Text::new(banner, Point::new(8, 54), style).draw(target)?;
         for (i, &name) in PROFILES[1..].iter().enumerate() {
             let x0 = i % 2 * 180;
             let y0 = 60 + i / 2 * 120;

@@ -571,9 +571,57 @@ impl UiController {
     pub fn studio_mut(&mut self) -> &mut Studio {
         &mut self.tools.0[(self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1)]
     }
+    /// Directly enables or disables the parent Editor prerequisite (Halation or Grain)
+    /// from Studio page 17 (`HALATION + GRAIN`), mutating the same slot settings with no duplicate copy.
+    pub fn toggle_studio_prerequisite(&mut self) -> UiSideEffect {
+        let cur = usize::from(self.studio_cursor);
+        if (170..=174).contains(&cur) {
+            let p = &mut self.active_slot_mut().params;
+            p.halation = if p.halation == gm1_lut::HalationMode::Off {
+                gm1_lut::HalationMode::Subtle
+            } else {
+                gm1_lut::HalationMode::Off
+            };
+            self.mark_active_slot_dirty();
+            return UiSideEffect::LutParamsChanged;
+        }
+        if (175..=177).contains(&cur) {
+            let p = &mut self.active_slot_mut().params;
+            let active = p.grain_algo != gm1_lut::GrainAlgorithm::Off
+                && p.grain_strength != gm1_lut::GrainStrength::Off;
+            if active {
+                p.grain_algo = gm1_lut::GrainAlgorithm::Off;
+                p.grain_strength = gm1_lut::GrainStrength::Off;
+            } else {
+                if p.grain_algo == gm1_lut::GrainAlgorithm::Off {
+                    p.grain_algo = gm1_lut::GrainAlgorithm::OrganicHalide;
+                }
+                if p.grain_strength == gm1_lut::GrainStrength::Off {
+                    p.grain_strength = gm1_lut::GrainStrength::Weak;
+                }
+            }
+            self.mark_active_slot_dirty();
+            return UiSideEffect::LutParamsChanged;
+        }
+        UiSideEffect::None
+    }
+
     pub(super) fn handle_studio(&mut self, action: CameraAction) -> UiSideEffect {
         use CameraAction::*;
         let n = PAGES.len() * 10;
+        let cur_before = usize::from(self.studio_cursor);
+        if (170..=177).contains(&cur_before)
+            && matches!(
+                action,
+                OpenLutQuickMenu
+                    | TouchAt {
+                        x: 370..=626,
+                        y: 440..=479
+                    }
+            )
+        {
+            return self.toggle_studio_prerequisite();
+        }
         let cursor = &mut self.studio_cursor;
         let delta = match action {
             Back

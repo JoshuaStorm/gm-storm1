@@ -37,6 +37,8 @@ pub const CUSTOM_LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/CUSTOM/";
 #[derive(Default, Clone)]
 pub struct VirtualSdCard {
     files: BTreeMap<String, Vec<u8>>,
+    /// When true, all subsequent writes fail with `"card full"` (for E2E failure recovery tests).
+    pub fail_writes: bool,
 }
 
 impl VirtualSdCard {
@@ -134,6 +136,9 @@ impl StorageDriver for VirtualSdCard {
     }
 
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), Self::Error> {
+        if self.fail_writes {
+            return Err("card full");
+        }
         self.files.insert(path.to_string(), data.to_vec());
         Ok(())
     }
@@ -1020,7 +1025,7 @@ impl SimHarness {
                 self.rebake_lut();
             }
             UiSideEffect::SaveCustomLutAndConfig { slot } => {
-                // Persist baked custom .cube and STORM1_CFG.BIN
+                // Transactionally persist baked custom .cube + editable slot sectors; roll back on error.
                 let mut cube_text = String::new();
                 let mut copy = self.working_lut.clone();
                 let lut = Lut3DQ12 {
@@ -1032,13 +1037,46 @@ impl SimHarness {
                 let title = format!("CUSTOM_C{}", slot + 1);
                 let _ = serialize_cube_33(&lut, &title, &mut cube_text);
                 let custom_path = format!("{CUSTOM_LUT_DIR}{title}.cube");
-                let _ = self.sd.write_file(&custom_path, cube_text.as_bytes());
+                let prev_cube = self.sd.files.get(&custom_path).cloned();
+                let prev_cfg = self.sd.files.get(CFG_PATH).cloned();
+                let prev_tools = self.sd.files.get(TOOLS_PATH).cloned();
+                let prev_ext = self.sd.files.get(EXT_PATH).cloned();
+
                 let cfg_bytes = self.ui.config.encode();
-                let _ = self.sd.write_file(CFG_PATH, &cfg_bytes);
-                let _ = self.sd.write_file(TOOLS_PATH, &self.ui.tools.encode());
-                if !self.ui.ext.is_neutral() || self.sd.get_bytes(EXT_PATH).is_some() {
-                    let _ = self.sd.write_file(EXT_PATH, &self.ui.ext.encode());
+                let tools_bytes = self.ui.tools.encode();
+                let write_ext = !self.ui.ext.is_neutral() || prev_ext.is_some();
+                let ext_bytes = self.ui.ext.encode();
+
+                let ok = self
+                    .sd
+                    .write_file(&custom_path, cube_text.as_bytes())
+                    .and_then(|()| self.sd.write_file(CFG_PATH, &cfg_bytes))
+                    .and_then(|()| self.sd.write_file(TOOLS_PATH, &tools_bytes))
+                    .and_then(|()| {
+                        if write_ext {
+                            self.sd.write_file(EXT_PATH, &ext_bytes)
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .is_ok();
+
+                if !ok {
+                    let restore = |files: &mut BTreeMap<String, Vec<u8>>,
+                                   path: &str,
+                                   prev: Option<Vec<u8>>| {
+                        if let Some(bytes) = prev {
+                            files.insert(path.to_string(), bytes);
+                        } else {
+                            files.remove(path);
+                        }
+                    };
+                    restore(&mut self.sd.files, &custom_path, prev_cube);
+                    restore(&mut self.sd.files, CFG_PATH, prev_cfg);
+                    restore(&mut self.sd.files, TOOLS_PATH, prev_tools);
+                    restore(&mut self.sd.files, EXT_PATH, prev_ext);
                 }
+                self.ui.mark_save_result(slot, ok);
             }
             UiSideEffect::CloneLookRequested => {
                 self.handle_clone_look_shortcut("CLONED_LOOK");
@@ -1588,19 +1626,12 @@ impl SimHarness {
             }
         }
 
-        if !self.shutter && gm1_ui_theme::scopes::active(scope) {
-            let graded;
-            let image = if scope[8] == 0 {
-                sample_input.as_ref().unwrap()
-            } else {
-                graded = self.frame.rgb.clone();
-                &graded
-            };
-            let _ = gm1_ui_theme::scopes::draw(&mut self.frame, scope, |x, y| {
-                let i = (720 * y + x) * 3;
-                image[i..i + 3].try_into().unwrap()
-            });
-        }
+        let scope_graded = if !self.shutter && gm1_ui_theme::scopes::active(scope) && scope[8] != 0
+        {
+            Some(self.frame.rgb.clone())
+        } else {
+            None
+        };
         // Live-view-only manual focus peaking overlay (never baked into saved stills)
         if self.ui.focus_peaking != gm1_ui_core::FocusPeakingMode::Off {
             gm1_ui_theme::apply_focus_peaking_rgb8(
@@ -1626,6 +1657,18 @@ impl SimHarness {
                     self.frame.rgb[p + 2] = 36;
                 }
             }
+        }
+        // Draw exposure scopes & readout after split compositing so SCOPE:IN / SCOPE:GRADE stays visible.
+        if !self.shutter && gm1_ui_theme::scopes::active(scope) {
+            let image = if scope[8] == 0 {
+                sample_input.as_ref().unwrap()
+            } else {
+                scope_graded.as_ref().unwrap()
+            };
+            let _ = gm1_ui_theme::scopes::draw(&mut self.frame, scope, |x, y| {
+                let i = (720 * y + x) * 3;
+                image[i..i + 3].try_into().unwrap()
+            });
         }
 
         // Update 16-bin luma histogram from graded live-view image
@@ -6817,5 +6860,187 @@ mod tests {
             sim.last_capture.as_ref().unwrap().pixel_hash(),
             baseline_clean_hash
         );
+    }
+
+    #[test]
+    fn e2e_journey_p1_linked_tuning_compare_and_predictable_slot_persistence() {
+        let scene = crate::scenes::generate_scene_rgb(
+            crate::scenes::PhotoScene::HighContrast,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+        );
+        let mut sim = SimHarness::new(scene, VirtualSdCard::with_default_luts());
+
+        // 1. Choose CLASSIC_NEG, apply contrast + local Grad ND mask + zebra
+        sim.press_button(PhysicalButton::Fn2QMenu);
+        sim.tap(420, 76 + 3 * 42 + 12); // CLASSIC_NEG
+        sim.press_button(PhysicalButton::MenuSet); // Editor
+        sim.press_button(PhysicalButton::DpadDown); // Opacity
+        sim.rotate_dial(-5); // 75%
+        sim.press_button(PhysicalButton::DpadDown); // Contrast
+        sim.rotate_dial(4); // +20
+
+        // Enable local Grad ND mask & Grade-sampled waveform scope in Studio
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::GRAD_ND] = 4; // -4 darken edge
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::SCOPE] = 3; // Waveform
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::SIGNAL_MODE] = 1; // GRADE
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+        sim.toggle_zebra();
+        assert!(sim.view_model().zebra_enabled);
+
+        // Clean shutter hash must be bit-identical regardless of split compare or HUD density!
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        let clean_ref = sim.last_capture.as_ref().unwrap().pixel_hash();
+
+        sim.toggle_split_compare();
+        let hud_split_hash = sim.framebuffer().pixel_hash();
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
+
+        sim.press_button(PhysicalButton::Display); // Minimal HUD
+        assert_ne!(sim.framebuffer().pixel_hash(), hud_split_hash);
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
+
+        sim.press_button(PhysicalButton::Display); // Clean HUD
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
+        sim.press_button(PhysicalButton::Display); // Full HUD
+        sim.toggle_split_compare(); // Split OFF
+
+        // Scope IN vs GRADE switches preview scope without altering clean capture
+        let scope_grade_hud = sim.framebuffer().pixel_hash();
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::SIGNAL_MODE] = 0; // IN
+        sim.render_frame();
+        assert_ne!(sim.framebuffer().pixel_hash(), scope_grade_hud);
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
+
+        // 2. Linked Grain -> Studio Plate -> Back & turning effect OFF restores clean_ref!
+        sim.press_button(PhysicalButton::DpadLeft); // Editor
+        sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Fx);
+        sim.ui.editor_field = gm1_ui_core::LutEditorField::GrainAlgo;
+        sim.press_button(PhysicalButton::MenuSet); // Linked jump -> Studio Grain seed (175)
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::Studio);
+        assert_eq!(sim.view_model().studio_cursor, 175);
+        sim.press_button(PhysicalButton::Fn2QMenu); // Enable Grain prerequisite
+        sim.rotate_dial(1); // Plate
+        sim.press_button(PhysicalButton::Playback); // Return to exact Editor GrainAlgo row
+        assert_eq!(
+            sim.view_model().active_screen,
+            ActiveScreen::LutEditorScreen
+        );
+        assert_eq!(
+            sim.view_model().editor_field,
+            gm1_ui_core::LutEditorField::GrainAlgo
+        );
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_ne!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
+
+        // Turn grain back OFF via Studio prerequisite toggle -> restores clean_ref bit-for-bit!
+        sim.press_button(PhysicalButton::MenuSet); // Studio 175
+        sim.press_button(PhysicalButton::Fn2QMenu); // Disable Grain prerequisite
+        sim.press_button(PhysicalButton::Playback);
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
+
+        // 3. 2-action Save from edited row (Display -> SET), C1 -> C2 -> C1, cancel, full card, corrupt sidecar & legacy reload
+        sim.press_button(PhysicalButton::Display); // Jump to SaveCustomSlot
+        assert_eq!(
+            sim.view_model().editor_field,
+            gm1_ui_core::LutEditorField::SaveCustomSlot
+        );
+        sim.press_button(PhysicalButton::MenuSet); // Confirm Save C1
+        assert!(!sim.view_model().slot_dirty);
+        let saved_cfg_bytes = sim.sd.get_bytes(CFG_PATH).unwrap().to_vec();
+
+        // Switch C1 -> C2, modify C2, save C2, switch back to C1 -> C1 remains editable & matches clean_ref (no double-apply!)
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+        sim.press_button(PhysicalButton::RearDialPush); // C2
+        assert_eq!(sim.view_model().active_slot, 1);
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);
+        sim.ui.editor_field = gm1_ui_core::LutEditorField::Opacity;
+        sim.rotate_dial(-10); // 50% on C2
+        sim.press_button(PhysicalButton::Display);
+        sim.press_button(PhysicalButton::MenuSet); // Save C2 (now active_slot=1 on SD, C1 still 75%/+20)
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+        for _ in 0..4 {
+            sim.press_button(PhysicalButton::RearDialPush); // Wrap C2 -> C3 -> C4 -> C5 -> C1
+        }
+        assert_eq!(sim.view_model().active_slot, 0);
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 75);
+        assert_eq!(sim.view_model().lut_params.contrast, 20);
+        // Save with C1 active so C1 is the active persisted slot before cancel / full-card tests.
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.press_button(PhysicalButton::Display);
+        sim.press_button(PhysicalButton::MenuSet);
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
+
+        // Cancel save: edit C1, jump to SaveCustomSlot, press Back instead of SET -> SD unchanged
+        let sd_before_cancel = sim.sd.get_bytes(CFG_PATH).unwrap().to_vec();
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.ui.editor_field = gm1_ui_core::LutEditorField::Opacity;
+        sim.rotate_dial(-5); // 75 -> 50% (unsaved!)
+        assert!(sim.view_model().slot_dirty);
+        sim.press_button(PhysicalButton::Display); // Jump to Save
+        sim.press_button(PhysicalButton::Playback); // Cancel!
+        assert_eq!(
+            sim.sd.get_bytes(CFG_PATH).unwrap(),
+            sd_before_cancel.as_slice()
+        );
+
+        // Full card failure: attempt Save -> rolls back atomically, preserves last valid slot on SD!
+        sim.sd.fail_writes = true;
+        sim.press_button(PhysicalButton::DpadLeft);
+        sim.press_button(PhysicalButton::Display);
+        sim.press_button(PhysicalButton::MenuSet);
+        assert!(sim.view_model().slot_dirty);
+        assert_eq!(
+            sim.view_model().status_toast.as_str(),
+            "SAVE ERR: KEPT PREV"
+        );
+        assert_eq!(
+            sim.sd.get_bytes(CFG_PATH).unwrap(),
+            sd_before_cancel.as_slice()
+        );
+        sim.sd.fail_writes = false;
+
+        // Reboot restores last valid C1 (75% opacity, +20 contrast) and C2 (50% opacity) cleanly without double-applying grade!
+        sim.reboot();
+        assert_eq!(sim.view_model().active_slot, 0);
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 75);
+        assert_eq!(sim.view_model().lut_params.contrast, 20);
+        assert_eq!(sim.ui.config.slots[1].params.opacity_pct, 50);
+        assert!(!sim.view_model().slot_dirty);
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
+
+        // Corrupt sidecar (STORM1_EXT.BIN) & legacy reload (missing EXT) preserve valid C1 slot!
+        sim.sd.files.insert(EXT_PATH.to_string(), vec![0xDE; 512]);
+        sim.reboot();
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 75);
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
+
+        sim.sd.files.remove(EXT_PATH);
+        let _ = saved_cfg_bytes;
+        sim.reboot();
+        assert_eq!(sim.view_model().lut_params.opacity_pct, 75);
+        sim.shot_counter = 42;
+        assert!(sim.trigger_shutter_capture());
+        assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
     }
 }

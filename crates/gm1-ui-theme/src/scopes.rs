@@ -288,7 +288,7 @@ fn draw_signal<D: DrawTarget<Color = Rgb888>>(
     let _ = write!(
         text,
         "{} +{} MIN {}",
-        if post == 0 { "IN" } else { "OUT" },
+        if post == 0 { "SCOPE:IN" } else { "SCOPE:GRADE" },
         255 - peak,
         low
     );
@@ -301,7 +301,7 @@ fn draw_signal<D: DrawTarget<Color = Rgb888>>(
     target.fill_solid(
         &embedded_graphics::primitives::Rectangle::new(
             Point::new(12, 52),
-            Size::new(190, if spot > 0 { 34 } else { 18 }),
+            Size::new(226, if spot > 0 { 34 } else { 18 }),
         ),
         Rgb888::new(17, 15, 29),
     )?;
