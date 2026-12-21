@@ -834,6 +834,37 @@ pub struct UiViewModel {
     pub status_toast: FixedName,
 }
 
+/// Saved screen and cursor state pushed onto the heap-free navigation return stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NavReturnEntry {
+    pub screen: ActiveScreen,
+    pub direct_focus: DirectControlFocus,
+    pub editor_tab: EditorTab,
+    pub editor_field: LutEditorField,
+    pub glitch_rack_tab: GlitchRackTab,
+    pub glitch_rack_layer: GlitchLayer,
+    pub lab_cursor: u8,
+    pub studio_cursor: u8,
+}
+
+impl Default for NavReturnEntry {
+    fn default() -> Self {
+        Self {
+            screen: ActiveScreen::LiveViewHud,
+            direct_focus: DirectControlFocus::None,
+            editor_tab: EditorTab::Grade,
+            editor_field: LutEditorField::BaseLut,
+            glitch_rack_tab: GlitchRackTab::Digital,
+            glitch_rack_layer: GlitchLayer::PixelSort,
+            lab_cursor: 0,
+            studio_cursor: 0,
+        }
+    }
+}
+
+/// Maximum nested tool return depth (`Live -> QMenu -> Editor -> Rack -> Lab -> Studio`).
+pub const NAV_STACK_CAP: usize = 6;
+
 /// Headless `#![no_std]` UI state machine.
 pub struct UiController {
     pub audio_level: u8,
@@ -845,6 +876,8 @@ pub struct UiController {
     pub mapper: InputMapper,
     pub shell_mode: ShellMode,
     pub active_screen: ActiveScreen,
+    nav_stack: [NavReturnEntry; NAV_STACK_CAP],
+    nav_depth: u8,
     pub splash_frame: u8,
     pub hud_density: HudDensity,
     pub split_compare: bool,
@@ -922,6 +955,8 @@ impl UiController {
             mapper,
             shell_mode: ShellMode::CustomShellActive,
             active_screen: ActiveScreen::LiveViewHud,
+            nav_stack: [NavReturnEntry::default(); NAV_STACK_CAP],
+            nav_depth: 0,
             splash_frame: 0,
             hud_density: HudDensity::Full,
             split_compare: false,
@@ -1101,6 +1136,80 @@ impl UiController {
         effect
     }
 
+    /// Pushes the current screen and cursor/focus snapshot onto the return stack before entering `target`.
+    pub(crate) fn push_screen(&mut self, target: ActiveScreen) {
+        if target == self.active_screen {
+            return;
+        }
+        let depth = self.nav_depth as usize;
+        if depth > 0 && self.nav_stack[depth - 1].screen == target {
+            self.pop_screen();
+            return;
+        }
+        let entry = NavReturnEntry {
+            screen: self.active_screen,
+            direct_focus: self.direct_focus,
+            editor_tab: self.editor_tab,
+            editor_field: self.editor_field,
+            glitch_rack_tab: self.glitch_rack_tab,
+            glitch_rack_layer: self.glitch_rack_layer,
+            lab_cursor: self.lab_cursor,
+            studio_cursor: self.studio_cursor,
+        };
+        if depth < NAV_STACK_CAP {
+            self.nav_stack[depth] = entry;
+            self.nav_depth = (depth + 1) as u8;
+        } else {
+            self.nav_stack.copy_within(1..NAV_STACK_CAP, 0);
+            self.nav_stack[NAV_STACK_CAP - 1] = entry;
+        }
+        self.active_screen = target;
+    }
+
+    /// Retraces one step on the navigation return stack, restoring tab, row, and dial target.
+    pub(crate) fn pop_screen(&mut self) {
+        if self.nav_depth == 0 {
+            self.active_screen = ActiveScreen::LiveViewHud;
+            return;
+        }
+        self.nav_depth -= 1;
+        let entry = self.nav_stack[self.nav_depth as usize];
+        self.active_screen = entry.screen;
+        if entry.screen == ActiveScreen::LiveViewHud {
+            self.direct_focus = entry.direct_focus;
+        }
+        self.editor_tab = entry.editor_tab;
+        self.editor_field = entry.editor_field;
+        self.glitch_rack_tab = entry.glitch_rack_tab;
+        self.glitch_rack_layer = entry.glitch_rack_layer;
+        self.lab_cursor = entry.lab_cursor;
+        self.studio_cursor = entry.studio_cursor;
+    }
+
+    /// Returns the current navigation stack depth (for testing and back-hint rendering).
+    pub fn nav_depth(&self) -> usize {
+        self.nav_depth as usize
+    }
+
+    fn handle_shutter_half_press(&mut self) -> UiSideEffect {
+        match self.active_screen {
+            ActiveScreen::StartupSplash => {
+                self.nav_depth = 0;
+                self.dismiss_splash();
+            }
+            ActiveScreen::LiveViewHud => {}
+            _ => {
+                // Half-press immediately returns to shooting without firing, resetting, or saving.
+                if self.nav_depth > 0 && self.nav_stack[0].screen == ActiveScreen::LiveViewHud {
+                    self.direct_focus = self.nav_stack[0].direct_focus;
+                }
+                self.nav_depth = 0;
+                self.active_screen = ActiveScreen::LiveViewHud;
+            }
+        }
+        UiSideEffect::None
+    }
+
     /// Processes a semantic `CameraAction` and returns any host/firmware side effect.
     pub fn handle_action(&mut self, action: CameraAction) -> UiSideEffect {
         if action == CameraAction::ToggleStockFallback {
@@ -1121,21 +1230,23 @@ impl UiController {
             return UiSideEffect::None;
         }
 
+        if action == CameraAction::ShutterHalfPress {
+            return self.handle_shutter_half_press();
+        }
+
         if action == CameraAction::OpenLab {
-            self.active_screen = if self.active_screen == ActiveScreen::AnalogLab {
+            let target = if self.active_screen == ActiveScreen::AnalogLab {
                 ActiveScreen::Studio
             } else {
                 ActiveScreen::AnalogLab
             };
+            self.push_screen(target);
             return UiSideEffect::None;
         }
         match self.active_screen {
             ActiveScreen::StartupSplash => {
-                // Shutter half-press (or Confirm/Back) instantly dismisses the splash so it never blocks a shot.
-                if matches!(
-                    action,
-                    CameraAction::ShutterHalfPress | CameraAction::Confirm | CameraAction::Back
-                ) {
+                // Confirm/Back also dismisses the splash so it never blocks a shot.
+                if matches!(action, CameraAction::Confirm | CameraAction::Back) {
                     self.dismiss_splash();
                 }
                 UiSideEffect::None
@@ -1260,11 +1371,11 @@ impl UiController {
             }
             CameraAction::DialDelta(delta) => self.apply_exposure_dial(delta),
             CameraAction::OpenLutQuickMenu => {
-                self.active_screen = ActiveScreen::LutQuickMenu;
+                self.push_screen(ActiveScreen::LutQuickMenu);
                 self.direct_focus = DirectControlFocus::None;
             }
             CameraAction::OpenLutEditor => {
-                self.active_screen = ActiveScreen::LutEditorScreen;
+                self.push_screen(ActiveScreen::LutEditorScreen);
                 self.direct_focus = DirectControlFocus::None;
             }
             CameraAction::ToggleQuickMenuMode => {
@@ -1385,43 +1496,91 @@ impl UiController {
     }
 
     fn handle_live_touch(&mut self, x: u16, y: u16) -> UiSideEffect {
-        // Top-right [A|B] split-compare toggle pill
-        if y < 44 && x >= 638 {
-            self.toggle_split_compare();
-            return UiSideEffect::None;
-        }
-        // Top-right [ZEB] highlight zebra toggle pill
-        if y < 44 && (580..638).contains(&x) {
-            self.toggle_zebra();
-            return UiSideEffect::None;
-        }
-        // Top-right [PEAK] focus peaking toggle pill
-        if y < 44 && (518..580).contains(&x) {
-            self.cycle_focus_peaking();
-            return UiSideEffect::None;
-        }
-        // Top-left LUT badge (720×480): 1-tap cycles custom slots C1..C5
-        if y < 44 && x < 240 {
-            return self.cycle_custom_slot(1);
-        }
-        // Center viewfinder tap (y in 44..410): Touch-to-place AF focus point
-        if (44..410).contains(&y) {
-            self.set_focus_point(x, y, true);
-            return UiSideEffect::None;
-        }
-        // Bottom HUD touch targets (720×480):
-        // x in 0..160 -> Aperture, 160..320 -> ISO, 320..480 -> EV, 480..720 -> Open Quick Menu
-        if y >= 410 {
-            if x < 160 {
-                self.direct_focus = DirectControlFocus::Aperture;
-            } else if x < 320 {
-                self.direct_focus = DirectControlFocus::Iso;
-            } else if x < 480 {
-                self.direct_focus = DirectControlFocus::ExposureComp;
-            } else {
-                self.active_screen = ActiveScreen::LutQuickMenu;
+        match self.hud_density {
+            HudDensity::Clean => {
+                self.set_focus_point(x, y, true);
+                return UiSideEffect::None;
             }
+            HudDensity::Minimal => {
+                // Top-left recipe badge (10..370, 8..36): left side cycles slot; right edge stays inert.
+                if (8..=36).contains(&y) && (10..=370).contains(&x) {
+                    if x < 240 {
+                        return self.cycle_custom_slot(1);
+                    }
+                    return UiSideEffect::None;
+                }
+                // Top-right [A|B] pill is only drawn while split_compare is active.
+                if self.split_compare && (6..=34).contains(&y) && (646..=708).contains(&x) {
+                    self.toggle_split_compare();
+                    return UiSideEffect::None;
+                }
+                // Bottom-left exposure strip (10..300, 442..470): never place focus behind it.
+                if (442..=470).contains(&y) && (10..=300).contains(&x) {
+                    return UiSideEffect::None;
+                }
+                self.set_focus_point(x, y, true);
+                return UiSideEffect::None;
+            }
+            HudDensity::Full => {}
         }
+
+        // Top status bar (y < 42): pills and non-interactive label edges never move AF point.
+        if y < 42 {
+            if x >= 638 {
+                self.toggle_split_compare();
+                return UiSideEffect::None;
+            }
+            if (580..638).contains(&x) {
+                self.toggle_zebra();
+                return UiSideEffect::None;
+            }
+            if (518..580).contains(&x) {
+                self.cycle_focus_peaking();
+                return UiSideEffect::None;
+            }
+            if x < 240 {
+                return self.cycle_custom_slot(1);
+            }
+            return UiSideEffect::None;
+        }
+        // Drawn live histogram (560..706, 54..108) and battery strip (560..706, 112..134).
+        if (560..=706).contains(&x) && ((54..=108).contains(&y) || (112..=134).contains(&y)) {
+            return UiSideEffect::None;
+        }
+        // Drawn capture-busy banner (240..480, 52..90).
+        if self.capture_busy_frames > 0
+            && self.capture_total_frames > 0
+            && (240..=480).contains(&x)
+            && (52..=90).contains(&y)
+        {
+            return UiSideEffect::None;
+        }
+        // Drawn hyperfocal bar (10..710, 402..424) when enabled.
+        if self.zone_focus.enabled && (10..=710).contains(&x) && (402..=424).contains(&y) {
+            return UiSideEffect::None;
+        }
+        // Bottom exposure bar (y >= 422): hitboxes match drawn pills; bar gaps never move AF point.
+        if y >= 422 {
+            if x < 118 {
+                self.direct_focus = DirectControlFocus::None;
+                self.status_toast = FixedName::new("DIRECT SHUTTER");
+            } else if (120..=244).contains(&x) {
+                self.direct_focus = DirectControlFocus::Aperture;
+                self.status_toast = FixedName::new("DIRECT APERTURE");
+            } else if (260..=408).contains(&x) {
+                self.direct_focus = DirectControlFocus::Iso;
+                self.status_toast = FixedName::new("DIRECT ISO");
+            } else if (424..=572).contains(&x) {
+                self.direct_focus = DirectControlFocus::ExposureComp;
+                self.status_toast = FixedName::new("DIRECT EV COMP");
+            } else if (590..=708).contains(&x) {
+                self.push_screen(ActiveScreen::LutQuickMenu);
+                self.direct_focus = DirectControlFocus::None;
+            }
+            return UiSideEffect::None;
+        }
+        // Unobstructed viewfinder tap: touch-to-place AF focus point.
+        self.set_focus_point(x, y, true);
         UiSideEffect::None
     }
 
@@ -1466,7 +1625,7 @@ impl UiController {
     fn handle_quick_menu_action(&mut self, action: CameraAction) -> UiSideEffect {
         match action {
             CameraAction::Back | CameraAction::OpenLutQuickMenu => {
-                self.active_screen = ActiveScreen::LiveViewHud;
+                self.pop_screen();
             }
             CameraAction::ToggleQuickMenuMode => {
                 self.toggle_quick_menu_mode();
@@ -1484,17 +1643,24 @@ impl UiController {
                 return self.cycle_custom_slot(1);
             }
             CameraAction::Confirm | CameraAction::OpenLutEditor => {
-                self.active_screen = ActiveScreen::LutEditorScreen;
+                self.push_screen(ActiveScreen::LutEditorScreen);
             }
-            CameraAction::TouchAt { x, y } if x >= 380 && y >= 80 => {
-                // Mode 1 right panel: x >= 380, rows of 40px starting at y = 80
-                let row = ((y - 80) / 40) as usize;
-                if row < usize::from(self.catalog_count) {
-                    let name = self.catalog_names[row];
-                    let slot = self.active_slot_mut();
-                    slot.lut_index = row as u8;
-                    slot.lut_name = name;
-                    return UiSideEffect::LutSelectionChanged { index: row };
+            CameraAction::TouchAt { x, y }
+                if self.config.quick_menu_mode == QuickMenuMode::Mode1SplitPreviewGrid
+                    && (396..=704).contains(&x)
+                    && (76..412).contains(&y) =>
+            {
+                // Mode 1 right panel: rows drawn at y = 76 + i * 42 (height 36)
+                let offset = y - 76;
+                if offset % 42 < 36 {
+                    let row = (offset / 42) as usize;
+                    if row < usize::from(self.catalog_count).min(8) {
+                        let name = self.catalog_names[row];
+                        let slot = self.active_slot_mut();
+                        slot.lut_index = row as u8;
+                        slot.lut_name = name;
+                        return UiSideEffect::LutSelectionChanged { index: row };
+                    }
                 }
             }
             _ => {}
@@ -1505,10 +1671,10 @@ impl UiController {
     fn handle_editor_action(&mut self, action: CameraAction) -> UiSideEffect {
         match action {
             CameraAction::Back => {
-                self.active_screen = ActiveScreen::LiveViewHud;
+                self.pop_screen();
             }
             CameraAction::OpenLutQuickMenu => {
-                self.active_screen = ActiveScreen::LutQuickMenu;
+                self.push_screen(ActiveScreen::LutQuickMenu);
             }
             CameraAction::NavigateUp => {
                 let idx = self.editor_field.index();
@@ -1537,7 +1703,7 @@ impl UiController {
                 };
             }
             CameraAction::Confirm if self.editor_field == LutEditorField::GlitchRack => {
-                self.active_screen = ActiveScreen::GlitchRackScreen;
+                self.push_screen(ActiveScreen::GlitchRackScreen);
             }
             CameraAction::ToggleSplitCompare => {
                 self.toggle_split_compare();
@@ -1621,7 +1787,7 @@ impl UiController {
             return UiSideEffect::None;
         }
         if field == LutEditorField::GlitchRack {
-            self.active_screen = ActiveScreen::GlitchRackScreen;
+            self.push_screen(ActiveScreen::GlitchRackScreen);
             return UiSideEffect::None;
         }
         if field == LutEditorField::NeuralLook {
@@ -1814,7 +1980,7 @@ impl UiController {
                 return UiSideEffect::None;
             }
             LutEditorField::GlitchRack => {
-                self.active_screen = ActiveScreen::GlitchRackScreen;
+                self.push_screen(ActiveScreen::GlitchRackScreen);
                 return UiSideEffect::None;
             }
             LutEditorField::NeuralLook => {
@@ -1833,7 +1999,7 @@ impl UiController {
                 x: 530..=629,
                 y: 440..=479,
             } => {
-                self.active_screen = ActiveScreen::Studio;
+                self.push_screen(ActiveScreen::Studio);
                 return UiSideEffect::None;
             }
             CameraAction::ToggleSplitCompare
@@ -1850,7 +2016,7 @@ impl UiController {
                 x: 360..=450,
                 y: 0..=39,
             } => {
-                self.active_screen = ActiveScreen::GlitchRackScreen;
+                self.pop_screen();
                 return UiSideEffect::None;
             }
             CameraAction::ToggleQuickMenuMode
@@ -1917,7 +2083,7 @@ impl UiController {
             .unwrap_or(0);
         match action {
             CameraAction::Back | CameraAction::OpenLutQuickMenu => {
-                self.active_screen = ActiveScreen::LutEditorScreen;
+                self.pop_screen();
                 UiSideEffect::None
             }
             CameraAction::ToggleQuickMenuMode => {
@@ -1982,7 +2148,7 @@ impl UiController {
             return UiSideEffect::None;
         }
         if y < 36 && (506..584).contains(&x) {
-            self.active_screen = ActiveScreen::AnalogLab;
+            self.push_screen(ActiveScreen::AnalogLab);
             return UiSideEffect::None;
         }
         // Header pills (y < 36): [CLR] 584..644, [A|B] 644..720
@@ -2039,7 +2205,7 @@ impl UiController {
                 self.status_toast = FixedName::new("SEED REROLLED");
                 return UiSideEffect::LutParamsChanged;
             }
-            self.active_screen = ActiveScreen::LutEditorScreen;
+            self.pop_screen();
             return UiSideEffect::None;
         }
         // Rack rows (Digital: 6 × 48px, Analog: 8 × 36px; both end cleanly at y = 386)
@@ -2488,4 +2654,211 @@ fn explicit_zero_rack_values_survive_reboot() {
     sector[508..].copy_from_slice(&crc.to_le_bytes());
     let legacy = StormConfig::decode(&sector).unwrap();
     assert_eq!(legacy.slots[0].params.glitch_rack.amounts, [55; 22]);
+}
+
+#[test]
+fn p0_back_retraces_full_chain_and_direct_routes_preserving_cursors_and_focus() {
+    let mut ui = UiController::default();
+    ui.set_catalog(&["STANDARD", "CLASSIC_NEG", "PORTRA_400"]);
+
+    // Select ISO direct control before entering tools.
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
+    assert_eq!(ui.direct_focus, DirectControlFocus::Iso);
+
+    // Full chain: LiveView -> QuickMenu -> Editor (FX, GlitchRack) -> Rack (Analog, NtscVhs) -> Lab (13) -> Studio (175)
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+    assert_eq!(ui.active_screen, ActiveScreen::LutQuickMenu);
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet));
+    assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
+    ui.set_editor_tab(EditorTab::Fx);
+    ui.editor_field = LutEditorField::GlitchRack;
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet));
+    assert_eq!(ui.active_screen, ActiveScreen::GlitchRackScreen);
+    ui.glitch_rack_tab = GlitchRackTab::Analog;
+    ui.glitch_rack_layer = GlitchLayer::NtscVhs;
+    ui.handle_event(HardwareEvent::TouchPoint { x: 540, y: 15 }); // [LAB]
+    assert_eq!(ui.active_screen, ActiveScreen::AnalogLab);
+    ui.lab_cursor = 13;
+    ui.handle_event(HardwareEvent::TouchPoint { x: 575, y: 459 }); // [STUDIO]
+    assert_eq!(ui.active_screen, ActiveScreen::Studio);
+    ui.studio_cursor = 175;
+
+    // Retrace step by step via Back (`Playback`), verifying restored tab/row/cursor/focus.
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::AnalogLab);
+    assert_eq!(ui.lab_cursor, 13);
+
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::GlitchRackScreen);
+    assert_eq!(ui.glitch_rack_tab, GlitchRackTab::Analog);
+    assert_eq!(ui.glitch_rack_layer, GlitchLayer::NtscVhs);
+
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
+    assert_eq!(ui.editor_tab, EditorTab::Fx);
+    assert_eq!(ui.editor_field, LutEditorField::GlitchRack);
+
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::LutQuickMenu);
+
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+    assert_eq!(ui.direct_focus, DirectControlFocus::Iso);
+    assert_eq!(ui.nav_depth(), 0);
+
+    // Direct route from LiveView: hold DISP -> AnalogLab -> Back returns directly to LiveView (NOT GlitchRack!).
+    ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Display));
+    assert_eq!(ui.active_screen, ActiveScreen::AnalogLab);
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+    assert_eq!(ui.direct_focus, DirectControlFocus::Iso);
+
+    // Direct route: LiveView -> hold DISP (Lab) -> hold DISP (Studio) -> Back (Lab) -> Back (LiveView).
+    ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Display));
+    assert_eq!(ui.active_screen, ActiveScreen::AnalogLab);
+    ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Display));
+    assert_eq!(ui.active_screen, ActiveScreen::Studio);
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::AnalogLab);
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+}
+
+#[test]
+fn p0_shutter_half_press_dismisses_every_tool_preserves_edits_and_is_idempotent() {
+    let mut ui = UiController::default();
+    ui.set_catalog(&["STANDARD", "CLASSIC_NEG"]);
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight)); // EV Comp
+
+    // Open QuickMenu -> Editor, modify Opacity without saving, then half-press shutter.
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet));
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown)); // Opacity
+    ui.handle_event(HardwareEvent::RearDial(-5)); // 100 -> 75%
+    assert_eq!(ui.active_slot().params.opacity_pct, 75);
+
+    let eff = ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::ShutterHalfPress));
+    assert_eq!(eff, UiSideEffect::None);
+    assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+    assert_eq!(ui.nav_depth(), 0);
+    assert_eq!(ui.active_slot().params.opacity_pct, 75);
+    assert_eq!(ui.direct_focus, DirectControlFocus::ExposureComp);
+
+    // Second half-press in LiveView is a clean no-op.
+    let eff2 = ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::ShutterHalfPress));
+    assert_eq!(eff2, UiSideEffect::None);
+    assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+    assert_eq!(ui.active_slot().params.opacity_pct, 75);
+    assert_eq!(ui.direct_focus, DirectControlFocus::ExposureComp);
+
+    // Half-press dismisses GlitchRack, AnalogLab, and Studio in one action.
+    for open in [
+        HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu),
+        HardwareEvent::ButtonHold(PhysicalButton::Display),
+    ] {
+        ui.handle_event(open);
+        assert_ne!(ui.active_screen, ActiveScreen::LiveViewHud);
+        let eff = ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::ShutterHalfPress));
+        assert_eq!(eff, UiSideEffect::None);
+        assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+    }
+    ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Display)); // Lab
+    ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Display)); // Studio
+    assert_eq!(ui.active_screen, ActiveScreen::Studio);
+    assert_eq!(
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::ShutterHalfPress)),
+        UiSideEffect::None
+    );
+    assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+}
+
+#[test]
+fn p0_remapped_playback_and_fn1_fallback_mid_edit() {
+    let mut ui = UiController::default();
+    // Remap Playback in Live View to OpenLab via Studio shortcut.
+    ui.studio_mut().0[studio::Studio::SHORTCUT_PLAYBACK] = 1;
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::AnalogLab);
+    // Inside menu, Playback MUST still act as Back so user is never trapped!
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
+
+    // Enter Editor, edit Contrast, hold Fn1 for Stock Fallback, verify inputs ignored, hold Fn1 to return cleanly.
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown)); // Opacity
+    ui.handle_event(HardwareEvent::RearDial(-2)); // 90%
+    assert_eq!(ui.active_slot().params.opacity_pct, 90);
+
+    let eff_off = ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Fn1));
+    assert_eq!(eff_off, UiSideEffect::SetStockOsdSuppressed(false));
+    assert_eq!(ui.shell_mode, ShellMode::StockFallbackMode);
+    assert_eq!(
+        ui.handle_event(HardwareEvent::RearDial(5)),
+        UiSideEffect::None
+    );
+    assert_eq!(ui.active_slot().params.opacity_pct, 90);
+
+    let eff_on = ui.handle_event(HardwareEvent::ButtonHold(PhysicalButton::Fn1));
+    assert_eq!(eff_on, UiSideEffect::SetStockOsdSuppressed(true));
+    assert_eq!(ui.shell_mode, ShellMode::CustomShellActive);
+    assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
+    assert_eq!(ui.active_slot().params.opacity_pct, 90);
+}
+
+#[test]
+fn p0_touch_on_hud_labels_and_panel_edges_never_moves_focus_point() {
+    let mut ui = UiController::default();
+    ui.set_focus_point(300, 220, false);
+    ui.capture_total_frames = 10;
+    ui.capture_busy_frames = 5;
+    let initial = ui.focus_point;
+
+    // Full HUD: top bar label edge, histogram, battery strip, capture banner, hyperfocal bar, bottom bar gaps & pills
+    for (x, y) in [
+        (380, 20),  // top bar status label
+        (600, 80),  // live histogram box
+        (600, 120), // battery strip
+        (320, 70),  // saving still banner
+        (300, 412), // hyperfocal bar
+        (119, 450), // bottom bar gap
+        (180, 450), // Aperture pill
+        (320, 450), // ISO pill
+        (480, 450), // EV pill
+        (50, 450),  // Shutter pill
+    ] {
+        ui.handle_event(HardwareEvent::TouchPoint { x, y });
+        assert_eq!(
+            ui.focus_point, initial,
+            "Full HUD tap at ({x},{y}) unexpectedly moved focus point"
+        );
+    }
+
+    // Bottom pills select exact matching exposure target
+    ui.handle_event(HardwareEvent::TouchPoint { x: 180, y: 450 });
+    assert_eq!(ui.direct_focus, DirectControlFocus::Aperture);
+    ui.handle_event(HardwareEvent::TouchPoint { x: 320, y: 450 });
+    assert_eq!(ui.direct_focus, DirectControlFocus::Iso);
+    ui.handle_event(HardwareEvent::TouchPoint { x: 480, y: 450 });
+    assert_eq!(ui.direct_focus, DirectControlFocus::ExposureComp);
+    ui.handle_event(HardwareEvent::TouchPoint { x: 50, y: 450 });
+    assert_eq!(ui.direct_focus, DirectControlFocus::None);
+
+    // Open viewfinder tap DOES move focus point.
+    ui.handle_event(HardwareEvent::TouchPoint { x: 240, y: 200 });
+    assert_eq!((ui.focus_point.x, ui.focus_point.y), (240, 200));
+
+    // Minimal HUD: recipe badge edge and bottom exposure strip do NOT move focus point.
+    ui.hud_density = HudDensity::Minimal;
+    let min_fp = ui.focus_point;
+    for (x, y) in [(300, 20), (150, 455)] {
+        ui.handle_event(HardwareEvent::TouchPoint { x, y });
+        assert_eq!(
+            ui.focus_point, min_fp,
+            "Minimal HUD tap at ({x},{y}) moved focus point"
+        );
+    }
+    // Clean HUD: unobstructed viewfinder accepts focus taps freely.
+    ui.hud_density = HudDensity::Clean;
+    ui.handle_event(HardwareEvent::TouchPoint { x: 180, y: 160 });
+    assert_eq!((ui.focus_point.x, ui.focus_point.y), (180, 160));
 }

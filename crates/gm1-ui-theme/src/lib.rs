@@ -364,6 +364,32 @@ impl ThemeColors {
         Ok(())
     }
 
+    fn truncate_ascii(s: &str, max_len: usize) -> &str {
+        if s.len() <= max_len {
+            return s;
+        }
+        let mut end = max_len;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        &s[..end]
+    }
+
+    fn draw_row_highlight<D: DrawTarget<Color = Rgb888>>(
+        &self,
+        target: &mut D,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+    ) -> Result<(), D::Error> {
+        Self::draw_box(target, x, y, w, h, self.bg_bar, Some(self.accent_amber))?;
+        if h > 6 {
+            Self::draw_box(target, x + 2, y + 2, 4, h - 4, self.accent_amber, None)?;
+        }
+        Ok(())
+    }
+
     fn draw_pill<D: DrawTarget<Color = Rgb888>>(
         &self,
         target: &mut D,
@@ -384,7 +410,21 @@ impl ThemeColors {
             self.text_white
         };
         Self::draw_box(target, x, 430, w, 42, self.panel_bg, Some(border))?;
-        Self::draw_text_bg(target, text_x, 457, fg, self.panel_bg, label)
+        if active {
+            Self::draw_box(target, x + 2, 432, 4, 38, self.accent_amber, None)?;
+            let mut marked = StackStr::<20>::new();
+            let _ = write!(marked, ">{}", label);
+            Self::draw_text_bg(
+                target,
+                (text_x - 6).max(x + 8),
+                457,
+                fg,
+                self.panel_bg,
+                marked.as_str(),
+            )
+        } else {
+            Self::draw_text_bg(target, text_x, 457, fg, self.panel_bg, label)
+        }
     }
 
     fn draw_split_pill<D: DrawTarget<Color = Rgb888>>(
@@ -481,11 +521,13 @@ impl ThemeColors {
         } else {
             ""
         };
+        let max_name = if grain_tag.is_empty() { 14 } else { 10 };
+        let name = Self::truncate_ascii(vm.active_lut_name.as_str(), max_name);
         let _ = write!(
             badge,
             "C{} | {} [{}] {}%{}",
             vm.active_slot + 1,
-            vm.active_lut_name.as_str(),
+            name,
             mode_tag,
             vm.lut_params.opacity_pct,
             grain_tag
@@ -508,21 +550,56 @@ impl ThemeColors {
             // Minimal corner-only HUD: compact top-left recipe badge + bottom-left exposure strip
             self.draw_focus_reticle(target, vm.focus_point)?;
             Self::draw_box(target, 10, 8, 360, 28, self.bg_bar, Some(self.border))?;
-            Self::draw_text(target, 18, 27, self.accent_amber, badge.as_str())?;
+            Self::draw_text(
+                target,
+                18,
+                27,
+                self.accent_amber,
+                Self::truncate_ascii(badge.as_str(), 38),
+            )?;
             if vm.split_compare {
                 self.draw_split_pill(target, true)?;
             }
-            Self::draw_box(target, 10, 442, 290, 28, self.bg_bar, Some(self.border))?;
-            let mut exp = StackStr::<32>::new();
+            Self::draw_box(target, 10, 442, 376, 28, self.bg_bar, Some(self.border))?;
+            let mut exp = StackStr::<44>::new();
+            let s_mark = if vm.direct_focus == DirectControlFocus::None {
+                ">"
+            } else {
+                ""
+            };
+            let a_mark = if vm.direct_focus == DirectControlFocus::Aperture {
+                ">"
+            } else {
+                ""
+            };
+            let i_mark = if vm.direct_focus == DirectControlFocus::Iso {
+                ">"
+            } else {
+                ""
+            };
+            let e_mark = if vm.direct_focus == DirectControlFocus::ExposureComp {
+                ">"
+            } else {
+                ""
+            };
+            let ev_sign = if vm.exposure.ev_thirds < 0 { "-" } else { "+" };
+            let ev_abs = vm.exposure.ev_thirds.unsigned_abs();
             let _ = write!(
                 exp,
-                "1/{}  F{}.{}  ISO {}",
+                "{}1/{} {}F{}.{} {}ISO{} {}EV{}{}.{}",
+                s_mark,
                 vm.exposure.shutter_denom,
+                a_mark,
                 vm.exposure.aperture_tenths / 10,
                 vm.exposure.aperture_tenths % 10,
-                vm.exposure.iso
+                i_mark,
+                vm.exposure.iso,
+                e_mark,
+                ev_sign,
+                ev_abs / 3,
+                (ev_abs % 3) * 3
             );
-            Self::draw_text(target, 20, 461, self.text_white, exp.as_str())?;
+            Self::draw_text(target, 18, 461, self.text_white, exp.as_str())?;
             return Ok(());
         }
 
@@ -639,12 +716,12 @@ impl ThemeColors {
 
         let mut s_shutter = StackStr::<16>::new();
         let _ = write!(s_shutter, "1/{}", vm.exposure.shutter_denom);
-        Self::draw_text_bg(
+        self.draw_pill(
             target,
-            16,
-            457,
-            self.text_white,
-            self.bg_bar,
+            10,
+            102,
+            24,
+            vm.direct_focus == DirectControlFocus::None,
             s_shutter.as_str(),
         )?;
 
@@ -688,11 +765,28 @@ impl ThemeColors {
             self.text_white
         };
         Self::draw_box(target, 424, 430, 148, 42, self.panel_bg, Some(ev_border))?;
+        if ev_active {
+            Self::draw_box(target, 426, 432, 4, 38, self.accent_amber, None)?;
+        }
         let mut s_ev = StackStr::<16>::new();
         let sign = if vm.exposure.ev_thirds < 0 { "-" } else { "+" };
         let abs_ev = vm.exposure.ev_thirds.unsigned_abs();
-        let _ = write!(s_ev, "EV {}{}.{}", sign, abs_ev / 3, (abs_ev % 3) * 3);
-        Self::draw_text_bg(target, 456, 449, ev_fg, self.panel_bg, s_ev.as_str())?;
+        let _ = write!(
+            s_ev,
+            "{}EV {}{}.{}",
+            if ev_active { ">" } else { "" },
+            sign,
+            abs_ev / 3,
+            (abs_ev % 3) * 3
+        );
+        Self::draw_text_bg(
+            target,
+            if ev_active { 446 } else { 456 },
+            449,
+            ev_fg,
+            self.panel_bg,
+            s_ev.as_str(),
+        )?;
         // Analog scale ticks (-3..+3 EV = 7 major ticks across x = 440..556)
         let scale_y = 459;
         Self::draw_box(target, 440, scale_y + 2, 116, 2, self.border, None)?;
@@ -749,35 +843,36 @@ impl ThemeColors {
                 let mut hdr = StackStr::<32>::new();
                 let _ = write!(hdr, "L10 QUICK MENU  C{}", vm.active_slot + 1);
                 Self::draw_text(target, 398, 32, self.accent_amber, hdr.as_str())?;
-                Self::draw_text(target, 398, 56, self.text_muted, "DIAL:LUT  SET:EDIT")?;
+                Self::draw_text(
+                    target,
+                    398,
+                    56,
+                    self.text_muted,
+                    "DIAL:LUT L/R:SLOT SET:EDIT",
+                )?;
 
                 let visible = vm.catalog_count.min(8);
                 for i in 0..visible {
                     let y = 76 + (i as i32) * 42;
                     let selected = i == vm.active_lut_index;
-                    Self::draw_box(
-                        target,
-                        396,
-                        y,
-                        308,
-                        36,
-                        if selected { self.bg_bar } else { self.panel_bg },
-                        Some(if selected {
-                            self.accent_amber
-                        } else {
-                            self.border
-                        }),
-                    )?;
+                    if selected {
+                        self.draw_row_highlight(target, 396, y, 308, 36)?;
+                    } else {
+                        Self::draw_box(target, 396, y, 308, 36, self.panel_bg, Some(self.border))?;
+                    }
+                    let mut row_txt = StackStr::<32>::new();
+                    let name = Self::truncate_ascii(vm.catalog_names[i].as_str(), 28);
+                    let _ = write!(row_txt, "{}{}", if selected { "> " } else { "  " }, name);
                     Self::draw_text(
                         target,
-                        410,
+                        406,
                         y + 24,
                         if selected {
                             self.accent_amber
                         } else {
                             self.text_white
                         },
-                        vm.catalog_names[i].as_str(),
+                        row_txt.as_str(),
                     )?;
                 }
 
@@ -805,20 +900,17 @@ impl ThemeColors {
                 let mut line1 = StackStr::<64>::new();
                 let _ = write!(
                     line1,
-                    "Q.MENU M2 | C{} | LUT: {} | OPAC: {}%",
+                    "Q.MENU M2 | C{} | > {} | OPAC:{}%",
                     vm.active_slot + 1,
-                    vm.active_lut_name.as_str(),
+                    Self::truncate_ascii(vm.active_lut_name.as_str(), 18),
                     vm.lut_params.opacity_pct
                 );
                 Self::draw_text(target, 16, 34, self.accent_amber, line1.as_str())?;
                 let mut line2 = StackStr::<64>::new();
                 let _ = write!(
                     line2,
-                    "CON:{:+}  SAT:{:+}  WB:{:+}  DUAL:{}%",
-                    vm.lut_params.contrast,
-                    vm.lut_params.saturation,
-                    vm.lut_params.wb_temp,
-                    vm.lut_params.dual_blend_pct
+                    "CON:{:+} SAT:{:+} WB:{:+} | DIAL:LUT SET:EDIT",
+                    vm.lut_params.contrast, vm.lut_params.saturation, vm.lut_params.wb_temp,
                 );
                 Self::draw_text(target, 16, 70, self.text_white, line2.as_str())?;
             }
@@ -974,28 +1066,27 @@ impl ThemeColors {
             let y = 68 + (i as i32) * 30;
             let selected = field == vm.editor_field;
             if selected {
-                Self::draw_box(
-                    target,
-                    370,
-                    y,
-                    340,
-                    27,
-                    self.bg_bar,
-                    Some(self.accent_amber),
-                )?;
+                self.draw_row_highlight(target, 370, y, 340, 27)?;
             }
             let color = if selected {
                 self.accent_amber
             } else {
                 self.text_white
             };
-            Self::draw_text(target, 380, y + 19, color, field.label())?;
+            let mut lbl = StackStr::<20>::new();
+            let _ = write!(lbl, "{}{}", if selected { ">" } else { " " }, field.label());
+            Self::draw_text(target, 376, y + 19, color, lbl.as_str())?;
 
-            let mut val = StackStr::<20>::new();
+            let mut val = StackStr::<24>::new();
             let mut slider: Option<(i32, i32, i32, bool)> = None;
+            let mut is_action_row = false;
             match field {
                 LutEditorField::BaseLut => {
-                    let _ = write!(val, "{}", vm.active_lut_name.as_str());
+                    let _ = write!(
+                        val,
+                        "{}",
+                        Self::truncate_ascii(vm.active_lut_name.as_str(), 18)
+                    );
                 }
                 LutEditorField::Opacity => {
                     let _ = write!(val, "{}%", vm.lut_params.opacity_pct);
@@ -1059,7 +1150,8 @@ impl ThemeColors {
                     let _ = write!(val, "{}", tag);
                 }
                 LutEditorField::SaveCustomSlot => {
-                    let _ = write!(val, "[SAVE C{}]", vm.active_slot + 1);
+                    is_action_row = true;
+                    let _ = write!(val, "[SET:SAVE C{}]", vm.active_slot + 1);
                 }
                 LutEditorField::UiPalette => {
                     let _ = write!(val, "{}", vm.ui_palette.label());
@@ -1074,11 +1166,12 @@ impl ThemeColors {
                     let _ = write!(val, "{}", vm.lut_params.date_stamp.label());
                 }
                 LutEditorField::GlitchRack => {
+                    is_action_row = true;
                     let n = vm.lut_params.glitch_rack.active_count();
                     if n == 0 {
-                        let _ = write!(val, "OFF   [OPEN >]");
+                        let _ = write!(val, "OFF [SET:OPEN]");
                     } else {
-                        let _ = write!(val, "[{} ON] [OPEN >]", n);
+                        let _ = write!(val, "{} ON [SET:OPEN]", n);
                     }
                 }
                 LutEditorField::NeuralLook => {
@@ -1111,10 +1204,21 @@ impl ThemeColors {
             if let Some(range) = slider {
                 self.draw_slider_bar(target, 514, y + 10, 114, 7, range, selected)?;
                 Self::draw_text(target, 638, y + 19, color, val.as_str())?;
+            } else if selected && !is_action_row {
+                let mut wrapped = StackStr::<24>::new();
+                let _ = write!(wrapped, "< {} >", Self::truncate_ascii(val.as_str(), 16));
+                Self::draw_text(target, 510, y + 19, color, wrapped.as_str())?;
             } else {
                 Self::draw_text(target, 514, y + 19, color, val.as_str())?;
             }
         }
+        // Bottom action hint bar clarifying SET and RST scope
+        let footer = match vm.editor_field {
+            LutEditorField::SaveCustomSlot => "DIAL:SLOT  SET:SAVE SLOT  BACK",
+            LutEditorField::GlitchRack => "SET:OPEN RACK  RST:SLOT  BACK",
+            _ => "DIAL:<->  RST:SLOT  BACK:RET",
+        };
+        Self::draw_text(target, 376, 474, self.accent_cyan, footer)?;
         Ok(())
     }
 
@@ -1272,13 +1376,20 @@ impl ThemeColors {
         for (row, label) in LABELS[page].iter().enumerate() {
             let cursor = page * 10 + row;
             let y = 40 + 40 * row as i32;
-            let color = if cursor == vm.studio_cursor {
+            let selected = cursor == vm.studio_cursor;
+            let color = if selected {
                 self.accent_amber
             } else {
                 self.text_muted
             };
+            if selected {
+                self.draw_row_highlight(target, 366, y, 348, 38)?;
+            }
+            let mut row_lbl = StackStr::<22>::new();
+            let _ = write!(row_lbl, "{}{}", if selected { ">" } else { " " }, label);
+            let mut val_buf = StackStr::<24>::new();
+            let mut is_action = false;
             if (176..=179).contains(&cursor) {
-                Self::draw_text(target, 377, y + 24, color, label)?;
                 let val_str = match cursor {
                     176 => vm.ext.grain_texture.label(),
                     177 => vm.ext.grain_texture_strength.label(),
@@ -1286,12 +1397,8 @@ impl ThemeColors {
                     179 => vm.ext.diffusion_grade.label(),
                     _ => "",
                 };
-                Self::draw_text(target, 570, y + 24, color, val_str)?;
-                continue;
-            }
-            if (180..=189).contains(&cursor) {
-                Self::draw_text(target, 377, y + 24, color, label)?;
-                let mut val_buf = StackStr::<24>::new();
+                let _ = write!(val_buf, "{}", val_str);
+            } else if (180..=189).contains(&cursor) {
                 match cursor {
                     180 => {
                         let _ = write!(val_buf, "{}", vm.ext.film_stock.label());
@@ -1343,33 +1450,53 @@ impl ThemeColors {
                     }
                     _ => {}
                 }
-                Self::draw_text(target, 570, y + 24, color, val_buf.as_str())?;
-                continue;
-            }
-            let Some(i) = Studio::setting_index(cursor) else {
-                continue;
-            };
-            Self::draw_text(target, 377, y + 24, color, label)?;
-            let v = vm.studio.0[i];
-            let mut value = StackStr::<24>::new();
-            if let Some(name) = Studio::choices(i).get(v as usize) {
-                let _ = write!(value, "{}", name);
-            } else if gm1_lut::darkroom::centered(i)
-                || (Studio::HALATION_GAIN..=Studio::HALATION_STREAK).contains(&i)
-            {
-                let _ = write!(value, "{:+}", i16::from(v) - 8);
+            } else if let Some(i) = Studio::setting_index(cursor) {
+                if i == 158 {
+                    is_action = true;
+                    let _ = write!(val_buf, "[SET:RAND]");
+                } else if i == 163 {
+                    is_action = true;
+                    let _ = write!(val_buf, "[SET:ADV]");
+                } else if i == 164 {
+                    is_action = true;
+                    let _ = write!(val_buf, "[SET:NEW]");
+                } else {
+                    let v = vm.studio.0[i];
+                    if let Some(name) = Studio::choices(i).get(v as usize) {
+                        let _ = write!(val_buf, "{}", name);
+                    } else if gm1_lut::darkroom::centered(i)
+                        || (Studio::HALATION_GAIN..=Studio::HALATION_STREAK).contains(&i)
+                    {
+                        let _ = write!(val_buf, "{:+}", i16::from(v) - 8);
+                    } else {
+                        let _ = write!(val_buf, "{}", v);
+                    }
+                }
             } else {
-                let _ = write!(value, "{}", v);
+                continue;
             }
-            Self::draw_text(target, 570, y + 24, color, value.as_str())?;
+            Self::draw_text(target, 372, y + 24, color, row_lbl.as_str())?;
+            if selected && !is_action {
+                let mut wrapped = StackStr::<24>::new();
+                let _ = write!(
+                    wrapped,
+                    "< {} >",
+                    Self::truncate_ascii(val_buf.as_str(), 12)
+                );
+                Self::draw_text(target, 558, y + 24, color, wrapped.as_str())?;
+            } else {
+                Self::draw_text(target, 566, y + 24, color, val_buf.as_str())?;
+            }
         }
-        Self::draw_text(
-            target,
-            375,
-            466,
-            self.accent_cyan,
-            "-    DIAL / DISP PAGE  +   RESET",
-        )
+        let set_hint = match Studio::setting_index(vm.studio_cursor) {
+            Some(158) => "SET:RANDOM  DISP:PG",
+            Some(163) => "SET:ADVANCE DISP:PG",
+            Some(164) => "SET:NEW ROLL DISP:PG",
+            _ => "SET:RST VAL DISP:PG",
+        };
+        Self::draw_text(target, 374, 466, self.accent_cyan, set_hint)?;
+        Self::draw_box(target, 632, 446, 80, 28, self.bg_bar, Some(self.border))?;
+        Self::draw_text_bg(target, 642, 466, self.accent_amber, self.bg_bar, "RST PG")
     }
 
     fn render_lab<D: DrawTarget<Color = Rgb888>>(
@@ -1395,28 +1522,38 @@ impl ThemeColors {
                 self.text_muted
             };
             if selected {
-                Self::draw_box(target, 366, y, 348, 38, self.bg_bar, Some(color))?;
+                self.draw_row_highlight(target, 366, y, 348, 38)?;
             }
-            Self::draw_text(target, 377, y + 24, color, label)?;
-            let mut value = StackStr::<18>::new();
+            let mut row_lbl = StackStr::<22>::new();
+            let _ = write!(row_lbl, "{}{}", if selected { ">" } else { " " }, label);
+            Self::draw_text(target, 372, y + 24, color, row_lbl.as_str())?;
+            let mut value = StackStr::<20>::new();
             if i == 52 && vm.lab.roll_length() != 0 {
                 let len = vm.lab.roll_length();
-                let _ = write!(value, "{:02} / {}", vm.roll_shot % len + 1, len);
+                let _ = write!(value, "{:02}/{}", vm.roll_shot % len + 1, len);
             } else if let Some(name) = Lab::choices(i).get(v as usize) {
                 let _ = write!(value, "{}", name);
             } else {
                 let _ = write!(value, "{:02}", v);
             }
-            Self::draw_text(target, 565, y + 24, color, value.as_str())?;
+            if selected {
+                let mut wrapped = StackStr::<22>::new();
+                let _ = write!(wrapped, "< {} >", Self::truncate_ascii(value.as_str(), 12));
+                Self::draw_text(target, 558, y + 24, color, wrapped.as_str())?;
+            } else {
+                Self::draw_text(target, 565, y + 24, color, value.as_str())?;
+            }
         }
         Self::draw_text(
             target,
-            375,
+            372,
             466,
             self.accent_cyan,
             vm.preview_quality.label(),
         )?;
-        Self::draw_text(target, 524, 466, self.text_muted, " STUDIO    RESET")?;
+        Self::draw_text(target, 534, 466, self.text_white, "STUDIO")?;
+        Self::draw_box(target, 632, 446, 80, 28, self.bg_bar, Some(self.border))?;
+        Self::draw_text_bg(target, 638, 466, self.accent_amber, self.bg_bar, "RST LAB")?;
         Ok(())
     }
 
@@ -1568,11 +1705,14 @@ impl ThemeColors {
                 self.border
             };
             Self::draw_box(target, 370, y, 340, card_h, self.bg_bar, Some(border_c))?;
+            if selected {
+                Self::draw_box(target, 372, y + 2, 4, card_h - 4, self.accent_amber, None)?;
+            }
 
             // ON/OFF indicator dot
             Self::draw_box(
                 target,
-                378,
+                380,
                 y + dot_dy,
                 10,
                 dot_h,
@@ -1591,13 +1731,20 @@ impl ThemeColors {
             } else {
                 self.text_muted
             };
+            let mut layer_lbl = StackStr::<16>::new();
+            let _ = write!(
+                layer_lbl,
+                "{}{}",
+                if selected { ">" } else { " " },
+                layer.label()
+            );
             Self::draw_text_bg(
                 target,
-                396,
+                394,
                 y + text_dy,
                 title_c,
                 self.bg_bar,
-                layer.label(),
+                layer_lbl.as_str(),
             )?;
 
             self.draw_slider_bar(
@@ -1868,6 +2015,106 @@ mod tests {
                 fast_buf.pixels, ref_buf.pixels,
                 "fast draw_text diverged from FONT_9X18_BOLD on '{s}'"
             );
+        }
+    }
+
+    #[test]
+    fn p0_both_palettes_hud_densities_long_names_and_first_last_rows_render_cleanly() {
+        let mut ui = UiController::default();
+        ui.set_catalog(&[
+            "TWENTY_FOUR_CHAR_LUTNAME",
+            "CLASSIC_NEG_LONG_VARIANT",
+            "PORTRA_400_WARM_STUDIO_1",
+        ]);
+        ui.set_custom_slot_name("TWENTY_FOUR_CHAR_LUTNAME");
+
+        for palette in [UiPalette::StormTwilight, UiPalette::ClassicHighContrast] {
+            ui.config.ui_palette = palette;
+            ui.active_screen = ActiveScreen::LiveViewHud;
+            // LiveView: Full, Minimal, Clean + each direct_focus target
+            for density in [HudDensity::Full, HudDensity::Minimal, HudDensity::Clean] {
+                ui.hud_density = density;
+                for focus in [
+                    DirectControlFocus::None,
+                    DirectControlFocus::Aperture,
+                    DirectControlFocus::Iso,
+                    DirectControlFocus::ExposureComp,
+                ] {
+                    ui.direct_focus = focus;
+                    let mut buf = TestOsdBuffer::new();
+                    MinimalHighContrastTheme
+                        .render(&ui.view_model(), &mut buf)
+                        .unwrap();
+                    if density == HudDensity::Clean {
+                        assert_eq!(buf.drawn_pixels, 0, "Clean HUD must draw 0 pixels");
+                    } else {
+                        assert!(buf.drawn_pixels > 0);
+                    }
+                }
+            }
+            ui.hud_density = HudDensity::Full;
+
+            // Quick Menu Mode 1 & Mode 2
+            ui.active_screen = ActiveScreen::LutQuickMenu;
+            for mode in [
+                QuickMenuMode::Mode1SplitPreviewGrid,
+                QuickMenuMode::Mode2CompactTopBar,
+            ] {
+                ui.config.quick_menu_mode = mode;
+                let mut buf = TestOsdBuffer::new();
+                MinimalHighContrastTheme
+                    .render(&ui.view_model(), &mut buf)
+                    .unwrap();
+                assert!(buf.drawn_pixels > 0);
+            }
+
+            // Editor first and last rows on both tabs
+            ui.active_screen = ActiveScreen::LutEditorScreen;
+            for (tab, field) in [
+                (EditorTab::Grade, LutEditorField::BaseLut),
+                (EditorTab::Grade, LutEditorField::SaveCustomSlot),
+                (EditorTab::Fx, LutEditorField::GrainAlgo),
+                (EditorTab::Fx, LutEditorField::UiPalette),
+            ] {
+                ui.editor_tab = tab;
+                ui.editor_field = field;
+                let mut buf = TestOsdBuffer::new();
+                MinimalHighContrastTheme
+                    .render(&ui.view_model(), &mut buf)
+                    .unwrap();
+                assert!(buf.drawn_pixels > 0);
+            }
+
+            // Studio first row, action rows (Randomize/Advance/New roll), and last row
+            ui.active_screen = ActiveScreen::Studio;
+            for cursor in [0u8, 158, 163, 164, 189] {
+                ui.studio_cursor = cursor;
+                let mut buf = TestOsdBuffer::new();
+                MinimalHighContrastTheme
+                    .render(&ui.view_model(), &mut buf)
+                    .unwrap();
+                assert!(buf.drawn_pixels > 0);
+            }
+
+            // Analog Lab first and last rows
+            ui.active_screen = ActiveScreen::AnalogLab;
+            for cursor in [0u8, 59] {
+                ui.lab_cursor = cursor;
+                let mut buf = TestOsdBuffer::new();
+                MinimalHighContrastTheme
+                    .render(&ui.view_model(), &mut buf)
+                    .unwrap();
+                assert!(buf.drawn_pixels > 0);
+            }
+
+            // Stock fallback always yields 0 custom overlay pixels
+            ui.shell_mode = ShellMode::StockFallbackMode;
+            let mut fb = TestOsdBuffer::new();
+            MinimalHighContrastTheme
+                .render(&ui.view_model(), &mut fb)
+                .unwrap();
+            assert_eq!(fb.drawn_pixels, 0);
+            ui.shell_mode = ShellMode::CustomShellActive;
         }
     }
 }

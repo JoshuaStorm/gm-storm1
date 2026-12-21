@@ -5,9 +5,10 @@ use std::time::Instant;
 
 use gm1_sim::harness::{generate_test_scene_rgb, load_photo_rgb, SimHarness, VirtualSdCard};
 use gm1_sim::raw::{decode_raw_to_linear, decode_raw_to_linear_sized, is_raw_extension};
+use gm1_sim::shortcuts::{format_shortcut_guide, format_window_title, DesktopDispatcher};
 use gm1_ui_core::PhysicalButton;
 use gm1_ui_theme::{OSD_HEIGHT, OSD_WIDTH};
-use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use minifb::{MouseButton, MouseMode, Window, WindowOptions};
 
 fn source_error(path: &std::path::Path, error: impl std::fmt::Display) -> ! {
     eprintln!("Could not decode {} ({error})", path.display());
@@ -16,6 +17,13 @@ fn source_error(path: &std::path::Path, error: impl std::fmt::Display) -> ! {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args
+        .iter()
+        .any(|a| a == "--keys" || a == "--help" || a == "-h")
+    {
+        print!("{}", format_shortcut_guide());
+        return;
+    }
     let option = |flag: &str| {
         args.windows(2)
             .find(|w| w[0] == flag)
@@ -626,38 +634,32 @@ fn main() {
     if fallback_jpg.is_file() && !photo_playlist.contains(&fallback_jpg) {
         photo_playlist.push(fallback_jpg);
     }
-    let mut photo_idx = 0usize;
+    let mut dispatcher = DesktopDispatcher::new(
+        photo_playlist,
+        PathBuf::from("build/shots"),
+        PathBuf::from("build/exports"),
+        PathBuf::from("build/sd_export"),
+    );
 
+    let title = format_window_title();
     let mut window = Window::new(
-        "GM-STORM1 Studio (Arrows=D-pad, [/]=Dial, Q=QMenu, S=Slot, F=Fn1, D=Disp, A=Lab, V=Zone, B=Split, Z=2xLoupe, H=Perf, N/P=Photo, X=PNG, E=SD)",
+        &title,
         OSD_WIDTH as usize,
         OSD_HEIGHT as usize,
         WindowOptions::default(),
     )
     .expect("unable to open simulator window");
     window.set_target_fps(60);
+    print!("{}", format_shortcut_guide());
 
     sim.ui.start_splash();
     let mut splash_tick_div: u8 = 0;
     let mut mouse_was_down = false;
     let mut drift_frame_div: u8 = 0;
     while window.is_open() {
-        let key_map = [
-            (Key::Up, PhysicalButton::DpadUp),
-            (Key::Down, PhysicalButton::DpadDown),
-            (Key::Left, PhysicalButton::DpadLeft),
-            (Key::Right, PhysicalButton::DpadRight),
-            (Key::Enter, PhysicalButton::MenuSet),
-            (Key::Q, PhysicalButton::Fn2QMenu),
-            (Key::D, PhysicalButton::Display),
-            (Key::S, PhysicalButton::RearDialPush),
-            (Key::Space, PhysicalButton::ShutterHalfPress),
-            (Key::Backspace, PhysicalButton::Playback),
-            (Key::Escape, PhysicalButton::Playback),
-        ];
-        for (k, btn) in key_map {
-            if window.is_key_pressed(k, KeyRepeat::No) {
-                sim.press_button(btn);
+        for outcome in dispatcher.poll_window(&mut sim, &window) {
+            if let Some(msg) = outcome.message {
+                println!("{msg}");
             }
         }
         // Advance 30 fps splash every 2nd 60 fps window tick (0.5 s total)
@@ -666,113 +668,6 @@ fn main() {
             if splash_tick_div & 1 == 0 {
                 sim.ui.tick_splash();
                 sim.render_frame();
-            }
-        }
-        if window.is_key_pressed(Key::F, KeyRepeat::No) {
-            sim.hold_button(PhysicalButton::Fn1);
-        }
-        if window.is_key_pressed(Key::B, KeyRepeat::No) {
-            sim.toggle_split_compare();
-        }
-        if window.is_key_pressed(Key::Z, KeyRepeat::No) {
-            sim.toggle_loupe_zoom();
-        }
-        if window.is_key_pressed(Key::H, KeyRepeat::No) {
-            sim.toggle_perf_overlay();
-        }
-        if window.is_key_pressed(Key::K, KeyRepeat::No) {
-            sim.toggle_zebra();
-        }
-        if window.is_key_pressed(Key::T, KeyRepeat::No) {
-            sim.ui.cycle_ui_palette();
-            sim.render_frame();
-        }
-        if window.is_key_pressed(Key::R, KeyRepeat::No) {
-            sim.reset_active_sliders();
-        }
-        if window.is_key_pressed(Key::N, KeyRepeat::No) && !photo_playlist.is_empty() {
-            photo_idx = (photo_idx + 1) % photo_playlist.len();
-            let p = &photo_playlist[photo_idx];
-            match sim.set_source_photo(p) {
-                Ok(()) => println!("Loaded photo: {}", p.display()),
-                Err(e) => eprintln!("Failed to load {}: {e}", p.display()),
-            }
-        }
-        if window.is_key_pressed(Key::P, KeyRepeat::No) && !photo_playlist.is_empty() {
-            photo_idx = (photo_idx + photo_playlist.len() - 1) % photo_playlist.len();
-            let p = &photo_playlist[photo_idx];
-            match sim.set_source_photo(p) {
-                Ok(()) => println!("Loaded photo: {}", p.display()),
-                Err(e) => eprintln!("Failed to load {}: {e}", p.display()),
-            }
-        }
-        if window.is_key_pressed(Key::K, KeyRepeat::No) {
-            sim.ui.cycle_focus_peaking();
-            sim.render_frame();
-        }
-        if window.is_key_pressed(Key::A, KeyRepeat::No) {
-            sim.hold_button(PhysicalButton::Display);
-        }
-        if window.is_key_pressed(Key::V, KeyRepeat::No) {
-            sim.ui.toggle_zone_focus();
-            sim.render_frame();
-        }
-        if window.is_key_pressed(Key::L, KeyRepeat::No) {
-            let res = sim.handle_clone_look_shortcut("CLONED_LOOK");
-            println!(
-                "COLOR CLONE synthesized 33^3 LUT ({} ref(s), hash {:016x}) -> 0ms hardware ISP!",
-                res.target_count, res.lut_hash
-            );
-        }
-        if window.is_key_pressed(Key::C, KeyRepeat::No) {
-            save_photo(&mut sim, std::path::Path::new("build/shots"));
-        }
-        if window.is_key_pressed(Key::P, KeyRepeat::No) {
-            if let Some(proof) =
-                gm1_sim::experiments::render_print_proof_crop(&mut sim, 0.5, 0.5, 360, 240)
-            {
-                let out_dir = PathBuf::from("build/exports");
-                let _ = std::fs::create_dir_all(&out_dir);
-                let path = out_dir.join("print_proof_1to1.png");
-                if let Some(img) = image::RgbImage::from_raw(
-                    proof.width as u32,
-                    proof.height as u32,
-                    proof.capture_proof_rgb,
-                ) {
-                    if img.save(&path).is_ok() {
-                        println!(
-                            "1:1 Print Proof ({}x{} from {}x{}) saved to {}",
-                            proof.width,
-                            proof.height,
-                            proof.full_dimensions.0,
-                            proof.full_dimensions.1,
-                            path.display()
-                        );
-                    }
-                }
-            }
-        }
-        if window.is_key_pressed(Key::K, KeyRepeat::No) {
-            match gm1_sim::experiments::freeze_accident_recipe(&mut sim, "ACCIDENT_SNAP") {
-                Ok((recipe, report)) => {
-                    let out_dir = PathBuf::from("build/exports");
-                    let _ = std::fs::create_dir_all(&out_dir);
-                    let path = out_dir.join(format!("accident_{:04x}.gm1r", report.locked_seed));
-                    if let Err(e) = recipe.write_atomic(&path) {
-                        eprintln!("Failed to save frozen accident recipe: {e:?}");
-                    } else {
-                        println!(
-                            "KEEP THIS ACCIDENT saved {} (seed=0x{:04x}, history_dependent={})",
-                            path.display(),
-                            report.locked_seed,
-                            report.has_history_dependence
-                        );
-                        for reason in &report.non_reconstructible_reasons {
-                            println!("  note: {reason}");
-                        }
-                    }
-                }
-                Err(e) => eprintln!("Keep-this-accident failed: {e:?}"),
             }
         }
         if sim.ui.capture_busy_frames > 0 {
@@ -786,29 +681,6 @@ fn main() {
                 || sim.ui.studio().animated())
         {
             sim.render_frame();
-        }
-        if window.is_key_pressed(Key::X, KeyRepeat::No) {
-            match sim.export_current_frame_png(&PathBuf::from("build/exports")) {
-                Ok(p) => println!("Exported PNG frame to {}", p.display()),
-                Err(e) => eprintln!("PNG export failed: {e}"),
-            }
-        }
-        if window.is_key_pressed(Key::E, KeyRepeat::No) {
-            let out = PathBuf::from("build/sd_export");
-            match sim.export_to_sd_dir(&out) {
-                Ok(n) => println!("Exported {n} SD files to {}", out.display()),
-                Err(e) => eprintln!("SD export failed: {e}"),
-            }
-        }
-        if window.is_key_pressed(Key::LeftBracket, KeyRepeat::Yes)
-            || window.is_key_pressed(Key::Minus, KeyRepeat::Yes)
-        {
-            sim.rotate_dial(-1);
-        }
-        if window.is_key_pressed(Key::RightBracket, KeyRepeat::Yes)
-            || window.is_key_pressed(Key::Equal, KeyRepeat::Yes)
-        {
-            sim.rotate_dial(1);
         }
 
         let mouse_down = window.get_mouse_down(MouseButton::Left);

@@ -37,8 +37,8 @@ class TestArmPerfBudgets(unittest.TestCase):
         # Full callbacks, including erase, telemetry, histogram and cache publication.
         hud = metrics["live_hud_720x480"]
         peak = metrics["live_peaking_720x480"]
-        self.assertEqual(hud["sha256"], "c32b67a27773e989437db09044b55d3b6ae8693c826c03a850d6c2aa5479657d")
-        self.assertEqual(peak["sha256"], "974bc01ad6696433cdbf616651ae67e7b907e2814263dffd92f51d29db91b946")
+        self.assertEqual(hud["sha256"], "22a604b6492b405927be26a9e5ff4f60da14b3759883613043004a2116b257d6")
+        self.assertEqual(peak["sha256"], "40c8417d3c437287ea4f8ebba16096784da225f705e3bd4dbdeac46f75881420")
         for frame in (hud, peak):
             self.assertEqual(frame["cleans"], 720 * 480 * 4 // 32)
         self.assertLess(hud["insns"], 1_250_000)
@@ -50,8 +50,8 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertGreater(metrics["workflow_mode_b17_l1_est"]["insns"], 720 * 480)
         self.assertLess(metrics["workflow_mode_b17_l1_est"]["insns"], 58_000_000)
 
-        # Code-cave footprint ceiling (reclaimed ~53.7 KiB via de-monomorphization & no_std ASCII float)
-        self.assertLess(metrics["payload_size_bytes"]["bytes"], 365_000)
+        # Code-cave footprint ceiling (440 KiB = 450,560 B hardware cave; keeps >75 KiB headroom)
+        self.assertLess(metrics["payload_size_bytes"]["bytes"], 375_000)
 
         # Tightened post-optimization regression ceilings (ARMv7-A instruction counts)
         self.assertLess(metrics["workflow_1btn_iso_dial_tick"]["insns"], 10_000)

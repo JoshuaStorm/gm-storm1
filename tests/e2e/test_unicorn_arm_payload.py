@@ -495,6 +495,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(refresh(3, 390, y=55) >> 2 & 7, 6)
         self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
         self.assertEqual(refresh(3, 650, y=459) >> 2 & 7, 6)
+        self.assertEqual(refresh(3, 390, y=18) >> 2 & 7, 5)
         self.assertEqual(refresh(3, 390, y=18) >> 2 & 7, 0)
         self.assertEqual(refresh(0, 8) >> 2 & 7, 1)
         self.assertTrue(any(self.mu.mem_read(overlay, 720*480*4)))

@@ -6,4 +6,5 @@ pub mod harness;
 pub mod raw;
 pub mod recipe_bundle;
 pub mod scenes;
+pub mod shortcuts;
 pub mod shot_store;
