@@ -802,6 +802,8 @@ pub struct UiViewModel {
     pub exposure: CameraExposureState,
     pub direct_focus: DirectControlFocus,
     pub active_slot: u8,
+    /// True when the active slot has explicit-save edits (LUT/grade/rack/lab) not yet written to `STORM1_CFG.BIN`.
+    pub slot_dirty: bool,
     pub active_lut_index: usize,
     pub secondary_lut_index: usize,
     pub active_lut_name: FixedName,
@@ -888,6 +890,7 @@ pub struct UiController {
     pub exposure: CameraExposureState,
     pub direct_focus: DirectControlFocus,
     pub config: StormConfig,
+    slot_dirty: [bool; CUSTOM_SLOT_COUNT],
     /// Whether the active LUT's off-lattice probe recommends `ModeB17_L1Cache` over `ModeA`.
     pub auto_recommend_l1_17: bool,
     pub editor_tab: EditorTab,
@@ -967,6 +970,7 @@ impl UiController {
             exposure: CameraExposureState::default(),
             direct_focus: DirectControlFocus::None,
             config: StormConfig::default(),
+            slot_dirty: [false; CUSTOM_SLOT_COUNT],
             auto_recommend_l1_17: false,
             capture_busy_frames: 0,
             capture_total_frames: 0,
@@ -1016,10 +1020,40 @@ impl UiController {
     /// Restores persisted `STORM1_CFG.BIN` state (e.g. after boot/reboot).
     pub fn load_config(&mut self, cfg: StormConfig) {
         self.config = cfg;
+        self.slot_dirty = [false; CUSTOM_SLOT_COUNT];
         let idx = (self.active_slot().lut_index as usize)
             .min(usize::from(self.catalog_count.saturating_sub(1)));
         self.active_slot_mut().lut_index = idx as u8;
         self.status_toast = FixedName::new("CFG RESTORED");
+    }
+
+    /// Records the outcome of an explicit slot save (`STORM1_CFG.BIN` + baked `.cube`).
+    pub fn mark_save_result(&mut self, slot: u8, ok: bool) {
+        let idx = (slot as usize).min(CUSTOM_SLOT_COUNT - 1);
+        if ok {
+            self.slot_dirty[idx] = false;
+            let labels = [
+                "SAVED C1 SLOT+CUBE",
+                "SAVED C2 SLOT+CUBE",
+                "SAVED C3 SLOT+CUBE",
+                "SAVED C4 SLOT+CUBE",
+                "SAVED C5 SLOT+CUBE",
+            ];
+            self.status_toast = FixedName::new(labels[idx]);
+        } else {
+            self.slot_dirty[idx] = true;
+            self.status_toast = FixedName::new("SAVE ERR: KEPT PREV");
+        }
+    }
+
+    /// Returns true if the given custom slot has unsaved explicit-save edits.
+    pub fn is_slot_dirty(&self, slot: u8) -> bool {
+        self.slot_dirty[(slot as usize).min(CUSTOM_SLOT_COUNT - 1)]
+    }
+
+    pub(crate) fn mark_active_slot_dirty(&mut self) {
+        let idx = (self.config.active_slot as usize).min(CUSTOM_SLOT_COUNT - 1);
+        self.slot_dirty[idx] = true;
     }
 
     /// Updates live histogram telemetry from the current frame buffer.
@@ -1132,6 +1166,9 @@ impl UiController {
             _ => action,
         };
         let effect = self.handle_action(action);
+        if effect == UiSideEffect::LutParamsChanged {
+            self.mark_active_slot_dirty();
+        }
         self.sync_shooting();
         effect
     }
@@ -1474,13 +1511,16 @@ impl UiController {
     /// Resets all active slot adjustment sliders & grain back to neutral while keeping the base LUT.
     pub fn reset_active_sliders(&mut self) -> UiSideEffect {
         self.active_slot_mut().params = LutParams::default();
+        self.mark_active_slot_dirty();
         self.status_toast = FixedName::new("SLIDERS RESET");
+        self.mark_active_slot_dirty();
         UiSideEffect::LutParamsChanged
     }
 
     /// Assigns a custom display name (up to 16 ASCII chars) to the active custom slot.
     pub fn set_custom_slot_name(&mut self, name: &str) {
         self.active_slot_mut().lut_name = FixedName::new(name);
+        self.mark_active_slot_dirty();
         self.status_toast = FixedName::new("RENAMED SLOT");
     }
 
@@ -1659,6 +1699,7 @@ impl UiController {
                         let slot = self.active_slot_mut();
                         slot.lut_index = row as u8;
                         slot.lut_name = name;
+                        self.mark_active_slot_dirty();
                         return UiSideEffect::LutSelectionChanged { index: row };
                     }
                 }
@@ -1675,6 +1716,11 @@ impl UiController {
             }
             CameraAction::OpenLutQuickMenu => {
                 self.push_screen(ActiveScreen::LutQuickMenu);
+            }
+            CameraAction::ToggleQuickMenuMode => {
+                // Quick-jump from any edited row directly to the named Save destination (<= 2 actions to confirm).
+                self.editor_tab = EditorTab::Grade;
+                self.editor_field = LutEditorField::SaveCustomSlot;
             }
             CameraAction::NavigateUp => {
                 let idx = self.editor_field.index();
@@ -1697,13 +1743,29 @@ impl UiController {
                 return self.adjust_editor_field(delta);
             }
             CameraAction::Confirm if self.editor_field == LutEditorField::SaveCustomSlot => {
-                self.status_toast = FixedName::new("SAVED CUSTOM LUT");
-                return UiSideEffect::SaveCustomLutAndConfig {
-                    slot: self.config.active_slot,
-                };
+                let slot = self.config.active_slot;
+                self.mark_save_result(slot, true);
+                return UiSideEffect::SaveCustomLutAndConfig { slot };
             }
             CameraAction::Confirm if self.editor_field == LutEditorField::GlitchRack => {
                 self.push_screen(ActiveScreen::GlitchRackScreen);
+            }
+            CameraAction::Confirm
+                if matches!(
+                    self.editor_field,
+                    LutEditorField::GrainAlgo
+                        | LutEditorField::GrainStrength
+                        | LutEditorField::GrainSize
+                ) =>
+            {
+                // Linked 1-action jump from Grain controls to Studio HALATION + GRAIN -> Grain seed.
+                self.studio_cursor = 175;
+                self.push_screen(ActiveScreen::Studio);
+            }
+            CameraAction::Confirm if self.editor_field == LutEditorField::Halation => {
+                // Linked 1-action jump from Halation preset to Studio HALATION + GRAIN -> Gain.
+                self.studio_cursor = 170;
+                self.push_screen(ActiveScreen::Studio);
             }
             CameraAction::ToggleSplitCompare => {
                 self.toggle_split_compare();
@@ -1717,6 +1779,12 @@ impl UiController {
     }
 
     fn handle_editor_touch(&mut self, x: u16, y: u16) -> UiSideEffect {
+        // Top-left [LUT C*] header badge (x in 366..432, y < 38): quick-jump to SaveCustomSlot
+        if y < 38 && (366..432).contains(&x) {
+            self.editor_tab = EditorTab::Grade;
+            self.editor_field = LutEditorField::SaveCustomSlot;
+            return UiSideEffect::None;
+        }
         // Top-right [A|B] split-compare pill in Editor drawer header
         if y < 38 && x >= 638 {
             self.toggle_split_compare();
@@ -1796,10 +1864,9 @@ impl UiController {
             return UiSideEffect::LutParamsChanged;
         }
         if field == LutEditorField::SaveCustomSlot {
-            self.status_toast = FixedName::new("SAVED CUSTOM LUT");
-            return UiSideEffect::SaveCustomLutAndConfig {
-                slot: self.config.active_slot,
-            };
+            let slot = self.config.active_slot;
+            self.mark_save_result(slot, true);
+            return UiSideEffect::SaveCustomLutAndConfig { slot };
         }
         // Direct touch-tap on slider track (x in 510..=632 maps to 514..=628)
         if (510..=632).contains(&x) {
@@ -1988,6 +2055,7 @@ impl UiController {
                 p.neural_look = p.neural_look.cycle(delta);
             }
         }
+        self.mark_active_slot_dirty();
         UiSideEffect::LutParamsChanged
     }
 
@@ -2130,6 +2198,7 @@ impl UiController {
         if next > 0 {
             rack.enabled_mask |= layer.bit();
         }
+        self.mark_active_slot_dirty();
         UiSideEffect::LutParamsChanged
     }
 
@@ -2252,6 +2321,7 @@ impl UiController {
         let slot = self.active_slot_mut();
         slot.lut_index = next as u8;
         slot.lut_name = name;
+        self.mark_active_slot_dirty();
         UiSideEffect::LutSelectionChanged { index: next }
     }
 
@@ -2290,6 +2360,7 @@ impl UiController {
             exposure: self.exposure,
             direct_focus: self.direct_focus,
             active_slot: self.config.active_slot,
+            slot_dirty: self.is_slot_dirty(self.config.active_slot),
             active_lut_index: slot.lut_index as usize,
             secondary_lut_index: sec_idx,
             active_lut_name: slot.lut_name,
@@ -2861,4 +2932,68 @@ fn p0_touch_on_hud_labels_and_panel_edges_never_moves_focus_point() {
     ui.hud_density = HudDensity::Clean;
     ui.handle_event(HardwareEvent::TouchPoint { x: 180, y: 160 });
     assert_eq!((ui.focus_point.x, ui.focus_point.y), (180, 160));
+}
+
+#[test]
+fn p1_linked_grain_halation_rack_and_two_action_save() {
+    let mut ui = UiController::default();
+    ui.set_catalog(&["STANDARD", "CLASSIC_NEG", "PORTRA_400"]);
+
+    // 1. Editor GrainAlgo -> 1 action (SET) -> Studio Grain seed (175)
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft)); // Editor
+    ui.set_editor_tab(EditorTab::Fx);
+    ui.editor_field = LutEditorField::GrainAlgo;
+    assert_eq!(ui.active_slot().params.grain_algo, GrainAlgorithm::Off);
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet));
+    assert_eq!(ui.active_screen, ActiveScreen::Studio);
+    assert_eq!(ui.studio_cursor, 175);
+
+    // Enable Grain prerequisite directly from Studio page 17 without leaving Studio
+    let eff = ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+    assert_eq!(eff, UiSideEffect::LutParamsChanged);
+    assert_eq!(
+        ui.active_slot().params.grain_algo,
+        GrainAlgorithm::OrganicHalide
+    );
+    assert_eq!(ui.active_slot().params.grain_strength, GrainStrength::Weak);
+    // Select Plate (Grain seed = 1)
+    ui.handle_event(HardwareEvent::RearDial(1));
+    assert_eq!(ui.studio().0[studio::Studio::GRAIN_PLATE], 1);
+
+    // Back returns to exact Editor GrainAlgo row reading the same single slot state
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
+    assert_eq!(ui.editor_tab, EditorTab::Fx);
+    assert_eq!(ui.editor_field, LutEditorField::GrainAlgo);
+    assert_eq!(
+        ui.active_slot().params.grain_algo,
+        GrainAlgorithm::OrganicHalide
+    );
+
+    // 2. Editor Halation -> 1 action (SET) -> Studio Gain (170), toggle prerequisite ON & OFF
+    ui.editor_field = LutEditorField::Halation;
+    assert_eq!(ui.active_slot().params.halation, HalationMode::Off);
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet));
+    assert_eq!(ui.active_screen, ActiveScreen::Studio);
+    assert_eq!(ui.studio_cursor, 170);
+    // Tap prerequisite pill (x=460, y=460) to enable Halation
+    ui.handle_event(HardwareEvent::TouchPoint { x: 460, y: 460 });
+    assert_eq!(ui.active_slot().params.halation, HalationMode::Subtle);
+    ui.handle_event(HardwareEvent::RearDial(2)); // Gain 8 -> 10
+    assert_eq!(ui.studio().0[studio::Studio::HALATION_GAIN], 10);
+    // Toggle prerequisite OFF again
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+    assert_eq!(ui.active_slot().params.halation, HalationMode::Off);
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
+    assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
+    assert_eq!(ui.editor_field, LutEditorField::Halation);
+
+    // 3. From ANY edited row (here FX tab!), 2 actions reach Save destination and confirm!
+    assert!(ui.view_model().slot_dirty);
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Display)); // Action 1: jump to SaveCustomSlot
+    assert_eq!(ui.editor_tab, EditorTab::Grade);
+    assert_eq!(ui.editor_field, LutEditorField::SaveCustomSlot);
+    let save_eff = ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet)); // Action 2: confirm save
+    assert_eq!(save_eff, UiSideEffect::SaveCustomLutAndConfig { slot: 0 });
+    assert!(!ui.view_model().slot_dirty);
 }

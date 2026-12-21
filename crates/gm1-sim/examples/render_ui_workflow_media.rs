@@ -93,5 +93,67 @@ fn main() {
         clean.height,
         clean.rgb,
     );
-    println!("Wrote P0 UI workflow media to {}", out_dir.display());
+
+    // --- P1: Connected tools, comparison cues, scope IN/GRADE, isolated recipe banner, & 2-action Save ---
+    let hc_scene = generate_scene_rgb(PhotoScene::HighContrast, W, H);
+    let mut sim1 = SimHarness::new(hc_scene, VirtualSdCard::with_default_luts());
+    sim1.press_button(PhysicalButton::Fn2QMenu);
+    sim1.tap(420, 76 + 3 * 42 + 12); // CLASSIC_NEG
+    sim1.press_button(PhysicalButton::MenuSet); // Editor
+    sim1.press_button(PhysicalButton::DpadDown); // Opacity
+    sim1.rotate_dial(-5); // 75%
+    sim1.press_button(PhysicalButton::DpadDown); // Contrast
+    sim1.rotate_dial(4); // +20
+
+    // Panel 1: Linked Grain -> Studio HALATION + GRAIN with prerequisite ON cue
+    sim1.ui.set_editor_tab(gm1_ui_core::EditorTab::Fx);
+    sim1.ui.editor_field = gm1_ui_core::LutEditorField::GrainAlgo;
+    sim1.press_button(PhysicalButton::MenuSet); // 1-action jump -> Studio 175
+    sim1.press_button(PhysicalButton::Fn2QMenu); // Enable Grain prerequisite
+    sim1.rotate_dial(1); // Plate
+    let p1_linked_studio = sim1.framebuffer().rgb.clone();
+
+    // Panel 2: Split comparison (ORIG | GRADE) + SCOPE:GRADE waveform readout
+    sim1.press_button(PhysicalButton::Playback); // Back to Editor GrainAlgo
+    sim1.press_button(PhysicalButton::Display); // 1-action jump to SaveCustomSlot
+    let p1_save_dest = sim1.framebuffer().rgb.clone();
+    sim1.press_button(PhysicalButton::MenuSet); // Confirm Save C1
+    sim1.press_button(PhysicalButton::ShutterHalfPress);
+    sim1.ui.studio_mut().0[gm1_ui_core::studio::Studio::GRAD_ND] = 4;
+    sim1.ui.studio_mut().0[gm1_ui_core::studio::Studio::SCOPE] = 3; // Waveform
+    sim1.ui.studio_mut().0[gm1_ui_core::studio::Studio::SIGNAL_MODE] = 1; // GRADE
+    sim1.toggle_split_compare();
+    let p1_split_scope = sim1.framebuffer().rgb.clone();
+
+    // Panel 3: Recipe browser showing isolated-look banner while local mask is active
+    sim1.toggle_split_compare();
+    sim1.ui.studio_mut().0[gm1_ui_core::studio::Studio::SCOPE] = 0;
+    sim1.hold_button(PhysicalButton::Display); // Lab
+    sim1.hold_button(PhysicalButton::Display); // Studio
+    sim1.ui.studio_cursor = 151; // Browser on RECIPES page
+    sim1.rotate_dial(1); // Browser ON
+    let p1_browser = sim1.framebuffer().rgb.clone();
+    sim1.rotate_dial(-1); // Browser OFF
+    sim1.press_button(PhysicalButton::ShutterHalfPress);
+
+    sim1.shot_counter = 42;
+    assert!(sim1.trigger_shutter_capture());
+    let clean1 = sim1.last_capture.as_ref().unwrap().clone();
+
+    save_grid_2x2(
+        &out_dir.join("p1_connected_tools_grid.png"),
+        [
+            &p1_linked_studio,
+            &p1_save_dest,
+            &p1_split_scope,
+            &p1_browser,
+        ],
+    );
+    save_rgb(
+        &out_dir.join("p1_clean_capture.png"),
+        clean1.width,
+        clean1.height,
+        clean1.rgb,
+    );
+    println!("Wrote P0 + P1 UI workflow media to {}", out_dir.display());
 }
