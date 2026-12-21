@@ -19,6 +19,9 @@ use std::{
 pub struct SavedShot {
     pub directory: PathBuf,
     pub warnings: Vec<String>,
+    /// Zero-based bracket indices that failed to write after the primary was saved,
+    /// eligible for targeted retry via `SimHarness::retry_failed_brackets` without re-shooting.
+    pub failed_brackets: Vec<usize>,
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -91,6 +94,7 @@ impl SimHarness {
         let lut_crc = assets(&self.sd, &self.ui.config)?;
         fs::create_dir(&temp).map_err(|e| e.to_string())?;
         let mut warnings = Vec::new();
+        let mut failed_brackets = Vec::new();
         let ext_bytes = self.ui.ext.encode();
         let ext_non_default = !self.ui.ext.is_neutral();
         let result = self.capture_with(|photo, brackets, cfg, tools| {
@@ -106,23 +110,27 @@ impl SimHarness {
             state.extend(crc32_ieee(&state).to_le_bytes());
             write(&temp.join("primary.png"), &primary).map_err(|e| e.to_string())?;
             write(&temp.join("resume.bin"), &state).map_err(|e| e.to_string())?;
-            let mut optional = |name: &str, data: Result<Vec<u8>, String>| {
+            let mut optional = |name: &str, data: Result<Vec<u8>, String>| -> bool {
                 let path = temp.join(name);
                 if let Err(e) =
                     data.and_then(|bytes| write(&path, &bytes).map_err(|e| e.to_string()))
                 {
                     let _ = fs::remove_file(path);
                     warnings.push(format!("{name} failed ({e})"));
+                    return false;
                 }
+                true
             };
             if photo.has_sidecar {
-                optional("settings.bin", Ok(photo.metadata.to_vec()));
+                let _ = optional("settings.bin", Ok(photo.metadata.to_vec()));
                 if ext_non_default {
-                    optional("ext.bin", Ok(ext_bytes.to_vec()));
+                    let _ = optional("ext.bin", Ok(ext_bytes.to_vec()));
                 }
             }
             for (i, frame) in brackets.iter().enumerate() {
-                optional(&format!("look-{}.png", i + 1), png(frame, 720, 480));
+                if !optional(&format!("look-{}.png", i + 1), png(frame, 720, 480)) {
+                    failed_brackets.push(i);
+                }
             }
             sync_dir(&temp).map_err(|e| e.to_string())?;
             fs::rename(&temp, &directory).map_err(|e| e.to_string())?;
@@ -139,7 +147,58 @@ impl SimHarness {
         Ok(SavedShot {
             directory,
             warnings,
+            failed_brackets,
         })
+    }
+
+    /// Retries ONLY failed bracket outputs in an already-published shot directory.
+    /// Keeps `primary.png` intact and never increments `shot_counter`, `studio.used()`, or `roll_shot`.
+    pub fn retry_failed_brackets(&mut self, saved: &mut SavedShot) -> Result<usize, String> {
+        self.retry_failed_brackets_with(saved, write_new)
+    }
+
+    fn retry_failed_brackets_with(
+        &mut self,
+        saved: &mut SavedShot,
+        mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>,
+    ) -> Result<usize, String> {
+        if !saved.directory.join("primary.png").is_file() {
+            return Err("cannot retry brackets without saved primary".into());
+        }
+        let pending = std::mem::take(&mut saved.failed_brackets);
+        let mut still_failed = Vec::new();
+        let mut written = 0usize;
+        for idx in pending {
+            let Some(frame) = self.last_brackets.get(idx) else {
+                still_failed.push(idx);
+                continue;
+            };
+            let path = saved.directory.join(format!("look-{}.png", idx + 1));
+            if path.exists() {
+                written += 1;
+                continue;
+            }
+            match png(frame, 720, 480)
+                .and_then(|bytes| write(&path, &bytes).map_err(|e| e.to_string()))
+            {
+                Ok(()) => written += 1,
+                Err(e) => {
+                    let _ = fs::remove_file(&path);
+                    saved
+                        .warnings
+                        .push(format!("retry look-{}.png failed ({e})", idx + 1));
+                    still_failed.push(idx);
+                }
+            }
+        }
+        let _ = sync_dir(&saved.directory);
+        saved.failed_brackets = still_failed;
+        self.ui.status_toast = gm1_ui_core::FixedName::new(if saved.failed_brackets.is_empty() {
+            "BRACKETS RETRIED"
+        } else {
+            "BRACKET RETRY ERR"
+        });
+        Ok(written)
     }
 
     /// Restore absolute counters, never increment them on replay. This requires
@@ -273,4 +332,86 @@ fn interrupted_primary_partial_brackets_and_reboot() {
     assert!(sim.resume_shot(&saved.directory).is_err());
     assert_eq!(sim.ui.studio().used(), 1);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn p2_partial_bracket_retry_keeps_primary_and_counters_across_reboot() {
+    use crate::harness::VirtualSdCard;
+    use gm1_ui_core::CaptureUiState;
+    let dir = std::env::temp_dir().join(format!(
+        "gm1-p2-retry-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let mut sim = SimHarness::new_with_fullres_rgb(
+        64,
+        48,
+        vec![96; 64 * 48 * 3],
+        VirtualSdCard::with_default_luts(),
+    );
+    // Configure manual roll (limit=6, manual=1, delay_review=1) + 2-look brackets + 24-frame lab chemistry cycle
+    {
+        let studio = &mut sim.ui.studio_mut().0;
+        studio[160] = 1; // Roll limit = 6
+        studio[161] = 1; // Manual advance = On
+        studio[162] = 1; // Delay review = On
+        studio[152] = 1; // Bracket = 2 looks
+    }
+    sim.ui.active_slot_mut().lab.set(52, 1); // Analog Lab 24-frame chemistry cycle
+    assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Ready);
+
+    // Fail look-2.png write while primary.png and look-1.png succeed
+    let mut saved = sim
+        .save_with(&dir, 99, |p, b| {
+            if p.ends_with("look-2.png") {
+                return Err(io::Error::other("transient card error"));
+            }
+            write_new(p, b)
+        })
+        .unwrap();
+    assert_eq!(saved.failed_brackets, vec![1]);
+    assert!(saved.directory.join("primary.png").is_file());
+    assert!(saved.directory.join("look-1.png").is_file());
+    assert!(!saved.directory.join("look-2.png").exists());
+    let primary_before = fs::read(saved.directory.join("primary.png")).unwrap();
+    let used_before = sim.ui.studio().used();
+    let shot_counter_before = sim.shot_counter;
+    let lab_shot_before = sim.ui.active_slot().roll_shot;
+    assert_eq!(used_before, 1);
+    assert_eq!(
+        sim.view_model().capture_ui_state(),
+        CaptureUiState::AdvanceRequired { used: 1, limit: 6 }
+    );
+    assert!(!sim.ui.studio().review_allowed());
+
+    // Retry ONLY the failed bracket: writes look-2.png without touching primary.png or any counters!
+    let retried = sim.retry_failed_brackets(&mut saved).unwrap();
+    assert_eq!(retried, 1);
+    assert!(saved.failed_brackets.is_empty());
+    assert!(saved.directory.join("look-2.png").is_file());
+    assert_eq!(
+        fs::read(saved.directory.join("primary.png")).unwrap(),
+        primary_before
+    );
+    assert_eq!(sim.ui.studio().used(), used_before);
+    assert_eq!(sim.shot_counter, shot_counter_before);
+    assert_eq!(sim.ui.active_slot().roll_shot, lab_shot_before);
+
+    // Reboot & resume verify counters, seed, advance lock, and delayed review survive intact
+    sim.reboot();
+    sim.resume_shot(&saved.directory).unwrap();
+    assert_eq!(sim.ui.studio().used(), 1);
+    assert_eq!(sim.shot_counter, shot_counter_before);
+    assert!(sim.ui.studio().locked());
+    assert!(!sim.ui.studio().review_allowed());
+    assert_eq!(
+        sim.view_model().capture_ui_state(),
+        CaptureUiState::AdvanceRequired { used: 1, limit: 6 }
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

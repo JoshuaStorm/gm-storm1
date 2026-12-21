@@ -155,5 +155,110 @@ fn main() {
         clean1.height,
         clean1.rgb,
     );
-    println!("Wrote P0 + P1 UI workflow media to {}", out_dir.display());
+
+    // --- P2: Actionable capture states & First Shoot animated walkthrough GIF ---
+    let mut sim2 = SimHarness::new(
+        generate_scene_rgb(PhotoScene::Daylight, W, H),
+        VirtualSdCard::with_default_luts(),
+    );
+    let mut gif_frames: Vec<(Vec<u8>, u32)> = Vec::new();
+    gif_frames.push((sim2.framebuffer().rgb.clone(), 900));
+
+    // Step 1: Choose CLASSIC_NEG in Q.Menu -> Editor -> Opacity 75%
+    sim2.press_button(PhysicalButton::Fn2QMenu);
+    sim2.tap(420, 76 + 3 * 42 + 12);
+    gif_frames.push((sim2.framebuffer().rgb.clone(), 900));
+    sim2.press_button(PhysicalButton::MenuSet);
+    sim2.press_button(PhysicalButton::DpadDown);
+    sim2.rotate_dial(-5); // 75%
+    gif_frames.push((sim2.framebuffer().rgb.clone(), 900));
+
+    // Step 2: Linked Grain -> Studio Plate -> Back -> Split Compare
+    sim2.ui.set_editor_tab(gm1_ui_core::EditorTab::Fx);
+    sim2.ui.editor_field = gm1_ui_core::LutEditorField::GrainAlgo;
+    sim2.rotate_dial(2); // OrganicHalide
+    sim2.press_button(PhysicalButton::MenuSet); // Linked Studio 175
+    sim2.rotate_dial(1); // Plate
+    gif_frames.push((sim2.framebuffer().rgb.clone(), 900));
+    sim2.press_button(PhysicalButton::Playback); // Back to Editor GrainAlgo
+    sim2.press_button(PhysicalButton::Display); // Jump to SaveCustomSlot
+    gif_frames.push((sim2.framebuffer().rgb.clone(), 900));
+    sim2.press_button(PhysicalButton::MenuSet); // Save C1
+
+    // Step 3: Half-press to Live View, Split Compare, then Peaking + Zebra + Capture
+    sim2.press_button(PhysicalButton::ShutterHalfPress);
+    sim2.toggle_split_compare();
+    gif_frames.push((sim2.framebuffer().rgb.clone(), 1000));
+    sim2.toggle_split_compare();
+    sim2.press_button(PhysicalButton::DpadRight);
+    sim2.rotate_dial(1); // +0.3 EV
+    sim2.ui.cycle_focus_peaking();
+    sim2.toggle_zebra();
+    gif_frames.push((sim2.framebuffer().rgb.clone(), 900));
+
+    // Capture clean still for walkthrough finale & clean proof
+    sim2.shot_counter = 42;
+    assert!(sim2.trigger_shutter_capture());
+    let first_shoot_clean = sim2.last_capture.as_ref().unwrap().clone();
+    save_rgb(
+        &out_dir.join("first_shoot_clean_capture.png"),
+        first_shoot_clean.width,
+        first_shoot_clean.height,
+        first_shoot_clean.rgb.clone(),
+    );
+
+    // P2 Capture states grid: Writing, Advance Required (Full & Minimal), Roll Full (distinct from Lab Chem)
+    sim2.toggle_zebra();
+    sim2.ui.focus_peaking = gm1_ui_core::FocusPeakingMode::Off;
+    sim2.ui.active_slot_mut().lab.set(52, 1); // 24-frame chemistry cycle
+    sim2.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1; // 6-shot limit
+    sim2.ui.studio_mut().0[gm1_ui_core::studio::Studio::MANUAL_ADVANCE] = 1;
+    sim2.ui.start_capture_progress();
+    sim2.render_frame();
+    let p2_writing = sim2.framebuffer().rgb.clone();
+    gif_frames.push((p2_writing.clone(), 900));
+    sim2.ui.finish_capture_progress();
+
+    // Take 1 exposure -> Advance Required (1/6) while Chemistry is 2/24
+    assert!(sim2.trigger_shutter_capture());
+    sim2.render_frame();
+    let p2_advance_full = sim2.framebuffer().rgb.clone();
+    gif_frames.push((p2_advance_full.clone(), 1100));
+
+    // Minimal HUD still surfaces the blocked-shutter Advance Required banner!
+    sim2.press_button(PhysicalButton::Display); // Minimal HUD
+    let p2_advance_min = sim2.framebuffer().rgb.clone();
+    sim2.press_button(PhysicalButton::Display); // Clean
+    sim2.press_button(PhysicalButton::Display); // Full
+
+    // Fill remaining 5 exposures -> Roll Full (6/6) distinct from Lab Chemistry (7/24)
+    for _ in 0..5 {
+        sim2.ui.studio_mut().set_advance_lock(false);
+        assert!(sim2.trigger_shutter_capture());
+    }
+    sim2.render_frame();
+    let p2_roll_full = sim2.framebuffer().rgb.clone();
+    gif_frames.push((first_shoot_clean.rgb.clone(), 1400));
+
+    save_grid_2x2(
+        &out_dir.join("p2_capture_states_grid.png"),
+        [
+            &p2_writing,
+            &p2_advance_full,
+            &p2_advance_min,
+            &p2_roll_full,
+        ],
+    );
+
+    // Save ordered walkthrough frames under build/ui-workflow/frames/ for GIF assembly
+    let frames_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/ui-workflow/frames");
+    std::fs::create_dir_all(&frames_dir).unwrap();
+    for (idx, (rgb, _ms)) in gif_frames.into_iter().enumerate() {
+        save_rgb(&frames_dir.join(format!("frame_{idx:02}.png")), W, H, rgb);
+    }
+    println!(
+        "Wrote P0 + P1 + P2 UI workflow media to {} and frames to {}",
+        out_dir.display(),
+        frames_dir.display()
+    );
 }
