@@ -74,5 +74,49 @@
   "crates/gm1-firmware/src/peaking.rs::sobel8#1": {
     "sha256": "4cd14f76520a5442d04284fd2bdcae110ac512159ddd3d6b75f5e6a529564c30",
     "category": "NEON Sobel lane semantics in Peaking.lean + Unicorn overlay parity"
+  },
+  "crates/gm1-lut/src/glitch_neon.rs::pin_span_8_base0#1": {
+    "sha256": "c43674c77233ada9d960242d28959d7f87687f62cef4322eed3ddc220f6fd9fd",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/glitch_neon.rs::pin_span_8_base1#1": {
+    "sha256": "97d3fa5068d067b712adf6c2bdb03448a8599af4feba9bac72596f5e86782b4b",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/glitch_neon.rs::pin_span_8_base2#1": {
+    "sha256": "9adc5ecad598b33bab4a6dfe267c9ab9e97a6049602efeda09f1319148d98f81",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/glitch_neon.rs::pin_span_8_base3#1": {
+    "sha256": "b1f16f1986d983480c282a9c4788476e74e5be7306e00af6860c9cab5ed36058",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/glitch_neon.rs::bayer_zipper_row_neon#1": {
+    "sha256": "dcb987a2a279fac35bd05822504faa9eab8ade14292bc47842680983e1959d6d",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/halation_neon.rs::extract_yuyv_4x4_cine_neon#1": {
+    "sha256": "6f30552bf9b5b21dbfcc033fa13000019a1d450828adf89a72d4e87b46a6c329",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/halation_neon.rs::halation_blend_row_neon#1": {
+    "sha256": "5a6388a94e6c441fddbcd94859f2c1e263a9ccdb1fc8d5b293b9bc1fbb3130f5",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/halation_neon.rs::iir_vert_row_sh1#1": {
+    "sha256": "f30ef5eca6a23f1d608c1332ee3bcfdcd00aa7e9c31b21db265297d427b6f95e",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/halation_neon.rs::iir_vert_row_sh2#1": {
+    "sha256": "1a0e1cec1fb660660a07d3a29b3ae30762528d936062e5492162128cfcb594bc",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/halation_neon.rs::expand_row_720_neon#1": {
+    "sha256": "bb5e19da17b8ee0df5796fe3bc4492a72b2e84bde0a747344d4e08d39ae89b4c",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
+  },
+  "crates/gm1-lut/src/halation_neon.rs::build_blend8_neon#1": {
+    "sha256": "4d0eb4304d9769d00d1bc27c21e8eaf73cb0c17d06fecadf15e4ba567ff8688a",
+    "category": "ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean"
   }
 }
