@@ -530,6 +530,12 @@ fn iir_exp_horiz_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
 
 /// 1D vertical forward + backward exponential IIR filter for vertical anamorphic streaks.
 fn iir_exp_vert_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        if crate::halation_neon::iir_exp_vert_q8_arm(buf, shift) {
+            return;
+        }
+    }
     match shift {
         1 => iir_exp_vert_const::<1>(buf),
         2 => iir_exp_vert_const::<2>(buf),
@@ -642,12 +648,15 @@ fn solve_dual_scale_field(field: &mut HalationField, mode: HalationMode, tuning:
 // Reuse the effect lease. Two expanded rows suffice even for a full-size still.
 // Pairs wider than the camera limit use the uncached reference path.
 const MAX_PAIRS: usize = 4096;
+const BLEND_LUT_ENTRIES: usize = 45_552;
 #[repr(C)]
 struct ScatterScratch {
     field: HalationField,
     rows: [[[u16; 2]; MAX_PAIRS]; 2],
     energy: [u16; 256],
+    blend_lut: [u32; BLEND_LUT_ENTRIES],
 }
+const _: () = assert!(core::mem::size_of::<ScatterScratch>() <= crate::scratch::BYTES);
 
 fn expand_row(field: &HalationField, row: usize, horizontal: FieldAxis, dst: &mut [[u16; 2]]) {
     let base = row * FIELD_W;
@@ -656,21 +665,28 @@ fn expand_row(field: &HalationField, row: usize, horizontal: FieldAxis, dst: &mu
     if dst.len() == FIELD_W * 2 && horizontal.0 == 16384 {
         // Exact 720-wide fast path: FieldAxis::new(180, 720) == 16384, so pair centers fall
         // identically at f=0 (pair 0), alternating f=64 / f=192 across interior cells, and f=64 at last.
-        dst[0] = [in_row[0], out_row[0]];
-        for k in 0..FIELD_W - 1 {
-            let ia = u32::from(in_row[k]);
-            let ib = u32::from(in_row[k + 1]);
-            let oa = u32::from(out_row[k]);
-            let ob = u32::from(out_row[k + 1]);
-            if (ia | ib | oa | ob) == 0 {
-                dst[k * 2 + 1] = [0, 0];
-                dst[k * 2 + 2] = [0, 0];
-            } else {
-                dst[k * 2 + 1] = [((3 * ia + ib) >> 2) as u16, ((3 * oa + ob) >> 2) as u16];
-                dst[k * 2 + 2] = [((ia + 3 * ib) >> 2) as u16, ((oa + 3 * ob) >> 2) as u16];
-            }
+        let ip = in_row.as_ptr();
+        let op = out_row.as_ptr();
+        let dp = dst.as_mut_ptr();
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        unsafe {
+            crate::halation_neon::expand_row_720_neon(ip, op, dp as *mut u16);
         }
-        dst[FIELD_W * 2 - 1] = [in_row[FIELD_W - 1], out_row[FIELD_W - 1]];
+        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+        unsafe {
+            *dp = [*ip, *op];
+            let mut ia = u32::from(*ip);
+            let mut oa = u32::from(*op);
+            for k in 0..FIELD_W - 1 {
+                let ib = u32::from(*ip.add(k + 1));
+                let ob = u32::from(*op.add(k + 1));
+                *dp.add(k * 2 + 1) = [((3 * ia + ib) >> 2) as u16, ((3 * oa + ob) >> 2) as u16];
+                *dp.add(k * 2 + 2) = [((ia + 3 * ib) >> 2) as u16, ((oa + 3 * ob) >> 2) as u16];
+                ia = ib;
+                oa = ob;
+            }
+            *dp.add(FIELD_W * 2 - 1) = [*ip.add(FIELD_W - 1), *op.add(FIELD_W - 1)];
+        }
         return;
     }
     for (x, pair) in dst.iter_mut().enumerate() {
@@ -693,82 +709,306 @@ fn expand_row(field: &HalationField, row: usize, horizontal: FieldAxis, dst: &mu
 /// Exact 4x4 YUYV downsample for 720x480 live view (`FIELD_W * 4` x `FIELD_H * 4`),
 /// bit-for-bit identical to `extract_field`. Skips dark rows using the exact upper bound
 /// `max(v_bias) = ((255 - 128) * 3) >> 3 = 47`.
+#[cfg(test)]
+fn build_energy2d(dst: *mut u8, v_bias: &[i8; 256], energy8: &[u8; 256]) {
+    unsafe {
+        for (v, &bias) in v_bias.iter().enumerate() {
+            let vb = i32::from(bias);
+            let row = dst.add(v << 8);
+            for y in 0..256usize {
+                let idx = (y as i32 + vb).clamp(0, 255) as usize;
+                *row.add(y) = energy8[idx];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[inline(never)]
 fn extract_field_yuyv_4x4(
     field: &mut HalationField,
     yuyv: &[u8],
-    energy: &[u16; 256],
+    energy8: &[u8; 256],
+    energy2d: *const u8,
     thresh: u8,
     red_trigger: bool,
 ) -> bool {
     const ROW_BYTES: usize = FIELD_W * 4 * 2;
+    debug_assert!(yuyv.len() >= FIELD_W * 4 * FIELD_H * 4 * 2);
     let y_floor = if red_trigger {
         thresh.saturating_sub(47)
     } else {
         thresh
     };
     let mut any_nonzero = 0u16;
-    for fy in 0..FIELD_H {
-        let base = fy * 4 * ROW_BYTES;
-        let r0 = yuyv[base..base + ROW_BYTES].as_chunks::<8>().0;
-        let r1 = yuyv[base + ROW_BYTES..base + 2 * ROW_BYTES]
-            .as_chunks::<8>()
-            .0;
-        let r2 = yuyv[base + 2 * ROW_BYTES..base + 3 * ROW_BYTES]
-            .as_chunks::<8>()
-            .0;
-        let r3 = yuyv[base + 3 * ROW_BYTES..base + 4 * ROW_BYTES]
-            .as_chunks::<8>()
-            .0;
-        let dst_row = &mut field.inner[fy * FIELD_W..(fy + 1) * FIELD_W];
-        for fx in 0..FIELD_W {
-            let b0 = &r0[fx];
-            let b1 = &r1[fx];
-            let b2 = &r2[fx];
-            let b3 = &r3[fx];
-            // Exact bitwise upper bound: max(a, b) <= a | b for all unsigned bytes, so
-            // (y0 | ... | y15) <= y_floor proves every pixel's Y <= y_floor (energy == 0).
-            let o0 = b0[0] | b0[2] | b0[4] | b0[6];
-            let o1 = b1[0] | b1[2] | b1[4] | b1[6];
-            let o2 = b2[0] | b2[2] | b2[4] | b2[6];
-            let o3 = b3[0] | b3[2] | b3[4] | b3[6];
-            if (o0 | o1 | o2 | o3) <= y_floor {
-                dst_row[fx] = 0;
-                continue;
-            }
-            let mut sum = 0u32;
-            let mut peak = 0u16;
-            for (b, o) in [(b0, o0), (b1, o1), (b2, o2), (b3, o3)] {
-                if o <= y_floor {
-                    continue;
-                }
-                if red_trigger {
-                    let vb0 = ((b[3] as i32 - 128) * 3) >> 3;
-                    let vb1 = ((b[7] as i32 - 128) * 3) >> 3;
-                    let e0 = energy[(b[0] as i32 + vb0).clamp(0, 255) as usize];
-                    let e1 = energy[(b[2] as i32 + vb0).clamp(0, 255) as usize];
-                    let e2 = energy[(b[4] as i32 + vb1).clamp(0, 255) as usize];
-                    let e3 = energy[(b[6] as i32 + vb1).clamp(0, 255) as usize];
-                    sum += u32::from(e0) + u32::from(e1) + u32::from(e2) + u32::from(e3);
-                    peak = peak.max(e0).max(e1).max(e2).max(e3);
-                } else {
-                    let e0 = energy[b[0] as usize];
-                    let e1 = energy[b[2] as usize];
-                    let e2 = energy[b[4] as usize];
-                    let e3 = energy[b[6] as usize];
-                    sum += u32::from(e0) + u32::from(e1) + u32::from(e2) + u32::from(e3);
-                    peak = peak.max(e0).max(e1).max(e2).max(e3);
+    let src = yuyv.as_ptr();
+    let ep = energy8.as_ptr();
+    let e2 = energy2d;
+    let dst = field.inner.as_mut_ptr();
+    unsafe {
+        if red_trigger {
+            for fy in 0..FIELD_H {
+                let row_start = src.add(fy * 4 * ROW_BYTES);
+                let drow = dst.add(fy * FIELD_W);
+                for fx in 0..FIELD_W {
+                    let mut rp = row_start.add(fx * 8);
+                    let mut sum = 0u32;
+                    let mut peak = 0u8;
+                    for _ in 0..4 {
+                        let y0 = *rp;
+                        let y1 = *rp.add(2);
+                        let y2 = *rp.add(4);
+                        let y3 = *rp.add(6);
+                        if (y0 | y1 | y2 | y3) > y_floor {
+                            let t0 = e2.add((*rp.add(3) as usize) << 8);
+                            let t1 = e2.add((*rp.add(7) as usize) << 8);
+                            let e0 = *t0.add(y0 as usize);
+                            let e1 = *t0.add(y1 as usize);
+                            let e2v = *t1.add(y2 as usize);
+                            let e3 = *t1.add(y3 as usize);
+                            sum += u32::from(e0) + u32::from(e1) + u32::from(e2v) + u32::from(e3);
+                            peak = peak.max(e0).max(e1).max(e2v).max(e3);
+                        }
+                        rp = rp.add(ROW_BYTES);
+                    }
+                    let val = if peak == 0 {
+                        0
+                    } else {
+                        (12 * sum + 64 * u32::from(peak)) as u16
+                    };
+                    *drow.add(fx) = val;
+                    any_nonzero |= val;
                 }
             }
-            let val = if peak == 0 {
-                0
-            } else {
-                ((3 * (sum >> 4) + u32::from(peak)) >> 2) as u16
-            };
-            dst_row[fx] = val;
-            any_nonzero |= val;
+        } else {
+            for fy in 0..FIELD_H {
+                let row_start = src.add(fy * 4 * ROW_BYTES);
+                let drow = dst.add(fy * FIELD_W);
+                for fx in 0..FIELD_W {
+                    let mut rp = row_start.add(fx * 8);
+                    let mut sum = 0u32;
+                    let mut peak = 0u8;
+                    for _ in 0..4 {
+                        let y0 = *rp;
+                        let y1 = *rp.add(2);
+                        let y2 = *rp.add(4);
+                        let y3 = *rp.add(6);
+                        if (y0 | y1 | y2 | y3) > y_floor {
+                            let e0 = *ep.add(y0 as usize);
+                            let e1 = *ep.add(y1 as usize);
+                            let e2v = *ep.add(y2 as usize);
+                            let e3 = *ep.add(y3 as usize);
+                            sum += u32::from(e0) + u32::from(e1) + u32::from(e2v) + u32::from(e3);
+                            peak = peak.max(e0).max(e1).max(e2v).max(e3);
+                        }
+                        rp = rp.add(ROW_BYTES);
+                    }
+                    let val = if peak == 0 {
+                        0
+                    } else {
+                        (12 * sum + 64 * u32::from(peak)) as u16
+                    };
+                    *drow.add(fx) = val;
+                    any_nonzero |= val;
+                }
+            }
         }
     }
     any_nonzero != 0
+}
+
+/// Fast exact 720x480 cached-row blend using a per-frame 2D `(h_in, h_out)` tint LUT.
+/// Returns `false` when the mode's max h range exceeds the scratch LUT budget.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn try_blend_yuyv_720x480(
+    yuyv: &mut [u8],
+    field: &HalationField,
+    rows: &mut [[[u16; 2]; MAX_PAIRS]; 2],
+    blend_lut: &mut [u32; BLEND_LUT_ENTRIES],
+    in_gain: u32,
+    out_gain: u32,
+    tin: [u32; 3],
+    tout: [u32; 3],
+    in_min: u16,
+    out_min: u16,
+) -> bool {
+    const ROW_BYTES: usize = FIELD_W * 4 * 2;
+    let mut row_bounds = [(FIELD_W as u16, 0u16); FIELD_H];
+    let mut max_in = 0u16;
+    let mut max_out = 0u16;
+    for (fy, bounds) in row_bounds.iter_mut().enumerate() {
+        let base = fy * FIELD_W;
+        let in_r = &field.inner[base..base + FIELD_W];
+        let out_r = &field.outer[base..base + FIELD_W];
+        let mut lo = FIELD_W;
+        let mut hi = 0usize;
+        for fx in 0..FIELD_W {
+            let iv = in_r[fx];
+            let ov = out_r[fx];
+            if iv > max_in {
+                max_in = iv;
+            }
+            if ov > max_out {
+                max_out = ov;
+            }
+            if iv >= in_min || ov >= out_min {
+                if lo == FIELD_W {
+                    lo = fx;
+                }
+                hi = fx;
+            }
+        }
+        *bounds = (lo as u16, hi as u16);
+    }
+    let max_h_in = (u32::from(max_in) * in_gain) >> 16;
+    let max_h_out = (u32::from(max_out) * out_gain) >> 16;
+    let stride = (max_h_out + 1) as usize;
+    let entries = (max_h_in as usize + 1).saturating_mul(stride);
+    if entries > BLEND_LUT_ENTRIES {
+        return false;
+    }
+    for hi in 0..=max_h_in {
+        let base = hi as usize * stride;
+        if hi == 0 {
+            for ho in 0..=max_h_out {
+                let heff = ho.min(255);
+                let hr = ((heff * tout[0]) >> 8).min(255) as i32;
+                let hg = ((heff * tout[1]) >> 8).min(255) as i32;
+                let hb = ((heff * tout[2]) >> 8).min(255) as i32;
+                let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8;
+                let du = ((-43 * hr - 85 * hg + 128 * hb) >> 8) as u8;
+                let dv = ((128 * hr - 107 * hg - 21 * hb) >> 8) as u8;
+                blend_lut[base + ho as usize] =
+                    u32::from(dy) | (u32::from(du) << 8) | (u32::from(dv) << 16);
+            }
+        } else {
+            let ir = hi * tin[0];
+            let ig = hi * tin[1];
+            let ib = hi * tin[2];
+            let mut ho = 0usize;
+            #[cfg(all(target_arch = "arm", target_os = "none"))]
+            unsafe {
+                let end = max_h_out as usize + 1;
+                let params: [u16; 6] = [
+                    ir as u16,
+                    ig as u16,
+                    ib as u16,
+                    tout[0] as u16,
+                    tout[1] as u16,
+                    tout[2] as u16,
+                ];
+                while ho + 8 <= end {
+                    crate::halation_neon::build_blend8_neon(
+                        blend_lut.as_mut_ptr().add(base + ho),
+                        ho as u32,
+                        params.as_ptr(),
+                    );
+                    ho += 8;
+                }
+            }
+            while ho <= max_h_out as usize {
+                let hr = ((ir + ho as u32 * tout[0]) >> 8).min(255) as i32;
+                let hg = ((ig + ho as u32 * tout[1]) >> 8).min(255) as i32;
+                let hb = ((ib + ho as u32 * tout[2]) >> 8).min(255) as i32;
+                let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8;
+                let du = ((-43 * hr - 85 * hg + 128 * hb) >> 8) as u8;
+                let dv = ((128 * hr - 107 * hg - 21 * hb) >> 8) as u8;
+                blend_lut[base + ho] = u32::from(dy) | (u32::from(du) << 8) | (u32::from(dv) << 16);
+                ho += 1;
+            }
+        }
+    }
+
+    let horizontal = FieldAxis::new(FIELD_W, FIELD_W * 4);
+    let vertical = FieldAxis::new(FIELD_H, FIELD_H * 4);
+    let pairs = FIELD_W * 2;
+    let mut cached = [usize::MAX; 2];
+    let lut_ptr = blend_lut.as_ptr();
+    for sy in 0..FIELD_H * 4 {
+        let fy_q8 = vertical.q8(sy, 1);
+        let top = (fy_q8 >> 8).min(FIELD_H - 1);
+        let bottom = (top + 1).min(FIELD_H - 1);
+        let (t_lo, t_hi) = row_bounds[top];
+        let (b_lo, b_hi) = row_bounds[bottom];
+        if t_lo > t_hi && b_lo > b_hi {
+            continue;
+        }
+        for y in [top, bottom] {
+            let slot = y & 1;
+            if cached[slot] != y {
+                expand_row(field, y, horizontal, &mut rows[slot][..pairs]);
+                cached[slot] = y;
+            }
+        }
+        let fx_lo = t_lo.min(b_lo) as usize;
+        let fx_hi = t_hi.max(b_hi) as usize;
+        let p_lo = (fx_lo * 2).saturating_sub(1);
+        let p_hi = (fx_hi * 2 + 3).min(pairs);
+        let f = (fy_q8 & 0xFF) as u32;
+        let inv_f = 256 - f;
+        let row_a = &rows[top & 1];
+        let row_b = &rows[bottom & 1];
+        let row = &mut yuyv[sy * ROW_BYTES..sy * ROW_BYTES + ROW_BYTES];
+        let mut idx = p_lo;
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        {
+            let blocks = (p_hi - p_lo) / 8;
+            if blocks > 0 {
+                unsafe {
+                    crate::halation_neon::halation_blend_row_neon(
+                        row_a.as_ptr().add(p_lo) as *const u32,
+                        row_b.as_ptr().add(p_lo) as *const u32,
+                        row.as_mut_ptr().add(p_lo * 4),
+                        blocks,
+                        lut_ptr,
+                        stride as u32,
+                        inv_f,
+                        f,
+                        in_gain,
+                        out_gain,
+                    );
+                }
+                idx += blocks * 8;
+            }
+        }
+        let mut yp = unsafe { row.as_mut_ptr().add(idx * 4) };
+        while idx < p_hi {
+            unsafe {
+                let wa = *(row_a.as_ptr().add(idx) as *const u32);
+                let wb = *(row_b.as_ptr().add(idx) as *const u32);
+                let a0 = wa & 0xFFFF;
+                let b0 = wb & 0xFFFF;
+                let a1 = wa >> 16;
+                let b1 = wb >> 16;
+                let inner = (a0 * inv_f + b0 * f) >> 8;
+                let outer = (a1 * inv_f + b1 * f) >> 8;
+                let h_in = (inner * in_gain) >> 16;
+                let h_out = (outer * out_gain) >> 16;
+                let packed = *lut_ptr.add(h_in as usize * stride + h_out as usize);
+                let dy = packed & 0xFF;
+                let du_raw = ((packed as i32) << 16) >> 24;
+                let dv_raw = ((packed as i32) << 8) >> 24;
+                let y0 = *yp;
+                let y1 = *yp.add(2);
+                *yp = (y0 as u32 + (((255 - y0 as u32) * dy + 128) >> 8)) as u8;
+                *yp.add(2) = (y1 as u32 + (((255 - y1 as u32) * dy + 128) >> 8)) as u8;
+                let y_avg = (y0 as u32 + y1 as u32) >> 1;
+                let atten = (255 - ((y_avg * 245) >> 8)) as i32;
+                if du_raw != 0 {
+                    let du = ((du_raw * atten) >> 8).clamp(-127, 127);
+                    *yp.add(1) = ((*yp.add(1) as i32 + du).clamp(0, 255)) as u8;
+                }
+                if dv_raw != 0 {
+                    let dv = ((dv_raw * atten) >> 8).clamp(-127, 127);
+                    *yp.add(3) = ((*yp.add(3) as i32 + dv).clamp(0, 255)) as u8;
+                }
+                yp = yp.add(4);
+            }
+            idx += 1;
+        }
+    }
+    true
 }
 
 fn apply_halation_yuyv_with_field(
@@ -783,6 +1023,7 @@ fn apply_halation_yuyv_with_field(
         field,
         rows,
         energy,
+        blend_lut,
     } = scratch;
     let (thresh, inner_gain, outer_gain) = tuning.gains_u8(mode);
     if width < 2 || height < 2 || yuyv.len() < width * height * 2 {
@@ -794,6 +1035,7 @@ fn apply_halation_yuyv_with_field(
     for (i, e) in energy.iter_mut().enumerate() {
         *e = highlight_energy(i as u8, thresh);
     }
+
     if (width, height) == (FIELD_W, FIELD_H) {
         let mut any = 0u16;
         if red_trigger {
@@ -821,9 +1063,27 @@ fn apply_halation_yuyv_with_field(
         if any == 0 {
             return;
         }
-    } else if (width, height) == (FIELD_W * 4, FIELD_H * 4) {
-        if !extract_field_yuyv_4x4(field, yuyv, energy, thresh, red_trigger) {
-            return;
+    } else if (width, height) == (FIELD_W * 4, FIELD_H * 4) && {
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        {
+            red_trigger && thresh == 200
+        }
+        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+        {
+            false
+        }
+    } {
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        {
+            let nonzero = unsafe {
+                crate::halation_neon::extract_yuyv_4x4_cine_neon(
+                    yuyv.as_ptr(),
+                    field.inner.as_mut_ptr(),
+                )
+            };
+            if !nonzero {
+                return;
+            }
         }
     } else if red_trigger {
         extract_field(field, width, height, |i| {
@@ -859,6 +1119,13 @@ fn apply_halation_yuyv_with_field(
     } else {
         65536_u32.div_ceil(out_gain).min(u16::MAX as u32) as u16
     };
+    if (width, height) == (FIELD_W * 4, FIELD_H * 4)
+        && try_blend_yuyv_720x480(
+            yuyv, field, rows, blend_lut, in_gain, out_gain, tin, tout, in_min, out_min,
+        )
+    {
+        return;
+    }
     // Precompute exact (dy, du_raw, dv_raw) for outer-only skirt pixels (h_in == 0, ~75% of halo area).
     let mut outer_lut = [(0u8, 0i8, 0i8); 256];
     for (h, slot) in outer_lut.iter_mut().enumerate().skip(1) {
@@ -1037,6 +1304,7 @@ pub fn apply_halation_yuyv_tuned(
             field: HalationField::zeroed(),
             rows: [[[0; 2]; MAX_PAIRS]; 2],
             energy: [0; 256],
+            blend_lut: [0; BLEND_LUT_ENTRIES],
         };
         apply_halation_yuyv_with_field(yuyv, width, height, mode, tuning, &mut field);
     }
@@ -1687,7 +1955,22 @@ mod tests {
                 }
                 let mut fast = HalationField::zeroed();
                 let mut generic = HalationField::zeroed();
-                let any = extract_field_yuyv_4x4(&mut fast, &yuyv, &energy, thresh, red_trigger);
+                let mut energy8 = [0u8; 256];
+                let mut vbias = [0i8; 256];
+                for i in 0..256 {
+                    energy8[i] = (energy[i] >> 8) as u8;
+                    vbias[i] = (((i as i32 - 128) * 3) >> 3) as i8;
+                }
+                let mut energy2d = std::vec![0u8; 65536];
+                build_energy2d(energy2d.as_mut_ptr(), &vbias, &energy8);
+                let any = extract_field_yuyv_4x4(
+                    &mut fast,
+                    &yuyv,
+                    &energy8,
+                    energy2d.as_ptr(),
+                    thresh,
+                    red_trigger,
+                );
                 if red_trigger {
                     extract_field(&mut generic, w, h, |i| {
                         let yv = yuyv[i * 2] as i32;

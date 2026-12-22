@@ -427,40 +427,60 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
 
     fx_w, fx_h = 64, 32
     fx_buf = bytes([(i * 29) & 0xFF for i in range(fx_w * fx_h * 2)])
-    # Halation uses a fixed 180x120 scatter field, so profile on 180x120 to avoid 10.5x small-tile skew
-    hal_w, hal_h = 180, 120
-    hal_buf = bytes([(i * 29) & 0xFF for i in range(hal_w * hal_h * 2)])
-    prof.mu.mem_write(MOCK_YUYV_ADDR, hal_buf)
-    rc_hal, insns_hal, _ = prof.profile_call(prof.fn_apply_halation, MOCK_YUYV_ADDR, hal_w, hal_h, 2, 0)
+    # Profile the real 720x480 live-view frame for the fixed-field halation path and the
+    # YUYV glitch rack instead of extrapolating from a small tile.
+    full_w, full_h = 720, 480
+    full_buf = bytes([(i * 29) & 0xFF for i in range(full_w * full_h * 2)])
+    FX_FULL_ADDR = 0x35000000
+    prof.mu.mem_map(FX_FULL_ADDR, 0x100000)
+    prof.mu.mem_write(FX_FULL_ADDR, full_buf)
+    rc_hal, insns_hal, _ = prof.profile_call(prof.fn_apply_halation, FX_FULL_ADDR, full_w, full_h, 2, 0)
     assert rc_hal == 0
-    ipp_hal = insns_hal / (hal_w * hal_h)
-    live_hal = int(ipp_hal * GM1_OSD_PIXELS)
-    lhal_mc, lhal_mo = estimate_ms(live_hal, (GM1_OSD_PIXELS * 2) // 32)
+    ipp_hal = insns_hal / (full_w * full_h)
+    lhal_mc, lhal_mo = estimate_ms(insns_hal, (GM1_OSD_PIXELS * 2) // 32)
     metrics.append({
         "name": "fx_halation_cine800t",
         "value": f"{ipp_hal:.1f} insns/px | 720x480: {lhal_mo:.1f}-{lhal_mc:.1f} ms",
-        "insns": live_hal,
+        "insns": insns_hal,
         "ms_cons": lhal_mc,
         "ms_opt": lhal_mo,
     })
 
-    for fx_name, fn_addr, r3, arg4 in [
-        ("fx_light_leak_dual", prof.fn_apply_light_leak, 3, 42),
-        ("fx_glitch_bent_cmos", prof.fn_apply_glitch_rack, (1 << 5) | (1 << 8) | (1 << 2), 0x1337),
-    ]:
-        prof.mu.mem_write(MOCK_YUYV_ADDR, fx_buf)
-        rc_fx, insns_fx, _ = prof.profile_call(fn_addr, MOCK_YUYV_ADDR, fx_w, fx_h, r3, arg4)
-        assert rc_fx == 0
-        ipp_fx = insns_fx / (fx_w * fx_h)
-        live_fx = int(ipp_fx * GM1_OSD_PIXELS)
-        lfx_mc, lfx_mo = estimate_ms(live_fx, (GM1_OSD_PIXELS * 2) // 32)
-        metrics.append({
-            "name": fx_name,
-            "value": f"{ipp_fx:.1f} insns/px | 720x480: {lfx_mo:.1f}-{lfx_mc:.1f} ms",
-            "insns": live_fx,
-            "ms_cons": lfx_mc,
-            "ms_opt": lfx_mo,
-        })
+    prof.mu.mem_write(MOCK_YUYV_ADDR, fx_buf)
+    rc_fx, insns_fx, _ = prof.profile_call(
+        prof.fn_apply_light_leak, MOCK_YUYV_ADDR, fx_w, fx_h, 3, 42
+    )
+    assert rc_fx == 0
+    ipp_fx = insns_fx / (fx_w * fx_h)
+    live_fx = int(ipp_fx * GM1_OSD_PIXELS)
+    lfx_mc, lfx_mo = estimate_ms(live_fx, (GM1_OSD_PIXELS * 2) // 32)
+    metrics.append({
+        "name": "fx_light_leak_dual",
+        "value": f"{ipp_fx:.1f} insns/px | 720x480: {lfx_mo:.1f}-{lfx_mc:.1f} ms",
+        "insns": live_fx,
+        "ms_cons": lfx_mc,
+        "ms_opt": lfx_mo,
+    })
+
+    prof.mu.mem_write(FX_FULL_ADDR, full_buf)
+    rc_fx, insns_fx, _ = prof.profile_call(
+        prof.fn_apply_glitch_rack,
+        FX_FULL_ADDR,
+        full_w,
+        full_h,
+        (1 << 5) | (1 << 8) | (1 << 2),
+        0x1337,
+    )
+    assert rc_fx == 0
+    ipp_fx = insns_fx / (full_w * full_h)
+    gfx_mc, gfx_mo = estimate_ms(insns_fx, (GM1_OSD_PIXELS * 2) // 32)
+    metrics.append({
+        "name": "fx_glitch_bent_cmos",
+        "value": f"{ipp_fx:.1f} insns/px | 720x480: {gfx_mo:.1f}-{gfx_mc:.1f} ms",
+        "insns": insns_fx,
+        "ms_cons": gfx_mc,
+        "ms_opt": gfx_mo,
+    })
 
     # Profile a warm, bounded frame. The fixed history pass makes linear
     # extrapolation to 16 MP misleading, so report only this measured workload.

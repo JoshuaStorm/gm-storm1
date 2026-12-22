@@ -265,4 +265,22 @@ theorem glitch_lerp_u8_endpoints (a b : BitVec 8) :
     ((a32 * 0#32 + b32 * 256#32 + 128#32) >>> 8) = b32 := by
   bv_decide
 
+/-- Exact BitVec proof that the NEON Cine800T 4x4 cell aggregation identity
+    `((3 * ((sum8*256) >> 4) + peak8*256) >> 2) = 12*sum8 + 64*peak8` holds for
+    every valid 16-pixel sum (`<= 4064`) and peak (`<= 254`) without overflow. -/
+theorem halation_cell_weight_bv (sum8 peak : BitVec 16)
+    (hs : sum8 ≤ 4064#16) (hp : peak ≤ 254#16) :
+    let s32 := sum8.zeroExtend 32
+    let p32 := peak.zeroExtend 32
+    ((3#32 * ((s32 <<< 8) >>> 4) + (p32 <<< 8)) >>> 2) =
+      12#32 * s32 + 64#32 * p32 := by
+  bv_decide
+
+/-- Exhaustive BitVec proof of the Cine800T (`threshold = 200`, `D = 55`) exact
+    reciprocal-multiply normalization used by the NEON field extractor:
+    `floor(x * 1187 / 256) = floor(x * 255 / 55)` for every `x in 0..=55`. -/
+theorem halation_cine800t_norm_bv (x : BitVec 16) (hx : x ≤ 55#16) :
+    ((x * 1187#16) >>> 8) = ((x * 255#16) / 55#16) := by
+  bv_decide
+
 end Gm1Formal.Effects
