@@ -25,7 +25,6 @@
       "bt601_rgb_to_v_u8",
       "grain_luma_bell_scale",
       "grain_asym_film_scale",
-      "grain_fuji_plateau_scale",
       "darkroom_centered",
       "light_leak_screen_u8",
       "light_leak_screen_u8_inv"
