@@ -156,7 +156,7 @@ jobs:
         run: python3 tools/verification.py /tmp > /tmp/verified-inputs.json
 
       - name: Upload Anneal Receipt Schema v3 artifacts
-        if: success()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: anneal-receipts-v3
@@ -166,6 +166,7 @@ jobs:
             /tmp/anneal_receipt_ui.json
             /tmp/anneal_receipt_glitch.json
             /tmp/anneal_receipt_v2.json
+          if-no-files-found: ignore
 
   miri-ub-check:
     runs-on: ubuntu-latest

@@ -10,7 +10,7 @@ open Trusted.MirAst Trusted.MirSemantics Anneal.AiPcc Anneal.AiPcc.AutoProve
 set_option maxRecDepth 8192
 set_option maxHeartbeats 2000000
 
-/-- Discharge all 14 captured acyclic scalar MIR bodies in `verified_kernels.rs`
+/-- Discharge all 19 captured acyclic scalar MIR bodies in `verified_kernels.rs`
     via `Anneal.AiPcc.AutoProve.bodyVerified_of_autoVerifyAcyclic`. -/
 public theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl⟩
@@ -72,6 +72,18 @@ public theorem verify : Expected.claim := by
       have h : Captured.program.bodies[13] = body := Option.some.inj found
       subst body
       exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
-  | _ + 14 => cases found
+  | 14 =>
+      have h : Captured.program.bodies[14] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | 15 =>
+      have h : Captured.program.bodies[15] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | 16 =>
+      have h : Captured.program.bodies[16] = body := Option.some.inj found
+      subst body
+      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
+  | _ + 17 => cases found
 
 end Proof

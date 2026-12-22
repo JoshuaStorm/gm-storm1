@@ -8,7 +8,7 @@ namespace Spec
 
 open Trusted.MirAst Trusted.MirSemantics
 
-/-- Crate-level safety and functional specification for all 14 pure scalar `#![no_std]`
+/-- Crate-level safety and functional specification for all 19 pure scalar `#![no_std]`
     production kernels in `crates/gm1-lut/src/verified_kernels.rs`:
     `tet_idx3`, `tet_base_33`, `u8_to_q12_fast`, `q12_to_u8_fast`, `u8_to_q12_exact`,
     `q12_to_u8_exact`, `bt601_yuv_to_{r,g,b}_q12`, `bt601_rgb_to_{y,u,v}_u8`,
@@ -18,7 +18,7 @@ open Trusted.MirAst Trusted.MirSemantics
     valid Rust inputs (`safety := True`). -/
 def specs : Specs where
   safety := fun _ _ => True
-  property := fun program => program.bodies.length = 14
+  property := fun program => program.bodies.length = 17
 
 end Spec
 

@@ -198,6 +198,37 @@ pub const fn grain_fuji_plateau_scale(y: u8, amp: u16) -> u16 {
     (((amp as u32) * w) >> 4) as u16
 }
 
+/// Whether a darkroom control is stored as a centered signed offset.
+#[inline(always)]
+pub const fn darkroom_centered(i: usize) -> bool {
+    matches!(i, 10..=29 | 33..=35 | 38..=40 | 42..=46 | 50..=73 | 80 | 90 | 91 | 95 | 97)
+}
+
+/// Fast exact screen blend used by the light-leak overlay.
+#[inline(always)]
+pub const fn light_leak_screen_u8(base: u8, add: u32) -> u8 {
+    let a = if add > 255 { 255 } else { add };
+    let x = (255 - base as u32) * (255 - a) + 128;
+    (255 - ((x + (x >> 8)) >> 8)) as u8
+}
+
+/// Inverse-alpha screen blend, bit-exact with rounded division by 255.
+#[inline(always)]
+pub const fn light_leak_screen_u8_inv(base: u8, inv_a: u32) -> u8 {
+    let x = (255 - base as u32) * inv_a + 128;
+    (255 - ((x + (x >> 8)) >> 8)) as u8
+}
+
+/// Rounded integer division by 255 with a reciprocal fast path.
+#[inline(always)]
+pub const fn light_leak_div255_fast(x: u32) -> u32 {
+    if x <= 65_534 {
+        (x + 1 + (x >> 8)) >> 8
+    } else {
+        x / 255
+    }
+}
+
 /// CMOS parallel data-bus pin-shorting topology (`D0..D7` cross-wired bit lines).
 /// Unconditionally panic-free and overflow-free for every `(u8, u32)`.
 #[inline(always)]

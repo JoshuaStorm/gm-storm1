@@ -1,6 +1,6 @@
 //! Studio color controls are baked into the working Q12 grid once per change.
 pub const fn centered(i: usize) -> bool {
-    matches!(i,10..=29|33..=35|38..=40|42..=46|50..=73|80|90|91|95|97)
+    crate::verified_kernels::darkroom_centered(i)
 }
 
 fn curve(c: i32, stops: &[u8]) -> i32 {

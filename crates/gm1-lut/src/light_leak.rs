@@ -49,15 +49,12 @@ impl LightLeakMode {
 
 #[inline(always)]
 const fn screen_u8(base: u8, add: u32) -> u8 {
-    let a = if add > 255 { 255 } else { add };
-    screen_u8_inv(base, 255 - a)
+    crate::verified_kernels::light_leak_screen_u8(base, add)
 }
 
 #[inline(always)]
 const fn screen_u8_inv(base: u8, inv_a: u32) -> u8 {
-    // Exact bit-for-bit match to `255 - (((255 - base) * inv_a + 127) / 255)` for all u8 pairs.
-    let x = (255 - base as u32) * inv_a + 128;
-    (255 - ((x + (x >> 8)) >> 8)) as u8
+    crate::verified_kernels::light_leak_screen_u8_inv(base, inv_a)
 }
 
 #[inline(always)]
@@ -232,11 +229,7 @@ const fn random_frame_params(seed: u32) -> (u32, u32, u32, bool) {
 
 #[inline(always)]
 const fn div255_fast(x: u32) -> u32 {
-    if x <= 65_534 {
-        (x + 1 + (x >> 8)) >> 8
-    } else {
-        x / 255
-    }
+    crate::verified_kernels::light_leak_div255_fast(x)
 }
 
 /// Applies procedural analog film light leak in-place to an `RGB888` buffer.
