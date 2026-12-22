@@ -325,7 +325,7 @@ impl Studio {
 
     /// Mutable roll state must never enter a saved-look grade digest.
     pub const fn is_roll_state(i: usize) -> bool {
-        i >= ROLL_STATE_START && i < ROLL_STATE_END
+        crate::verified_ui_kernels::studio_is_roll_state(i)
     }
 
     /// Maps a Studio drawer cursor (`0..180`) to a real setting byte.
@@ -333,35 +333,17 @@ impl Studio {
     /// motion byte 179 without exposing the mutable roll state at 170..173.
     /// Rows 6..9 (cursors `176..=179`) edit `SlotExt` grain texture and optical diffusion.
     pub const fn setting_index(cursor: usize) -> Option<usize> {
-        if cursor < 170 {
-            Some(cursor)
-        } else if cursor < 176 {
-            Some(174 + (cursor - 170))
-        } else {
-            None
-        }
+        crate::verified_ui_kernels::studio_setting_index(cursor)
     }
 
     /// Returns true if a Studio drawer cursor selects either a `Studio` byte or an extended row.
     pub const fn is_selectable(cursor: usize) -> bool {
-        Self::setting_index(cursor).is_some()
-            || (cursor >= 176 && cursor <= 179)
-            || (cursor >= 180 && cursor <= 189)
+        crate::verified_ui_kernels::studio_is_selectable(cursor)
     }
 
     /// Central default for every setting slot, including the non-zero neutral controls.
     pub fn default_value(i: usize) -> u8 {
-        match i {
-            4 | 5 | 82 | 83 => 8,
-            84 => 5,
-            153 => 1,
-            154 => 3,
-            155 => 4,
-            157 => 3,
-            174..=178 => 8,
-            _ if Self::is_centered(i) => 8,
-            _ => 0,
-        }
+        crate::verified_ui_kernels::studio_default_value(i, Self::is_centered(i))
     }
 
     pub fn is_centered(i: usize) -> bool {
@@ -370,20 +352,16 @@ impl Studio {
 
     /// Nibble encoding used by `STORM1_TOOLS.BIN`; centered controls store `value + 8 mod 16`.
     pub fn encode_value(i: usize, value: u8) -> u8 {
-        if Self::is_centered(i) {
-            (value.min(15) + 8) % 16
-        } else {
-            value.min(15)
-        }
+        crate::verified_ui_kernels::studio_encode_value(value, Self::is_centered(i))
     }
 
     /// Reference decoding for one nibble: clamp choices, then center signed controls.
     pub fn decode_value(i: usize, raw: u8) -> u8 {
-        let mut value = raw.min(15).min(Self::max_value(i));
-        if Self::is_centered(i) {
-            value = (value + 8) % 16;
-        }
-        value
+        crate::verified_ui_kernels::studio_decode_value(
+            raw,
+            Self::max_value(i),
+            Self::is_centered(i),
+        )
     }
 
     /// Canonical value after a wire encode/decode round trip.
@@ -393,12 +371,11 @@ impl Studio {
 
     /// Signed control offset from neutral for centered fields, raw code otherwise.
     pub fn signed(&self, i: usize) -> i16 {
-        let value = i16::from(self.0[i]);
-        if Self::is_centered(i) || matches!(i, Self::HALATION_GAIN..=Self::HALATION_STREAK) {
-            value - 8
-        } else {
-            value
-        }
+        crate::verified_ui_kernels::studio_signed_value(
+            self.0[i],
+            Self::is_centered(i),
+            matches!(i, Self::HALATION_GAIN..=Self::HALATION_STREAK),
+        )
     }
 
     pub fn choices(i: usize) -> &'static [&'static str] {
@@ -437,15 +414,8 @@ impl Studio {
         }
     }
     pub fn max_value(i: usize) -> u8 {
-        if i == 157 {
-            return 7;
-        }
         let n = Self::choices(i).len();
-        if n == 0 {
-            15
-        } else {
-            (n - 1) as u8
-        }
+        crate::verified_ui_kernels::studio_max_value(i, n)
     }
     pub fn animated(&self) -> bool {
         self.0[116..150].iter().any(|&v| v != 0)
