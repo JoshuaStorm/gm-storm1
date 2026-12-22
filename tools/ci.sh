@@ -20,6 +20,7 @@ echo "==> [3/6] Rust unit & integration tests (host)"
 cargo test --workspace
 cargo test -p gm1-sim --example redevelop
 cargo test -p gm1-sim --example film_lab
+cargo test -p gm1-sim --example render_ui_workflow_media
 # Python LUT and staging tests invoke this standalone executable.
 cargo build -p gm1-sim --release
 
