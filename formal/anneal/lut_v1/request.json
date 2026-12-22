@@ -4,7 +4,9 @@
     "source_root": "../../../crates/gm1-lut/src",
     "crate_root": "verified_kernels.rs",
     "crate_name": "gm1_verified_kernels",
-    "source_files": ["verified_kernels.rs"]
+    "source_files": [
+      "verified_kernels.rs"
+    ]
   },
   "scope": {
     "kind": "selected_unit",
@@ -22,14 +24,25 @@
       "bt601_rgb_to_u_u8",
       "bt601_rgb_to_v_u8",
       "grain_luma_bell_scale",
-      "grain_asym_film_scale"
+      "grain_asym_film_scale",
+      "darkroom_centered",
+      "light_leak_screen_u8",
+      "light_leak_screen_u8_inv"
     ]
   },
   "proof": {
     "source_root": ".",
     "sources": [
-      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
-      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
     ]
   }
 }
