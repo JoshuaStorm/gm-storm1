@@ -1976,6 +1976,94 @@ mod tests {
     }
 
     #[test]
+    fn test_arena_alloc_odd_alignment_overflow_and_disjoint_miri() {
+        // Test both even and odd base alignments, zero-count, overflow, and disjointness.
+        for start_offset in [0usize, 1usize] {
+            let mut backing = [0xAAu8; 64];
+            let sub = &mut backing[start_offset..];
+            let base_addr = sub.as_ptr() as usize;
+            let mut arena = LutArena::new(sub);
+
+            // Zero-count allocation must succeed with valid 2-byte aligned pointer.
+            let z = arena.alloc_rgb_q12(0).unwrap();
+            assert_eq!(z.len(), 0);
+            assert_eq!((z.as_ptr() as usize) % core::mem::align_of::<[u16; 3]>(), 0);
+
+            // Overflowing count must fail cleanly without advancing cursor.
+            let used_before = arena.used_bytes();
+            assert_eq!(
+                arena.alloc_rgb_q12(usize::MAX).unwrap_err(),
+                LutError::ArenaExhausted
+            );
+            assert_eq!(arena.used_bytes(), used_before);
+
+            // Two consecutive allocations must be aligned, writable, and strictly disjoint.
+            let (p1, len1) = {
+                let s1 = arena.alloc_rgb_q12(4).unwrap();
+                assert_eq!((s1.as_ptr() as usize) % 2, 0);
+                for (i, slot) in s1.iter_mut().enumerate() {
+                    *slot = [i as u16, (i as u16) + 10, (i as u16) + 20];
+                }
+                (s1.as_ptr() as usize, core::mem::size_of_val(s1))
+            };
+            let (p2, len2) = {
+                let s2 = arena.alloc_rgb_q12(4).unwrap();
+                assert_eq!((s2.as_ptr() as usize) % 2, 0);
+                for (i, slot) in s2.iter_mut().enumerate() {
+                    *slot = [100 + i as u16, 200 + i as u16, 300 + i as u16];
+                }
+                (s2.as_ptr() as usize, core::mem::size_of_val(s2))
+            };
+            assert!(p1 >= base_addr);
+            assert!(p1 + len1 <= p2);
+            assert!(p2 + len2 <= base_addr + (64 - start_offset));
+
+            // Next 4-entry allocation (24 bytes) exceeds remaining <= 15 bytes and fails cleanly.
+            let used_before_fail = arena.used_bytes();
+            assert_eq!(
+                arena.alloc_rgb_q12(4).unwrap_err(),
+                LutError::ArenaExhausted
+            );
+            assert_eq!(arena.used_bytes(), used_before_fail);
+        }
+    }
+
+    #[test]
+    fn test_apply_mode_b_yuyv_boundary_lengths_and_lut_sizes_miri() {
+        // Undersized LUT (< 35_937) must be a clean no-op without reading out of bounds.
+        let tiny_lut = [[0u16; 3]; 16];
+        let mut untouched = [16u8, 128, 235, 128, 0x5A, 0xA5];
+        let snapshot = untouched;
+        apply_mode_b_yuyv(&tiny_lut, &mut untouched);
+        assert_eq!(untouched, snapshot);
+
+        // Build both exact (35_937) and padded (35_938) identity 33^3 LUTs.
+        let mut lut_padded = vec![[0u16; 3]; WORKING_LUT_ENTRIES + 1];
+        let _ = Lut3DQ12::init_identity(WORKING_LUT_SIZE, &mut lut_padded).unwrap();
+        let lut_exact = &lut_padded[..WORKING_LUT_ENTRIES];
+
+        // Exercise lengths 0..=15 (testing 0, trailing 1..3 tail bytes, and extreme Y/U/V corners).
+        let seed_pattern: [u8; 16] = [
+            0, 128, 255, 128, // black & white neutral
+            0, 0, 255, 255, // extreme chroma min/max
+            128, 255, 128, 0, // opposite chroma extremes
+            64, 96, 192, 160, // midtones
+        ];
+        for len in 0..=15 {
+            let mut a = vec![0x77u8; len + 3];
+            a[..len].copy_from_slice(&seed_pattern[..len]);
+            let mut b = a.clone();
+            apply_mode_b_yuyv(lut_exact, &mut a[..len]);
+            apply_mode_b_yuyv(&lut_padded, &mut b[..len]);
+            assert_eq!(a, b, "exact and padded LUT must agree at len={len}");
+            // Trailing unaligned bytes inside `len` and guard bytes after `len` stay untouched.
+            let pairs = len & !3;
+            assert_eq!(&a[pairs..len], &seed_pattern[pairs..len]);
+            assert!(a[len..].iter().all(|&v| v == 0x77));
+        }
+    }
+
+    #[test]
     fn test_cube_parse_17_33_65_and_serialize_roundtrip() {
         // Build a valid 17³ .cube string
         let mut cube17 = String::from("# Test 17^3\nTITLE \"Test17\"\nLUT_3D_SIZE 17\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n");

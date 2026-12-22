@@ -393,7 +393,7 @@ def render_markdown(layer1: dict | None, layer2: dict | None, layer3: dict) -> s
     out += [
         "### Remaining Verification Blind Spots (Tracked)",
         "",
-        "1. **Memory contracts** for `LutArena::alloc_rgb_q12` and the ARM `apply_mode_b_yuyv` loop remain partially verified. Scalar tetrahedral loads use checked indexing. Miri exercises host paths only.",
+        "1. **MIR loop-invariant proofs over raw slices (`LutArena::alloc_rgb_q12`, ARM `apply_mode_b_yuyv`, `peaking::sobel8`):** 32-bit alignment, overflow, and bounds contracts are machine-checked in `Gm1Formal.MemoryContracts` (`bv_decide`) and exercised under host Miri tests, but direct `cargo-anneal` Profile v2 MIR loop proofs over ARM raw slices remain future Anneal upstream work (Miri covers host paths only).",
         "2. **Hardware MMIO & RTOS hook addresses (`gm1-hal` / `gm1-firmware`):** stock call sites, memory ownership and DMA behavior require device evidence.",
         "",
     ]

@@ -8,60 +8,61 @@ all `#![no_std]` firmware crates.
 
 - **Anneal MIR Profile v1 (`formal/anneal/{lut_v1,ui_v1,glitch_v1}/`):** 23 scalar targets
 - **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** 1 `unsafe` raw-pointer target (`SpecsV2` + `BehaviorV2`)
-- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 87 theorem declarations. The separate Lean build checks these proofs.
-- **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** 11 `.fpu neon` `asm!` blocks audited (0 ABI violations)
+- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 108 theorem declarations. The separate Lean build checks these proofs.
+- **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** 13 `.fpu neon` `asm!` blocks audited (0 ABI violations)
 - **Miri in CI** covers UI core and selected LUT tests.
-- **Unicorn ARMv7-A Bare-Metal Reachability:** 34437/45504 `gm1_*` instructions (75.7%), 169/183 `gm1_*` functions executed
+- **Unicorn ARMv7-A Bare-Metal Reachability:** 41089/57184 `gm1_*` instructions (71.9%), 146/164 `gm1_*` functions executed
 
 ## Layer 1 — Host LLVM source coverage
 
 | Crate | Lines | Regions | Functions |
 |---|---:|---:|---:|
-| `gm1-firmware` | 1904/2316 (**82.2%**) | 3113/3791 (**82.1%**) | 93/114 (81.6%) |
-| `gm1-hal` | 8/8 (**100.0%**) | 3/3 (**100.0%**) | 1/1 (100.0%) |
-| `gm1-lut` | 8454/8959 (**94.4%**) | 15349/16140 (**95.1%**) | 531/551 (96.4%) |
-| `gm1-sim` | 1693/4107 (**41.2%**) | 2947/6677 (**44.1%**) | 83/245 (33.9%) |
-| `gm1-ui-core` | 1957/2136 (**91.6%**) | 2907/3124 (**93.1%**) | 167/172 (97.1%) |
-| `gm1-ui-theme` | 1694/1866 (**90.8%**) | 2804/3130 (**89.6%**) | 52/53 (98.1%) |
+| `gm1-firmware` | 2098/2624 (**80.0%**) | 2958/3598 (**82.2%**) | 100/123 (81.3%) |
+| `gm1-hal` | 8/8 (**100.0%**) | 5/5 (**100.0%**) | 1/1 (100.0%) |
+| `gm1-lut` | 14508/15463 (**93.8%**) | 23340/24726 (**94.4%**) | 839/872 (96.2%) |
+| `gm1-sim` | 6731/10358 (**65.0%**) | 8551/12711 (**67.3%**) | 299/582 (51.4%) |
+| `gm1-ui-core` | 2791/3060 (**91.2%**) | 3834/4132 (**92.8%**) | 216/225 (96.0%) |
+| `gm1-ui-theme` | 2270/2445 (**92.8%**) | 3380/3809 (**88.7%**) | 62/65 (95.4%) |
 
 ## Layer 2 — Unicorn ARMv7-A Bare-Metal Reachability (`gm1-payload`)
 
-- Disassembled instructions in reached ARM blocks: **40359/59419 (67.9%)**
-- `gm1_*` instructions in reached ARM blocks: **34437/45504 (75.7%)**
+- Disassembled instructions in reached ARM blocks: **56587/82493 (68.6%)**
+- `gm1_*` instructions in reached ARM blocks: **41089/57184 (71.9%)**
 
 | Exported C-ABI Entry | Executed / Total Insns | Reachability |
 |---|---:|---:|
-| `gm1_apply_date_stamp_yuyv` | 64/67 | **95.5%** |
-| `gm1_apply_glitch_rack_yuyv` | 70/73 | **95.9%** |
-| `gm1_apply_grain_yuyv` | 73/76 | **96.1%** |
-| `gm1_apply_halation_yuyv` | 55/58 | **94.8%** |
-| `gm1_apply_light_leak_yuyv` | 58/61 | **95.1%** |
+| `gm1_apply_date_stamp_yuyv` | 63/66 | **95.5%** |
+| `gm1_apply_glitch_rack_yuyv` | 68/71 | **95.8%** |
+| `gm1_apply_grain_yuyv` | 71/74 | **95.9%** |
+| `gm1_apply_halation_yuyv` | 60/63 | **95.2%** |
+| `gm1_apply_light_leak_yuyv` | 56/59 | **94.9%** |
 | `gm1_apply_mode_b17_yuyv` | 37/40 | **92.5%** |
-| `gm1_apply_neural_look_yuyv` | 55/58 | **94.8%** |
-| `gm1_apply_retro_dither_yuyv` | 57/60 | **95.0%** |
+| `gm1_apply_neural_look_yuyv` | 53/56 | **94.6%** |
+| `gm1_apply_retro_dither_yuyv` | 55/58 | **94.8%** |
 | `gm1_audio_level` | 23/26 | **88.5%** |
 | `gm1_benchmark_slider_rebake` | 59/62 | **95.2%** |
-| `gm1_bracket` | 267/271 | **98.5%** |
-| `gm1_capture_frame` | 5/5 | **100.0%** |
+| `gm1_bracket` | 266/270 | **98.5%** |
+| `gm1_capture_frame` | 6/6 | **100.0%** |
+| `gm1_capture_to_sink` | 11/11 | **100.0%** |
 | `gm1_clean_dcache_range` | 4/4 | **100.0%** |
 | `gm1_clone_look_from_yuyv` | 31/34 | **91.2%** |
 | `gm1_cold_start` | 8/8 | **100.0%** |
 | `gm1_config_io` | 70/76 | **92.1%** |
 | `gm1_hook_pre_jpeg_yuv` | 26/29 | **89.7%** |
 | `gm1_hook_touch_hitbox` | 38/40 | **95.0%** |
-| `gm1_live_frame` | 804/1016 | **79.1%** |
+| `gm1_live_frame` | 938/1408 | **66.6%** |
 | `gm1_load_config_bytes` | 16/19 | **84.2%** |
-| `gm1_load_lut_file_bytes` | 2123/2360 | **90.0%** |
+| `gm1_load_lut_file_bytes` | 2577/2938 | **87.7%** |
 | `gm1_load_neural_model_bytes` | 554/560 | **98.9%** |
 | `gm1_on_input_event` | 16/19 | **84.2%** |
-| `gm1_preview_frame` | 5/5 | **100.0%** |
-| `gm1_process_still_frame_yuyv` | 17/20 | **85.0%** |
+| `gm1_preview_frame` | 6/6 | **100.0%** |
+| `gm1_process_still_frame_yuyv` | 19/22 | **86.4%** |
 | `gm1_process_yuv_capture` | 16/19 | **84.2%** |
-| `gm1_render_focus_peaking_osd` | 16/19 | **84.2%** |
-| `gm1_render_osd_frame` | 16/19 | **84.2%** |
-| `gm1_restore_slot` | 204/217 | **94.0%** |
+| `gm1_render_focus_peaking_osd` | 19/22 | **86.4%** |
+| `gm1_render_osd_frame` | 17/20 | **85.0%** |
+| `gm1_restore_slot` | 187/201 | **93.0%** |
 | `gm1_save_config_bytes` | 16/19 | **84.2%** |
-| `gm1_save_slot` | 334/345 | **96.8%** |
+| `gm1_save_slot` | 358/370 | **96.8%** |
 | `gm1_shot_metadata` | 44/47 | **93.6%** |
 | `gm1_slider_preview_10` | 141/144 | **97.9%** |
 | `gm1_snap_position` | 49/52 | **94.2%** |
@@ -69,19 +70,20 @@ all `#![no_std]` firmware crates.
 | `gm1_sync_camera_telemetry` | 16/19 | **84.2%** |
 | `gm1_sync_hud_sensors` | 16/19 | **84.2%** |
 | `gm1_tick_live_view` | 16/19 | **84.2%** |
-| `gm1_tools_io` | 91/97 | **93.8%** |
+| `gm1_tools_io` | 101/321 | **31.5%** |
 | `gm1_update_histogram_yuyv` | 16/19 | **84.2%** |
 | `gm1_upload_identity_isp_lut` | 32/35 | **91.4%** |
+| `gm1_video_hook` | 145/170 | **85.3%** |
 
 ## Layer 3 — `#![no_std]` Formal Verification & `unsafe`/`asm!` Audit
 
 | Crate | `fn` | `unsafe fn` | `unsafe {}` | `asm!` | Anneal v1 | Anneal v2 |
 |---|---:|---:|---:|---:|---:|---:|
 | `gm1-hal` | 1 | 0 | 0 | 0 | 0 | 0 |
-| `gm1-lut` | 379 | 14 | 83 | 12 | 17 | 1 |
-| `gm1-ui-core` | 138 | 0 | 0 | 0 | 6 | 0 |
-| `gm1-ui-theme` | 44 | 0 | 0 | 0 | 0 | 0 |
-| `gm1-firmware` | 87 | 49 | 13 | 5 | 0 | 0 |
+| `gm1-lut` | 543 | 16 | 106 | 13 | 17 | 1 |
+| `gm1-ui-core` | 176 | 0 | 0 | 0 | 6 | 0 |
+| `gm1-ui-theme` | 51 | 0 | 0 | 0 | 0 | 0 |
+| `gm1-firmware` | 93 | 52 | 14 | 6 | 0 | 0 |
 
 The Rust syntax inventory includes alternate platform branches and excludes test-only items. It counts functions with bodies before macro expansion. Anneal columns count selected source targets. CI validates the Linux receipts separately against the Rust and Lean inputs. A register audit does not prove full instruction semantics.
 
@@ -89,26 +91,27 @@ The Rust syntax inventory includes alternate platform branches and excludes test
 
 | File:Line | Function | Verification Status |
 |---|---|---|
-| `crates/gm1-lut/src/grain.rs:696` | `apply_grain_yuyv_8px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:743` | `apply_grain_yuyv_16px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:801` | `apply_grain_yuyv_8px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:854` | `apply_grain_yuyv_16px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:929` | `apply_grain_yuyv_8px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:1009` | `apply_grain_yuyv_16px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/pipeline.rs:337` | `tetrahedral_px0_to_d16_neon` | NEON lane semantics in Tetrahedron.lean + YuvRgb.lean |
-| `crates/gm1-lut/src/pipeline.rs:389` | `tetrahedral_px1_and_yuyv_neon` | NEON lane semantics in Tetrahedron.lean + YuvRgb.lean |
-| `crates/gm1-lut/src/pipeline.rs:475` | `apply_mode_b_yuyv` | USAT instruction model in Tetrahedron.lean |
-| `crates/gm1-lut/src/pipeline.rs:756` | `sat12` | USAT instruction model in Tetrahedron.lean |
-| `crates/gm1-lut/src/pipeline.rs:1018` | `bake_row_32_opacity_contrast_neon` | NEON lane bounds in Tetrahedron.lean |
-| `crates/gm1-lut/src/pipeline.rs:1157` | `clamp_q12` | USAT instruction model in Tetrahedron.lean |
-| `crates/gm1-firmware/src/lib.rs:307` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn |
-| `crates/gm1-firmware/src/lib.rs:322` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn |
-| `crates/gm1-firmware/src/lib.rs:329` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn |
-| `crates/gm1-firmware/src/lib.rs:367` | `fill_u32_neon` | NEON register audit |
-| `crates/gm1-firmware/src/lib.rs:384` | `fill_u32_neon` | NEON register audit |
+| `crates/gm1-lut/src/grain.rs:1014` | `apply_grain_yuyv_8px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1061` | `apply_grain_yuyv_16px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1119` | `apply_grain_yuyv_8px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1172` | `apply_grain_yuyv_16px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1247` | `apply_grain_yuyv_8px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1327` | `apply_grain_yuyv_16px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1651` | `apply_grain_yuyv_16px_quad_fuji_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/pipeline.rs:349` | `tetrahedral_px0_to_d16_neon` | NEON lane semantics in Tetrahedron.lean + YuvRgb.lean |
+| `crates/gm1-lut/src/pipeline.rs:401` | `tetrahedral_px1_and_yuyv_neon` | NEON lane semantics in Tetrahedron.lean + YuvRgb.lean |
+| `crates/gm1-lut/src/pipeline.rs:487` | `apply_mode_b_yuyv` | USAT instruction model in Tetrahedron.lean |
+| `crates/gm1-lut/src/pipeline.rs:768` | `sat12` | USAT instruction model in Tetrahedron.lean |
+| `crates/gm1-lut/src/pipeline.rs:1034` | `bake_row_32_opacity_contrast_neon` | NEON lane bounds in Tetrahedron.lean |
+| `crates/gm1-lut/src/pipeline.rs:1173` | `clamp_q12` | USAT instruction model in Tetrahedron.lean |
+| `crates/gm1-firmware/src/lib.rs:326` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn |
+| `crates/gm1-firmware/src/lib.rs:341` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn |
+| `crates/gm1-firmware/src/lib.rs:348` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn |
+| `crates/gm1-firmware/src/lib.rs:386` | `fill_u32_neon` | NEON register audit |
+| `crates/gm1-firmware/src/lib.rs:403` | `fill_u32_neon` | NEON register audit |
+| `crates/gm1-firmware/src/peaking.rs:72` | `sobel8` | NEON Sobel lane semantics in Peaking.lean + Unicorn overlay parity |
 
 ### Remaining Verification Blind Spots (Tracked)
 
-1. **Memory contracts** for `LutArena::alloc_rgb_q12` and the ARM `apply_mode_b_yuyv` loop remain partially verified. Scalar tetrahedral loads use checked indexing. Miri exercises host paths only.
+1. **MIR loop-invariant proofs over raw slices (`LutArena::alloc_rgb_q12`, ARM `apply_mode_b_yuyv`, `peaking::sobel8`):** 32-bit alignment, overflow, and bounds contracts are machine-checked in `Gm1Formal.MemoryContracts` (`bv_decide`) and exercised under host Miri tests, but direct `cargo-anneal` Profile v2 MIR loop proofs over ARM raw slices remain future Anneal upstream work (Miri covers host paths only).
 2. **Hardware MMIO & RTOS hook addresses (`gm1-hal` / `gm1-firmware`):** stock call sites, memory ownership and DMA behavior require device evidence.
-
