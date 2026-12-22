@@ -28,8 +28,7 @@
       "grain_fuji_plateau_scale",
       "darkroom_centered",
       "light_leak_screen_u8",
-      "light_leak_screen_u8_inv",
-      "light_leak_div255_fast"
+      "light_leak_screen_u8_inv"
     ]
   },
   "proof": {

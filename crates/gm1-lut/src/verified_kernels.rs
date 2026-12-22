@@ -187,13 +187,30 @@ pub const fn grain_fuji_plateau_scale(y: u8, amp: u16) -> u16 {
     let w = if yi == 0 || yi == 255 {
         0
     } else if yi <= 64 {
-        165 + (yi * 90) / 64
+        165 + ((yi * 90) >> 6)
     } else if yi <= 208 {
-        255 - ((yi - 64) * 20) / 144
+        let scaled = (yi - 64) * 5;
+        255 - ((scaled * 7_282) >> 18)
     } else if yi <= 240 {
-        235 - ((yi - 208) * 27) / 32
+        235 - (((yi - 208) * 27) >> 5)
     } else {
-        ((255 - yi) * 208) / 15
+        match 255 - yi {
+            14 => 194,
+            13 => 180,
+            12 => 166,
+            11 => 152,
+            10 => 138,
+            9 => 124,
+            8 => 110,
+            7 => 97,
+            6 => 83,
+            5 => 69,
+            4 => 55,
+            3 => 41,
+            2 => 27,
+            1 => 13,
+            _ => 0,
+        }
     };
     (((amp as u32) * w) >> 4) as u16
 }
@@ -208,7 +225,8 @@ pub const fn darkroom_centered(i: usize) -> bool {
 #[inline(always)]
 pub const fn light_leak_screen_u8(base: u8, add: u32) -> u8 {
     let a = if add > 255 { 255 } else { add };
-    light_leak_screen_u8_inv(base, 255 - a)
+    let x = (255 - base as u32) * (255 - a) + 128;
+    (255 - ((x + (x >> 8)) >> 8)) as u8
 }
 
 /// Inverse-alpha screen blend, bit-exact with rounded division by 255.
