@@ -99,6 +99,8 @@ Live preview while framing, paired with full-precision grading and grain on capt
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD recipe export.
 
 ## Technical Details
+
+Recorded video currently passes through the stock encoder unchanged. The exported firmware hook is a passive observer; see the [video support audit](docs/VIDEO_SUPPORT.md) for the effect inventory and hardware prerequisites.
 This project was developed with AI code assistance by a professional low-latency developer. Feature choice was human driven. While I am a professional developer, this is a hobby project so I did not focus on code readability, and instead aimed to achieve maintainability with Formal Methods and general modularization rather than close review of every line of implementation code.
 
 - **Architecture:** Modular `#![no_std]` Rust workspace (`gm1-hal`, `gm1-lut`, `gm1-ui-core`, `gm1-ui-theme`, `gm1-firmware`) with zero dynamic heap allocation, linked into the DMC-GM1 ARMv7-A firmware code cave (`440 KiB`) with static `.bss` / `LUT_ARENA` scratch buffers and explicit `DCCMVAC` + `DSB` + `ISB` DMA cache maintenance.
