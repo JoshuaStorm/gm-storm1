@@ -1000,6 +1000,11 @@ impl SimHarness {
     }
 
     fn dispatch(&mut self, event: HardwareEvent) {
+        self.dispatch_without_render(event);
+        self.render_frame();
+    }
+
+    fn dispatch_without_render(&mut self, event: HardwareEvent) {
         let before = self.ui.tools;
         let before_ext = self.ui.ext;
         let effect = self.ui.handle_event(event);
@@ -1082,7 +1087,6 @@ impl SimHarness {
                 self.handle_clone_look_shortcut("CLONED_LOOK");
             }
         }
-        self.render_frame();
     }
 
     /// Stages a single imported reference photograph for the `CLONE LOOK` shortcut.
@@ -1183,6 +1187,27 @@ impl SimHarness {
 
     pub fn tap(&mut self, x: u16, y: u16) {
         self.dispatch(HardwareEvent::TouchPoint { x, y });
+    }
+
+    /// Measures simulator host timings separating action-to-visible-update delay
+    /// (event dispatch + immediate OSD overlay redraw) from a full graded live-view
+    /// frame render (`render_frame`). Returns host wall-clock microseconds; do not
+    /// equate directly with ARMv7-A Unicorn estimates or physical GM1 frame intervals.
+    pub fn measure_action_and_frame_us(&mut self, event: HardwareEvent) -> ActionLatencySample {
+        let t0 = std::time::Instant::now();
+        self.dispatch_without_render(event);
+        let t_dispatch = std::time::Instant::now();
+        let vm = self.ui.view_model();
+        let _ = self.theme.render(&vm, &mut self.frame);
+        let t_visible = std::time::Instant::now();
+        self.render_frame();
+        let t_frame = std::time::Instant::now();
+        ActionLatencySample {
+            action_dispatch_us: t_dispatch.duration_since(t0).as_micros() as u64,
+            osd_redraw_us: t_visible.duration_since(t_dispatch).as_micros() as u64,
+            action_to_visible_us: t_visible.duration_since(t0).as_micros() as u64,
+            full_frame_us: t_frame.duration_since(t_visible).as_micros() as u64,
+        }
     }
 
     /// Feeds a new clean scene frame into the simulator and advances scene-reactive modulation
@@ -4747,6 +4772,108 @@ impl SimHarness {
     }
 }
 
+/// Host simulator latency split between immediate UI response and full live-view render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionLatencySample {
+    pub action_dispatch_us: u64,
+    pub osd_redraw_us: u64,
+    pub action_to_visible_us: u64,
+    pub full_frame_us: u64,
+}
+
+/// Metadata written alongside `expected.png`, `actual.png`, and `diff.png` on a visual failure.
+#[derive(Debug, Clone, Copy)]
+pub struct VisualFailureContext<'a> {
+    pub case_name: &'a str,
+    pub scene: &'a str,
+    pub settings: &'a str,
+    pub seed: u32,
+    pub replay_steps: &'a str,
+}
+
+/// Writes `expected.png`, `actual.png`, an 8×-amplified `diff.png`, and `replay.txt` into
+/// `out_dir`, returning `(differing_pixels, max_abs_channel_diff)`.
+pub fn write_visual_failure_evidence(
+    out_dir: &std::path::Path,
+    width: usize,
+    height: usize,
+    expected: &[u8],
+    actual: &[u8],
+    ctx: VisualFailureContext<'_>,
+) -> (usize, u8) {
+    use image::{ImageBuffer, Rgb};
+    std::fs::create_dir_all(out_dir).expect("create visual failure artifact dir");
+    let expected_len = width * height * 3;
+    assert_eq!(expected.len(), expected_len, "expected RGB byte length");
+    assert_eq!(actual.len(), expected_len, "actual RGB byte length");
+
+    let mut diff = vec![0u8; expected_len];
+    let mut diff_pixels = 0usize;
+    let mut max_abs = 0u8;
+    for i in (0..expected_len).step_by(3) {
+        let dr = expected[i].abs_diff(actual[i]);
+        let dg = expected[i + 1].abs_diff(actual[i + 1]);
+        let db = expected[i + 2].abs_diff(actual[i + 2]);
+        let pmax = dr.max(dg).max(db);
+        if pmax > 0 {
+            diff_pixels += 1;
+            max_abs = max_abs.max(pmax);
+        }
+        diff[i] = dr.saturating_mul(8);
+        diff[i + 1] = dg.saturating_mul(8);
+        diff[i + 2] = db.saturating_mul(8);
+    }
+
+    let save = |name: &str, buf: &[u8]| {
+        let img: ImageBuffer<Rgb<u8>, _> =
+            ImageBuffer::from_raw(width as u32, height as u32, buf.to_vec())
+                .expect("valid RGB buffer");
+        img.save(out_dir.join(name)).expect("save PNG artifact");
+    };
+    save("expected.png", expected);
+    save("actual.png", actual);
+    save("diff.png", &diff);
+
+    let report = format!(
+        "case: {}\nscene: {}\nsettings: {}\nseed: {}\ndimensions: {}x{}\ndiffering_pixels: {}\nmax_abs_channel_diff: {}\nreplay_steps:\n{}\n",
+        ctx.case_name,
+        ctx.scene,
+        ctx.settings,
+        ctx.seed,
+        width,
+        height,
+        diff_pixels,
+        max_abs,
+        ctx.replay_steps
+    );
+    std::fs::write(out_dir.join("replay.txt"), report).expect("write replay.txt");
+    (diff_pixels, max_abs)
+}
+
+/// Asserts exact RGB8 byte equality; on mismatch preserves `expected.png`, `actual.png`,
+/// `diff.png`, and `replay.txt` under `build/ui-workflow/<case_name>/` before panicking.
+pub fn assert_rgb_exact_with_evidence(
+    width: usize,
+    height: usize,
+    expected: &[u8],
+    actual: &[u8],
+    ctx: VisualFailureContext<'_>,
+) {
+    if expected == actual {
+        return;
+    }
+    let out_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/ui-workflow")
+        .join(ctx.case_name);
+    let (diff_pixels, max_abs) =
+        write_visual_failure_evidence(&out_dir, width, height, expected, actual, ctx);
+    panic!(
+        "visual mismatch in `{}` ({diff_pixels} differing pixels, max_abs={max_abs}); evidence saved to {}",
+        ctx.case_name,
+        out_dir.display()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7161,10 +7288,18 @@ mod tests {
         let decoded2 = image::open(shot2.directory.join("primary.png"))
             .unwrap()
             .to_rgb8();
-        assert_eq!(
-            decoded2.as_raw(),
+        assert_rgb_exact_with_evidence(
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
             decoded1.as_raw(),
-            "Recaptured C1 primary PNG after reboot must match pixel-for-pixel"
+            decoded2.as_raw(),
+            VisualFailureContext {
+                case_name: "p2_first_shoot_reboot_parity",
+                scene: "PhotoScene::Daylight",
+                settings: "C1 CLASSIC_NEG opacity=75 grain=OrganicHalide(Plate) ev=+0.3",
+                seed: 42,
+                replay_steps: "cargo test -p gm1-sim --lib e2e_journey_p2_first_shoot_buttons_touch_and_pressure",
+            },
         );
 
         // === PASS 1b: Repeat Choose -> Tune -> Shoot -> Save via touch controls ===
@@ -7267,5 +7402,85 @@ mod tests {
         assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Saved);
 
         let _ = std::fs::remove_dir_all(&shot_root);
+    }
+
+    #[test]
+    fn ui_workflow_visual_failure_writes_expected_actual_diff_and_replay() {
+        let dir = std::env::temp_dir().join(format!(
+            "gm1-visual-diff-evidence-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let expected = vec![100u8; 8 * 8 * 3];
+        let mut actual = expected.clone();
+        actual[3] = 112; // 1 differing pixel (+12 R -> 96 in 8x amplified diff)
+
+        let (diff_px, max_abs) = write_visual_failure_evidence(
+            &dir,
+            8,
+            8,
+            &expected,
+            &actual,
+            VisualFailureContext {
+                case_name: "synthetic_mismatch",
+                scene: "PhotoScene::Daylight",
+                settings: "C1 CLASSIC_NEG opacity=75",
+                seed: 42,
+                replay_steps: "step 1 -> step 2",
+            },
+        );
+        assert_eq!(diff_px, 1);
+        assert_eq!(max_abs, 12);
+        let diff_img = image::open(dir.join("diff.png")).unwrap().to_rgb8();
+        assert_eq!(diff_img.get_pixel(1, 0).0, [96, 0, 0]);
+        assert!(dir.join("expected.png").is_file());
+        assert!(dir.join("actual.png").is_file());
+        let report = std::fs::read_to_string(dir.join("replay.txt")).unwrap();
+        assert!(report.contains("seed: 42"));
+        assert!(report.contains("differing_pixels: 1"));
+        assert!(report.contains("replay_steps:\nstep 1 -> step 2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_workflow_action_latency_separated_from_full_frame_time() {
+        let daylight = crate::scenes::generate_scene_rgb(
+            crate::scenes::PhotoScene::Daylight,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+        );
+        let mut sim = SimHarness::new(daylight, VirtualSdCard::with_default_luts());
+
+        let hud =
+            sim.measure_action_and_frame_us(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
+        assert!(hud.action_to_visible_us >= hud.action_dispatch_us);
+
+        sim.ui.cycle_focus_peaking();
+        let peaking = sim.measure_action_and_frame_us(HardwareEvent::RearDial(1));
+        assert!(peaking.action_to_visible_us >= peaking.action_dispatch_us);
+
+        let menu =
+            sim.measure_action_and_frame_us(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+        assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
+        sim.press_button(PhysicalButton::ShutterHalfPress);
+
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::SCOPE] = 3; // Waveform
+        let scopes =
+            sim.measure_action_and_frame_us(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
+        assert!(scopes.full_frame_us > 0 || scopes.action_to_visible_us > 0);
+        eprintln!(
+            "SIM HOST LATENCY (us) | HUD: action={} frame={} | Peaking: action={} frame={} | Menu: action={} frame={} | Scopes: action={} frame={}",
+            hud.action_to_visible_us,
+            hud.full_frame_us,
+            peaking.action_to_visible_us,
+            peaking.full_frame_us,
+            menu.action_to_visible_us,
+            menu.full_frame_us,
+            scopes.action_to_visible_us,
+            scopes.full_frame_us,
+        );
     }
 }

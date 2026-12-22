@@ -42,13 +42,16 @@ jobs:
           cargo test --workspace
           cargo test -p gm1-sim --example redevelop
           cargo test -p gm1-sim --example film_lab
+          cargo test -p gm1-sim --example render_ui_workflow_media
 
       - name: Upload E2E failure evidence on test failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-failures-${{ github.sha }}
-          path: build/e2e_failures/**
+          path: |
+            build/e2e_failures/**
+            build/ui-workflow/**
           if-no-files-found: ignore
 
       - name: Build gm1-sim CLI & ARMv7-A bare-metal payload (gm1-payload.bin)

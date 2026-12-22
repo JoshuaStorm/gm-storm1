@@ -44,9 +44,16 @@ jobs:
           git commit -m "chore(metrics): refresh performance, verification and CI runtime plots"
           git push --force origin bot/refresh-plots
           if [ "$(gh pr list --head bot/refresh-plots --base main --state open --json number -q 'length')" = "0" ]; then
-            gh pr create \
+            if ! err="$(gh pr create \
               --base main \
               --head bot/refresh-plots \
               --title "chore(metrics): refresh performance, verification and CI runtime plots" \
-              --body "Automated post-merge refresh of \`docs/media/{perf_history,verification_coverage,ci_runtime}.svg\`, \`notes/COVERAGE_LOG.json\`, and \`notes/CI_RUNTIME.json\`."
+              --body "Automated post-merge refresh of \`docs/media/{perf_history,verification_coverage,ci_runtime}.svg\`, \`notes/COVERAGE_LOG.json\`, and \`notes/CI_RUNTIME.json\`." 2>&1)"; then
+              if printf '%s' "$err" | grep -q "GitHub Actions is not permitted to create or approve pull requests"; then
+                echo "::warning::Pushed bot/refresh-plots, but GitHub Actions cannot open PRs in this repo. Enable Settings -> Actions -> General -> Allow GitHub Actions to create and approve pull requests, or open the PR manually from bot/refresh-plots."
+              else
+                echo "$err" >&2
+                exit 1
+              fi
+            fi
           fi

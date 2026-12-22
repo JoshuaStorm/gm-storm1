@@ -40,6 +40,17 @@ fn save_grid_2x2(path: &Path, tiles: [&[u8]; 4]) {
 
 fn main() {
     let out_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/media/ui-workflow");
+    let frames_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/ui-workflow/frames");
+    let count = render_ui_workflow_artifacts(&out_dir, &frames_dir);
+    println!(
+        "Wrote P0 + P1 + P2 UI workflow media to {} and {} walkthrough frames to {}",
+        out_dir.display(),
+        count,
+        frames_dir.display()
+    );
+}
+
+fn render_ui_workflow_artifacts(out_dir: &Path, frames_dir: &Path) -> usize {
     let scene = generate_scene_rgb(PhotoScene::Daylight, W, H);
     let mut sim = SimHarness::new(scene, VirtualSdCard::with_default_luts());
 
@@ -250,15 +261,63 @@ fn main() {
         ],
     );
 
-    // Save ordered walkthrough frames under build/ui-workflow/frames/ for GIF assembly
-    let frames_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/ui-workflow/frames");
-    std::fs::create_dir_all(&frames_dir).unwrap();
+    // Save ordered walkthrough frames under `frames_dir` for GIF assembly
+    std::fs::create_dir_all(frames_dir).unwrap();
+    let frame_count = gif_frames.len();
     for (idx, (rgb, _ms)) in gif_frames.into_iter().enumerate() {
         save_rgb(&frames_dir.join(format!("frame_{idx:02}.png")), W, H, rgb);
     }
-    println!(
-        "Wrote P0 + P1 + P2 UI workflow media to {} and frames to {}",
-        out_dir.display(),
-        frames_dir.display()
-    );
+    frame_count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_ui_workflow_media_smoke_test() {
+        let root = std::env::temp_dir().join(format!(
+            "gm1-ui-workflow-media-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let out_dir = root.join("media");
+        let frames_dir = root.join("frames");
+        let frame_count = render_ui_workflow_artifacts(&out_dir, &frames_dir);
+        assert_eq!(frame_count, 10);
+
+        for name in [
+            "p0_controls_grid.png",
+            "p0_clean_capture.png",
+            "p1_connected_tools_grid.png",
+            "p1_clean_capture.png",
+            "p2_capture_states_grid.png",
+            "first_shoot_clean_capture.png",
+        ] {
+            let path = out_dir.join(name);
+            let img = image::open(&path)
+                .unwrap_or_else(|e| panic!("failed to decode {}: {e}", path.display()))
+                .to_rgb8();
+            if name.ends_with("_grid.png") {
+                assert_eq!(
+                    img.dimensions(),
+                    ((W * 2 + GAP * 3) as u32, (H * 2 + GAP * 3) as u32)
+                );
+            } else {
+                assert_eq!(img.dimensions(), (W as u32, H as u32));
+            }
+        }
+        for idx in 0..frame_count {
+            let path = frames_dir.join(format!("frame_{idx:02}.png"));
+            assert!(
+                path.is_file(),
+                "missing walkthrough frame {}",
+                path.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
