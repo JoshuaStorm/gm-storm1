@@ -40,30 +40,6 @@ public theorem verify : Expected.claim := by
       have h : Captured.program.bodies[5] = body := Option.some.inj found
       subst body
       exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
-  | 0 =>
-      have h : Captured.program.bodies[0] = body := Option.some.inj found
-      subst body
-      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
-  | 1 =>
-      have h : Captured.program.bodies[1] = body := Option.some.inj found
-      subst body
-      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
-  | 2 =>
-      have h : Captured.program.bodies[2] = body := Option.some.inj found
-      subst body
-      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
-  | 3 =>
-      have h : Captured.program.bodies[3] = body := Option.some.inj found
-      subst body
-      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
-  | 4 =>
-      have h : Captured.program.bodies[4] = body := Option.some.inj found
-      subst body
-      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
-  | 5 =>
-      have h : Captured.program.bodies[5] = body := Option.some.inj found
-      subst body
-      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
   | 6 =>
       have h : Captured.program.bodies[6] = body := Option.some.inj found
       subst body
