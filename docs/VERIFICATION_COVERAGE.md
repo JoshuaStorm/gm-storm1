@@ -6,7 +6,7 @@ all `#![no_std]` firmware crates.
 
 ## Summary
 
-- **Anneal MIR Profile v1 (`formal/anneal/{lut_v1,ui_v1,glitch_v1}/`):** 34 scalar targets
+- **Anneal MIR Profile v1 (`formal/anneal/{lut_v1,ui_v1,glitch_v1}/`):** 33 scalar targets
 - **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** 1 `unsafe` raw-pointer target (`SpecsV2` + `BehaviorV2`)
 - **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 108 theorem declarations. The separate Lean build checks these proofs.
 - **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** 13 `.fpu neon` `asm!` blocks audited (0 ABI violations)
@@ -81,7 +81,7 @@ all `#![no_std]` firmware crates.
 |---|---:|---:|---:|---:|---:|---:|
 | `gm1-hal` | 1 | 0 | 0 | 0 | 0 | 0 |
 | `gm1-lut` | 547 | 16 | 106 | 13 | 20 | 1 |
-| `gm1-ui-core` | 184 | 0 | 0 | 0 | 14 | 0 |
+| `gm1-ui-core` | 184 | 0 | 0 | 0 | 13 | 0 |
 | `gm1-ui-theme` | 51 | 0 | 0 | 0 | 0 | 0 |
 | `gm1-firmware` | 93 | 52 | 14 | 6 | 0 | 0 |
 

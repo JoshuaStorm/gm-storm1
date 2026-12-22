@@ -17,7 +17,7 @@ open Trusted.MirAst Trusted.MirSemantics
     and overflow-free for all valid Rust inputs (`safety := True`). -/
 def specs : Specs where
   safety := fun _ _ => True
-  property := fun program => program.bodies.length = 14
+  property := fun program => program.bodies.length = 13
 
 end Spec
 

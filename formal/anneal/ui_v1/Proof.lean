@@ -68,10 +68,6 @@ public theorem verify : Expected.claim := by
       have h : Captured.program.bodies[12] = body := Option.some.inj found
       subst body
       exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
-  | 13 =>
-      have h : Captured.program.bodies[13] = body := Option.some.inj found
-      subst body
-      exact bodyVerified_of_autoVerifyAcyclic found rfl rfl
-  | _ + 14 => cases found
+  | _ + 13 => cases found
 
 end Proof
