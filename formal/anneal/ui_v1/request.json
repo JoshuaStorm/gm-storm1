@@ -4,9 +4,7 @@
     "source_root": "../../../crates/gm1-ui-core/src",
     "crate_root": "verified_ui_kernels.rs",
     "crate_name": "gm1_verified_ui_kernels",
-    "source_files": [
-      "verified_ui_kernels.rs"
-    ]
+    "source_files": ["verified_ui_kernels.rs"]
   },
   "scope": {
     "kind": "selected_unit",
@@ -16,29 +14,14 @@
       "editor_touch_row",
       "clamp_active_slot",
       "slider_pos_to_pct_snap5",
-      "clamp_opacity_pct",
-      "studio_is_roll_state",
-      "studio_is_selectable",
-      "studio_default_value",
-      "studio_encode_value",
-      "studio_decode_value",
-      "studio_signed_value",
-      "studio_max_value"
+      "clamp_opacity_pct"
     ]
   },
   "proof": {
     "source_root": ".",
     "sources": [
-      {
-        "module": "Spec",
-        "path": "Spec.lean",
-        "role": "specification"
-      },
-      {
-        "module": "Proof",
-        "path": "Proof.lean",
-        "role": "proof"
-      }
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
     ]
   }
 }
