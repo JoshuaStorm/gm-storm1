@@ -105,7 +105,7 @@ def _render_panel(
     n_commits: int,
     series: list[tuple[str, str, list[tuple[int, float]]]],
     y_ticks: list[float],
-    ref_line: tuple[float, str, str] | None = None,
+    ref_lines: list[tuple[float, str, str]] | None = None,
     fill_first: bool = False,
     entries: list[PerfEntry],
 ) -> list[str]:
@@ -182,9 +182,8 @@ def _render_panel(
                 f'font-size="10" text-anchor="middle">{date_lbl}</text>'
             )
 
-    # Reference threshold line (e.g. 16.7 ms 60fps or 440 KiB cave)
-    if ref_line is not None:
-        rval, rlabel, rcolor = ref_line
+    # Reference thresholds (e.g. 60/30 fps frame time or the code-cave limit).
+    for rval, rlabel, rcolor in ref_lines or []:
         ry = map_y(rval)
         out.append(
             f'<line x1="{px0:.1f}" y1="{ry:.1f}" x2="{px0 + pw:.1f}" y2="{ry:.1f}" '
@@ -331,7 +330,10 @@ def render_svg(entries: list[PerfEntry]) -> str:
             log_scale=True,
             n_commits=n,
             y_ticks=[0.02, 0.1, 0.5, 2, 10, 50, 300],
-            ref_line=(16.67, "16.7 ms (60 fps frame)", "#3fb950"),
+            ref_lines=[
+                (16.67, "16.67 ms (60 fps)", "#3fb950"),
+                (1000 / 30, "33.33 ms (30 fps)", "#d29922"),
+            ],
             series=[
                 ("33³ Rebake", "#f0883e", extract_ms("workflow_slider_rebake_33_and_solve")),
                 ("HUD draw only", "#58a6ff", extract_ms("workflow_hud_render_720x480")),
@@ -355,7 +357,10 @@ def render_svg(entries: list[PerfEntry]) -> str:
             log_scale=True,
             n_commits=n,
             y_ticks=[2, 5, 16.7, 50, 150, 600],
-            ref_line=(16.67, "16.7 ms (60 fps)", "#3fb950"),
+            ref_lines=[
+                (16.67, "16.67 ms (60 fps)", "#3fb950"),
+                (1000 / 30, "33.33 ms (30 fps)", "#d29922"),
+            ],
             series=[
                 ("Halation", "#ff7b72", extract_ms("fx_halation_cine800t")),
                 ("Mode B 33³", "#58a6ff", extract_ms("workflow_mode_b_yuyv_720x480_est")),
@@ -380,7 +385,7 @@ def render_svg(entries: list[PerfEntry]) -> str:
             log_scale=False,
             n_commits=n,
             y_ticks=[0, 100, 200, 300, 400, 460],
-            ref_line=(440.0, "440 KiB Code-Cave Limit", "#f85149"),
+            ref_lines=[(440.0, "440 KiB Code-Cave Limit", "#f85149")],
             fill_first=True,
             series=[
                 ("gm1-payload.bin", "#a371f7", payload_pts),
@@ -406,8 +411,11 @@ def render_svg(entries: list[PerfEntry]) -> str:
                     y_unit="ms",
                     log_scale=False,
                     n_commits=len(live),
-                    y_ticks=[step * i for i in range(6)],
-                    ref_line=(1000 / 60, "16.67 ms (60 fps)", "#3fb950"),
+                    y_ticks=[max(40, step * 5) * i / 5 for i in range(6)],
+                    ref_lines=[
+                        (1000 / 60, "16.67 ms (60 fps)", "#3fb950"),
+                        (1000 / 30, "33.33 ms (30 fps)", "#d29922"),
+                    ],
                     series=[("320 MIPS", "#58a6ff", fast), ("150 MIPS", "#f0883e", slow)],
                     entries=live,
                 )
