@@ -42,6 +42,8 @@ These are static findings and emulator observations. Stock hardware callback con
 
 ## 2c. Video Recording Boundary (Task 15 — Passive Observer Only)
 
+The word 43 entry is a lifecycle observer, not an effect-processing video hook. It never writes frame pixels or calls `process_frame`; no stock movie caller is installed and the UI has no recording screen. See the [Video Support Audit](VIDEO_SUPPORT.md) for the still-effect inventory and parity prerequisites.
+
 Preview word 36 (`gm1_preview_frame`) and still capture word 33 (`gm1_capture_frame`) do **not** establish a movie callback. Stock firmware retains recording, encoding, audio, and file ownership.
 
 | Boundary property | Status | Evidence / Constraint |

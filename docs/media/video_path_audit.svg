@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="440" viewBox="0 0 1160 440" role="img" aria-labelledby="title desc">
+  <title id="title">GM-STORM1 video path audit</title>
+  <desc id="desc">Still capture runs the effects pipeline before JPEG encoding. Recorded video uses a passive hook that forwards frames unchanged to the stock sink. Live view updates overlays only.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker>
+    <marker id="redarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#b91c1c"/></marker>
+    <style>
+      .bg{fill:#f8fafc}.box{fill:#fff;stroke:#334155;stroke-width:2;rx:12}.still{fill:#ecfdf5;stroke:#047857}.video{fill:#fff7ed;stroke:#c2410c}.live{fill:#eff6ff;stroke:#1d4ed8}
+      text{font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;fill:#0f172a}.title{font-size:24px;font-weight:700}.head{font-size:18px;font-weight:700}.body{font-size:15px}.small{font-size:14px;fill:#475569}.arrow{stroke:#334155;stroke-width:2.5;fill:none;marker-end:url(#arrow)}.red{stroke:#b91c1c;stroke-width:2;stroke-dasharray:7 6;fill:none;marker-end:url(#redarrow)}
+    </style>
+  </defs>
+  <rect class="bg" width="1160" height="440" rx="18"/>
+  <text class="title" x="36" y="44">Current frame paths in firmware</text>
+  <text class="small" x="36" y="70">Effect support for still processing does not mean recorded-video support.</text>
+
+  <rect class="box" x="38" y="112" width="190" height="72"/>
+  <text class="head" x="62" y="143">Camera frame</text><text class="body" x="62" y="166">CPU-owned YUYV</text>
+
+  <rect class="box still" x="326" y="93" width="300" height="112"/>
+  <text class="head" x="350" y="125">Still pipeline</text><text class="body" x="350" y="151">Halation · LUT · grain · light leak</text><text class="body" x="350" y="176">Glitch rack · date stamp</text>
+  <rect class="box still" x="730" y="112" width="180" height="72"/>
+  <text class="head" x="770" y="143">JPEG</text><text class="body" x="756" y="166">still capture</text>
+  <path class="arrow" d="M228 145H320"/><path class="arrow" d="M626 149H724"/>
+
+  <rect class="box video" x="326" y="240" width="300" height="90"/>
+  <text class="head" x="350" y="274">Video observer</text><text class="body" x="350" y="300">lifecycle + stats only</text>
+  <rect class="box video" x="730" y="240" width="180" height="90"/>
+  <text class="head" x="763" y="274">Stock sink</text><text class="body" x="758" y="300">frame unchanged</text>
+  <path class="arrow" d="M228 148C278 148 280 285 320 285"/><path class="arrow" d="M626 285H724"/>
+  <path class="red" d="M475 207V235"/><text class="small" x="497" y="229" fill="#b91c1c">not connected</text>
+
+  <rect class="box live" x="958" y="112" width="165" height="218"/>
+  <text class="head" x="984" y="150">Live view</text><text class="body" x="979" y="182">read-only image</text><text class="body" x="979" y="207">OSD + histogram</text><text class="body" x="979" y="232">focus peaking</text><text class="small" x="979" y="280">no record control</text><text class="small" x="979" y="302">no effect mutation</text>
+  <path class="arrow" d="M228 155C335 155 340 380 938 380H1040V336"/>
+  <text class="small" x="464" y="405">The enhanced preview adapter can grade a disposable copy; it is separate from the recorder.</text>
+</svg>
