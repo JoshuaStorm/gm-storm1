@@ -185,6 +185,8 @@ jobs:
             history_requires_previous_frame_and_resets_across_slots \
             neural_model_roundtrip_miri \
             test_arena_zero_alloc_budget \
+            test_arena_alloc_odd_alignment_overflow_and_disjoint_miri \
+            test_apply_mode_b_yuyv_boundary_lengths_and_lut_sizes_miri \
             test_isp_upload_invokes_cache_clean_and_9x9x9_packer \
             test_branchless_tetrahedron_parity_and_uv_saturation
 
