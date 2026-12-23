@@ -947,7 +947,8 @@ mod tests {
         busy_preview.toggle_loupe_zoom();
         busy_preview.toggle_split_compare();
         busy_preview.toggle_perf_overlay();
-        busy_preview.press_button(PhysicalButton::DpadLeft); // LUT editor menu open
+        busy_preview.press_button(PhysicalButton::Fn2QMenu);
+        busy_preview.press_button(PhysicalButton::MenuSet); // Open LUT editor
         busy_preview.ui.studio_mut().0[0] = 2; // RGB parade scope
         busy_preview.render_frame();
         assert_ne!(
@@ -1133,7 +1134,8 @@ mod tests {
         // 2. Select dual-LUT blend (A=slot0, B=index 2, blend=35%) + Silk Fine + Amber Edge 1/16
         //    purely through UI controls (Studio page 17: HALATION + GRAIN rows 6..9).
         sim.select_secondary_lut(2);
-        sim.press_button(PhysicalButton::DpadLeft);
+        sim.press_button(PhysicalButton::Fn2QMenu);
+        sim.press_button(PhysicalButton::MenuSet);
         sim.ui.editor_field = LutEditorField::DualBlend;
         sim.rotate_dial(7); // 0% -> 35%
         assert_eq!(sim.view_model().lut_params.dual_blend_pct, 35);

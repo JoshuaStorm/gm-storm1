@@ -2691,7 +2691,8 @@ mod tests {
         // Exercise all 16 LutEditorField dial + touch paths
         let mut ui = UiController::default();
         ui.set_catalog(&["STANDARD", "KODAK_2383", "CLASSIC_CHROME"]);
-        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet));
         assert_eq!(ui.active_screen, ActiveScreen::LutEditorScreen);
         // Exercise both GRADE and FX tabs via touch + dial
         for tab in [EditorTab::Grade, EditorTab::Fx] {
@@ -2721,6 +2722,7 @@ mod tests {
         // Reset + A|B header pills in editor + live view touch pills
         ui.handle_event(HardwareEvent::TouchPoint { x: 600, y: 15 });
         ui.handle_event(HardwareEvent::TouchPoint { x: 660, y: 15 });
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Playback));
         assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
         ui.handle_event(HardwareEvent::TouchPoint { x: 660, y: 20 }); // A|B
@@ -2798,7 +2800,9 @@ fn p0_back_retraces_full_chain_and_direct_routes_preserving_cursors_and_focus() 
     ui.set_catalog(&["STANDARD", "CLASSIC_NEG", "PORTRA_400"]);
 
     // Select ISO direct control before entering tools.
-    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
+    for _ in 0..3 {
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
+    }
     assert_eq!(ui.direct_focus, DirectControlFocus::Iso);
 
     // Full chain: LiveView -> QuickMenu -> Editor (FX, GlitchRack) -> Rack (Analog, NtscVhs) -> Lab (13) -> Studio (175)
@@ -2920,7 +2924,8 @@ fn p0_remapped_playback_and_fn1_fallback_mid_edit() {
     assert_eq!(ui.active_screen, ActiveScreen::LiveViewHud);
 
     // Enter Editor, edit Contrast, hold Fn1 for Stock Fallback, verify inputs ignored, hold Fn1 to return cleanly.
-    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet));
     ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown)); // Opacity
     ui.handle_event(HardwareEvent::RearDial(-2)); // 90%
     assert_eq!(ui.active_slot().params.opacity_pct, 90);
@@ -3005,7 +3010,8 @@ fn p1_linked_grain_halation_rack_and_two_action_save() {
     ui.set_catalog(&["STANDARD", "CLASSIC_NEG", "PORTRA_400"]);
 
     // 1. Editor GrainAlgo -> 1 action (SET) -> Studio Grain seed (175)
-    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft)); // Editor
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::MenuSet)); // Editor
     ui.set_editor_tab(EditorTab::Fx);
     ui.editor_field = LutEditorField::GrainAlgo;
     assert_eq!(ui.active_slot().params.grain_algo, GrainAlgorithm::Off);

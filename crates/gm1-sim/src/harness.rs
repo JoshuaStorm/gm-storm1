@@ -99,7 +99,8 @@ fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
     let controls = [
         ("SHUTTER HALF", 916, 102, 150, 30),
         ("DIAL PUSH", 916, 143, 150, 30),
-        ("PLAYBACK", 916, 192, 150, 30),
+        ("DIAL TURN", 916, 181, 150, 30),
+        ("PLAYBACK", 916, 219, 150, 30),
         ("UP", 976, 238, 60, 28),
         ("LEFT", 916, 268, 60, 28),
         ("MENU/SET", 976, 268, 60, 28),
@@ -117,6 +118,7 @@ fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
             "DPAD RIGHT" => "RIGHT",
             "HOLD FN1" => "FN1",
             "HOLD DISPLAY" => "DISPLAY",
+            "REAR DIAL LEFT" | "REAR DIAL RIGHT" => "DIAL TURN",
             _ => name,
         });
         let chosen = highlight_label == Some(label);
@@ -5049,6 +5051,17 @@ mod tests {
     use gm1_ui_core::{ActiveScreen, DirectControlFocus, ShellMode};
     use std::path::PathBuf;
 
+    fn open_lut_editor(sim: &mut SimHarness) {
+        if sim.view_model().active_screen == ActiveScreen::LiveViewHud {
+            sim.press_button(PhysicalButton::Fn2QMenu);
+        }
+        if sim.view_model().active_screen == ActiveScreen::LutQuickMenu {
+            sim.press_button(PhysicalButton::MenuSet);
+        } else {
+            sim.press_button(PhysicalButton::DpadLeft);
+        }
+    }
+
     #[test]
     fn preview_quality_preserves_shutter() {
         use gm1_lut::lab::Quality;
@@ -5552,20 +5565,25 @@ mod tests {
         assert!(sim.is_stock_osd_suppressed());
         let boot_hash = sim.framebuffer().pixel_hash();
 
-        // 1-button ISO -> dial +2 (200 -> 800)
-        sim.press_button(PhysicalButton::DpadUp);
+        // Select ISO horizontally, then adjust with up/down.
+        sim.press_button(PhysicalButton::DpadRight);
+        sim.press_button(PhysicalButton::DpadRight);
+        sim.press_button(PhysicalButton::DpadRight);
         assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
-        sim.rotate_dial(2);
+        sim.press_button(PhysicalButton::DpadUp);
+        sim.press_button(PhysicalButton::DpadUp);
         assert_eq!(sim.view_model().exposure.iso, 800);
 
-        // 1-button Aperture -> dial -1 (f/2.8 -> f/2.0)
+        // Left selects aperture; down reduces it one step.
+        sim.press_button(PhysicalButton::DpadLeft);
         sim.press_button(PhysicalButton::DpadDown);
-        sim.rotate_dial(-1);
         assert_eq!(sim.view_model().exposure.aperture_tenths, 20);
 
-        // 1-button EV Comp -> dial +3 (+1.0 EV)
-        sim.press_button(PhysicalButton::DpadRight);
-        sim.rotate_dial(3);
+        // Left selects EV; up increases it three thirds.
+        sim.press_button(PhysicalButton::DpadLeft);
+        for _ in 0..3 {
+            sim.press_button(PhysicalButton::DpadUp);
+        }
         assert_eq!(sim.view_model().exposure.ev_thirds, 3);
 
         sim.wait_frames(2);
@@ -5680,7 +5698,7 @@ mod tests {
         sim.select_secondary_lut(3);
         assert_eq!(sim.view_model().secondary_lut_name.as_str(), "CLASSIC_NEG");
 
-        sim.press_button(PhysicalButton::DpadLeft); // Open LUT Editor
+        open_lut_editor(&mut sim);
         for _ in 0..10 {
             sim.press_button(PhysicalButton::DpadDown);
         }
@@ -5771,7 +5789,7 @@ mod tests {
 
         // 3. Open LUT Editor -> FX & HUD tab -> select OrganicHalide -> test GrainStrength dial
         //    in both directions through Off -> Trace -> Fine -> Weak -> Strong -> Extra + wraparound.
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.tap(620, 50); // Switch to FX & HUD tab (GrainAlgo is row 0)
         sim.rotate_dial(2); // Off -> FastHashLuma -> OrganicHalide (auto-enables Weak)
         sim.press_button(PhysicalButton::DpadDown); // GrainStrength
@@ -5970,7 +5988,7 @@ mod tests {
             VirtualSdCard::with_default_luts(),
         );
         // Configure C1 -> KODAK_2383 (index 3) + contrast +25, shadows -20
-        sim.press_button(PhysicalButton::DpadLeft); // LUT Editor
+        open_lut_editor(&mut sim);
         sim.rotate_dial(3);
         sim.press_button(PhysicalButton::DpadDown); // Opacity
         sim.rotate_dial(-4); // 80%
@@ -5984,6 +6002,7 @@ mod tests {
         assert!(shot.is_file());
 
         // Return to Live View and verify 1-click RearDialPush cycles C1 -> C2
+        sim.press_button(PhysicalButton::Playback);
         sim.press_button(PhysicalButton::Playback);
         assert_eq!(sim.view_model().active_slot, 0);
         let hash_c1 = sim.framebuffer().pixel_hash();
@@ -6048,7 +6067,7 @@ mod tests {
             VirtualSdCard::with_default_luts(),
         );
         // 1. Open LUT Editor and tap directly on slider tracks (Opacity row 1, Contrast row 2)
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         // Opacity row 1 (y = 68 + 30 + 14 = 112): tap midpoint x = 571 (~50%)
         sim.tap(571, 112);
         assert_eq!(sim.view_model().lut_params.opacity_pct, 50);
@@ -6057,6 +6076,7 @@ mod tests {
         assert!(sim.view_model().lut_params.contrast >= 45);
 
         // 2. Return to Live View and tap [A|B] split pill (675, 20)
+        sim.press_button(PhysicalButton::Playback);
         sim.press_button(PhysicalButton::Playback);
         let hash_full = sim.framebuffer().pixel_hash();
         sim.tap(675, 20);
@@ -6376,7 +6396,7 @@ mod tests {
         assert!(!sim.view_model().zebra_enabled);
 
         // 4. Open LUT Editor, tweak sliders, then tap [RST] pill (610, 20) -> resets cleanly
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.press_button(PhysicalButton::DpadDown); // Opacity
         sim.rotate_dial(-4); // 80%
         sim.press_button(PhysicalButton::DpadDown); // Contrast
@@ -6453,7 +6473,7 @@ mod tests {
 
         // 3. Open LUT Editor -> Color Chrome on [GRADE] tab -> switch to [FX & HUD] tab ->
         //    enable Halation + Light Leak -> open 12-stage Glitch Rack
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.tap(500, 68 + 9 * 30 + 12); // Color Chrome row (tap selects & steps Off -> Weak)
         assert_eq!(
             sim.view_model().lut_params.color_chrome,
@@ -7087,12 +7107,14 @@ mod tests {
         let baseline_clean_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
 
         // 1. Direct exposure target selection & visibility before first dial turn
-        sim.press_button(PhysicalButton::DpadUp); // ISO
-        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
-        let iso_hud_hash = sim.framebuffer().pixel_hash();
-        sim.press_button(PhysicalButton::DpadDown); // Aperture
+        sim.press_button(PhysicalButton::DpadRight); // Select EV
+        sim.press_button(PhysicalButton::DpadRight); // Select aperture
         assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Aperture);
-        assert_ne!(sim.framebuffer().pixel_hash(), iso_hud_hash);
+        let aperture_hud_hash = sim.framebuffer().pixel_hash();
+        sim.press_button(PhysicalButton::DpadUp); // Change aperture value
+        assert_ne!(sim.framebuffer().pixel_hash(), aperture_hud_hash);
+        sim.press_button(PhysicalButton::DpadRight); // Select ISO
+        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
 
         // 2. Full tool chain & Back retracing with cursor + dial target restoration
         sim.press_button(PhysicalButton::Fn2QMenu);
@@ -7134,7 +7156,7 @@ mod tests {
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
         sim.press_button(PhysicalButton::Playback);
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
-        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Aperture);
+        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
 
         // 3. One half-press from Studio returns to LiveView without firing or saving
         sim.hold_button(PhysicalButton::Display); // Lab
@@ -7221,7 +7243,7 @@ mod tests {
         assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
 
         // 2. Linked Grain -> Studio Plate -> Back & turning effect OFF restores clean_ref!
-        sim.press_button(PhysicalButton::DpadLeft); // Editor
+        open_lut_editor(&mut sim);
         sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Fx);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::GrainAlgo;
         sim.press_button(PhysicalButton::MenuSet); // Linked jump -> Studio Grain seed (175)
@@ -7264,7 +7286,7 @@ mod tests {
         sim.press_button(PhysicalButton::ShutterHalfPress);
         sim.press_button(PhysicalButton::RearDialPush); // C2
         assert_eq!(sim.view_model().active_slot, 1);
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Opacity;
         sim.rotate_dial(-10); // 50% on C2
@@ -7278,7 +7300,7 @@ mod tests {
         assert_eq!(sim.view_model().lut_params.opacity_pct, 75);
         assert_eq!(sim.view_model().lut_params.contrast, 20);
         // Save with C1 active so C1 is the active persisted slot before cancel / full-card tests.
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.press_button(PhysicalButton::Display);
         sim.press_button(PhysicalButton::MenuSet);
         sim.press_button(PhysicalButton::ShutterHalfPress);
@@ -7288,7 +7310,7 @@ mod tests {
 
         // Cancel save: edit C1, jump to SaveCustomSlot, press Back instead of SET -> SD unchanged
         let sd_before_cancel = sim.sd.get_bytes(CFG_PATH).unwrap().to_vec();
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Opacity;
         sim.rotate_dial(-5); // 75 -> 50% (unsaved!)
         assert!(sim.view_model().slot_dirty);
@@ -7301,7 +7323,7 @@ mod tests {
 
         // Full card failure: attempt Save -> rolls back atomically, preserves last valid slot on SD!
         sim.sd.fail_writes = true;
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.press_button(PhysicalButton::Display);
         sim.press_button(PhysicalButton::MenuSet);
         assert!(sim.view_model().slot_dirty);
@@ -7434,13 +7456,13 @@ mod tests {
         assert_eq!(decoded1.as_raw(), &clean_probe);
 
         // 4. Keep: 2-action save C1 -> switch to C2 -> change setting -> return to C1 -> reboot -> recapture exact pixels
-        sim.press_button(PhysicalButton::DpadLeft); // Editor
+        open_lut_editor(&mut sim);
         sim.press_button(PhysicalButton::Display); // Jump to SaveCustomSlot (Action 1)
         sim.press_button(PhysicalButton::MenuSet); // Confirm Save C1 (Action 2)
         assert!(!sim.view_model().slot_dirty);
         sim.press_button(PhysicalButton::ShutterHalfPress);
         sim.press_button(PhysicalButton::RearDialPush); // C2
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Contrast;
         sim.rotate_dial(3); // +15 on C2 (not overwriting C1!)
@@ -7504,7 +7526,7 @@ mod tests {
 
         // 5. Recover: failed save preserves last good C1; locked manual roll reports AdvanceRequired & blocks duplicate shot
         sim.sd.fail_writes = true;
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Opacity;
         sim.rotate_dial(-5); // Unsaved 50%
         sim.press_button(PhysicalButton::Display);
@@ -7540,7 +7562,7 @@ mod tests {
         sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 0;
 
         // Rapid dial changes in Editor: final value reaches preview accurately
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Contrast;
         for step in [1, 1, 2, -1, 3, -2, 1, 1, -1, 2] {
