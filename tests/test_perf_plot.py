@@ -24,8 +24,12 @@ class TestPerfPlot(unittest.TestCase):
         root = ET.fromstring(svg)
         self.assertTrue(root.tag.endswith("svg"))
         self.assertIn("Per-Pixel Throughput", svg)
+        self.assertIn("720×480 Live Preview Runtime", svg)
         self.assertIn("440 KiB Code-Cave Limit", svg)
         self.assertNotIn("&amp;amp;", svg)
+        # ModeB is capture-only and must stay out of the 720x480 live-preview runtime panel.
+        preview_panel = svg.split("720×480 Live Preview Runtime", 1)[1].split("ARMv7-A Firmware Payload", 1)[0]
+        self.assertNotIn("Mode B", preview_panel)
 
     def test_live_callbacks_use_both_models_and_only_logged_samples(self) -> None:
         entries = [
