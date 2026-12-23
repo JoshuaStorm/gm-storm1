@@ -101,11 +101,11 @@ fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
         ("DIAL PUSH", 916, 143, 150, 30),
         ("DIAL TURN", 916, 181, 150, 30),
         ("PLAYBACK", 916, 219, 150, 30),
-        ("UP", 976, 238, 60, 28),
-        ("LEFT", 916, 268, 60, 28),
-        ("MENU/SET", 976, 268, 60, 28),
-        ("RIGHT", 1036, 268, 44, 28),
-        ("DOWN", 976, 298, 60, 28),
+        ("UP", 970, 260, 56, 26),
+        ("LEFT", 916, 290, 50, 26),
+        ("MENU/SET", 970, 290, 56, 26),
+        ("RIGHT", 1030, 290, 50, 26),
+        ("DOWN", 970, 320, 56, 26),
         ("DISPLAY", 916, 358, 150, 30),
         ("FN1", 328, 598, 150, 30),
         ("FN2 / Q.MENU", 500, 598, 220, 30),
@@ -4723,43 +4723,54 @@ impl SimHarness {
         emit(self, 14)?;
         // Opacity: 100% -> 90%
         self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(-2);
+        self.press_button(PhysicalButton::DpadLeft);
+        self.press_button(PhysicalButton::DpadLeft);
         emit(self, 10)?;
         // Contrast: 0 -> +10
         self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(2);
+        self.press_button(PhysicalButton::DpadRight);
+        self.press_button(PhysicalButton::DpadRight);
         emit(self, 10)?;
         // Highlights: 0 -> -25 (smooth golden sunstar roll-off)
         self.press_button(PhysicalButton::DpadDown);
         for _ in 0..5 {
-            self.rotate_dial(-1);
+            self.press_button(PhysicalButton::DpadLeft);
             emit(self, 4)?;
         }
         // Shadows: 0 -> +25 (preserve full castle stone & timber detail!)
         self.press_button(PhysicalButton::DpadDown);
         for _ in 0..5 {
-            self.rotate_dial(1);
+            self.press_button(PhysicalButton::DpadRight);
             emit(self, 4)?;
         }
         // Saturation: 0 -> +10
         self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(2);
+        self.press_button(PhysicalButton::DpadRight);
+        self.press_button(PhysicalButton::DpadRight);
         emit(self, 10)?;
         // Skip Hue -> WB Temp: 0 -> +15
         self.press_button(PhysicalButton::DpadDown);
         self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(3);
+        for _ in 0..3 {
+            self.press_button(PhysicalButton::DpadRight);
+        }
         emit(self, 10)?;
         // Skip WB Tint -> ColorChrome (WEAK) -> snapshot GRADE tab -> switch to FX & HUD tab -> DYECLOUD
         self.press_button(PhysicalButton::DpadDown);
         self.press_button(PhysicalButton::DpadDown); // ColorChrome
-        self.rotate_dial(1); // Off -> Weak
+        self.press_button(PhysicalButton::DpadRight); // Off -> Weak
         emit(self, 12)?;
         save_still(self, "lut_editor.png")?;
 
-        // Switch to FX & HUD tab -> GrainAlgo -> DYECLOUD (5)
-        self.tap(620, 50);
-        self.rotate_dial(5); // Off -> ColorDyeCloud (auto sets Weak / Small)
+        // D-pad down moves through the remaining Grade rows into FX; right edits GrainAlgo.
+        for _ in 0..4 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 8)?;
+        }
+        for _ in 0..5 {
+            self.press_button(PhysicalButton::DpadRight);
+            emit(self, 8)?;
+        }
         emit(self, 18)?;
         save_still(self, "lut_editor_fx_tab.png")?;
 
