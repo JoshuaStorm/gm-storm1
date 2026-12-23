@@ -4671,22 +4671,27 @@ impl SimHarness {
         );
         emit(self, 22)?;
 
-        // 1-button direct Exposure Triangle: ISO -> Aperture -> EV Comp (+0.3 EV airy lift)
-        self.press_button(PhysicalButton::DpadUp); // ISO
-        emit(self, 12)?;
-        self.rotate_dial(1);
-        emit(self, 10)?;
-        self.press_button(PhysicalButton::DpadDown); // Aperture
-        emit(self, 12)?;
-        self.rotate_dial(-1);
-        emit(self, 10)?;
+        // Select the exposure field left/right, then change it up/down.
         self.press_button(PhysicalButton::DpadRight); // EV Comp
         emit(self, 10)?;
-        self.rotate_dial(1); // +0.3 EV
+        self.press_button(PhysicalButton::DpadRight); // Aperture
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadRight); // ISO
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadUp);
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadLeft); // Aperture
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadLeft); // EV Comp
+        self.press_button(PhysicalButton::DpadUp); // +0.3 EV
         emit(self, 16)?;
         save_still(self, "hud_live_view.png")?;
 
-        // Open L10 Quick Menu (Mode 1 split view) and browse curated recipes -> KODAK_GOLD_200
+        // Open Quick Menu and browse curated recipes -> KODAK_GOLD_200
         self.press_button(PhysicalButton::Fn2QMenu);
         emit(self, 16)?;
         let gold_idx = catalog
@@ -4694,7 +4699,7 @@ impl SimHarness {
             .position(|n| n == "KODAK_GOLD_200")
             .unwrap_or(3);
         for _ in 0..5 {
-            self.rotate_dial(1);
+            self.press_button(PhysicalButton::DpadDown);
             emit(self, 12)?;
         }
         {
@@ -4705,9 +4710,9 @@ impl SimHarness {
         self.reload_active_lut();
         self.render_frame();
         emit(self, 22)?;
-        save_still(self, "qmenu_l10.png")?;
+        save_still(self, "quick_menu.png")?;
 
-        // Toggle L10 Quick Menu Mode 2 (compact top bar)
+        // Toggle compact Quick Menu layout
         self.press_button(PhysicalButton::Display);
         emit(self, 22)?;
 
@@ -5573,13 +5578,13 @@ mod tests {
     }
 
     #[test]
-    fn e2e_journey_2_l10_quick_menu_editor_sd_save_and_reboot() {
+    fn e2e_journey_2_quick_menu_editor_sd_save_and_reboot() {
         let mut sim = SimHarness::new(
             generate_test_scene_rgb(),
             VirtualSdCard::with_default_luts(),
         );
 
-        // Open L10 Quick Menu
+        // Open Quick Menu
         sim.press_button(PhysicalButton::Fn2QMenu);
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
 

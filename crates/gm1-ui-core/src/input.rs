@@ -35,6 +35,8 @@ pub enum CameraAction {
     AdjustExposureComp,
     AdjustAperture,
     AdjustIso,
+    CycleExposureTarget(i8),
+    AdjustSelectedExposure(i8),
     DialDelta(i8),
     OpenLutQuickMenu,
     ToggleQuickMenuMode,
@@ -55,7 +57,7 @@ pub enum CameraAction {
 /// Context-aware keymap separating Live View direct-access controls from menu navigation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeymapTable {
-    // Live View 1-button direct exposure triangle & menu launchers
+    // Live View controls select an exposure field horizontally and edit it vertically.
     pub live_dpad_up: CameraAction,
     pub live_dpad_down: CameraAction,
     pub live_dpad_left: CameraAction,
@@ -75,11 +77,10 @@ pub struct KeymapTable {
 impl Default for KeymapTable {
     fn default() -> Self {
         Self {
-            // 1-button direct Exposure Triangle on the GM1 D-pad:
-            live_dpad_up: CameraAction::AdjustIso,
-            live_dpad_down: CameraAction::AdjustAperture,
-            live_dpad_right: CameraAction::AdjustExposureComp,
-            live_dpad_left: CameraAction::OpenLutEditor,
+            live_dpad_up: CameraAction::AdjustSelectedExposure(1),
+            live_dpad_down: CameraAction::AdjustSelectedExposure(-1),
+            live_dpad_right: CameraAction::CycleExposureTarget(1),
+            live_dpad_left: CameraAction::CycleExposureTarget(-1),
             live_menu_set: CameraAction::Confirm,
             live_display: CameraAction::ToggleQuickMenuMode,
             live_playback: CameraAction::Back,

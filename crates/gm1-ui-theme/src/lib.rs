@@ -890,7 +890,7 @@ impl ThemeColors {
     ) -> Result<(), D::Error> {
         match vm.quick_menu_mode {
             QuickMenuMode::Mode1SplitPreviewGrid => {
-                // Leave left 380×480 clear for live LUT preview; draw right 340×480 L10 panel.
+                // Leave left 380×480 clear for live LUT preview; draw right 340×480 Quick Menu panel.
                 Self::draw_box(
                     target,
                     380,
@@ -901,7 +901,7 @@ impl ThemeColors {
                     Some(self.border),
                 )?;
                 let mut hdr = StackStr::<32>::new();
-                let _ = write!(hdr, "L10 QUICK MENU  C{}", vm.active_slot + 1);
+                let _ = write!(hdr, "QUICK MENU  C{}", vm.active_slot + 1);
                 Self::draw_text(target, 398, 32, self.accent_amber, hdr.as_str())?;
                 Self::draw_text(
                     target,
@@ -936,7 +936,7 @@ impl ThemeColors {
                     )?;
                 }
 
-                // Bottom parameter summary card inside L10 Mode 1 panel
+                // Bottom parameter summary card inside split Quick Menu panel
                 Self::draw_box(target, 396, 418, 308, 48, self.bg_bar, Some(self.border))?;
                 let mut sum = StackStr::<40>::new();
                 let _ = write!(

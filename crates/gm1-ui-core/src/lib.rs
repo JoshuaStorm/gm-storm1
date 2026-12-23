@@ -1,6 +1,6 @@
 #![no_std]
 
-//! `#![no_std]` headless UI state machine, input remapper, and Lumix L10-inspired LUT editor model.
+//! `#![no_std]` headless UI state machine, input remapper, and LUT editor model.
 
 pub mod ext;
 pub mod input;
@@ -52,7 +52,7 @@ pub enum ActiveScreen {
     Studio,
 }
 
-/// Lumix L10-inspired dual Quick Menu layouts.
+/// Dual Quick Menu layouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuickMenuMode {
     /// Live image preview on the left, parameter/LUT grid on the right.
@@ -1440,6 +1440,10 @@ impl UiController {
                 self.direct_focus = DirectControlFocus::ExposureComp;
                 self.status_toast = FixedName::new("DIRECT EV COMP");
             }
+            CameraAction::CycleExposureTarget(direction) => {
+                self.cycle_direct_focus(direction);
+            }
+            CameraAction::AdjustSelectedExposure(delta) => self.apply_exposure_dial(delta),
             CameraAction::DialDelta(delta) => self.apply_exposure_dial(delta),
             CameraAction::OpenLutQuickMenu => {
                 self.push_screen(ActiveScreen::LutQuickMenu);
@@ -1694,6 +1698,28 @@ impl UiController {
                 self.exposure.shutter_denom = next;
             }
         }
+    }
+
+    fn cycle_direct_focus(&mut self, direction: i8) {
+        let fields = [
+            DirectControlFocus::ExposureComp,
+            DirectControlFocus::Aperture,
+            DirectControlFocus::Iso,
+        ];
+        let current = fields.iter().position(|field| *field == self.direct_focus);
+        let next = match (current, direction < 0) {
+            (None, true) => fields.len() - 1,
+            (None, false) => 0,
+            (Some(index), true) => (index + fields.len() - 1) % fields.len(),
+            (Some(index), false) => (index + 1) % fields.len(),
+        };
+        self.direct_focus = fields[next];
+        self.status_toast = FixedName::new(match self.direct_focus {
+            DirectControlFocus::ExposureComp => "DIRECT EV COMP",
+            DirectControlFocus::Aperture => "DIRECT APERTURE",
+            DirectControlFocus::Iso => "DIRECT ISO",
+            DirectControlFocus::None => "",
+        });
     }
 
     fn handle_quick_menu_action(&mut self, action: CameraAction) -> UiSideEffect {
@@ -2459,25 +2485,30 @@ mod tests {
     }
 
     #[test]
-    fn test_one_button_exposure_triangle_and_dial() {
+    fn dpad_selects_exposure_field_and_adjusts_value() {
         let mut ui = UiController::default();
         assert_eq!(ui.exposure.iso, 200);
         assert_eq!(ui.exposure.aperture_tenths, 28);
         assert_eq!(ui.exposure.ev_thirds, 0);
 
-        // 1-button ISO (DpadUp) + dial +2 -> 200 -> 800
+        // Right selects EV, aperture, then ISO; up changes the selected value.
+        for _ in 0..3 {
+            ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
+        }
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
-        ui.handle_event(HardwareEvent::RearDial(2));
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
         assert_eq!(ui.exposure.iso, 800);
 
-        // 1-button Aperture (DpadDown) + dial -1 -> f/2.8 -> f/2.0
+        // Left selects aperture; down decreases it by one step.
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown));
-        ui.handle_event(HardwareEvent::RearDial(-1));
         assert_eq!(ui.exposure.aperture_tenths, 20);
 
-        // 1-button EV Comp (DpadRight) + dial +3 -> +1.0 EV
-        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
-        ui.handle_event(HardwareEvent::RearDial(3));
+        // Left selects EV; up increases it by one third stop.
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
+        for _ in 0..3 {
+            ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
+        }
         assert_eq!(ui.exposure.ev_thirds, 3);
     }
 
@@ -2494,11 +2525,11 @@ mod tests {
     }
 
     #[test]
-    fn test_l10_quick_menu_editor_and_config_persistence_roundtrip() {
+    fn test_quick_menu_editor_and_config_persistence_roundtrip() {
         let mut ui = UiController::default();
         ui.set_catalog(&["STANDARD", "KODAK_2383", "TEAL_ORANGE"]);
 
-        // Open L10 Quick Menu
+        // Open Quick Menu
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));
         assert_eq!(ui.active_screen, ActiveScreen::LutQuickMenu);
         assert_eq!(
@@ -2511,7 +2542,7 @@ mod tests {
         assert_eq!(ui.config.quick_menu_mode, QuickMenuMode::Mode2CompactTopBar);
 
         // Select KODAK_2383
-        let eff = ui.handle_event(HardwareEvent::RearDial(1));
+        let eff = ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown));
         assert_eq!(eff, UiSideEffect::LutSelectionChanged { index: 1 });
         assert_eq!(ui.view_model().active_lut_name.as_str(), "KODAK_2383");
 
