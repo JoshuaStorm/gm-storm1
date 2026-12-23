@@ -358,9 +358,4 @@ impl Lab {
     }
 }
 
-pub(crate) fn noise(x: usize, y: usize, seed: u32) -> i32 {
-    let n = seed
-        .wrapping_add((x as u32).wrapping_mul(374761393))
-        .wrapping_add((y as u32).wrapping_mul(668265263));
-    (((n ^ (n >> 13)).wrapping_mul(1274126177)) >> 24) as i32 - 128
-}
+pub(crate) use crate::verified_kernels::lab_noise as noise;

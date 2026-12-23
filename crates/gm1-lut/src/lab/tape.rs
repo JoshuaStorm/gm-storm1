@@ -1,9 +1,7 @@
 //! Four samples per color subcarrier period. Separate luma and demodulate the
 //! two quadratures from the same composite waveform, including adjacent leakage.
 use super::{noise, rgb_to_yuv_u8, yuv_to_rgb_u8, Lab};
-fn byte(v: i32) -> u8 {
-    v.clamp(0, 255) as u8
-}
+use crate::verified_kernels::lab_tape_byte as byte;
 
 impl Lab {
     pub(super) fn tape(

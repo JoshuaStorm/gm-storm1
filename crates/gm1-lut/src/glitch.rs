@@ -5,6 +5,12 @@
 //! allocation and minimal stack footprint (<= 512 B on ARMv7-A).
 
 use crate::glitch_neon::pin_matrix_span;
+use crate::verified_kernels::{
+    glitch_lerp_u8 as lerp_u8, glitch_luma_rgb_u8 as luma_rgb_u8,
+    glitch_short_bus_byte as short_bus_byte, glitch_triangle_fold_u8 as triangle_fold_u8,
+    glitch_twirl_angle_index as twirl_angle_index, glitch_warp_wave as warp_wave,
+    splitmix32 as hash32,
+};
 
 /// Selectable circuit-bend / datamosh glitch mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -690,15 +696,6 @@ impl Default for GlitchConfig {
     }
 }
 
-/// Fast deterministic SplitMix32 hash (zero divisions, `#![no_std]`-safe).
-#[inline(always)]
-const fn hash32(mut x: u32) -> u32 {
-    x = x.wrapping_add(0x9E37_79B9);
-    x = (x ^ (x >> 16)).wrapping_mul(0x85EB_CA6B);
-    x = (x ^ (x >> 13)).wrapping_mul(0xC2B2_AE35);
-    x ^ (x >> 16)
-}
-
 #[inline(always)]
 pub(crate) fn rgb_to_yuv_u8(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     let r = r as i32;
@@ -719,11 +716,6 @@ pub fn yuv_to_rgb_u8(y: u8, u: u8, v: u8) -> (u8, u8, u8) {
     let g = (y - ((88 * u + 183 * v + 128) >> 8)).clamp(0, 255) as u8;
     let b = (y + ((454 * u + 128) >> 8)).clamp(0, 255) as u8;
     (r, g, b)
-}
-
-#[inline(always)]
-const fn luma_rgb_u8(r: u8, g: u8, b: u8) -> u8 {
-    ((77 * r as u32 + 150 * g as u32 + 29 * b as u32) >> 8) as u8
 }
 
 /// Applies the selected circuit-bend / datamosh glitch mode in-place to an `RGB888` buffer.
@@ -1317,16 +1309,6 @@ fn glitch_block_mosh_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
 // 6. PIN MATRIX — CMOS parallel data-bus pin shorting (D0..D7 cross-wired lines)
 // ============================================================================
 
-#[inline(always)]
-const fn short_bus_byte(v: u8, topo: u32) -> u8 {
-    crate::verified_kernels::glitch_short_bus_byte(v, topo)
-}
-
-#[inline(always)]
-const fn lerp_u8(a: u8, b: u8, w_256: u32) -> u8 {
-    crate::verified_kernels::glitch_lerp_u8(a, b, w_256)
-}
-
 fn glitch_pin_matrix_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     let mix = ((amt as u32 * 256) / 100).min(256);
     let band_h = (h / 18).max(2);
@@ -1829,11 +1811,6 @@ fn glitch_vhold_roll_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
 // ============================================================================
 // 12. WAVE FOLD — Overloaded analog dirty video mixer triangle wavefolder
 // ============================================================================
-
-#[inline(always)]
-const fn triangle_fold_u8(v: u32) -> u8 {
-    crate::verified_kernels::glitch_triangle_fold_u8(v)
-}
 
 fn glitch_wave_fold_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     // Gain in Q8: 1.3x .. 3.8x
@@ -2773,15 +2750,6 @@ fn glitch_iso_contour_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed
 // 19-22. WARP & DISTORTION — lens squeeze, liquid ripple, block twirl, mirror
 // ============================================================================
 
-fn warp_wave(t: i32) -> i32 {
-    let p = t.rem_euclid(512);
-    if p < 256 {
-        p - 128
-    } else {
-        384 - p
-    }
-}
-
 fn glitch_lens_warp_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize) {
     let row_bytes = w * 3;
     let Some(mut lease) = crate::scratch::Lease::acquire() else {
@@ -2885,12 +2853,6 @@ const WARP_SIN_Q8: [i32; 32] = [
 
 /// Twirl angle index (`0..32` masked to 5-bit sine table) using widened 64-bit
 /// intermediates so large sensors cannot overflow `i32` during `r2 * amt * 32`.
-#[inline]
-fn twirl_angle_index(r2: i32, max_r: i32, amt: usize) -> usize {
-    let angle = (r2 as i64 * (amt as i64).min(100) * 32) / (max_r as i64 * 100);
-    (angle as i32 & 31) as usize
-}
-
 fn glitch_twirl_rgb8(rgb: &mut [u8], w: usize, h: usize, amt: usize, seed: u32) {
     const B: usize = 16;
     if w < B || h < B {

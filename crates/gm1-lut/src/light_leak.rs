@@ -3,6 +3,12 @@
 //! Models warm crimson → burnt-amber → soft-peach light seeping past a vintage 35mm camera back
 //! door with subtle organic streak modulation, screen-blended onto `RGB888` or `YUYV` in `< 1 insn/px`.
 
+use crate::verified_kernels::{
+    light_leak_div255_fast as div255_fast, light_leak_screen_u8 as screen_u8,
+    light_leak_screen_u8_inv as screen_u8_inv, light_leak_v_mod, light_leak_wobble_q4,
+    splitmix32 as hash32,
+};
+
 /// Selectable analog film light leak style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -48,35 +54,10 @@ impl LightLeakMode {
 }
 
 #[inline(always)]
-const fn screen_u8(base: u8, add: u32) -> u8 {
-    crate::verified_kernels::light_leak_screen_u8(base, add)
-}
-
-#[inline(always)]
-const fn screen_u8_inv(base: u8, inv_a: u32) -> u8 {
-    crate::verified_kernels::light_leak_screen_u8_inv(base, inv_a)
-}
-
-#[inline(always)]
-const fn hash32(mut x: u32) -> u32 {
-    x = x.wrapping_add(0x9E37_79B9);
-    x = (x ^ (x >> 16)).wrapping_mul(0x85EB_CA6B);
-    x = (x ^ (x >> 13)).wrapping_mul(0xC2B2_AE35);
-    x ^ (x >> 16)
-}
-
-#[inline(always)]
 const fn row_leak_params(ny: u32, seed: u32) -> (u32, u32) {
     // Smooth C1 parabolic vertical undulation (in Q4 sub-units of nx, 0..=128 = 0..=8.0 nx)
     // so the leak edge curves organically with zero triangular cusps or horizontal stair-steps.
-    let phase = (ny.wrapping_mul(2) + (seed & 0xFF)) & 0xFF; // 0..=255
-    let tri = if phase < 128 { phase } else { 255 - phase }; // 0..=127
-    let wobble_q4 = (tri * (256 - tri)) >> 7; // smooth C1 raised-cosine curve, 0..=128
-                                              // Vertical falloff: strongest through upper/mid frame, softer at corners
-    let v_center = ny.abs_diff(118);
-    let raw_v = 255u32.saturating_sub((v_center * v_center) >> 8);
-    let v_mod = if raw_v < 96 { 96 } else { raw_v };
-    (wobble_q4, v_mod)
+    (light_leak_wobble_q4(ny, seed), light_leak_v_mod(ny))
 }
 
 #[inline(always)]
@@ -225,11 +206,6 @@ const fn random_frame_params(seed: u32) -> (u32, u32, u32, bool) {
     let center_x = 24 + (h & 0xCF); // 24..=231
     let span = 48 + ((h >> 8) & 0x3F); // 48..=111
     (center_x, span, (255 << 16) / span, ((h >> 16) & 1) == 0)
-}
-
-#[inline(always)]
-const fn div255_fast(x: u32) -> u32 {
-    crate::verified_kernels::light_leak_div255_fast(x)
 }
 
 /// Applies procedural analog film light leak in-place to an `RGB888` buffer.

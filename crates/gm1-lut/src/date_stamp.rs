@@ -11,6 +11,11 @@
 //! Touches only a small bottom-right ROI (< 2% of frame pixels), running in `< 8 ms` on Cortex-A9
 //! with `0 B` heap and `<= 256 B` stack on both `RGB888` and `YUYV`.
 
+use crate::verified_kernels::{
+    date_stamp_emulsion_grain_i32 as emulsion_grain_i32,
+    date_stamp_film_shoulder_u8 as film_shoulder_u8, date_stamp_psf_gauss_q8 as psf_gauss_q8,
+    date_stamp_screen_u8 as screen_u8,
+};
 /// Selectable 1990s Quartz-Date film back stamp format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -172,26 +177,6 @@ fn format_stamp(mode: DateStampMode, dt: StampDate, out: &mut [u8; 12]) -> usize
     }
 }
 
-/// Fast deterministic pixel grain hash returning `-128..=127` so the halation lives inside the film grain.
-#[inline(always)]
-const fn emulsion_grain_i32(x: usize, y: usize) -> i32 {
-    let mut h = (x as u32)
-        .wrapping_mul(374_761_393)
-        .wrapping_add((y as u32).wrapping_mul(668_265_263));
-    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-    h ^= h >> 16;
-    ((h & 0xFF) as i32) - 128
-}
-
-/// Smooth Gaussian-like rational PSF: `(256 * scale^2) / (d2 + scale^2)^2` approximated as
-/// `(256 * s) / (d2 + s)` squared, returning `0..=256`.
-#[inline(always)]
-const fn psf_gauss_q8(d2: i32, s: i32) -> u32 {
-    let denom = (d2 + s) as u32;
-    let q = ((s as u32) << 8) / denom;
-    (q * q) >> 8
-}
-
 /// Accumulates additive 3-layer optical energy `(core, mid_bloom, wide_halation)` at normalized
 /// character-local coordinates `(gx, gy)` inside `[0..80] × [0..108]`.
 ///
@@ -257,23 +242,6 @@ fn accumulate_glyph_energy(
             }
         }
     }
-}
-
-/// Smooth film-emulsion shoulder compression: maps unbounded optical energy `e` (`Q8`) to `0..=255`
-/// without harsh digital clipping.
-#[inline(always)]
-const fn film_shoulder_u8(e: u32, knee: u32) -> u32 {
-    if e == 0 {
-        return 0;
-    }
-    (e * 255) / (e + knee)
-}
-
-#[inline(always)]
-const fn screen_u8(dst: u8, add: u32) -> u8 {
-    let a = if add > 255 { 255 } else { add };
-    let inv = (255 - dst as u32) * (255 - a);
-    (255 - ((inv + 127) / 255)) as u8
 }
 
 /// Maps accumulated 3-layer optical energies `(e_core, e_mid, e_wide)` + pixel grain into

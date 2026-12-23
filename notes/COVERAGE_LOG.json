@@ -670,5 +670,69 @@
       "asm_total": 32,
       "no_std_fns": 884
     }
+  },
+  {
+    "timestamp": "2026-12-23 03:40",
+    "sha": "cdde4be",
+    "layer1_crates": {
+      "gm1-firmware": 79.2,
+      "gm1-hal": 100.0,
+      "gm1-lut": 93.7,
+      "gm1-sim": 64.9,
+      "gm1-ui-core": 91.2,
+      "gm1-ui-theme": 92.8
+    },
+    "layer2_hook_groups": {
+      "FX & Grain Hooks": 95.2,
+      "Capture & LUT Hooks": 90.4,
+      "UI & Live-View Hooks": 88.3,
+      "Boot & Storage Hooks": 92.6
+    },
+    "layer2_overall_insn_pct": 70.9,
+    "layer3_formal_pct": {
+      "gm1-lut NEON asm! Lean %": 100.0,
+      "All Firmware asm! Lean %": 100.0,
+      "Lean Proofs / no_std fn %": 14.5,
+      "Anneal MIR / no_std fn %": 6.7
+    },
+    "layer3_counts": {
+      "lean_thms": 126,
+      "anneal_total": 58,
+      "asm_lean": 32,
+      "asm_total": 32,
+      "no_std_fns": 870
+    }
+  },
+  {
+    "timestamp": "2026-12-23 04:25",
+    "sha": "52badc3",
+    "layer1_crates": {
+      "gm1-firmware": 79.2,
+      "gm1-hal": 100.0,
+      "gm1-lut": 93.6,
+      "gm1-sim": 64.9,
+      "gm1-ui-core": 91.2,
+      "gm1-ui-theme": 92.8
+    },
+    "layer2_hook_groups": {
+      "FX & Grain Hooks": 95.2,
+      "Capture & LUT Hooks": 90.4,
+      "UI & Live-View Hooks": 88.3,
+      "Boot & Storage Hooks": 92.6
+    },
+    "layer2_overall_insn_pct": 70.9,
+    "layer3_formal_pct": {
+      "gm1-lut NEON asm! Lean %": 100.0,
+      "All Firmware asm! Lean %": 100.0,
+      "Lean Proofs / no_std fn %": 14.5,
+      "Anneal MIR / no_std fn %": 6.0
+    },
+    "layer3_counts": {
+      "lean_thms": 126,
+      "anneal_total": 52,
+      "asm_lean": 32,
+      "asm_total": 32,
+      "no_std_fns": 871
+    }
   }
 ]

@@ -1,7 +1,6 @@
 //! Studio color controls are baked into the working Q12 grid once per change.
-pub const fn centered(i: usize) -> bool {
-    crate::verified_kernels::darkroom_centered(i)
-}
+pub use crate::verified_kernels::darkroom_centered as centered;
+use crate::verified_kernels::luma_rgb_i32;
 
 fn curve(c: i32, stops: &[u8]) -> i32 {
     let x = c.clamp(0, 4096);
@@ -10,10 +9,6 @@ fn curve(c: i32, stops: &[u8]) -> i32 {
     let offset = |j: usize| (i32::from(stops[j]) - 8) * 64;
     x + (offset(i) * (1024 - t) + offset(i + 1) * t) / 1024
 }
-fn luma([r, g, b]: [i32; 3]) -> i32 {
-    (54 * r + 183 * g + 19 * b) / 256
-}
-
 /// Six sectors, 256 units each.
 pub(crate) fn hue([r, g, b]: [i32; 3]) -> (i32, i32, i32) {
     let hi = r.max(g).max(b);
@@ -67,7 +62,7 @@ fn selective(p: [i32; 3], v: &[u8; 180]) -> [i32; 3] {
     let mid = lo + c / 2;
     let sat = (c * (3072 + mix(58)) / 3072).min(2 * mid.min(4096 - mid));
     let light = mix(66) * c / 24576;
-    let grey = luma(p);
+    let grey = luma_rgb_i32(p[0], p[1], p[2]);
     let isolate = (256 - mask) * i32::from(v[78]) / 15;
     let protect = if (12..=164).contains(&h) {
         i32::from(v[79])
@@ -112,7 +107,7 @@ pub fn bake(v: &[u8; 180], lut: &mut [[u16; 3]]) {
         if selective_on {
             p = selective(p, v)
         }
-        let y = luma(p).clamp(0, 4096);
+        let y = luma_rgb_i32(p[0], p[1], p[2]).clamp(0, 4096);
         let mono = (p[0] * weights[0] + p[1] * weights[1] + p[2] * weights[2])
             / weights.iter().sum::<i32>();
         let sat = 256 + d(42) * (4096 - y) / 256 + d(43) * y / 256 - n(36) * (y - 2560).max(0) / 96;
@@ -121,8 +116,10 @@ pub fn bake(v: &[u8; 180], lut: &mut [[u16; 3]]) {
         for i in 0..3 {
             let x = y + (p[i] - y) * sat.max(0) / gamut;
             let x = x + (mono - x) * n(41) / 15;
-            let tone =
-                ((shadows[i] - luma(shadows)) * (4096 - y) + (highs[i] - luma(highs)) * y) / 4096;
+            let tone = ((shadows[i] - luma_rgb_i32(shadows[0], shadows[1], shadows[2]))
+                * (4096 - y)
+                + (highs[i] - luma_rgb_i32(highs[0], highs[1], highs[2])) * y)
+                / 4096;
             px[i] = (x + tone).clamp(0, 4096) as u16;
         }
     }
@@ -178,7 +175,7 @@ mod tests {
         let mid = i64::from(lo + c / 2);
         let sat = (i64::from(c) * (3072 + mix(58)) / 3072).min(2 * mid.min(4096 - mid)) as i32;
         let light = (mix(66) * i64::from(c) / 24576) as i32;
-        let grey = luma(p);
+        let grey = luma_rgb_i32(p[0], p[1], p[2]);
         let isolate = ((256 - mask) * n(78) / 15) as i32;
         let protect = if (12..=164).contains(&h) {
             i32::from(v[79])

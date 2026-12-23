@@ -1,10 +1,8 @@
 //! Scene-relative masks and local contrast from a fixed 180×120 overview.
 use crate::darkroom::hue;
 use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
+use crate::verified_kernels::luma_rgb_i32;
 type Grid = [[u8; 3]; 180 * 120];
-fn luma([r, g, b]: [i32; 3]) -> i32 {
-    (54 * r + 183 * g + 19 * b) / 256
-}
 fn sample(data: &[u8], i: usize, packed: bool) -> [u8; 3] {
     if packed {
         let j = i / 2 * 4;
@@ -21,7 +19,7 @@ impl Local<'_> {
     fn render(&self, p: [u8; 3], x: i32, y: i32) -> [u8; 3] {
         let v = &self.v;
         let rgb = p.map(i32::from);
-        let lum = luma(rgb);
+        let lum = luma_rgb_i32(rgb[0], rgb[1], rgb[2]);
         let mut mask = 256;
         if v[6] > 0 {
             let distance = (lum - v[5] * 17).abs();
@@ -69,9 +67,9 @@ impl Local<'_> {
             _ => (119 - y) * 256 / 119,
         };
         let exposure = (v[0] - 8) * grad + (v[10] - 8) * radial + (v[17] - 8) * 256;
-        let clarity = (lum - luma(avg)) * (v[11] - 8) / 8;
+        let clarity = (lum - luma_rgb_i32(avg[0], avg[1], avg[2])) * (v[11] - 8) / 8;
         let haze = (lum - 140) * v[12] / 32;
-        let glow = (luma(avg) - 164).max(0) * v[13] / 32;
+        let glow = (luma_rgb_i32(avg[0], avg[1], avg[2]) - 164).max(0) * v[13] / 32;
         let split = (128 - lum).max(0) * v[14] / 64;
         let mut out = p;
         for (i, c) in rgb.into_iter().enumerate() {

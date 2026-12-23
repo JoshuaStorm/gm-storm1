@@ -7,6 +7,19 @@
 //! a leased `180×120` scratch field (zero new static BSS).
 
 use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
+use crate::verified_kernels::{
+    diffusion_inv_span_q16 as inv_span_q16, diffusion_scale_by_span as scale_by_span,
+};
+
+macro_rules! screen_blend {
+    ($base:expr, $glow:expr, $preserve:expr) => {
+        if $preserve {
+            crate::verified_kernels::diffusion_screen_blend_protected($base, $glow)
+        } else {
+            crate::verified_kernels::diffusion_screen_blend_plain($base, $glow)
+        }
+    };
+}
 
 const FW: usize = 180;
 const FH: usize = 120;
@@ -464,38 +477,6 @@ fn apply_edge_suppression_into_inner(sc: &mut DiffScratch, min_y: usize, max_y: 
 }
 
 #[inline(always)]
-fn screen_blend(base: u8, glow: u32, preserve_blacks: bool) -> u8 {
-    let b = u32::from(base);
-    let g = if preserve_blacks && b < 48 {
-        // Exact bit-for-bit equivalent to `((glow * b) / 48).min(255)` for all u32 `glow` and `b < 48`:
-        // 43691 / 2^21 is exact for all p <= 131,071; clamping p to 255*48 = 12,240 guarantees exactness.
-        let p = (glow.min(12_240) * b).min(12_240);
-        (p * 43_691) >> 21
-    } else {
-        glow.min(255)
-    };
-    // Screen blend: b + g - b*g/255 preserves clean white highlight cores
-    (b + g - ((b * g) >> 8)).min(255) as u8
-}
-
-#[inline(always)]
-const fn inv_span_q16(span: u32) -> u32 {
-    // Exact bit-for-bit reciprocal for `((combined * 4096) / span).min(4096)` across all
-    // `span ∈ 1..=75` and `combined ∈ 0..=span` (`combined * inv <= 268,435,531 < u32::MAX`).
-    (4096u32 << 16).div_ceil(span)
-}
-
-#[inline(always)]
-const fn scale_by_span(combined: u32, inv_span: u32) -> u16 {
-    let v = (combined * inv_span) >> 16;
-    if v > 4096 {
-        4096
-    } else {
-        v as u16
-    }
-}
-
-#[inline(always)]
 fn compute_glow_rgb(
     inn: u32,
     out: u32,
@@ -614,9 +595,9 @@ pub fn apply_diffusion_rgb8(
                 continue;
             }
             let i = (y * width + x) * 3;
-            rgb[i] = screen_blend(rgb[i], glow[0], spec.preserve_blacks);
-            rgb[i + 1] = screen_blend(rgb[i + 1], glow[1], spec.preserve_blacks);
-            rgb[i + 2] = screen_blend(rgb[i + 2], glow[2], spec.preserve_blacks);
+            rgb[i] = screen_blend!(rgb[i], glow[0], spec.preserve_blacks);
+            rgb[i + 1] = screen_blend!(rgb[i + 1], glow[1], spec.preserve_blacks);
+            rgb[i + 2] = screen_blend!(rgb[i + 2], glow[2], spec.preserve_blacks);
         }
     }
 }
@@ -728,7 +709,7 @@ fn blend_rgb_pixel(y: u8, u: u8, v: u8, inn: u32, out: u32, params: &BlendParams
     let mut p: [u8; 3] = yuv_to_rgb_u8(y, u, v).into();
     for c in 0..3 {
         if g[c] != 0 {
-            p[c] = screen_blend(p[c], g[c], params.preserve_blacks);
+            p[c] = screen_blend!(p[c], g[c], params.preserve_blacks);
         }
     }
     rgb_to_yuv_u8(p[0], p[1], p[2])
@@ -1106,7 +1087,7 @@ mod tests {
                     .min(255);
                     let expected = (b + g - ((b * g) >> 8)).min(255) as u8;
                     assert_eq!(
-                        screen_blend(base, glow, preserve_blacks),
+                        screen_blend!(base, glow, preserve_blacks),
                         expected,
                         "base={base} glow={glow} preserve_blacks={preserve_blacks}"
                     );
