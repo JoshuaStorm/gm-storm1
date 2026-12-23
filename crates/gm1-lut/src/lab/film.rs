@@ -1,4 +1,5 @@
 use super::{noise, Lab};
+use crate::verified_kernels::lab_film_characteristic as characteristic;
 
 impl Lab {
     /// Bake the three characteristic curves once per edit, before the hybrid ISP fit.
@@ -99,17 +100,6 @@ fn processes_bounded_and_normal_curve_monotone() {
             }
             prev = p[0];
         }
-    }
-}
-
-/// Toe and shoulder occupy disjoint domains, so their settings can be checked independently.
-fn characteristic(x: i32, toe: i32, shoulder: i32) -> i32 {
-    if x < 1024 {
-        x - x * (1024 - x) * toe / 131072
-    } else if x > 3072 {
-        x + (x - 3072) * (4096 - x) * shoulder / 131072
-    } else {
-        x
     }
 }
 

@@ -7,3 +7,5 @@ import Gm1Formal.Effects
 import Gm1Formal.Kernels
 import Gm1Formal.Peaking
 import Gm1Formal.MemoryContracts
+import Gm1Formal.AuxKernels
+import Gm1Formal.CacheNeon

@@ -10,6 +10,9 @@
 //!   tone-mapping in `gm1-sim`, where true specular highlights (`> 1.0` linear) naturally drive
 //!   authentic red-orange emulsion scatter while diffuse white surfaces remain clean.
 
+use crate::verified_kernels::{
+    halation_highlight_energy as highlight_energy, halation_screen_blend_u8 as screen_blend_u8,
+};
 /// Per-slot halation tuning stored in Studio bytes `174..179`.
 /// Neutral is `8` for every control so legacy/zero sectors and existing presets remain silent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,14 +357,6 @@ fn extract_field(
     }
 }
 
-fn highlight_energy(y: u8, threshold: u8) -> u16 {
-    if y <= threshold {
-        return 0;
-    }
-    let norm = u32::from(y - threshold) * 255 / u32::from(255 - threshold);
-    ((norm * norm / 256) * 256) as u16
-}
-
 /// Const-shift horizontal forward + backward exponential IIR pass over `FIELD_W × FIELD_H`.
 /// Processes 4 independent rows in lockstep (`FIELD_H = 120 = 30 × 4`) so LLVM auto-vectorizes
 /// the `i32` recurrence into 4-lane ARMv7-A NEON (`vsub.i32`/`vshr.s32`/`vadd.i32`).
@@ -490,16 +485,6 @@ fn sample_field_q8(buf: &[u16; FIELD_LEN], fx_q8: usize, fy_q8: usize) -> u16 {
     let top = (v00 * iwx + v10 * wx) >> 8;
     let bot = (v01 * iwx + v11 * wx) >> 8;
     ((top * iwy + bot * wy) >> 8) as u16
-}
-
-/// Screen-blends an 8-bit scatter amount `halo` onto `dst` (`dst + halo * (255 - dst) / 255`),
-/// keeping specular cores cleanly white instead of hard-clipping to flat red.
-#[inline(always)]
-fn screen_blend_u8(dst: u8, halo: u32) -> u8 {
-    let h = halo.min(255);
-    let inv = (255 - dst as u32) * h;
-    let add = (inv + 128) >> 8;
-    (dst as u32 + add).min(255) as u8
 }
 
 /// 1D horizontal forward + backward exponential IIR filter for long cinema anamorphic streak flares.

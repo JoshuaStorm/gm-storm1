@@ -2467,8 +2467,8 @@ impl SimHarness {
         Ok(())
     }
 
-    /// Renders a curated 3×6 multi-image styles showcase grid (`2160×720`) across the 3 Sony `.ARW`
-    /// RAW photos, comparing Ungraded RAW against 5 professionally tuned in-camera looks ranging
+    /// Renders a curated 3×6 multi-image styles showcase grid (`2160×720`) across 3 Fujifilm
+    /// X-T30 III photos, comparing clean source frames against 5 tuned in-camera looks ranging
     /// from Clean Natural (`PORTRA_400`, `KODAK_GOLD_200`) to Bold/Stylistic (`CINESTILL_800T`,
     /// `FUJI_VELVIA_50`, `ACROS_MONO`).
     pub fn render_styles_showcase_grid(
@@ -4519,7 +4519,7 @@ impl SimHarness {
             };
 
         // =========================================================================
-        // SCENE 1: Matsumoto Castle Sunset (`_DSC3228.ARW`) — Natural Golden Hour
+        // SCENE 1: Chicago Riverwalk (Fujifilm X-T30 III `DSCF2320.JPG`) — Natural Golden Hour
         // =========================================================================
         set_look(
             self,
@@ -4659,9 +4659,9 @@ impl SimHarness {
         emit(self, 14)?;
 
         // =========================================================================
-        // SCENE 2: Narai-juku Wooden Street (`_DSC2828.ARW`) — Natural -> Stylistic Cinema -> B&W
+        // SCENE 2: Gothic architecture (Fujifilm X-T30 III `DSCF3220.JPG`) — Natural -> Cinema -> B&W
         // =========================================================================
-        let street_path = Path::new("tests/raw/_DSC2828.ARW");
+        let street_path = Path::new("tests/raw/fuji/DSCF3220.JPG");
         if street_path.is_file() {
             let _ = self.set_source_photo(street_path);
             // Natural airy PORTRA_400
@@ -4731,9 +4731,9 @@ impl SimHarness {
         }
 
         // =========================================================================
-        // SCENE 3: Cedar Forest (`_DSC3489.ARW`) — Vivid Slide -> Clean Viewfinder -> Stock Fallback
+        // SCENE 3: Monstera greenhouse (Fujifilm X-T30 III `DSCF2539.JPG`) — Vivid Slide -> Clean -> Fallback
         // =========================================================================
-        let forest_path = Path::new("tests/raw/_DSC3489.ARW");
+        let forest_path = Path::new("tests/raw/fuji/DSCF2539.JPG");
         if forest_path.is_file() {
             let _ = self.set_source_photo(forest_path);
             set_look(

@@ -187,13 +187,13 @@ pub const fn grain_fuji_plateau_scale(y: u8, amp: u16) -> u16 {
     let w = if yi == 0 || yi == 255 {
         0
     } else if yi <= 64 {
-        165 + (yi * 90) / 64
+        165 + ((yi * 90) >> 6)
     } else if yi <= 208 {
-        255 - ((yi - 64) * 20) / 144
+        255 - ((((yi - 64) * 20) * 1821) >> 18)
     } else if yi <= 240 {
-        235 - ((yi - 208) * 27) / 32
+        235 - (((yi - 208) * 27) >> 5)
     } else {
-        ((255 - yi) * 208) / 15
+        (((255 - yi) * 208) * 2185) >> 15
     };
     (((amp as u32) * w) >> 4) as u16
 }
@@ -225,7 +225,7 @@ pub const fn light_leak_div255_fast(x: u32) -> u32 {
     if x <= 65_534 {
         (x + 1 + (x >> 8)) >> 8
     } else {
-        x / 255
+        ((x as u64 * 0x8080_8081u64) >> 39) as u32
     }
 }
 
@@ -271,6 +271,381 @@ pub const fn glitch_lerp_u8(a: u8, b: u8, w_256: u32) -> u8 {
     let w = if w_256 > 256 { 256 } else { w_256 };
     let inv = 256 - w;
     ((a as u32 * inv + b as u32 * w + 128) >> 8) as u8
+}
+
+/// SplitMix32 deterministic hash shared by glitch and light-leak seed generators.
+#[inline(always)]
+pub const fn splitmix32(x: u32) -> u32 {
+    let mut h = (x as u64 + 0x9E37_79B9u64) as u32;
+    h = ((h ^ (h >> 16)) as u64 * 0x85EB_CA6Bu64) as u32;
+    h = ((h ^ (h >> 13)) as u64 * 0xC2B2_AE35u64) as u32;
+    h ^ (h >> 16)
+}
+
+/// Alternate SplitMix hash used by the geometric glitch-fx stages.
+#[inline(always)]
+pub const fn glitch_fx_hash32(x: u32) -> u32 {
+    let mut v = (x as u64 * 0x9E37_79B1u64) as u32;
+    v ^= v >> 15;
+    v = (v as u64 * 0x85EB_CA77u64) as u32;
+    v ^ (v >> 13)
+}
+
+/// Signal-rack oscillator (`shape`: 0 triangle, 1 saw, 2 square).
+#[inline(always)]
+pub const fn signal_osc(phase: i32, shape: u8) -> i32 {
+    let t = phase & 255;
+    if shape == 1 {
+        t - 128
+    } else if shape == 2 {
+        if t < 128 {
+            -127
+        } else {
+            127
+        }
+    } else {
+        let d = if t < 128 { 128 - t } else { t - 128 };
+        127 - 2 * d
+    }
+}
+
+/// Signal-rack RGB luma approximation `(r + 2*g + b) / 4`.
+#[inline(always)]
+pub const fn signal_luma_u8(r: u8, g: u8, b: u8) -> i32 {
+    (r as i32 + 2 * (g as i32) + b as i32) >> 2
+}
+
+/// Fast rectangular luma approximation `(54*r + 183*g + 19*b) / 256` with wrapping adds.
+#[inline(always)]
+pub const fn luma_rgb_i32(r: i32, g: i32, b: i32) -> i32 {
+    let sum = 54i64 * r as i64 + 183i64 * g as i64 + 19i64 * b as i64;
+    (sum >> 8) as i32
+}
+
+/// Deterministic film-emulsion grain hash returning `-128..=127`.
+#[inline(always)]
+pub const fn date_stamp_emulsion_grain_i32(x: usize, y: usize) -> i32 {
+    let mut h = ((x as u32) as u64 * 374_761_393u64 + ((y as u32) as u64) * 668_265_263u64) as u32;
+    h = ((h ^ (h >> 13)) as u64 * 1_274_126_177u64) as u32;
+    h ^= h >> 16;
+    ((h & 0xFF) as i32) - 128
+}
+
+/// Smooth rational Gaussian-like quartz-LED PSF returning `0..=256` for normal inputs.
+#[inline(always)]
+pub const fn date_stamp_psf_gauss_q8(d2: i32, s: i32) -> u32 {
+    let denom_i = d2 as i64 + s as i64;
+    if denom_i == 0 {
+        return 0;
+    }
+    let q = ((s as u32) << 8) / (denom_i as u32);
+    ((q as u64 * q as u64) as u32) >> 8
+}
+
+/// Film-emulsion shoulder compression `(e * 255) / (e + knee)`.
+#[inline(always)]
+pub const fn date_stamp_film_shoulder_u8(e: u32, knee: u32) -> u32 {
+    if e == 0 {
+        return 0;
+    }
+    let denom = (e as u64 + knee as u64) as u32;
+    if denom == 0 {
+        return 0;
+    }
+    ((e as u64 * 255u64) as u32) / denom
+}
+
+/// Screen blend used by the quartz-date LED stamp.
+#[inline(always)]
+pub const fn date_stamp_screen_u8(dst: u8, add: u32) -> u8 {
+    let a = if add > 255 { 255 } else { add };
+    let inv = (255u32 - dst as u32) * (255u32 - a);
+    let x = inv + 127;
+    (255u32 - ((x + 1 + (x >> 8)) >> 8)) as u8
+}
+
+/// Aperture-dependent lens-profile strength in Q8 (`256` wide open down to `80` at f/11+).
+#[inline(always)]
+pub const fn lens_aperture_scale_q8(f10: u16, strength_pct: u8) -> i32 {
+    let f10 = if f10 < 14 {
+        14
+    } else if f10 > 220 {
+        220
+    } else {
+        f10
+    };
+    let f = f10 as u32;
+    let ap_q8 = if f <= 20 {
+        256u32
+    } else if f >= 110 {
+        80u32
+    } else {
+        let x = (f - 20) * 176;
+        256u32 - ((x * 11651) >> 20)
+    };
+    let strength = if strength_pct > 100 {
+        100u32
+    } else {
+        strength_pct as u32
+    };
+    let prod = ap_q8 * strength;
+    ((prod * 5243) >> 19) as i32
+}
+
+/// Grain-texture 3D coordinate hash returning `-128..=127`.
+#[inline(always)]
+pub const fn grain_textures_hash3(x: u32, y: u32, seed: u32) -> i32 {
+    let mut h = (x as u64 * 0x9E37_79B1u64
+        + y as u64 * 0x85EB_CA77u64
+        + seed as u64 * 0xC2B2_AE3Du64) as u32;
+    h ^= h >> 15;
+    h = (h as u64 * 0x27D4_EB2Du64) as u32;
+    h ^= h >> 13;
+    ((h >> 24) as i32) - 128
+}
+
+/// Grain-tile 2D hash returning `-128..=127`.
+#[inline(always)]
+pub const fn grain_hash_2d_i8(x: u32, y_seed: u32) -> i32 {
+    let mut h = (x as u64 * 0x9E37_79B1u64 + y_seed as u64) as u32;
+    h ^= h >> 15;
+    h = (h as u64 * 0x27D4_EB2Du64) as u32;
+    ((h >> 24) as i32) - 128
+}
+
+/// Rounded pair average for grain tile reduction.
+#[inline(always)]
+pub const fn grain_pair_avg(a: i32, b: i32) -> i32 {
+    ((a as i64 + b as i64) as i32) >> 1
+}
+
+/// Nested `vhadd.s8`-equivalent four-tile average.
+#[inline(always)]
+pub const fn grain_quad_avg(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let ab = (((a as i64 + b as i64) as i32) >> 1) as i64;
+    let cd = (((c as i64 + d as i64) as i32) >> 1) as i64;
+    ((ab + cd) as i32) >> 1
+}
+
+/// Normalized squared highlight energy above `threshold` (`u16` result).
+#[inline(always)]
+pub const fn halation_highlight_energy(y: u8, threshold: u8) -> u16 {
+    if y <= threshold {
+        return 0;
+    }
+    let norm = (y - threshold) as u32 * 255 / (255 - threshold) as u32;
+    ((norm * norm / 256) * 256) as u16
+}
+
+/// Screen-blend halo onto a destination byte without clipping highlights.
+#[inline(always)]
+pub const fn halation_screen_blend_u8(dst: u8, halo: u32) -> u8 {
+    let h = if halo > 255 { 255 } else { halo };
+    let inv = (255 - dst as u32) * h;
+    let add = (inv + 128) >> 8;
+    let sum = dst as u32 + add;
+    if sum > 255 {
+        255
+    } else {
+        sum as u8
+    }
+}
+
+/// Converts measured warm ARM instructions/pixel to a rough 16 MP still latency in ms.
+#[inline(always)]
+#[allow(clippy::manual_div_ceil)]
+pub const fn pipeline_measured_ipp_to_still_ms(ipp: u32) -> u32 {
+    ((ipp as u64 * 15_833_216 + 219_999) / 220_000) as u32
+}
+
+/// Diffusion glow coordinate scaling by Q16 reciprocal (`0..=4096`).
+#[inline(always)]
+pub const fn diffusion_scale_by_span(combined: u32, inv_span: u32) -> u16 {
+    let v = ((combined as u64 * inv_span as u64) as u32) >> 16;
+    if v > 4096 {
+        4096
+    } else {
+        v as u16
+    }
+}
+
+/// Diffusion screen blend with black protection enabled.
+#[inline(always)]
+pub const fn diffusion_screen_blend_protected(base: u8, glow: u32) -> u8 {
+    let b = base as u32;
+    let g = if b < 48 {
+        let g0 = if glow > 12_240 { 12_240 } else { glow };
+        let p0 = g0 * b;
+        let p = if p0 > 12_240 { 12_240 } else { p0 };
+        (p * 43_691) >> 21
+    } else if glow > 255 {
+        255
+    } else {
+        glow
+    };
+    let out = b + g - ((b * g) >> 8);
+    if out > 255 {
+        255
+    } else {
+        out as u8
+    }
+}
+
+/// Diffusion screen blend with black protection disabled.
+#[inline(always)]
+pub const fn diffusion_screen_blend_plain(base: u8, glow: u32) -> u8 {
+    let b = base as u32;
+    let g = if glow > 255 { 255 } else { glow };
+    let out = b + g - ((b * g) >> 8);
+    if out > 255 {
+        255
+    } else {
+        out as u8
+    }
+}
+
+/// Film-lab scalar grain hash returning `-128..=127`.
+#[inline(always)]
+pub const fn lab_noise(x: usize, y: usize, seed: u32) -> i32 {
+    let n =
+        (seed as u64 + (x as u32) as u64 * 374761393u64 + (y as u32) as u64 * 668265263u64) as u32;
+    (((((n ^ (n >> 13)) as u64 * 1274126177u64) as u32) >> 24) as i32) - 128
+}
+
+/// Clamp a signed sample to a byte for lab tape emulation.
+#[inline(always)]
+pub const fn lab_tape_byte(v: i32) -> u8 {
+    if v < 0 {
+        0
+    } else if v > 255 {
+        255
+    } else {
+        v as u8
+    }
+}
+
+/// Film-lab characteristic toe/shoulder curve for scalar Q12 values.
+#[inline(always)]
+pub const fn lab_film_characteristic(x: i32, toe: i32, shoulder: i32) -> i32 {
+    let xc = if x < 0 {
+        0
+    } else if x > 4096 {
+        4096
+    } else {
+        x
+    };
+    let tc = if toe < 0 {
+        0
+    } else if toe > 128 {
+        128
+    } else {
+        toe
+    };
+    let sc = if shoulder < 0 {
+        0
+    } else if shoulder > 128 {
+        128
+    } else {
+        shoulder
+    };
+    let xi = xc as i64;
+    let ti = tc as i64;
+    let si = sc as i64;
+    if xi < 1024 {
+        (xi - ((xi * (1024 - xi) * ti) >> 17)) as i32
+    } else if xi > 3072 {
+        (xi + (((xi - 3072) * (4096 - xi) * si) >> 17)) as i32
+    } else {
+        xc
+    }
+}
+
+/// ISO-to-log2 exposure speed step for the film-lab curve.
+#[inline(always)]
+pub const fn film_stock_sp_iso_log2(iso: u16) -> i32 {
+    if iso < 100 {
+        0
+    } else if iso < 200 {
+        1
+    } else if iso < 400 {
+        2
+    } else if iso < 800 {
+        3
+    } else if iso < 1600 {
+        4
+    } else if iso < 3200 {
+        5
+    } else if iso < 6400 {
+        6
+    } else if iso < 12800 {
+        7
+    } else if iso < 25600 {
+        8
+    } else {
+        9
+    }
+}
+
+/// Light-leak smooth raised-cosine row wobble in Q4.
+#[inline(always)]
+pub const fn light_leak_wobble_q4(ny: u32, seed: u32) -> u32 {
+    let phase = ((ny as u64 * 2u64 + (seed & 0xFF) as u64) as u32) & 0xFF;
+    let tri = if phase < 128 { phase } else { 255 - phase };
+    (tri * (256 - tri)) >> 7
+}
+
+/// Light-leak vertical falloff modulation (`96..=255`).
+#[inline(always)]
+#[allow(clippy::manual_abs_diff, clippy::implicit_saturating_sub)]
+pub const fn light_leak_v_mod(ny: u32) -> u32 {
+    let v_center = if ny >= 118 { ny - 118 } else { 118 - ny };
+    let sq64 = (v_center as u64 * v_center as u64) >> 8;
+    let raw_v = if sq64 >= 255 { 0 } else { 255 - sq64 as u32 };
+    if raw_v < 96 {
+        96
+    } else {
+        raw_v
+    }
+}
+
+/// Glitch warp triangle wave in `-128..=127`.
+#[inline(always)]
+pub const fn glitch_warp_wave(t: i32) -> i32 {
+    let p = t & 511;
+    if p < 256 {
+        p - 128
+    } else {
+        384 - p
+    }
+}
+
+/// Twirl angle index (safe 64-bit intermediates, zero denominator guard).
+#[inline(always)]
+pub const fn glitch_twirl_angle_index(r2: i32, max_r: i32, amt: usize) -> usize {
+    let denom = (max_r as i64) * 100;
+    if denom == 0 {
+        return 0;
+    }
+    let a_usize = if amt > 100 { 100 } else { amt };
+    let a = a_usize as i64;
+    let angle = (r2 as i64 * a * 32) / denom;
+    (angle as i32 & 31) as usize
+}
+
+/// Rectangular BT.601-style luma byte `(77*r + 150*g + 29*b) >> 8`.
+#[inline(always)]
+pub const fn glitch_luma_rgb_u8(r: u8, g: u8, b: u8) -> u8 {
+    ((77 * r as u32 + 150 * g as u32 + 29 * b as u32) >> 8) as u8
+}
+
+/// Diffusion glow span reciprocal in Q16 (`1..=75`; zero denominator guarded).
+#[inline(always)]
+#[allow(clippy::manual_div_ceil)]
+pub const fn diffusion_inv_span_q16(span: u32) -> u32 {
+    if span == 0 {
+        return 0;
+    }
+    (((4096u64 << 16) + (span as u64) - 1) / (span as u64)) as u32
 }
 
 #[cfg(test)]

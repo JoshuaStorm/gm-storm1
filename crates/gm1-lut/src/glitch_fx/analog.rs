@@ -4,6 +4,7 @@
 //! Vector Collapse, Deflection Failure, Genlock Loss, Chroma Oscillator,
 //! RF Overdrive, Phosphor Burn, Timebase Melt, Oscilloscope.
 
+use crate::verified_kernels::glitch_fx_hash32 as h32;
 use libm::{cosf, sinf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,17 +52,10 @@ struct RowCopy {
 }
 const _: () = assert!(core::mem::size_of::<RowCopy>() <= 90 * 60 * 14 * 4);
 
-#[inline(always)]
-fn h32(x: u32) -> u32 {
-    let mut v = x.wrapping_mul(0x9E37_79B1);
-    v ^= v >> 15;
-    v = v.wrapping_mul(0x85EB_CA77);
-    v ^ (v >> 13)
-}
-
-#[inline(always)]
-fn luma(p: [u8; 3]) -> i32 {
-    (77 * i32::from(p[0]) + 150 * i32::from(p[1]) + 29 * i32::from(p[2])) >> 8
+macro_rules! luma {
+    ($p:expr) => {
+        crate::verified_kernels::glitch_luma_rgb_u8($p[0], $p[1], $p[2]) as i32
+    };
 }
 
 /// Applies a Package 18 analog video synthesis mode in-place on RGB888 (`amount` in `0..=100`).
@@ -96,11 +90,11 @@ pub fn apply_analog_rgb8(
                 }
                 for (x, out) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     let p = sc.row[x];
-                    let l = luma(p);
+                    let l = luma!(p);
                     let dx = ((l - 128) * pull as i32) / 128;
                     let sx = (x as i32 + dx).clamp(0, width as i32 - 1) as usize;
                     let q = sc.row[sx];
-                    let glow = if (l - luma(q)).abs() > 20 { 48 } else { 0 };
+                    let glow = if (l - luma!(q)).abs() > 20 { 48 } else { 0 };
                     for c in 0..3 {
                         let tgt = (i32::from(q[c]) + glow).clamp(0, 255);
                         out[c] = (i32::from(p[c]) + ((tgt - i32::from(p[c])) * mix) / 100)
@@ -163,7 +157,7 @@ pub fn apply_analog_rgb8(
             for y in 0..height {
                 let row = &mut rgb[y * width * 3..(y + 1) * width * 3];
                 for px in row.as_chunks_mut::<3>().0 {
-                    let l = luma(*px) as f32;
+                    let l = luma!(*px) as f32;
                     let ang = l * freq + phase;
                     let dr = (sinf(ang) * 90.0) as i32;
                     let dg = (sinf(ang + 2.094) * 90.0) as i32;
@@ -242,7 +236,7 @@ pub fn apply_analog_rgb8(
                 }
                 let scan_mod = (y & 3) as f32;
                 for (x, out) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                    let l = luma(sc.row[x]) as f32 / 255.0;
+                    let l = luma!(sc.row[x]) as f32 / 255.0;
                     let trace =
                         ((l * amp + sinf(x as f32 * 0.15 + phase)).abs() - scan_mod * 0.45).abs();
                     let beam = ((1.0 - trace * 0.7).clamp(0.0, 1.0) * 255.0) as i32;

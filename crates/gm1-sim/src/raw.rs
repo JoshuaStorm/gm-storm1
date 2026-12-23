@@ -19,6 +19,40 @@ const XYZ_D65_TO_SRGB: [[f32; 3]; 3] = [
     [0.055_643_4, -0.204_025_9, 1.057_225_2],
 ];
 
+/// Loads any RAW or display image as a full-resolution linear-light frame.
+/// Camera RAW files use the exact Bayer pipeline; JPEG/PNG inputs are area-resized and
+/// inverse-sRGB decoded into linear space so the still-effect pipeline can process them
+/// at the same `out_w × out_h` resolution.
+pub fn load_fullres_linear(path: &Path, out_w: u32, out_h: u32) -> Result<LinearRawFrame, String> {
+    if is_raw_extension(path) {
+        return decode_raw_to_linear_sized(path, out_w, out_h);
+    }
+    let img = image::open(path)
+        .map_err(|e| format!("image decode failed: {e}"))?
+        .to_rgb8();
+    let resized = image::imageops::resize(
+        &img,
+        out_w.max(2),
+        out_h.max(2),
+        image::imageops::FilterType::Triangle,
+    );
+    let w = resized.width() as usize;
+    let h = resized.height() as usize;
+    let mut linear_srgb = Vec::with_capacity(w * h);
+    for px in resized.as_raw().as_chunks::<3>().0 {
+        let lin = |v: u8| -> f32 {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        linear_srgb.push([lin(px[0]), lin(px[1]), lin(px[2])]);
+    }
+    Ok(LinearRawFrame::new(w as u32, h as u32, linear_srgb))
+}
+
 /// Returns true if `path` has a camera RAW extension supported by `rawloader`.
 pub fn is_raw_extension(path: &Path) -> bool {
     path.extension()

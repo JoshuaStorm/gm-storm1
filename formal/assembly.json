@@ -105,23 +105,23 @@
   },
   "crates/gm1-firmware/src/lib.rs::clean_dcache_range#1": {
     "sha256": "3941f7eac36b754035d207dcc8de404cdb8c18077545a480617d7cfc2b9ad6bb",
-    "category": "CP15 cache and barriers exercised in Unicorn"
+    "category": "CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs"
   },
   "crates/gm1-firmware/src/lib.rs::clean_dcache_range#2": {
     "sha256": "6b9806c9ccc969dbaf3cb9c85abb99122f21b84a2073d8017e3af42bff2b4ccc",
-    "category": "CP15 cache and barriers exercised in Unicorn"
+    "category": "CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs"
   },
   "crates/gm1-firmware/src/lib.rs::clean_dcache_range#3": {
     "sha256": "7f9c8bac3c665be3d5438c3a8e40566207d0d01dcc2f69a93cf1a20d72048ff5",
-    "category": "CP15 cache and barriers exercised in Unicorn"
+    "category": "CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs"
   },
   "crates/gm1-firmware/src/lib.rs::fill_u32_neon#1": {
     "sha256": "b108254db657273b3c48a51e225488672394ea6d4acceb7937b6d1e46e2b27d9",
-    "category": "NEON register audit"
+    "category": "NEON register audit + Lean CacheNeon.lean block-count proofs"
   },
   "crates/gm1-firmware/src/lib.rs::fill_u32_neon#2": {
     "sha256": "9b0bdd2c74eb6496cacecee44a73498620db27db59065db9293f320797f434e1",
-    "category": "NEON register audit"
+    "category": "NEON register audit + Lean CacheNeon.lean block-count proofs"
   },
   "crates/gm1-firmware/src/peaking.rs::sobel8#1": {
     "sha256": "4cd14f76520a5442d04284fd2bdcae110ac512159ddd3d6b75f5e6a529564c30",
