@@ -21,16 +21,10 @@ pub const RESIDUAL_SIZE: usize = 10;
 pub const GM1_ISP_9X9X9_BYTES: usize = 2188;
 
 /// Converts an 8-bit channel (`0..=255`) to Q12 (`0..=4096`).
-#[inline]
-pub fn u8_to_q12(v: u8) -> u16 {
-    crate::verified_kernels::u8_to_q12_exact(v)
-}
+pub use crate::verified_kernels::u8_to_q12_exact as u8_to_q12;
 
 /// Converts a Q12 channel (`0..=4096`) to 8-bit (`0..=255`).
-#[inline]
-pub fn q12_to_u8(v: u16) -> u8 {
-    crate::verified_kernels::q12_to_u8_exact(v)
-}
+pub use crate::verified_kernels::q12_to_u8_exact as q12_to_u8;
 
 /// Fixed-point Q12 Sakamoto 6-tetrahedra 3D LUT interpolation.
 /// `data` has `size³` entries in R-fastest order: `(b * size + g) * size + r`.
@@ -1421,9 +1415,7 @@ pub fn fit_hybrid_isp_into(working_33: &[[u16; 3]], hybrid: &mut HybridIspLut) -
 
 /// Converts a measured warm ARM instruction slope (instructions per pixel) to a rough
 /// 16 MP still latency using the same 220 MIPS assumption as `estimate_shot_latency_ms`.
-pub const fn measured_ipp_to_still_ms(ipp: u32) -> u32 {
-    (ipp as u64 * 15_833_216).div_ceil(220_000) as u32
-}
+pub use crate::verified_kernels::pipeline_measured_ipp_to_still_ms as measured_ipp_to_still_ms;
 
 /// High-level LUT execution controller supporting `ModeA`, `ModeB`, and `ModeC_DualPipeline`.
 /// Off-lattice fit error metrics comparing `ModeA_HybridIsp` (`1D + 10³`) against the exact

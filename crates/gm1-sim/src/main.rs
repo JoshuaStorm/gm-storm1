@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gm1_sim::harness::{generate_test_scene_rgb, load_photo_rgb, SimHarness, VirtualSdCard};
-use gm1_sim::raw::{decode_raw_to_linear, decode_raw_to_linear_sized, is_raw_extension};
+use gm1_sim::raw::{
+    decode_raw_to_linear, decode_raw_to_linear_sized, is_raw_extension, load_fullres_linear,
+};
 use gm1_sim::shortcuts::{format_shortcut_guide, format_window_title, DesktopDispatcher};
 use gm1_ui_core::PhysicalButton;
 use gm1_ui_theme::{OSD_HEIGHT, OSD_WIDTH};
@@ -243,8 +245,7 @@ fn main() {
     if let Some(ref sheet_out) = recipe_sheet {
         let fullres = img_path
             .as_ref()
-            .filter(|p| is_raw_extension(p))
-            .and_then(|p| decode_raw_to_linear_sized(p, 1440, 960).ok());
+            .and_then(|p| load_fullres_linear(p, 1440, 960).ok());
         sim.render_recipe_contact_sheet(fullres.as_ref(), sheet_out)
             .expect("failed to render recipe contact sheet");
         println!(
@@ -255,9 +256,9 @@ fn main() {
     }
 
     if let Some(ref grid_out) = styles_grid {
-        let p1 = PathBuf::from("tests/raw/_DSC3228.ARW");
-        let p2 = PathBuf::from("tests/raw/_DSC2828.ARW");
-        let p3 = PathBuf::from("tests/raw/_DSC3489.ARW");
+        let p1 = PathBuf::from("tests/raw/fuji/candidates2/DSCF2320.JPG");
+        let p2 = PathBuf::from("tests/raw/fuji/DSCF3220.JPG");
+        let p3 = PathBuf::from("tests/raw/fuji/DSCF2539.JPG");
         sim.render_styles_showcase_grid(&[p1.as_path(), p2.as_path(), p3.as_path()], grid_out)
             .expect("failed to render styles showcase grid");
         println!(
@@ -270,8 +271,7 @@ fn main() {
     if let Some(ref out_p) = grain_showcase {
         let fullres = img_path
             .as_ref()
-            .filter(|p| is_raw_extension(p))
-            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+            .and_then(|p| load_fullres_linear(p, 2160, 1440).ok());
         sim.render_grain_modes_showcase(fullres.as_ref(), out_p)
             .expect("failed to render grain modes showcase");
         println!("Rendered grain modes showcase to {}", out_p.display());
@@ -288,8 +288,7 @@ fn main() {
     if let Some(ref out_p) = grain_levels_showcase {
         let fullres = img_path
             .as_ref()
-            .filter(|p| is_raw_extension(p))
-            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+            .and_then(|p| load_fullres_linear(p, 2160, 1440).ok());
         sim.render_grain_levels_showcase(fullres.as_ref(), out_p)
             .expect("failed to render grain levels showcase");
         println!("Rendered grain levels showcase to {}", out_p.display());
@@ -299,8 +298,7 @@ fn main() {
     if let Some(ref out_p) = grain_profiles_showcase {
         let fullres = img_path
             .as_ref()
-            .filter(|p| is_raw_extension(p))
-            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+            .and_then(|p| load_fullres_linear(p, 2160, 1440).ok());
         sim.render_grain_profiles_showcase(fullres.as_ref(), out_p)
             .expect("failed to render grain profiles showcase");
         println!("Rendered grain profiles showcase to {}", out_p.display());
@@ -317,8 +315,7 @@ fn main() {
     if let Some(ref out_p) = halation_showcase {
         let fullres = img_path
             .as_ref()
-            .filter(|p| is_raw_extension(p))
-            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+            .and_then(|p| load_fullres_linear(p, 2160, 1440).ok());
         sim.render_halation_showcase(fullres.as_ref(), out_p)
             .expect("failed to render halation showcase");
         println!("Rendered halation showcase to {}", out_p.display());
@@ -328,8 +325,7 @@ fn main() {
     if let Some(ref out_p) = halation_lab_showcase {
         let fullres = img_path
             .as_ref()
-            .filter(|p| is_raw_extension(p))
-            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+            .and_then(|p| load_fullres_linear(p, 2160, 1440).ok());
         sim.render_halation_lab_showcase(fullres.as_ref(), out_p)
             .expect("failed to render halation lab showcase");
         println!("Rendered halation lab showcase to {}", out_p.display());
@@ -339,8 +335,7 @@ fn main() {
     if let Some(ref out_p) = glitch_showcase {
         let fullres = img_path
             .as_ref()
-            .filter(|p| is_raw_extension(p))
-            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+            .and_then(|p| load_fullres_linear(p, 2160, 1440).ok());
         sim.render_glitch_showcase(fullres.as_ref(), out_p)
             .expect("failed to render glitch showcase");
         println!("Rendered glitch showcase to {}", out_p.display());
@@ -350,8 +345,7 @@ fn main() {
     if let Some(ref out_p) = warp_showcase {
         let fullres = img_path
             .as_ref()
-            .filter(|p| is_raw_extension(p))
-            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+            .and_then(|p| load_fullres_linear(p, 2160, 1440).ok());
         sim.render_warp_showcase(fullres.as_ref(), out_p)
             .expect("failed to render warp showcase");
         println!("Rendered warp showcase to {}", out_p.display());
@@ -361,8 +355,7 @@ fn main() {
     if let Some(ref out_p) = analog_fx_showcase {
         let fullres = img_path
             .as_ref()
-            .filter(|p| is_raw_extension(p))
-            .and_then(|p| decode_raw_to_linear_sized(p, 2160, 1440).ok());
+            .and_then(|p| load_fullres_linear(p, 2160, 1440).ok());
         sim.render_analog_fx_showcase(fullres.as_ref(), out_p)
             .expect("failed to render analog fx showcase");
         println!("Rendered analog fx showcase to {}", out_p.display());

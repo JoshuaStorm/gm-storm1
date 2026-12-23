@@ -104,7 +104,7 @@ Recorded video passes through the stock encoder unchanged; see the [video suppor
 
 - **Architecture:** Modular `#![no_std]` Rust workspace with zero dynamic heap allocation, linked into the DMC-GM1 ARMv7-A firmware code cave (`440 KiB`) with static `.bss`/`LUT_ARENA` scratch and explicit `DCCMVAC`/`DSB`/`ISB` cache maintenance.
 - **Latency & Capture:** Live preview uses the hardware-ISP `ModeA` 1D shaper + 10³ residual (`mean ΔE₀₀ < 1.5`) for every mode at 60 fps; full 33³ Q12 NEON grading (`ModeB`/`ModeC`), NEON grain, halation, and glitch run on capture. See [`notes/PERF_LOG.md`](notes/PERF_LOG.md).
-- **Verification:** Six-layer `./tools/ci.sh` + GitHub Actions gate covering host color science and simulator E2E, ARMv7-A Unicorn emulation and stack audit, Miri, Lean 4 proofs, Z3/NEON ABI audit, and Anneal MIR verification across 27 kernels. See [VERIFICATION_COVERAGE.md](docs/VERIFICATION_COVERAGE.md).
+- **Verification:** Six-layer `./tools/ci.sh` + GitHub Actions gate covering host color science and simulator E2E, ARMv7-A Unicorn emulation and stack audit, Miri, Lean 4 proofs, Z3/NEON ABI audit, and Anneal MIR verification across 52 kernels. See [VERIFICATION_COVERAGE.md](docs/VERIFICATION_COVERAGE.md).
 
 ![ARMv7-A performance history](docs/media/perf_history.svg)
 ![Verification coverage](docs/media/verification_coverage.svg)

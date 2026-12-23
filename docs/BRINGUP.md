@@ -61,14 +61,14 @@ Add a nonempty string `setup_id` to each run identifying the same body, lens, ca
 
 For serialized pipelines only, optionally add `completed_us` with one triple of absolute timestamps per shot, in order of processing completion, JPEG completion and card completion. Use the same monotonic clock as the shutter and ready times. The report separates shutter-to-processing, JPEG, card and remaining intervals. Leave this field out if these steps overlap or the card flush finishes after the next shutter becomes available.
 
-### RAW re-development feasibility
+### Image re-development feasibility
 
-For an offline desktop trial, use a fresh destination and an existing RAW.
+For an offline desktop trial, use a fresh destination and an existing RAW or display image.
 
 ```sh
 mkdir -p build/develop
-cargo run -p gm1-sim --release --example redevelop -- tests/raw/_DSC2828.ARW build/develop/portrait.jpg PORTRA_400 0 0 off off
-cargo run -p gm1-sim --release --example redevelop -- tests/raw/_DSC2828.ARW build/develop/night.jpg CINESTILL_800T -1 1 cine recipe
+cargo run -p gm1-sim --release --example redevelop -- tests/raw/fuji/candidates2/DSCF2320.JPG build/develop/portrait.jpg PORTRA_400 0 0 off off
+cargo run -p gm1-sim --release --example redevelop -- tests/raw/fuji/candidates2/DSCF2320.JPG build/develop/night.jpg CINESTILL_800T -1 1 cine recipe
 ```
 
 After the paths, supply a built-in film name or a saved `.gm1r` file, EV thirds, relative warmth, halation (`off`, `subtle`, `cine`, `recipe`) and grain (`off`, `recipe`). EV thirds and warmth each accept −12 through 12. Warmth trims red and blue after as-shot white balance. Use `recipe recipe` to preserve both saved effects. Portable recipes carry their editable source LUT, including CLONE LOOK. Legacy exports without a matching source and dual-LUT recipes with an ambiguous secondary index cannot be reliably restored.

@@ -4,6 +4,7 @@
 //! Emulsion Lift, Reticulation, Chemical Burn, Developer Surge,
 //! Bleach Infection, Dye Migration, Film Melt, Fungal Bloom.
 
+use crate::verified_kernels::glitch_fx_hash32 as h32;
 use libm::sinf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,17 +52,10 @@ struct RowCopy {
 }
 const _: () = assert!(core::mem::size_of::<RowCopy>() <= 90 * 60 * 14 * 4);
 
-#[inline(always)]
-fn h32(x: u32) -> u32 {
-    let mut v = x.wrapping_mul(0x9E37_79B1);
-    v ^= v >> 15;
-    v = v.wrapping_mul(0x85EB_CA77);
-    v ^ (v >> 13)
-}
-
-#[inline(always)]
-fn luma(p: [u8; 3]) -> i32 {
-    (77 * i32::from(p[0]) + 150 * i32::from(p[1]) + 29 * i32::from(p[2])) >> 8
+macro_rules! luma {
+    ($p:expr) => {
+        crate::verified_kernels::glitch_luma_rgb_u8($p[0], $p[1], $p[2]) as i32
+    };
 }
 
 /// Applies a Package 19 organic/chemical destruction mode in-place on RGB888 (`amount` in `0..=100`).
@@ -202,7 +196,7 @@ pub fn apply_organic_rgb8(
                 }
                 let mut bleach = 0i32;
                 for (x, out) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                    let l = luma(sc.row[x]);
+                    let l = luma!(sc.row[x]);
                     if l > 180 {
                         bleach = ((l - 160) * 3).min(255);
                     } else {
@@ -225,7 +219,7 @@ pub fn apply_organic_rgb8(
                 }
                 for (x, out) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     let grad =
-                        luma(sc.row[(x + 1).min(width - 1)]) - luma(sc.row[x.saturating_sub(1)]);
+                        luma!(sc.row[(x + 1).min(width - 1)]) - luma!(sc.row[x.saturating_sub(1)]);
                     let shift = (grad * span / 48).clamp(-span, span);
                     let xr = (x as i32 + shift).clamp(0, width as i32 - 1) as usize;
                     let xb = (x as i32 - shift).clamp(0, width as i32 - 1) as usize;
@@ -242,7 +236,7 @@ pub fn apply_organic_rgb8(
                 for y in 0..height {
                     let idx = (y * width + x) * 3;
                     let p = [rgb[idx], rgb[idx + 1], rgb[idx + 2]];
-                    let l = luma(p);
+                    let l = luma!(p);
                     if l > 175 {
                         melt = (melt + (l - 165) * mix / 400).min(height as i32 / 3);
                     } else {

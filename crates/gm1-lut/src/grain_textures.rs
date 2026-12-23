@@ -8,6 +8,7 @@
 
 use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
 use crate::grain::{GrainSize, GrainStrength};
+use crate::verified_kernels::grain_textures_hash3 as hash3;
 
 /// Eight distinct photographic film/print grain textures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -94,18 +95,6 @@ impl Default for GrainTextureConfig {
             seed: 0x1337,
         }
     }
-}
-
-#[inline(always)]
-fn hash3(x: u32, y: u32, seed: u32) -> i32 {
-    let mut h = x
-        .wrapping_mul(0x9E37_79B1)
-        .wrapping_add(y.wrapping_mul(0x85EB_CA77))
-        .wrapping_add(seed.wrapping_mul(0xC2B2_AE3D));
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x27D4_EB2D);
-    h ^= h >> 13;
-    ((h >> 24) as i32) - 128
 }
 
 #[inline(always)]

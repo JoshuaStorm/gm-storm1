@@ -3,6 +3,7 @@
 //!
 //! All controls default to `Off` / neutral (`0`), preserving every existing recipe bit-for-bit.
 
+use crate::verified_kernels::film_stock_sp_iso_log2 as sp_iso_log2;
 /// Distinctive film stocks with separate negative/reversal characteristic curves,
 /// color crossover, and paper/scan pairings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -467,15 +468,6 @@ pub fn apply_film_stock_lut33(cfg: FilmDevConfig, lut: &mut [[u16; 3]]) {
 }
 
 /// Approximate integer log2(iso / 50) for ISO speed scaling (`50->0, 100->1, 200->2, 400->3, ...`).
-fn sp_iso_log2(iso: u16) -> i32 {
-    let ratio = iso / 50;
-    if ratio <= 1 {
-        0
-    } else {
-        (15 - ratio.leading_zeros() as i32).clamp(0, 9)
-    }
-}
-
 /// Summary metrics for one step of a film exposure sweep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExposureSweepPoint {

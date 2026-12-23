@@ -1,5 +1,12 @@
 //! Bounded four-frame video feedback. All delay taps read the previous state.
 use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
+use crate::verified_kernels::signal_osc as osc;
+
+macro_rules! y {
+    ($p:expr) => {
+        crate::verified_kernels::signal_luma_u8($p[0], $p[1], $p[2])
+    };
+}
 const W: usize = 40;
 const H: usize = 24;
 const N: usize = W * H;
@@ -55,9 +62,6 @@ fn write(row: &[[u8; 3]], out: &mut [u8], packed: bool) {
         }
     }
 }
-fn y([r, g, b]: [u8; 3]) -> i32 {
-    (i32::from(r) + 2 * i32::from(g) + i32::from(b)) / 4
-}
 fn step(field: &[[u8; 2]; N], next: &mut [[u8; 2]; N], feed: i32) {
     for (i, dst) in next.iter_mut().enumerate() {
         let [a, b] = field[i].map(i32::from);
@@ -89,25 +93,15 @@ const BASIS: [[i32; 8]; 4] = [
 fn frequency(row: &mut [[u8; 3]], band: usize, amount: i32) {
     let basis = BASIS[band.min(3)];
     for block in row.as_chunks_mut::<8>().0 {
-        let dot = block.iter().zip(basis).map(|(&p, k)| y(p) * k).sum::<i32>();
+        let dot = block
+            .iter()
+            .zip(basis)
+            .map(|(&p, k)| y!(p) * k)
+            .sum::<i32>();
         for (p, k) in block.iter_mut().zip(basis) {
             let delta = dot * k / 65536 * amount / 8;
             *p = p.map(|v| (i32::from(v) - delta).clamp(0, 255) as u8);
         }
-    }
-}
-fn osc(phase: i32, shape: u8) -> i32 {
-    let t = phase.rem_euclid(256);
-    match shape {
-        1 => t - 128,
-        2 => {
-            if t < 128 {
-                -127
-            } else {
-                127
-            }
-        }
-        _ => 127 - 2 * (128 - t).abs(),
     }
 }
 const ACTIVE_SETTINGS: [usize; 19] = [
@@ -197,7 +191,7 @@ impl Feedback {
         for (i, p) in tmp.current.iter_mut().enumerate() {
             *p = read(data, (i / W * h / H) * w + i % W * w / W, packed);
             if self.count == 0 {
-                self.chemical[i] = if y(*p) > 180 || i % 73 == 0 {
+                self.chemical[i] = if y!(*p) > 180 || i % 73 == 0 {
                     [96, 190]
                 } else {
                     [255, 0]
@@ -253,7 +247,7 @@ impl Feedback {
                             3 => old.max(*q),
                             _ => old,
                         };
-                        if y(a) >= n(130) * 16 && (v[131] == 0 || y(a) <= n(131) * 17) {
+                        if y!(a) >= n(130) * 16 && (v[131] == 0 || y!(a) <= n(131) * 17) {
                             *q += (source - *q) * mix / 15;
                         }
                     }
@@ -293,12 +287,12 @@ impl Feedback {
                 let span = 4 + usize::from(v[141]) * 2;
                 for (j, block) in row.chunks_mut(span).enumerate() {
                     let i = gy * W + j * span * W / w;
-                    if (y(tmp.current[i]) - y(prev[i])).abs() >= n(140) * 8 {
+                    if (y!(tmp.current[i]) - y!(prev[i])).abs() >= n(140) * 8 {
                         let len = block.len() * usize::from(v[139]) / 15;
                         // At most 34 pixels. Keep equal-luma order without recursion.
                         for k in 1..len {
                             let mut a = k;
-                            while a > 0 && y(block[a - 1]) > y(block[a]) {
+                            while a > 0 && y!(block[a - 1]) > y!(block[a]) {
                                 block.swap(a - 1, a);
                                 a -= 1;
                             }
@@ -341,7 +335,7 @@ mod tests {
         let dot: i64 = block
             .iter()
             .zip(basis)
-            .map(|(&p, &k)| i64::from(y(p)) * i64::from(k))
+            .map(|(&p, &k)| i64::from(y!(p)) * i64::from(k))
             .sum();
         for (p, &k) in block.iter_mut().zip(basis) {
             let delta = dot * i64::from(k) / 65536 * i64::from(amount) / 8;

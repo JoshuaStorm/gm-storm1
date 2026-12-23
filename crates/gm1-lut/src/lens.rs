@@ -2,6 +2,7 @@
 //! framing (`4:3`, `3:2`, `1:1`) for Phase 23 (Package 09).
 
 use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
+use crate::verified_kernels::lens_aperture_scale_q8 as aperture_scale_q8;
 
 /// Independently selectable optical lens character profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -127,19 +128,6 @@ const fn lens_spec(p: LensProfile) -> LensSpec {
             barrel_q8: 14,
         },
     }
-}
-
-/// Computes aperture scaling in Q8 (`256` at f/1.4–f/2.0, tapering down to `80` at f/11+).
-fn aperture_scale_q8(f10: u16, strength_pct: u8) -> i32 {
-    let f = i32::from(f10.clamp(14, 220));
-    let ap_q8 = if f <= 20 {
-        256
-    } else if f >= 110 {
-        80
-    } else {
-        256 - (f - 20) * 176 / 90
-    };
-    (ap_q8 * i32::from(strength_pct.min(100))) / 100
 }
 
 #[repr(C)]

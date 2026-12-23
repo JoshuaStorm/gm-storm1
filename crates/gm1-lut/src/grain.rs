@@ -9,6 +9,9 @@
 //! Authentic density curves peak in midtones / Zone III–V and taper cleanly to zero in specular
 //! highlights. Accelerated by 8-pixel ARMv7-A NEON YUYV kernels.
 
+use crate::verified_kernels::{
+    grain_hash_2d_i8 as hash_2d_i8, grain_pair_avg as pair_avg, grain_quad_avg as quad_avg,
+};
 /// Selectable film grain simulation algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -215,15 +218,6 @@ pub struct GrainConfig {
     pub strength: GrainStrength,
     pub size: GrainSize,
     pub seed: u32,
-}
-
-/// Fast 2D integer hash returning a uniform signed value in `-128..=+127`.
-#[inline(always)]
-fn hash_2d_i8(x: u32, y_seed: u32) -> i32 {
-    let mut h = x.wrapping_mul(0x9E37_79B1).wrapping_add(y_seed);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x27D4_EB2D);
-    ((h >> 24) as i32) - 128
 }
 
 /// Approximate Gaussian random variate (`σ ≈ 74`, centered at 0) by summing 4 independent
@@ -786,17 +780,6 @@ fn build_dye_chroma_into(
         };
         sc.out[i] = v.clamp(-127, 127) as i8;
     }
-}
-
-/// Scale-calibrated four-tile average matching the ARM `vhadd.s8` nesting exactly.
-#[inline(always)]
-fn quad_avg(a: i32, b: i32, c: i32, d: i32) -> i32 {
-    (((a + b) >> 1) + ((c + d) >> 1)) >> 1
-}
-
-#[inline(always)]
-fn pair_avg(a: i32, b: i32) -> i32 {
-    (a + b) >> 1
 }
 
 const LUMA_SALTS: [u32; 4] = [0x0000_0000, 0x1B87_3593, 0x9E37_79B1, 0x517C_C1B7];

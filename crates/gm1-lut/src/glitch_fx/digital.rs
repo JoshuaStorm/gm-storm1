@@ -4,6 +4,7 @@
 //! Bitplane Avalanche, Address Scramble, JPEG Guillotine, Chroma Deserialization,
 //! Palette Collapse, Memory Bleed, Floating Point, Data Weave.
 
+use crate::verified_kernels::glitch_fx_hash32 as h32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DigitalMode {
@@ -41,15 +42,6 @@ impl DigitalMode {
             Self::DataWeave => "DATA WEAVE",
         }
     }
-}
-
-#[inline(always)]
-fn h32(x: u32) -> u32 {
-    let mut v = x.wrapping_mul(0x9E37_79B1);
-    v ^= v >> 15;
-    v = v.wrapping_mul(0x85EB_CA77);
-    v ^= v >> 13;
-    v
 }
 
 #[repr(C)]

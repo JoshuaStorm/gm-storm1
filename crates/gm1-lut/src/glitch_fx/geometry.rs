@@ -4,6 +4,7 @@
 //! Orbital Fold, Möbius, Droste, Hyperbolic, Voronoi Shatter, Tesseract,
 //! Gravity Well, Infinite Tunnel.
 
+use crate::verified_kernels::glitch_fx_hash32 as h32;
 use libm::{atan2f, cosf, fabsf, logf, sinf, sqrtf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,14 +77,6 @@ fn reflect_unit(v: f32) -> f32 {
     } else {
         (2.0 - t).clamp(0.0, 0.999_99)
     }
-}
-
-#[inline(always)]
-fn h32(x: u32) -> u32 {
-    let mut v = x.wrapping_mul(0x9E37_79B1);
-    v ^= v >> 15;
-    v = v.wrapping_mul(0x85EB_CA77);
-    v ^ (v >> 13)
 }
 
 /// Applies a Package 17 geometric distortion mode in-place on RGB888 (`amount` in `0..=100`).

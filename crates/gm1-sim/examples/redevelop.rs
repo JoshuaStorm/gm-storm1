@@ -1,9 +1,9 @@
-//! Develop one RAW through the desktop shutter on a fresh virtual card.
+//! Develop one RAW or image through the desktop shutter on a fresh virtual card.
 use gm1_hal::StorageDriver;
 use gm1_lut::{FilmRecipe, GrainStrength, HalationMode};
 use gm1_sim::{
     harness::{SimHarness, VirtualSdCard, CFG_PATH},
-    raw::{decode_raw_to_linear_sized, is_raw_extension, LinearRawFrame},
+    raw::{load_fullres_linear, LinearRawFrame},
     recipe_bundle::PortableRecipe,
 };
 use gm1_ui_core::{FixedName, StormConfig};
@@ -135,22 +135,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [input, output, look, ev, warmth, halo, grain] = args.as_slice() else {
         return Err(
-            "usage: redevelop INPUT.RAW NEW.jpg RECIPE_OR_GM1R EV_THIRDS WARMTH off|subtle|cine|recipe off|recipe"
+            "usage: redevelop INPUT.RAW|IMAGE NEW.jpg RECIPE_OR_GM1R EV_THIRDS WARMTH off|subtle|cine|recipe off|recipe"
                 .into(),
         );
     };
     let src = Path::new(input);
     let dst = Path::new(output);
-    if !is_raw_extension(src)
-        || !matches!(
-            dst.extension()
-                .and_then(|s| s.to_str())
-                .map(str::to_ascii_lowercase)
-                .as_deref(),
-            Some("jpg" | "jpeg")
-        )
-    {
-        return Err("expected a RAW input and a new JPEG output".into());
+    if !matches!(
+        dst.extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("jpg" | "jpeg")
+    ) {
+        return Err("expected a new JPEG output".into());
     }
     if dst.exists() {
         return Err("output already exists".into());
@@ -173,7 +171,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "recipe" => true,
         _ => return Err("unknown grain".into()),
     };
-    let frame = decode_raw_to_linear_sized(src, 2160, 1440)?;
+    let frame = load_fullres_linear(src, 2160, 1440)?;
     let jpeg = render(frame, sd, ev, warmth, halo, grain)?;
     save_new(dst, &jpeg)?;
     Ok(())
