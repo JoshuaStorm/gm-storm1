@@ -97,15 +97,15 @@ fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
     // Rough rear-view body layout: shutter/dial at upper right, D-pad and
     // surrounding controls on the right edge, with Fn controls below the screen.
     let controls = [
-        ("SHUTTER HALF", 900, 102, 150, 30),
-        ("DIAL PUSH", 900, 143, 150, 30),
-        ("PLAYBACK", 900, 192, 150, 30),
-        ("UP", 960, 238, 60, 28),
-        ("LEFT", 900, 268, 60, 28),
-        ("MENU/SET", 960, 268, 60, 28),
-        ("RIGHT", 1020, 268, 60, 28),
-        ("DOWN", 960, 298, 60, 28),
-        ("DISPLAY", 900, 358, 150, 30),
+        ("SHUTTER HALF", 916, 102, 150, 30),
+        ("DIAL PUSH", 916, 143, 150, 30),
+        ("PLAYBACK", 916, 192, 150, 30),
+        ("UP", 976, 238, 60, 28),
+        ("LEFT", 916, 268, 60, 28),
+        ("MENU/SET", 976, 268, 60, 28),
+        ("RIGHT", 1036, 268, 44, 28),
+        ("DOWN", 976, 298, 60, 28),
+        ("DISPLAY", 916, 358, 150, 30),
         ("FN1", 328, 598, 150, 30),
         ("FN2 / Q.MENU", 500, 598, 220, 30),
     ];
@@ -115,6 +115,8 @@ fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
             "DPAD DOWN" => "DOWN",
             "DPAD LEFT" => "LEFT",
             "DPAD RIGHT" => "RIGHT",
+            "HOLD FN1" => "FN1",
+            "HOLD DISPLAY" => "DISPLAY",
             _ => name,
         });
         let chosen = highlight_label == Some(label);
