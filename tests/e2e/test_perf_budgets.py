@@ -59,7 +59,7 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["workflow_isp_lut_upload_10x10x10"]["insns"], 50_000)
         self.assertLess(metrics["workflow_slider_preview_10_fast"]["insns"], 70_000)
         self.assertLess(metrics["workflow_slider_rebake_33_and_solve"]["insns"], 700_000)
-        self.assertLess(metrics["workflow_mode_b_yuyv_720x480_est"]["insns"], 32_000_000)
+        self.assertLess(metrics["workflow_mode_b_yuyv_720x480_est"]["insns"], 31_500_000)
         # Four-coprime tile anti-aliasing loads four luma (and dual chroma) tiles per
         # 16 pixels; ceilings retain the same live-view latency envelope for the 4× lower
         # periodic correlation.
@@ -75,9 +75,9 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["grain_poisson_boolean_large"]["insns"], 1_900_000)
         self.assertLess(metrics["grain_aniso_gabor_large"]["insns"], 1_650_000)
         self.assertLess(metrics["grain_tripack_cmy_large"]["insns"], 3_750_000)
-        self.assertLess(metrics["fx_halation_cine800t"]["insns"], 53_000_000)
+        self.assertLess(metrics["fx_halation_cine800t"]["insns"], 5_600_000)
         self.assertLess(metrics["fx_light_leak_dual"]["insns"], 14_000_000)
-        self.assertLess(metrics["fx_glitch_bent_cmos"]["insns"], 23_000_000)
+        self.assertLess(metrics["fx_glitch_bent_cmos"]["insns"], 2_400_000)
 
     def test_all_grain_algorithms_have_perf_benchmarks(self) -> None:
         """Guard: every non-Off GrainAlgorithm discriminant must be benchmarked in perf_bench.py."""

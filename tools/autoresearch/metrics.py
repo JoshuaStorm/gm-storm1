@@ -9,7 +9,7 @@ from . import arm
 PIPELINE = "crates/gm1-lut/src/pipeline.rs"
 FIRMWARE = "crates/gm1-firmware/src/lib.rs"
 GROUPS = {
-    "performance": "Reduce instructions/pixel and estimated 720x480 frame time for Mode B 33³, halation, halide/dye grain and glitch. Preserve every pixel and cache operation.",
+    "performance": "Reduce instructions/pixel and estimated 720x480 time for capture Mode B 33³, halation, halide/dye grain and glitch. Preserve every pixel and cache operation.",
     "workflows": "Reduce estimated latency for 33³ rebake, HUD, 10³ preview or ISP upload. Preserve dirty regions, DMA ordering and all writes.",
     "payload": "Reduce flat payload bytes within the code cave. Preserve all features, stack and arena limits.",
     "host-coverage": "Increase LLVM line coverage for a crate with a meaningful Rust test. Include boundary inputs and exact expected behavior.",

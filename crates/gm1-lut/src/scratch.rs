@@ -1,6 +1,7 @@
 //! One workspace for sequential effects. Cached tiles and learned weights live separately.
 use core::sync::atomic::{AtomicBool, Ordering};
 pub(crate) const WORDS: usize = 90 * 60 * 14;
+pub(crate) const BYTES: usize = WORDS * 4;
 pub(crate) const HALF_WORDS: usize = WORDS / 2;
 pub(crate) const HALF_BYTES: usize = HALF_WORDS * 4;
 static mut STORAGE: [u32; WORDS] = [0; WORDS];

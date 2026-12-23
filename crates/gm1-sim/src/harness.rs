@@ -1052,9 +1052,15 @@ impl SimHarness {
         if self.ui.preview_quality == gm1_lut::lab::Quality::Live {
             notes.push("preview_quality=Live skips spatial/lab effects shown in capture".into());
         }
-        if self.ui.active_slot().engine_mode == gm1_lut::LutEngineMode::AutoHybrid {
+        if matches!(
+            self.ui.active_slot().engine_mode,
+            gm1_lut::LutEngineMode::AutoHybrid
+                | gm1_lut::LutEngineMode::ModeB_SoftwareNeon
+                | gm1_lut::LutEngineMode::ModeC_DualPipeline
+                | gm1_lut::LutEngineMode::ModeB17_L1Cache
+        ) {
             notes.push(
-                "preview uses ModeA hybrid ISP fit; full-res capture uses exact 33^3 Q12 LUT"
+                "preview uses ModeA hybrid ISP fit; full-res capture uses the selected ModeB LUT"
                     .into(),
             );
         }
@@ -1911,12 +1917,7 @@ impl SimHarness {
                 let _ = Text::new("2X LOUPE", Point::new(20, 64), style).draw(&mut self.frame);
             }
             if self.show_perf_overlay {
-                let (lv_opt, lv_cons, st_opt, st_cons) = self.estimate_gm1_hardware_ms();
-                let label = format!(
-                    "GM1 LV:{lv_opt:.0}-{lv_cons:.0}ms | 16MP:{:.2}-{:.2}s",
-                    st_opt / 1000.0,
-                    st_cons / 1000.0
-                );
+                let label = self.hardware_estimate_label();
                 let _ = self.frame.fill_solid(
                     &Rectangle::new(Point::new(350, 48), Size::new(358, 22)),
                     Rgb888::new(14, 16, 20),
@@ -1964,6 +1965,18 @@ impl SimHarness {
         self.render_frame();
     }
 
+    /// Formats the simulator performance overlay. Live preview now runs the ModeA ISP fit
+    /// for every slot mode and stays inside the 60 fps budget, so the capture latency is shown
+    /// first while the live-view estimate remains visible as a secondary readout.
+    pub fn hardware_estimate_label(&self) -> String {
+        let (lv_opt, lv_cons, st_opt, st_cons) = self.estimate_gm1_hardware_ms();
+        format!(
+            "GM1 CAP:{:.2}-{:.2}s | LV:{lv_opt:.0}-{lv_cons:.0}ms",
+            st_opt / 1000.0,
+            st_cons / 1000.0
+        )
+    }
+
     /// Estimates real DMC-GM1 ARMv7-A hardware latency `(lv_opt_ms, lv_cons_ms, still16mp_opt_ms, still16mp_cons_ms)`
     /// based on measured Unicorn Cortex-A9 instruction counts for the active LUT engine + grain mode.
     pub fn estimate_gm1_hardware_ms(&self) -> (f32, f32, f32, f32) {
@@ -1974,7 +1987,8 @@ impl SimHarness {
                 (4.7, 10.0, 0.2, 0.4)
             }
             gm1_lut::LutEngineMode::ModeB17_L1Cache => (4.7, 10.0, 1500.0, 3000.0),
-            gm1_lut::LutEngineMode::ModeB_SoftwareNeon => (115.0, 245.0, 4385.0, 9351.0),
+            // ModeB is capture-only: preview uses the ModeA hardware ISP fit for every mode.
+            gm1_lut::LutEngineMode::ModeB_SoftwareNeon => (4.7, 10.0, 4385.0, 9351.0),
             gm1_lut::LutEngineMode::ModeC_DualPipeline => (4.7, 10.0, 4385.0, 9351.0),
         };
         if slot.params.grain_algo != GrainAlgorithm::Off
@@ -4466,7 +4480,8 @@ impl SimHarness {
         self.render_frame();
         let left_rgb = self.frame.rgb.clone();
 
-        // 2. Right: Final Captured Still (ModeB 33³ NEON Tetrahedral + 3-layer DYECLOUD)
+        // 2. Right: Final Captured Still (ModeB 33³ NEON Tetrahedral + 3-layer DYECLOUD).
+        // Preview never runs ModeB, so render through the exact capture pipeline.
         self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
         {
             let slot = self.ui.active_slot_mut();
@@ -4474,8 +4489,18 @@ impl SimHarness {
             slot.params = base_params;
         }
         self.reload_active_lut();
-        self.render_frame();
-        let right_rgb = self.frame.rgb.clone();
+        let mut right_rgb = self.source_rgb.clone();
+        let seed = self.frame_count as u32;
+        let _ = self.run_stage_pipeline_rgb(
+            &mut right_rgb,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+            base_params,
+            seed,
+            true,
+            false,
+            true,
+        );
 
         let w = OSD_WIDTH;
         let h = OSD_HEIGHT;
@@ -6117,6 +6142,9 @@ mod tests {
 
         let (lv_o, lv_c, st_o, st_c) = sim.estimate_gm1_hardware_ms();
         assert!(lv_o > 0.0 && lv_c >= lv_o && st_c >= st_o);
+        let label = sim.hardware_estimate_label();
+        assert!(label.starts_with("GM1 CAP:"), "overlay label: {label}");
+        assert!(label.contains("LV:"), "overlay label: {label}");
 
         let tmp = std::env::temp_dir().join("gm1_storm1_png_export_test");
         let _ = std::fs::remove_dir_all(&tmp);

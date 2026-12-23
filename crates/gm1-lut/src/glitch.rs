@@ -4,6 +4,8 @@
 //! and `RGB888` (`gm1-sim` live preview and full-res RAW still export) with zero heap
 //! allocation and minimal stack footprint (<= 512 B on ARMv7-A).
 
+use crate::glitch_neon::pin_matrix_span;
+
 /// Selectable circuit-bend / datamosh glitch mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
@@ -1371,8 +1373,7 @@ fn glitch_pin_matrix_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
     let salt = seed.wrapping_mul(0x045D_9F3B);
     let stride = w * 2;
 
-    let mut luts = [[0u8; 256]; 8];
-    let mut built_mask = 0u8;
+    let mut luts = [[0u8; 256]; 3];
 
     let mut y = 0usize;
     let mut row = 0usize;
@@ -1389,54 +1390,28 @@ fn glitch_pin_matrix_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
             topo
         };
         let m = if on { mix } else { soft };
-        let bank = if on { 4usize } else { 0usize };
         let t0 = base as usize;
         let t1 = ((base + 1) & 3) as usize;
         let t2 = ((base + 2) & 3) as usize;
-        let i0 = bank + t0;
-        let i1 = bank + t1;
-        let i2 = bank + t2;
-        if (built_mask & (1u8 << i0)) == 0 {
-            fill_pin_matrix_lut(&mut luts[i0], t0 as u32, m);
-            built_mask |= 1u8 << i0;
-        }
-        if (built_mask & (1u8 << i1)) == 0 {
-            fill_pin_matrix_lut(&mut luts[i1], t1 as u32, m);
-            built_mask |= 1u8 << i1;
-        }
-        if (built_mask & (1u8 << i2)) == 0 {
-            fill_pin_matrix_lut(&mut luts[i2], t2 as u32, m);
-            built_mask |= 1u8 << i2;
-        }
-        let l0 = &luts[i0];
-        let l1 = &luts[i1];
-        let l2 = &luts[i2];
         let span = bh * stride;
         let band = &mut yuyv[row..row + span];
-        let (blocks, tail) = band.as_chunks_mut::<16>();
-        for blk in blocks {
-            blk[0] = l0[blk[0] as usize];
-            blk[1] = l1[blk[1] as usize];
-            blk[2] = l0[blk[2] as usize];
-            blk[3] = l2[blk[3] as usize];
-            blk[4] = l0[blk[4] as usize];
-            blk[5] = l1[blk[5] as usize];
-            blk[6] = l0[blk[6] as usize];
-            blk[7] = l2[blk[7] as usize];
-            blk[8] = l0[blk[8] as usize];
-            blk[9] = l1[blk[9] as usize];
-            blk[10] = l0[blk[10] as usize];
-            blk[11] = l2[blk[11] as usize];
-            blk[12] = l0[blk[12] as usize];
-            blk[13] = l1[blk[13] as usize];
-            blk[14] = l0[blk[14] as usize];
-            blk[15] = l2[blk[15] as usize];
-        }
-        for p in tail.as_chunks_mut::<4>().0 {
-            p[0] = l0[p[0] as usize];
-            p[1] = l1[p[1] as usize];
-            p[2] = l0[p[2] as usize];
-            p[3] = l2[p[3] as usize];
+        let blocks = span / 32;
+        let mut tail_start = 0usize;
+        if m != 0 {
+            if blocks > 0 && pin_matrix_span(band, blocks, base, m) {
+                tail_start = blocks * 32;
+            }
+            if tail_start < span {
+                fill_pin_matrix_lut(&mut luts[0], t0 as u32, m);
+                fill_pin_matrix_lut(&mut luts[1], t1 as u32, m);
+                fill_pin_matrix_lut(&mut luts[2], t2 as u32, m);
+                for p in band[tail_start..].as_chunks_mut::<4>().0 {
+                    p[0] = luts[0][p[0] as usize];
+                    p[1] = luts[1][p[1] as usize];
+                    p[2] = luts[0][p[2] as usize];
+                    p[3] = luts[2][p[3] as usize];
+                }
+            }
         }
         row += span;
         bi += 1;
@@ -1507,42 +1482,36 @@ fn glitch_bayer_slip_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed:
         if (bh & 255) < prob {
             for ry in y..stop {
                 let base = ry * row_bytes;
-                let cells = yuyv[base..base + row_bytes].as_chunks_mut::<4>().0;
-                let (pair_blocks, rem) = cells.as_chunks_mut::<2>();
-                if (ry & 1) == 0 {
-                    for blk in pair_blocks {
-                        let u0 = blk[0][1];
-                        let v0 = blk[0][3];
-                        blk[0][1] = 255u8.wrapping_sub(v0);
-                        blk[0][3] = 255u8.wrapping_sub(u0);
-                        let u1 = blk[1][1];
-                        let v1 = blk[1][3];
-                        blk[1][1] = v1;
-                        blk[1][3] = u1;
+                let row_pairs = row_bytes / 4;
+                let odd = (ry & 1) != 0;
+                let mut p = 0usize;
+                #[cfg(all(target_arch = "arm", target_os = "none"))]
+                {
+                    let blocks16 = row_bytes / 16;
+                    if blocks16 > 0 {
+                        unsafe {
+                            crate::glitch_neon::bayer_zipper_row_neon(
+                                yuyv[base..].as_mut_ptr(),
+                                blocks16,
+                                odd,
+                            );
+                        }
+                        p = blocks16 * 4;
                     }
-                    if let Some(last) = rem.first_mut() {
-                        let u0 = last[1];
-                        let v0 = last[3];
-                        last[1] = 255u8.wrapping_sub(v0);
-                        last[3] = 255u8.wrapping_sub(u0);
+                }
+                while p < row_pairs {
+                    let i = base + p * 4;
+                    let u0 = yuyv[i + 1];
+                    let v0 = yuyv[i + 3];
+                    let complement = ((p & 1) == 1) == odd;
+                    if complement {
+                        yuyv[i + 1] = 255u8.wrapping_sub(v0);
+                        yuyv[i + 3] = 255u8.wrapping_sub(u0);
+                    } else {
+                        yuyv[i + 1] = v0;
+                        yuyv[i + 3] = u0;
                     }
-                } else {
-                    for blk in pair_blocks {
-                        let u0 = blk[0][1];
-                        let v0 = blk[0][3];
-                        blk[0][1] = v0;
-                        blk[0][3] = u0;
-                        let u1 = blk[1][1];
-                        let v1 = blk[1][3];
-                        blk[1][1] = 255u8.wrapping_sub(v1);
-                        blk[1][3] = 255u8.wrapping_sub(u1);
-                    }
-                    if let Some(last) = rem.first_mut() {
-                        let u0 = last[1];
-                        let v0 = last[3];
-                        last[1] = v0;
-                        last[3] = u0;
-                    }
+                    p += 1;
                 }
             }
         }
