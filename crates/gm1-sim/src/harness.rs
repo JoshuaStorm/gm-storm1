@@ -33,6 +33,103 @@ pub const CFG_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN";
 pub const LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/";
 pub const CUSTOM_LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/CUSTOM/";
 
+fn button_demo_label(btn: PhysicalButton) -> &'static str {
+    match btn {
+        PhysicalButton::DpadUp => "DPAD UP",
+        PhysicalButton::DpadDown => "DPAD DOWN",
+        PhysicalButton::DpadLeft => "DPAD LEFT",
+        PhysicalButton::DpadRight => "DPAD RIGHT",
+        PhysicalButton::MenuSet => "MENU / SET",
+        PhysicalButton::Display => "DISPLAY",
+        PhysicalButton::Playback => "PLAYBACK",
+        PhysicalButton::Fn1 => "FN1",
+        PhysicalButton::Fn2QMenu => "FN2 / Q.MENU",
+        PhysicalButton::RearDialPush => "DIAL PUSH",
+        PhysicalButton::ShutterHalfPress => "SHUTTER HALF",
+    }
+}
+
+fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
+    use embedded_graphics::{
+        mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+        pixelcolor::Rgb888,
+        prelude::*,
+        primitives::{PrimitiveStyle, Rectangle},
+        text::Text,
+    };
+    const W: u32 = 1080;
+    const H: u32 = 640;
+    struct Canvas(Vec<u8>);
+    impl OriginDimensions for Canvas {
+        fn size(&self) -> Size {
+            Size::new(1080, 640)
+        }
+    }
+    impl DrawTarget for Canvas {
+        type Color = Rgb888;
+        type Error = core::convert::Infallible;
+        fn draw_iter<I: IntoIterator<Item = Pixel<Self::Color>>>(
+            &mut self,
+            pixels: I,
+        ) -> Result<(), Self::Error> {
+            for Pixel(p, c) in pixels {
+                if p.x >= 0 && p.y >= 0 && p.x < 1080 && p.y < 640 {
+                    let i = ((p.y * 1080 + p.x) * 3) as usize;
+                    self.0[i] = c.r();
+                    self.0[i + 1] = c.g();
+                    self.0[i + 2] = c.b();
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut c = Canvas(vec![14; (W * H * 3) as usize]);
+    let _ = Rectangle::new(Point::new(179, 79), Size::new(722, 482))
+        .into_styled(PrimitiveStyle::with_stroke(Rgb888::new(95, 115, 132), 2))
+        .draw(&mut c);
+    for y in 0..480usize {
+        let src = y * 720 * 3;
+        let dst = ((y + 80) * 1080 + 180) * 3;
+        c.0[dst..dst + 720 * 3].copy_from_slice(&screen[src..src + 720 * 3]);
+    }
+    let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(218, 230, 240));
+    let _ = Text::new("LUMIX GM1 CONTROLS", Point::new(24, 35), style).draw(&mut c);
+    let controls = [
+        ("SHUTTER HALF", (930, 105)),
+        ("DIAL PUSH", (930, 165)),
+        ("DISPLAY", (930, 225)),
+        ("PLAYBACK", (930, 285)),
+        ("MENU / SET", (930, 345)),
+        ("FN1", (930, 405)),
+        ("FN2 / Q.MENU", (930, 465)),
+        ("DPAD UP", (24, 125)),
+        ("DPAD LEFT", (24, 185)),
+        ("DPAD RIGHT", (24, 245)),
+        ("DPAD DOWN", (24, 305)),
+    ];
+    for (label, (x, y)) in controls {
+        let chosen = active == Some(label);
+        let color = if chosen {
+            Rgb888::new(255, 190, 35)
+        } else {
+            Rgb888::new(135, 160, 178)
+        };
+        let _ = Rectangle::new(Point::new(x, y - 15), Size::new(140, 28))
+            .into_styled(PrimitiveStyle::with_stroke(
+                color,
+                if chosen { 3 } else { 1 },
+            ))
+            .draw(&mut c);
+        let _ = Text::new(
+            label,
+            Point::new(x + 5, y + 4),
+            MonoTextStyle::new(&FONT_9X15_BOLD, color),
+        )
+        .draw(&mut c);
+    }
+    c.0
+}
+
 /// In-memory virtual SD card backing `/PRIVATE/LUMIX/LUTS/` and `STORM1_CFG.BIN`.
 #[derive(Default, Clone)]
 pub struct VirtualSdCard {
@@ -364,6 +461,7 @@ pub struct SimHarness {
     pub show_perf_overlay: bool,
     pub simulate_gm1_latency: bool,
     pub frame_count: usize,
+    demo_control: Option<&'static str>,
     pub preview_counter: u32,
     pub shot_counter: u32,
     shutter: bool,
@@ -471,6 +569,7 @@ impl SimHarness {
             show_perf_overlay: false,
             simulate_gm1_latency: false,
             frame_count: 0,
+            demo_control: None,
             preview_counter: 0,
             shot_counter: 0,
             shutter: false,
@@ -1174,14 +1273,25 @@ impl SimHarness {
     }
 
     pub fn press_button(&mut self, btn: PhysicalButton) {
+        self.demo_control = Some(button_demo_label(btn));
         self.dispatch(HardwareEvent::ButtonPress(btn));
     }
 
     pub fn hold_button(&mut self, btn: PhysicalButton) {
+        self.demo_control = Some(match btn {
+            PhysicalButton::Fn1 => "HOLD FN1",
+            PhysicalButton::Display => "HOLD DISPLAY",
+            _ => button_demo_label(btn),
+        });
         self.dispatch(HardwareEvent::ButtonHold(btn));
     }
 
     pub fn rotate_dial(&mut self, steps: i8) {
+        self.demo_control = Some(if steps < 0 {
+            "REAR DIAL LEFT"
+        } else {
+            "REAR DIAL RIGHT"
+        });
         self.dispatch(HardwareEvent::RearDial(steps));
     }
 
@@ -4442,7 +4552,7 @@ impl SimHarness {
         Ok(())
     }
 
-    /// Runs an extensive scripted interactive camera demo and writes raw 720×480 RGB24 frames
+    /// Runs an extensive scripted interactive camera demo and writes raw 1080×640 RGB24 frames
     /// (30 fps) to `out_path` for encoding with ffmpeg. Optionally saves 4 key PNG stills to `stills_dir`.
     pub fn record_demo_rgb24(
         &mut self,
@@ -4462,9 +4572,9 @@ impl SimHarness {
         let mut total_frames = 0usize;
 
         let mut emit = |sim: &SimHarness, count: usize| -> Result<(), String> {
-            let bytes = &sim.framebuffer().rgb;
+            let bytes = demo_frame(&sim.framebuffer().rgb, sim.demo_control);
             for _ in 0..count {
-                writer.write_all(bytes).map_err(|e| e.to_string())?;
+                writer.write_all(&bytes).map_err(|e| e.to_string())?;
                 total_frames += 1;
             }
             Ok(())
