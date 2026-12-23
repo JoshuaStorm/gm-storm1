@@ -953,9 +953,15 @@ impl SimHarness {
         if self.ui.preview_quality == gm1_lut::lab::Quality::Live {
             notes.push("preview_quality=Live skips spatial/lab effects shown in capture".into());
         }
-        if self.ui.active_slot().engine_mode == gm1_lut::LutEngineMode::AutoHybrid {
+        if matches!(
+            self.ui.active_slot().engine_mode,
+            gm1_lut::LutEngineMode::AutoHybrid
+                | gm1_lut::LutEngineMode::ModeB_SoftwareNeon
+                | gm1_lut::LutEngineMode::ModeC_DualPipeline
+                | gm1_lut::LutEngineMode::ModeB17_L1Cache
+        ) {
             notes.push(
-                "preview uses ModeA hybrid ISP fit; full-res capture uses exact 33^3 Q12 LUT"
+                "preview uses ModeA hybrid ISP fit; full-res capture uses the selected ModeB LUT"
                     .into(),
             );
         }
@@ -1864,7 +1870,8 @@ impl SimHarness {
                 (4.7, 10.0, 0.2, 0.4)
             }
             gm1_lut::LutEngineMode::ModeB17_L1Cache => (4.7, 10.0, 1500.0, 3000.0),
-            gm1_lut::LutEngineMode::ModeB_SoftwareNeon => (115.0, 245.0, 4385.0, 9351.0),
+            // ModeB is capture-only: preview uses the ModeA hardware ISP fit for every mode.
+            gm1_lut::LutEngineMode::ModeB_SoftwareNeon => (4.7, 10.0, 4385.0, 9351.0),
             gm1_lut::LutEngineMode::ModeC_DualPipeline => (4.7, 10.0, 4385.0, 9351.0),
         };
         if slot.params.grain_algo != GrainAlgorithm::Off
@@ -4356,7 +4363,8 @@ impl SimHarness {
         self.render_frame();
         let left_rgb = self.frame.rgb.clone();
 
-        // 2. Right: Final Captured Still (ModeB 33³ NEON Tetrahedral + 3-layer DYECLOUD)
+        // 2. Right: Final Captured Still (ModeB 33³ NEON Tetrahedral + 3-layer DYECLOUD).
+        // Preview never runs ModeB, so render through the exact capture pipeline.
         self.ui.hud_density = gm1_ui_core::HudDensity::Clean;
         {
             let slot = self.ui.active_slot_mut();
@@ -4364,8 +4372,18 @@ impl SimHarness {
             slot.params = base_params;
         }
         self.reload_active_lut();
-        self.render_frame();
-        let right_rgb = self.frame.rgb.clone();
+        let mut right_rgb = self.source_rgb.clone();
+        let seed = self.frame_count as u32;
+        let _ = self.run_stage_pipeline_rgb(
+            &mut right_rgb,
+            OSD_WIDTH as usize,
+            OSD_HEIGHT as usize,
+            base_params,
+            seed,
+            true,
+            false,
+            true,
+        );
 
         let w = OSD_WIDTH;
         let h = OSD_HEIGHT;

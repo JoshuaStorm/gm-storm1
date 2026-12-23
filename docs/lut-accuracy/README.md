@@ -42,6 +42,8 @@ Empirical comparison of three LUT evaluation tiers on `2160×1440` linear Sony `
 
 ---
 
+Live preview never runs software `ModeB` (`17³` or `33³`): every slot mode uses the `ModeA_HybridIsp` hardware-ISP fit for preview, while `ModeB`/`ModeC` software tetrahedral evaluation runs only on capture.
+
 ## Architecture Decision (`AutoHybrid`)
 
 1. **Deterministic `< 0.3 ms` Off-Lattice Probe (`HybridIspLut::measure_fit_error_vs_33`):** Whenever a LUT is loaded or re-baked, `ModeA` is probed against `working_lut_33` across a fixed `9³ = 729`-point grid specifically positioned off the `10³` knot boundaries (including mid-gray).

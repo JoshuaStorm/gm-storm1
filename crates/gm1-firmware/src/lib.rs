@@ -1224,13 +1224,16 @@ unsafe fn process_frame(
         stages |= 1 << 17;
     }
 
-    // 2. Software 3D LUT (AutoHybrid skips when ModeA ISP fit error is low)
-    let use_17 = matches!(slot.engine_mode, LutEngineMode::ModeB17_L1Cache)
-        || (slot.engine_mode == LutEngineMode::AutoHybrid && rt.ui.auto_recommend_l1_17);
-    let use_33 = matches!(
-        slot.engine_mode,
-        LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline
-    );
+    // 2. Software 3D LUT is capture-only. Live preview always uses the hardware ISP
+    //    ModeA_HybridIsp fit; `ModeB` / `ModeB17` never run in preview.
+    let use_17 = shutter
+        && (matches!(slot.engine_mode, LutEngineMode::ModeB17_L1Cache)
+            || (slot.engine_mode == LutEngineMode::AutoHybrid && rt.ui.auto_recommend_l1_17));
+    let use_33 = shutter
+        && matches!(
+            slot.engine_mode,
+            LutEngineMode::ModeB_SoftwareNeon | LutEngineMode::ModeC_DualPipeline
+        );
     if use_17 {
         rt.apply_17(buf);
         stages |= 1 << 1;

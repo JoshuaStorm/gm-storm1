@@ -760,18 +760,8 @@ pub(super) unsafe fn check_look_persistence() {
     }
     let preview = |src: &[u8]| -> Vec<u8> {
         let mut data = src.to_vec();
-        let frame = CameraFrame {
-            data: data.as_mut_ptr(),
-            bytes: data.len(),
-            width: 64,
-            height: 48,
-            stride: 128,
-            format: YUYV,
-            owner: CPU_OWNED,
-        };
-        let result = gm1_preview_frame(&frame);
-        assert_ne!(result, INVALID);
-        assert_ne!(result, BUSY);
+        // ModeB is capture-only; verify look persistence through the pre-JPEG capture path.
+        assert_eq!(gm1_process_yuv_capture(data.as_mut_ptr(), data.len()), 0);
         data
     };
     let install = |studio: Studio| {

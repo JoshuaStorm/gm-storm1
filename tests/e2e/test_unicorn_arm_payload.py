@@ -531,7 +531,9 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(self._call(metadata, out, 1044), 0)
         self.assertEqual(self._call(audio, 256), 0xffffffff)
         self.assertEqual(self._call(audio, 112), 0)
-        self.assertEqual(self._call(preview, desc) & 0x1024, 0x1024)
+        # ModeB is capture-only: live preview never reports the software 33^3 stage bit 2.
+        self.assertEqual(self._call(preview, desc) & 0x1020, 0x1020)
+        self.assertEqual(self._call(preview, desc) & 4, 0)
         self.assertEqual(self._call(preview, desc) & 0x1000, 0x1000)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
         self.mu.mem_write(data, source)
@@ -990,7 +992,8 @@ class TestUnicornArmPayload(unittest.TestCase):
             desc,
             struct.pack("<7I", data, input_len, 96, 48, 192, int.from_bytes(b"YUYV", "little"), 1),
         )
-        rc = self._call(preview, desc)
+        capture = struct.unpack_from("<I", self.payload, 33 * 4)[0]
+        rc = self._call(capture, desc)
         self.assertNotEqual(rc, 0xFFFFFFFE)
         self.assertNotEqual(rc, 0xFFFFFFFF)
         self.assertEqual(bytes(self.mu.mem_read(data, input_len)), expected)
