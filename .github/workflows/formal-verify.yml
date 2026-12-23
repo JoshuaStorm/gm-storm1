@@ -84,12 +84,25 @@ jobs:
 
       - name: Install elan & Lean 4
         run: |
-          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          for attempt in 1 2 3 4 5; do
+            if curl --retry 5 --retry-all-errors --retry-delay 5 -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none; then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then exit 1; fi
+            sleep 10
+          done
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Verify Lean 4 bv_decide proofs (formal/)
         run: |
-          (cd formal && lake build)
+          # Lean toolchain downloads can return transient 5xx responses; retry the build.
+          for attempt in 1 2 3 4 5; do
+            if (cd formal && lake build); then
+              break
+            fi
+            if [ "$attempt" = 5 ]; then exit 1; fi
+            sleep 15
+          done
           python3 tools/verification.py --lean lake
 
       - name: Run Z3 CEGIS superoptimizer & NEON ABI audit
