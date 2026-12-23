@@ -94,36 +94,50 @@ fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
     }
     let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(218, 230, 240));
     let _ = Text::new("LUMIX GM1 CONTROLS", Point::new(24, 35), style).draw(&mut c);
+    // Rough rear-view body layout: shutter/dial at upper right, D-pad and
+    // surrounding controls on the right edge, with Fn controls below the screen.
     let controls = [
-        ("SHUTTER HALF", (930, 105)),
-        ("DIAL PUSH", (930, 165)),
-        ("DISPLAY", (930, 225)),
-        ("PLAYBACK", (930, 285)),
-        ("MENU / SET", (930, 345)),
-        ("FN1", (930, 405)),
-        ("FN2 / Q.MENU", (930, 465)),
-        ("DPAD UP", (24, 125)),
-        ("DPAD LEFT", (24, 185)),
-        ("DPAD RIGHT", (24, 245)),
-        ("DPAD DOWN", (24, 305)),
+        ("SHUTTER HALF", 900, 102, 150, 30),
+        ("DIAL PUSH", 900, 143, 150, 30),
+        ("PLAYBACK", 900, 192, 150, 30),
+        ("UP", 960, 238, 60, 28),
+        ("LEFT", 900, 268, 60, 28),
+        ("MENU/SET", 960, 268, 60, 28),
+        ("RIGHT", 1020, 268, 60, 28),
+        ("DOWN", 960, 298, 60, 28),
+        ("DISPLAY", 900, 358, 150, 30),
+        ("FN1", 328, 598, 150, 30),
+        ("FN2 / Q.MENU", 500, 598, 220, 30),
     ];
-    for (label, (x, y)) in controls {
-        let chosen = active == Some(label);
+    for (label, x, y, width, height) in controls {
+        let highlight_label = active.map(|name| match name {
+            "DPAD UP" => "UP",
+            "DPAD DOWN" => "DOWN",
+            "DPAD LEFT" => "LEFT",
+            "DPAD RIGHT" => "RIGHT",
+            _ => name,
+        });
+        let chosen = highlight_label == Some(label);
         let color = if chosen {
             Rgb888::new(255, 190, 35)
         } else {
             Rgb888::new(135, 160, 178)
         };
-        let _ = Rectangle::new(Point::new(x, y - 15), Size::new(140, 28))
+        let _ = Rectangle::new(Point::new(x, y), Size::new(width, height))
             .into_styled(PrimitiveStyle::with_stroke(
                 color,
                 if chosen { 3 } else { 1 },
             ))
             .draw(&mut c);
+        let font = if width < 100 {
+            &embedded_graphics::mono_font::ascii::FONT_6X10
+        } else {
+            &FONT_9X15_BOLD
+        };
         let _ = Text::new(
             label,
-            Point::new(x + 5, y + 4),
-            MonoTextStyle::new(&FONT_9X15_BOLD, color),
+            Point::new(x + 3, y + if width < 100 { 18 } else { 21 }),
+            MonoTextStyle::new(font, color),
         )
         .draw(&mut c);
     }
