@@ -351,8 +351,8 @@ def render_svg(entries: list[PerfEntry]) -> str:
             y0=bot_y,
             w=pw,
             h=ph,
-            title="720×480 Runtime (ms)",
-            subtitle="320 MIPS est · log scale",
+            title="720×480 Live Preview Runtime (ms)",
+            subtitle="Preview pipeline · 320 MIPS est · log scale",
             y_unit="ms",
             log_scale=True,
             n_commits=n,
@@ -363,7 +363,6 @@ def render_svg(entries: list[PerfEntry]) -> str:
             ],
             series=[
                 ("Halation", "#ff7b72", extract_ms("fx_halation_cine800t")),
-                ("Mode B 33³ (capture)", "#58a6ff", extract_ms("workflow_mode_b_yuyv_720x480_est")),
                 ("Glitch Rack", "#f0883e", extract_ms("fx_glitch_bent_cmos")),
                 ("Halide Grain", "#3fb950", extract_ms("grain_organic_halide_large")),
             ],
