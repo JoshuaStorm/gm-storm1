@@ -48,7 +48,7 @@ In-camera Color Chrome Effect, organic film-door light leaks, and a 1990s quartz
 
 ![Novel Film Grain Engines: Poisson Boolean, Anisotropic Gabor, and Tri-Pack CMY](docs/media/pr_novel_grain_engines.png)
 
-Includes **Fuji X-Trans (`FUJI-X`)** calibrated directly from Fujifilm X-T30 III Weak/Strong × Small/Large captures, plus three novel physically-inspired engines: **Poisson Boolean (`POISSON`)** overlapping silver-halide micro-crystals, **Anisotropic Gabor (`GABOR`)** directional tabular-crystal & film-gate texture, and **Tri-Pack CMY (`TRIPACK`)** multi-layer color-negative dye clouds (~5–11 ms live view). The final Studio `HALATION + GRAIN` page also includes a Grain Seed control to switch between animated **Boil** (default, matching film emulsion per-frame redevelopment) and a locked **Plate** grain field for repeatable stills or compositing.
+Includes calibrated **Fuji X-Trans (`FUJI-X`)** grain, plus **Poisson Boolean**, **Anisotropic Gabor**, and **Tri-Pack CMY** engines (~5–11 ms live view). The Studio `HALATION + GRAIN` page switches Grain Seed between animated **Boil** and locked **Plate** grain.
 
 ### Film Halation, Black Pro-Mist & Anamorphic Flares
 ![Analog Film Halation Showcase](docs/media/halation_showcase.png)
@@ -66,7 +66,7 @@ Adds a dedicated Studio `HALATION` page with gain, spread, threshold, tint/remje
 | :---: | :---: |
 | ![Modular Glitch Rack Digital Tab](docs/media/glitch_rack_ui.png) | ![Modular Glitch Rack Analog Tab](docs/media/glitch_rack_analog_ui.png) |
 
-22 stackable circuit-bend, datamosh, CRT, analog video-synth, and geometric warp effects (including diode wavefolding, Rutt/Etra scanline extrusion, camcorder feedback, iso-contours, 8×8 DCT crush, Trinitron phosphor masks, lens warp, liquid ripple, vortex twirl and kaleidoscope mirror) with 1-tap curated patches, live-view `DRIFT` auto-mutation, per-stage intensity sliders, and seed randomization.
+22 stackable circuit-bend, CRT, analog video-synth, and warp effects (wavefolding, Rutt/Etra extrusion, CRT feedback, DCT crush, Trinitron mask, lens warp, ripple, twirl, mirror) with curated patches, live-view `DRIFT`, per-stage sliders, and seed randomization.
 
 ![Glitch Rack Warp and Distortion Showcase](docs/media/warp_showcase.png)
 
@@ -93,27 +93,22 @@ Live preview while framing, paired with full-precision grading and grain on capt
 
 ## Simulator Features
 - **In-Camera Film Grading & Color Clone:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in recipes, point-and-shoot **`[CLN]` Color Clone**, dual-LUT A/B blending, Color Chrome Effect, and 5 custom slots (`C1`–`C5`) with live post-shot latency readout.
-- **Analog Film & Optical Effects:** 11 film grain profiles — including a Fujifilm X-Trans calibrated **`FUJI-X`** replica, **`POISSON`** stochastic silver-halide micro-crystals, **`GABOR`** anisotropic directional grain, **`TRIPACK`** multi-layer CMY color-negative dye clouds, fine T-Grain, and coarse Print/Scan grain — across Small/Medium/Large grain sizes and Trace/Fine/Weak/Strong/Extra strengths with natural non-repeating tiling and selectable Boil/Plate grain motion, 9 highlight-optics presets with per-slot halation tuning (remjet-free halation, Black Pro-Mist diffusion, blue/gold/vertical anamorphic flares, Ektachrome blue and infrared), 4 film-door light leaks, a 1990s quartz-date LED stamp, and an optional spatial Neural Look engine (with drop-in SD `.nn` models).
+- **Analog Film & Optical Effects:** 11 film grain profiles (including calibrated **`FUJI-X`**, **`POISSON`**, **`GABOR`**, and **`TRIPACK`**) across three sizes and five strengths with Boil/Plate motion; 9 highlight-optics presets with per-slot halation tuning, 4 light leaks, quartz-date LED stamp, and optional `.nn` Neural Look models.
 - **22-Stage Modular Glitch Rack:** Stackable digital circuit-bend, CRT, analog video-synth, and geometric warp stages across `[DIGITAL]`, `[ANALOG]` and `[WARP]` tabs with 11 curated patches and live-view `DRIFT`.
 - **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, live histogram, battery/shots readout, electronic horizon level, edge-detect Focus Peaking, live Hyperfocal DOF bar (`20mm` default), touch AF reticle, highlight zebras, `[A|B]` split compare, and `Fn1`-hold fallback to stock Panasonic menus.
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD recipe export.
 
 ## Technical Details
 
-Recorded video currently passes through the stock encoder unchanged. The exported firmware hook is a passive observer; see the [video support audit](docs/VIDEO_SUPPORT.md) for the effect inventory and hardware prerequisites.
-This project was developed with AI code assistance by a professional low-latency developer. Feature choice was human driven. While I am a professional developer, this is a hobby project so I did not focus on code readability, and instead aimed to achieve maintainability with Formal Methods and general modularization rather than close review of every line of implementation code.
+Recorded video passes through the stock encoder unchanged; see the [video support audit](docs/VIDEO_SUPPORT.md). Developed with AI code assistance; maintainability relies on formal methods and modular boundaries.
 
-- **Architecture:** Modular `#![no_std]` Rust workspace (`gm1-hal`, `gm1-lut`, `gm1-ui-core`, `gm1-ui-theme`, `gm1-firmware`) with zero dynamic heap allocation, linked into the DMC-GM1 ARMv7-A firmware code cave (`440 KiB`) with static `.bss` / `LUT_ARENA` scratch buffers and explicit `DCCMVAC` + `DSB` + `ISB` DMA cache maintenance.
-- **Low Latency & High Framerate:** The 60 fps live-view target relies on decomposing 33³ LUTs into a hardware-ISP 1D shaper + 10³ residual (`ModeA_HybridIsp`, mean ΔE₀₀ < 1.5), while full-precision 33³ Q12 NEON tetrahedral interpolation (`ModeB_SoftwareNeon`), four-coprime anti-aliased tile-cached ARMv7 NEON grain (including `FujiXTrans` band-pass DoG kernels calibrated from X-T30 III differential RAW-conversion pairs, `PoissonBoolean` stochastic crystal disks, `AnisoGabor` directional wavelets, and `TripackCmy` multi-scale U/V dye layers at `4.2–9.8 insns/px`), dual-scale exponential IIR halation, and in-place glitch kernels run on capture. Commit-by-commit ARMv7-A instruction counts and latency estimates (profiled under Unicorn) are logged in [`notes/PERF_LOG.md`](notes/PERF_LOG.md) and auto-plotted below via [`tools/plot_perf_log.py`](tools/plot_perf_log.py):
+- **Architecture:** Modular `#![no_std]` Rust workspace with zero dynamic heap allocation, linked into the DMC-GM1 ARMv7-A firmware code cave (`440 KiB`) with static `.bss`/`LUT_ARENA` scratch and explicit `DCCMVAC`/`DSB`/`ISB` cache maintenance.
+- **Latency & Capture:** Live preview uses the hardware-ISP `ModeA` 1D shaper + 10³ residual (`mean ΔE₀₀ < 1.5`) for every mode at 60 fps; full 33³ Q12 NEON grading (`ModeB`/`ModeC`), NEON grain, halation, and glitch run on capture. See [`notes/PERF_LOG.md`](notes/PERF_LOG.md).
+- **Verification:** Six-layer `./tools/ci.sh` + GitHub Actions gate covering host color science and simulator E2E, ARMv7-A Unicorn emulation and stack audit, Miri, Lean 4 proofs, Z3/NEON ABI audit, and Anneal MIR verification across 27 kernels. See [VERIFICATION_COVERAGE.md](docs/VERIFICATION_COVERAGE.md).
 
-![ARMv7-A performance history, including full HUD and focus peaking estimates against 60 fps and 30 fps frame targets](docs/media/perf_history.svg)
-- **Correctness & Verification:** Enforced via a 6-layer CI gate (`./tools/ci.sh` + GitHub Actions): host color-science & 15 Playwright-style simulator E2E journeys, ARMv7-A Unicorn emulation + static RTOS stack-depth auditing, Miri UB checks, Lean 4 `bv_decide` proofs, a Z3 CEGIS superoptimizer + NEON caller-saved ABI register auditor, and Google `cargo-anneal` MIR verification across 24 production kernels (auto-plotted via [`tools/plot_verification_coverage.py`](tools/plot_verification_coverage.py)):
-
-![Formal Methods & Testing Coverage](docs/media/verification_coverage.svg)
-
-**CI runtime on main** tracks elapsed time from the first job starting to the last finishing. The [plot generator](tools/update_plots.sh) updates all three charts after CI succeeds on main. Blue shows individual runs and green shows the trailing five-run median. Only successful first attempts with all five required jobs count. Review [runtime history](notes/CI_RUNTIME.json) alongside coverage and test scope before treating a faster run as an improvement.
-
-![GitHub Actions CI runtime on main](docs/media/ci_runtime.svg)
+![ARMv7-A performance history](docs/media/perf_history.svg)
+![Verification coverage](docs/media/verification_coverage.svg)
+![CI runtime](docs/media/ci_runtime.svg)
 
 ## Quickstart (macOS)
 ```sh

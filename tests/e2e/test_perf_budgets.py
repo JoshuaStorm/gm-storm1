@@ -59,7 +59,7 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["workflow_isp_lut_upload_10x10x10"]["insns"], 50_000)
         self.assertLess(metrics["workflow_slider_preview_10_fast"]["insns"], 70_000)
         self.assertLess(metrics["workflow_slider_rebake_33_and_solve"]["insns"], 700_000)
-        self.assertLess(metrics["workflow_mode_b_yuyv_720x480_est"]["insns"], 32_000_000)
+        self.assertLess(metrics["workflow_mode_b_yuyv_720x480_est"]["insns"], 31_500_000)
         # Four-coprime tile anti-aliasing loads four luma (and dual chroma) tiles per
         # 16 pixels; ceilings retain the same live-view latency envelope for the 4× lower
         # periodic correlation.

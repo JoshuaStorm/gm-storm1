@@ -1,6 +1,6 @@
 //! Core LUT evaluation pipelines:
 //! - `ModeA_HybridIsp`: 1D 256-entry shaper curves + 10×10×10 residual 3D core (+ 9×9×9 GM1 packer)
-//! - `ModeB_SoftwareNeon`: Fixed-point Q12 tetrahedral interpolation (ARM NEON + scalar fallback)
+//! - `ModeB_SoftwareNeon`: Capture-only fixed-point Q12 tetrahedral interpolation (ARM NEON + scalar fallback)
 //! - `ModeC_DualPipeline`: ModeA for 60fps live preview + ModeB for pre-JPEG YUV baking
 //! - In-camera LUT parameter stack (Opacity, Contrast, Highlights, Shadows, Sat, Hue, WB, Dual-LUT)
 
@@ -395,7 +395,6 @@ unsafe fn tetrahedral_px1_and_yuyv_neon(
     off1: u32,
     w1_ab: u32,
     w1_c: u32,
-    coeffs: *const Bt601NeonCoeffs,
     out_yuyv: *mut u8,
 ) {
     core::arch::asm!(
@@ -422,12 +421,12 @@ unsafe fn tetrahedral_px1_and_yuyv_neon(
         "vadd.i16 d0, d0, d4",
         "vshr.u16 d17, d0, #4",
         // --- Fused BT.601 RGB8 -> YUYV422 (zero NEON->ARM stalls) ---
+        // Coefficient rows are preloaded in d24..d26 once per frame.
         "vadd.i16 d2, d16, d17",         // d2 = [r0+r1, g0+g1, b0+b1, _]
-        "vld1.16 {{d4, d5, d6}}, [{coeffs}]",
-        "vmull.s16 q9, d17, d4",         // q9  = Y1 terms
-        "vmull.s16 q8, d16, d4",         // q8  = Y0 terms
-        "vmull.s16 q10, d2, d5",         // q10 = U terms
-        "vmull.s16 q11, d2, d6",         // q11 = V terms
+        "vmull.s16 q9, d17, d24",        // q9  = Y1 terms
+        "vmull.s16 q8, d16, d24",        // q8  = Y0 terms
+        "vmull.s16 q10, d2, d25",        // q10 = U terms
+        "vmull.s16 q11, d2, d26",        // q11 = V terms
         "vpadd.i32 d16, d16, d17",
         "vpadd.i32 d18, d18, d19",
         "vpadd.i32 d20, d20, d21",
@@ -447,7 +446,6 @@ unsafe fn tetrahedral_px1_and_yuyv_neon(
         off1 = in(reg) off1,
         w1_ab = in(reg) w1_ab,
         w1_c = in(reg) w1_c,
-        coeffs = in(reg) coeffs,
         out_yuyv = in(reg) out_yuyv,
         out("r12") _,
         options(nostack),
@@ -455,6 +453,7 @@ unsafe fn tetrahedral_px1_and_yuyv_neon(
 }
 
 /// Processes a packed YUYV (YUV422) buffer in-place using `ModeB_SoftwareNeon` Q12 tetrahedral interpolation.
+/// Capture-only: live preview uses the `ModeA_HybridIsp` hardware-ISP path.
 /// Shares U/V chroma offsets across each 2-pixel YUYV pair and uses division-free Q12 math
 /// (accelerated by fused 2-pixel ARMv7-A NEON SIMD on `target_os = "none"`).
 pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
@@ -468,9 +467,27 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
         let pairs = yuyv.len() & !3;
         let mut p = yuyv.as_mut_ptr();
         let end = unsafe { p.add(pairs) };
+        // Load the shared BT.601 RGB->YUYV coefficient rows once per frame into caller-saved
+        // NEON registers (`d24..d26`), so the hot loop avoids repeated literal loads + vld1.
+        unsafe {
+            core::arch::asm!(
+                ".fpu neon",
+                "vld1.16 {{d24, d25, d26}}, [{coeffs}]",
+                coeffs = in(reg) coeffs,
+                options(readonly, nostack),
+            );
+        }
         while p < end {
-            // Single 32-bit unaligned-safe load for [Y0, U, Y1, V] instead of 4 byte loads.
-            let w = unsafe { core::ptr::read_unaligned(p as *const u32) };
+            // Single 32-bit load for [Y0, U, Y1, V] instead of 4 byte loads.
+            let w: u32;
+            unsafe {
+                core::arch::asm!(
+                    "ldr {w}, [{p}]",
+                    w = out(reg) w,
+                    p = in(reg) p,
+                    options(readonly, nostack, preserves_flags),
+                );
+            }
             let y0 = ((w & 0xFF) as i32) << 4;
             let ui = (((w >> 8) & 0xFF) as i32) - 128;
             let y1 = (((w >> 16) & 0xFF) as i32) << 4;
@@ -503,7 +520,7 @@ pub fn apply_mode_b_yuyv(lut_33: &[[u16; 3]], yuyv: &mut [u8]) {
             let q1 = [to_q12(y1 + cr_r), to_q12(y1 - cb_cg), to_q12(y1 + cb_b)];
             let (b1, off1, w1_ab, w1_c) = select_tetrahedron_33_packed(q1);
             unsafe {
-                tetrahedral_px1_and_yuyv_neon(lut_ptr.add(b1), off1, w1_ab, w1_c, coeffs, p);
+                tetrahedral_px1_and_yuyv_neon(lut_ptr.add(b1), off1, w1_ab, w1_c, p);
                 p = p.add(4);
             }
         }
@@ -1635,19 +1652,12 @@ impl LutPipeline {
         }
     }
 
-    /// Processes a live-view preview RGB888 buffer according to `self.mode`.
-    pub fn process_live_preview_rgb8(&self, working_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
-        match self.mode {
-            LutEngineMode::ModeA_HybridIsp
-            | LutEngineMode::ModeC_DualPipeline
-            | LutEngineMode::ModeB17_L1Cache
-            | LutEngineMode::AutoHybrid => {
-                self.hybrid.apply_rgb8(pixels_rgb);
-            }
-            LutEngineMode::ModeB_SoftwareNeon => {
-                apply_mode_b_rgb8(working_33, pixels_rgb);
-            }
-        }
+    /// Processes a live-view preview RGB888 buffer using `ModeA_HybridIsp`.
+    ///
+    /// Software `ModeB` (`17³`/`33³`) is capture-only; live preview never runs it so the
+    /// hardware-ISP hybrid path remains the 60 fps preview engine for every slot mode.
+    pub fn process_live_preview_rgb8(&self, _working_33: &[[u16; 3]], pixels_rgb: &mut [u8]) {
+        self.hybrid.apply_rgb8(pixels_rgb);
     }
 
     /// Processes a pre-JPEG still-capture YUYV buffer according to `self.resolved_mode()`.
@@ -2133,6 +2143,28 @@ mod tests {
             assert_eq!(lut65.get(16, 16, 16), [2048, 2048, 2048]);
             assert_eq!(lut65.get(32, 32, 32), [Q12_ONE, Q12_ONE, Q12_ONE]);
         }
+    }
+
+    #[test]
+    fn test_mode_b_live_preview_uses_mode_a_hybrid_not_software_33() {
+        let mut lut = vec![[0u16; 3]; WORKING_LUT_ENTRIES];
+        generate_filmic_demo_lut_33(&mut lut);
+        let pipe_a = LutPipeline::from_working_33(LutEngineMode::ModeA_HybridIsp, &lut);
+        let pipe_b = LutPipeline::from_working_33(LutEngineMode::ModeB_SoftwareNeon, &lut);
+        let pipe_c = LutPipeline::from_working_33(LutEngineMode::ModeC_DualPipeline, &lut);
+        let src = [20u8, 100, 180, 140, 220, 90, 70, 200];
+        let (mut a, mut b, mut c) = (src, src, src);
+        pipe_a.process_live_preview_rgb8(&lut, &mut a);
+        pipe_b.process_live_preview_rgb8(&lut, &mut b);
+        pipe_c.process_live_preview_rgb8(&lut, &mut c);
+        assert_eq!(b, a, "ModeB preview must use the ModeA hybrid path");
+        assert_eq!(c, a, "ModeC preview must use the ModeA hybrid path");
+        let mut fixed = src;
+        apply_mode_b_rgb8(&lut, &mut fixed);
+        assert_ne!(
+            fixed, a,
+            "ModeB software 33^3 remains distinct on capture/eval"
+        );
     }
 
     #[test]

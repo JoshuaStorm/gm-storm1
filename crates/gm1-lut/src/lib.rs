@@ -87,7 +87,8 @@ pub const L1_LUT_ENTRIES: usize = L1_LUT_SIZE * L1_LUT_SIZE * L1_LUT_SIZE;
 pub enum LutEngineMode {
     /// Hardware ISP 1D Shaper + 10³ Residual LUT (`0 ms` CPU post-shot).
     ModeA_HybridIsp,
-    /// Full-precision software `33³` tetrahedral LUT for both live view and stills.
+    /// Full-precision software `33³` tetrahedral LUT for capture/stills. Live preview always
+    /// uses `ModeA_HybridIsp` and never runs this software path.
     ModeB_SoftwareNeon,
     /// Mode A hardware ISP for 60 fps live view + exact `33³` software still capture.
     ModeC_DualPipeline,

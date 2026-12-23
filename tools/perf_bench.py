@@ -312,7 +312,7 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
         "ms_opt": mo,
     })
 
-    # 6. ModeB_SoftwareNeon YUYV tile (1,024 px = 2,048 B) -> extrapolated to 720x480 & 16MP still
+    # 6. ModeB_SoftwareNeon capture YUYV tile (preview uses ModeA ISP) -> extrapolated to 720x480 & 16MP still
     tile_px = 1024
     tile_bytes = tile_px * 2
     tile = bytes([(i * 37) & 0xFF for i in range(tile_bytes)])
