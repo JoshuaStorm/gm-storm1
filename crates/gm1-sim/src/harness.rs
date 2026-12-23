@@ -1807,12 +1807,7 @@ impl SimHarness {
                 let _ = Text::new("2X LOUPE", Point::new(20, 64), style).draw(&mut self.frame);
             }
             if self.show_perf_overlay {
-                let (lv_opt, lv_cons, st_opt, st_cons) = self.estimate_gm1_hardware_ms();
-                let label = format!(
-                    "GM1 LV:{lv_opt:.0}-{lv_cons:.0}ms | 16MP:{:.2}-{:.2}s",
-                    st_opt / 1000.0,
-                    st_cons / 1000.0
-                );
+                let label = self.hardware_estimate_label();
                 let _ = self.frame.fill_solid(
                     &Rectangle::new(Point::new(350, 48), Size::new(358, 22)),
                     Rgb888::new(14, 16, 20),
@@ -1858,6 +1853,18 @@ impl SimHarness {
     pub fn set_custom_slot_name(&mut self, name: &str) {
         self.ui.set_custom_slot_name(name);
         self.render_frame();
+    }
+
+    /// Formats the simulator performance overlay. Live preview now runs the ModeA ISP fit
+    /// for every slot mode and stays inside the 60 fps budget, so the capture latency is shown
+    /// first while the live-view estimate remains visible as a secondary readout.
+    pub fn hardware_estimate_label(&self) -> String {
+        let (lv_opt, lv_cons, st_opt, st_cons) = self.estimate_gm1_hardware_ms();
+        format!(
+            "GM1 CAP:{:.2}-{:.2}s | LV:{lv_opt:.0}-{lv_cons:.0}ms",
+            st_opt / 1000.0,
+            st_cons / 1000.0
+        )
     }
 
     /// Estimates real DMC-GM1 ARMv7-A hardware latency `(lv_opt_ms, lv_cons_ms, still16mp_opt_ms, still16mp_cons_ms)`
@@ -6025,6 +6032,9 @@ mod tests {
 
         let (lv_o, lv_c, st_o, st_c) = sim.estimate_gm1_hardware_ms();
         assert!(lv_o > 0.0 && lv_c >= lv_o && st_c >= st_o);
+        let label = sim.hardware_estimate_label();
+        assert!(label.starts_with("GM1 CAP:"), "overlay label: {label}");
+        assert!(label.contains("LV:"), "overlay label: {label}");
 
         let tmp = std::env::temp_dir().join("gm1_storm1_png_export_test");
         let _ = std::fs::remove_dir_all(&tmp);
