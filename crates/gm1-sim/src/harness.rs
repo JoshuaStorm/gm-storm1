@@ -39,7 +39,7 @@ fn button_demo_label(btn: PhysicalButton) -> &'static str {
         PhysicalButton::DpadDown => "DPAD DOWN",
         PhysicalButton::DpadLeft => "DPAD LEFT",
         PhysicalButton::DpadRight => "DPAD RIGHT",
-        PhysicalButton::MenuSet => "MENU / SET",
+        PhysicalButton::MenuSet => "MENU/SET",
         PhysicalButton::Display => "DISPLAY",
         PhysicalButton::Playback => "PLAYBACK",
         PhysicalButton::Fn1 => "FN1",
@@ -1332,6 +1332,7 @@ impl SimHarness {
     }
 
     pub fn tap(&mut self, x: u16, y: u16) {
+        self.demo_control = None;
         self.dispatch(HardwareEvent::TouchPoint { x, y });
     }
 
@@ -4719,45 +4720,74 @@ impl SimHarness {
         emit(self, 22)?;
 
         // Enter LUT Editor -> dial a clean, well-lit Golden Hour film grade (lifted shadows, soft sky!)
+        // D-pad Up/Down selects which setting is edited; D-pad Left/Right adjusts the selected value.
         self.press_button(PhysicalButton::MenuSet);
         emit(self, 14)?;
+        // Each D-pad selection press is shown highlighted, then briefly released so repeated
+        // presses read as discrete taps switching between settings.
         // Opacity: 100% -> 90%
         self.press_button(PhysicalButton::DpadDown);
-        self.press_button(PhysicalButton::DpadLeft);
-        self.press_button(PhysicalButton::DpadLeft);
-        emit(self, 10)?;
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadLeft);
+            emit(self, 4)?;
+        }
         // Contrast: 0 -> +10
         self.press_button(PhysicalButton::DpadDown);
-        self.press_button(PhysicalButton::DpadRight);
-        self.press_button(PhysicalButton::DpadRight);
-        emit(self, 10)?;
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadRight);
+            emit(self, 4)?;
+        }
         // Highlights: 0 -> -25 (smooth golden sunstar roll-off)
         self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
         for _ in 0..5 {
             self.press_button(PhysicalButton::DpadLeft);
             emit(self, 4)?;
         }
         // Shadows: 0 -> +25 (preserve full castle stone & timber detail!)
         self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
         for _ in 0..5 {
             self.press_button(PhysicalButton::DpadRight);
             emit(self, 4)?;
         }
         // Saturation: 0 -> +10
         self.press_button(PhysicalButton::DpadDown);
-        self.press_button(PhysicalButton::DpadRight);
-        self.press_button(PhysicalButton::DpadRight);
-        emit(self, 10)?;
-        // Skip Hue -> WB Temp: 0 -> +15
-        self.press_button(PhysicalButton::DpadDown);
-        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadRight);
+            emit(self, 4)?;
+        }
+        // Skip Hue -> WB Temp: 0 -> +15 (each down press is shown before editing)
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 8)?;
+            self.demo_control = None;
+            emit(self, 2)?;
+        }
         for _ in 0..3 {
             self.press_button(PhysicalButton::DpadRight);
+            emit(self, 4)?;
         }
-        emit(self, 10)?;
-        // Skip WB Tint -> ColorChrome (WEAK) -> snapshot GRADE tab -> switch to FX & HUD tab -> DYECLOUD
-        self.press_button(PhysicalButton::DpadDown);
-        self.press_button(PhysicalButton::DpadDown); // ColorChrome
+        // Skip WB Tint -> ColorChrome (WEAK) -> snapshot GRADE tab
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 8)?;
+            self.demo_control = None;
+            emit(self, 2)?;
+        }
         self.press_button(PhysicalButton::DpadRight); // Off -> Weak
         emit(self, 12)?;
         save_still(self, "lut_editor.png")?;
@@ -4766,12 +4796,24 @@ impl SimHarness {
         for _ in 0..4 {
             self.press_button(PhysicalButton::DpadDown);
             emit(self, 8)?;
+            self.demo_control = None;
+            emit(self, 2)?;
         }
         for _ in 0..5 {
             self.press_button(PhysicalButton::DpadRight);
             emit(self, 8)?;
         }
-        emit(self, 18)?;
+        emit(self, 12)?;
+        // Show Up/Down stepping between FX settings: Down to GrainStrength, Up back to GrainAlgo.
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        self.press_button(PhysicalButton::DpadUp);
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        emit(self, 12)?;
         save_still(self, "lut_editor_fx_tab.png")?;
 
         // Snapshot both tabs of the 12-stage modular Glitch Rack sub-screen
@@ -4807,8 +4849,13 @@ impl SimHarness {
         emit(self, 18)?;
 
         // Live View [A|B] Split-Screen Compare on Castle (Clean RAW vs Warm Golden Film)
-        self.press_button(PhysicalButton::Playback);
-        emit(self, 14)?;
+        // Back out of the Editor to Quick Menu, then back to Live View.
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::Playback);
+            emit(self, 10)?;
+            self.demo_control = None;
+            emit(self, 2)?;
+        }
         self.tap(675, 20); // Toggle [A|B] ON
         emit(self, 42)?;
         save_still(self, "split_compare.png")?;
