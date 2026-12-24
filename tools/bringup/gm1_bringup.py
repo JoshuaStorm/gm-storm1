@@ -162,6 +162,11 @@ def cmd_preflight() -> int:
             print(f"[ OK ] {label}: {path.stat().st_size:,} bytes, CRC32=0x{crc:08x}")
         else:
             print(f"[ OK ] {label}: {path}")
+    captures_dir = VENDOR / "captures"
+    if captures_dir.is_dir():
+        print(f"[ OK ] Capture output directory: {captures_dir}")
+    else:
+        print(f"[INFO] Capture output directory will be created on live probe: {captures_dir}")
     return 0 if ok else 1
 
 
@@ -169,6 +174,9 @@ def run_probe_steps(steps: list[str], dry_run: bool) -> int:
     if not USB_PROBE.is_file():
         print(f"Missing {USB_PROBE}", file=sys.stderr)
         return 1
+    captures_dir = VENDOR / "captures"
+    if not dry_run:
+        captures_dir.mkdir(parents=True, exist_ok=True)
     for step in steps:
         cmd = ["sh", str(USB_PROBE), step]
         if dry_run:
@@ -176,6 +184,93 @@ def run_probe_steps(steps: list[str], dry_run: bool) -> int:
         else:
             print(f"[bringup] Running: {' '.join(cmd)}")
             subprocess.run(cmd, cwd=VENDOR, check=True)
+    return 0
+
+
+def run_probe_resume(capture_dir: Path, dry_run: bool) -> int:
+    if not USB_PROBE.is_file():
+        print(f"Missing {USB_PROBE}", file=sys.stderr)
+        return 1
+    resolved = capture_dir.expanduser().resolve()
+    cmd = ["sh", str(USB_PROBE), "resume", str(resolved)]
+    if dry_run:
+        print(f"[dry-run] (cwd={VENDOR}) {' '.join(cmd)}")
+        return 0
+    if not resolved.is_dir():
+        raise FileNotFoundError(f"Missing incomplete capture directory: {resolved}")
+    (VENDOR / "captures").mkdir(parents=True, exist_ok=True)
+    print(f"[bringup] Running: {' '.join(cmd)}")
+    subprocess.run(cmd, cwd=VENDOR, check=True)
+    return 0
+
+
+FORBIDDEN_DAY1_SD_EXTS = frozenset({".bin", ".upd", ".ahx"})
+FORBIDDEN_DAY1_SD_NAMES = frozenset({
+    "gm1__v11.bin",
+    "gm1__v11.experimental.bin",
+    "gm1.upd",
+    "gm1e.upd",
+    "gm1.ahx",
+    "gm1e.ahx",
+})
+
+
+def cmd_check_sd_clean(sd_root: Path) -> int:
+    """Verify a Day-1 scratch SD card root has zero camera firmware/updater/loader files."""
+    if not sd_root.is_dir():
+        raise ValueError(f"SD mount path is not a directory: {sd_root}")
+    unsafe: list[str] = []
+    for entry in sorted(sd_root.iterdir()):
+        if not entry.is_file():
+            continue
+        low = entry.name.lower()
+        if low in FORBIDDEN_DAY1_SD_NAMES or entry.suffix.lower() in FORBIDDEN_DAY1_SD_EXTS:
+            unsafe.append(entry.name)
+    if unsafe:
+        raise ValueError(
+            f"Refusing Day-1 scratch card {sd_root}: found firmware/updater files in root: "
+            + ", ".join(unsafe)
+        )
+    print(f"[ OK ] Scratch SD root {sd_root} contains zero camera firmware/updater files.")
+    return 0
+
+
+def cmd_init_run(
+    out_path: Path,
+    *,
+    setup_id: str,
+    setup: str,
+    firmware_sha256: str = OFFICIAL_SHA256,
+) -> int:
+    """Write a starter measurement JSON matching docs/BRINGUP.md without overwriting existing files."""
+    if not setup_id.strip():
+        raise ValueError("setup_id must be non-empty")
+    if not setup.strip():
+        raise ValueError("setup description must be non-empty")
+    fw = firmware_sha256.strip().lower()
+    if len(fw) != 64 or any(c not in "0123456789abcdef" for c in fw):
+        raise ValueError(f"Invalid firmware SHA-256: {firmware_sha256!r}")
+    if out_path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing measurement file: {out_path}")
+    template = {
+        "model": "DMC-GM1",
+        "setup_id": setup_id.strip(),
+        "setup": setup.strip(),
+        "firmware_sha256": fw,
+        "presented_us": [],
+        "shots_us": [],
+        "patches_lab": [],
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(f".{out_path.name}.tmp")
+    try:
+        tmp.write_text(json.dumps(template, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(out_path)
+    except BaseException:
+        if tmp.exists():
+            tmp.unlink()
+        raise
+    print(f"[ OK ] Created measurement template {out_path} (setup_id={template['setup_id']})")
     return 0
 
 
@@ -485,14 +580,41 @@ def main() -> int:
     sub.add_parser("preflight", help="Verify offline firmware & tool prerequisites")
 
     p_probe = sub.add_parser("probe", help="Run read-only Service-USB inspect/settings/window probes")
+    p_probe.add_argument("--step", choices=["inspect", "settings", "window"], default=None,
+                         help="Run a single bounded probe step instead of all three")
     p_probe.add_argument("--dry-run", action="store_true")
 
     p_bak = sub.add_parser("backup", help="Run paced read-only program/secondary USB backup")
+    p_bak.add_argument("--step", choices=["program", "secondary"], default=None,
+                       help="Run a single paced backup step instead of both")
     p_bak.add_argument("--dry-run", action="store_true")
+
+    p_res = sub.add_parser("resume", help="Resume an interrupted read-only Service-USB capture")
+    p_res.add_argument("capture_dir", type=Path)
+    p_res.add_argument("--dry-run", action="store_true")
+
+    p_rev = sub.add_parser("check-revision", help="Identify GM1 internal revision (0110 vs 0111) from window/program/32MiB dump")
+    p_rev.add_argument("source", type=Path)
 
     verify = sub.add_parser("verify-backup", help="Check complete vendor capture directories offline")
     verify.add_argument("program", type=Path)
     verify.add_argument("secondary", type=Path)
+    verify.add_argument("--profile", choices=["auto", "0110", "0111"], default="auto",
+                        help="Expected reviewed GM1 internal profile (default: auto matches 0110 or 0111)")
+
+    p_arch = sub.add_parser("verify-archive", help="Verify two independent offline backup archive copies match byte-for-byte")
+    p_arch.add_argument("copy1", type=Path)
+    p_arch.add_argument("copy2", type=Path)
+
+    p_clean = sub.add_parser("check-sd-clean", help="Verify a Day-1 scratch SD card root has zero firmware/updater files")
+    p_clean.add_argument("sd_root", type=Path)
+
+    p_init = sub.add_parser("init-run", help="Create a starter physical measurement JSON template")
+    p_init.add_argument("out", type=Path)
+    p_init.add_argument("--setup-id", required=True)
+    p_init.add_argument("--setup", required=True)
+    p_init.add_argument("--firmware-sha256", default=OFFICIAL_SHA256)
+
     measure = sub.add_parser("measure", help="Summarize a physical measurement log")
     measure.add_argument("run", type=Path)
     compare = sub.add_parser("compare", help="Compare matched stock and candidate logs offline")
@@ -520,17 +642,34 @@ def main() -> int:
 
     args = parser.parse_args()
     try:
+        if args.cmd == "check-revision":
+            rev = evidence.inspect_program_revision(args.source)
+            print(json.dumps(rev, indent=2))
+            return 0 if rev["recognized"] else 1
         if args.cmd == "verify-backup":
             if sha256_file(OFFICIAL_FW) != OFFICIAL_SHA256:
                 raise ValueError("Official recovery image hash mismatch")
             verifier = VENDOR / "tools/gm1_capture_verify.py"
-            reports = [
-                evidence.verify_component(verifier, args.program, False, EXPECTED_MAIN_SHA256),
-                evidence.verify_component(verifier, args.secondary, True, EXPECTED_SEC_SHA256),
-            ]
-            print(json.dumps({"official_sha256": OFFICIAL_SHA256, "components": reports,
+            verified = evidence.verify_backup_pair(
+                verifier, args.program, args.secondary, profile=args.profile
+            )
+            print(json.dumps({"official_sha256": OFFICIAL_SHA256,
+                              "profile": verified["profile"],
+                              "components": verified["components"],
                               "physical_restore_verified": False}, indent=2))
             return 0
+        if args.cmd == "verify-archive":
+            print(json.dumps(evidence.verify_archive_pair(args.copy1, args.copy2), indent=2))
+            return 0
+        if args.cmd == "check-sd-clean":
+            return cmd_check_sd_clean(args.sd_root)
+        if args.cmd == "init-run":
+            return cmd_init_run(
+                args.out,
+                setup_id=args.setup_id,
+                setup=args.setup,
+                firmware_sha256=args.firmware_sha256,
+            )
         if args.cmd == "compare":
             print(json.dumps(evidence.compare_runs(args.stock, args.candidate), indent=2))
             return 0
@@ -544,9 +683,16 @@ def main() -> int:
     if args.cmd == "preflight":
         return cmd_preflight()
     if args.cmd == "probe":
-        return run_probe_steps(["inspect", "settings", "window"], dry_run=args.dry_run)
+        steps = [args.step] if args.step else ["inspect", "settings", "window"]
+        return run_probe_steps(steps, dry_run=args.dry_run)
     if args.cmd == "backup":
-        return run_probe_steps(["program", "secondary"], dry_run=args.dry_run)
+        steps = [args.step] if args.step else ["program", "secondary"]
+        return run_probe_steps(steps, dry_run=args.dry_run)
+    if args.cmd == "resume":
+        try:
+            return run_probe_resume(args.capture_dir, dry_run=args.dry_run)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     if args.cmd == "stage-sd":
         try:
             return cmd_stage_sd(
