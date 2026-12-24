@@ -171,7 +171,7 @@ class TestUnicornArmPayload(unittest.TestCase):
                 self.assertEqual(self.mu.mem_read(data+len(src), 5), b"guard")
                 outputs.append(bytes(self.mu.mem_read(data, len(src))))
             self.assertEqual(outputs[0], outputs[1])
-        for kind, x, y, screen in [(0,2,0,2), (3,500,350,2), (3,620,50,2),
+        for kind, x, y, screen in [(0,8,0,1), (0,4,0,2), (3,500,350,2), (3,620,50,2),
                                    (3,500,260,4), (0,5,0,4), (1,5,0,5), (0,5,0,5)]:
             state = self._call(self.fn_on_input, kind, x, y)
             self.assertEqual((state >> 2) & 7, screen)
@@ -1180,13 +1180,16 @@ class TestUnicornArmPayload(unittest.TestCase):
         drawn_hud = self._call(self.fn_render_osd, OSD_FB_BASE)
         self.assertGreater(drawn_hud, 50_000)
 
-        # 3. 1-button direct ISO (ButtonPress DpadUp=0) + RearDial(+2) -> ISO 200 -> 800
+        # 3. Select ISO with three right presses, then raise it two steps with up.
+        self._call(self.fn_on_input, 0, 3, 0)
+        self._call(self.fn_on_input, 0, 3, 0)
+        self._call(self.fn_on_input, 0, 3, 0)
         self._call(self.fn_on_input, 0, 0, 0)
-        state = self._call(self.fn_on_input, 2, 2, 0)
+        state = self._call(self.fn_on_input, 0, 0, 0)
         iso = (state >> 16) & 0xFFFF
         self.assertEqual(iso, 800)
 
-        # 4. Open L10 Quick Menu (ButtonPress Fn2QMenu=8) -> active_screen == 1
+        # 4. Open Quick Menu (ButtonPress Fn2QMenu=8) -> active_screen == 1
         state_q = self._call(self.fn_on_input, 0, 8, 0)
         self.assertEqual((state_q >> 2) & 0x3, 1)
 

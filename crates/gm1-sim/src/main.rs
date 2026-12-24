@@ -590,7 +590,7 @@ fn main() {
             .record_demo_rgb24(out_raw, export_stills.as_deref())
             .expect("failed to record demo frames");
         println!(
-            "Recorded {frames} frames (720x480 RGB24) to {}",
+            "Recorded {frames} frames (1080x640 RGB24; encode with -video_size 1080x640) to {}",
             out_raw.display()
         );
         return;

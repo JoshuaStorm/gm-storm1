@@ -33,6 +33,133 @@ pub const CFG_PATH: &str = "/PRIVATE/LUMIX/LUTS/STORM1_CFG.BIN";
 pub const LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/";
 pub const CUSTOM_LUT_DIR: &str = "/PRIVATE/LUMIX/LUTS/CUSTOM/";
 
+fn button_demo_label(btn: PhysicalButton) -> &'static str {
+    match btn {
+        PhysicalButton::DpadUp => "DPAD UP",
+        PhysicalButton::DpadDown => "DPAD DOWN",
+        PhysicalButton::DpadLeft => "DPAD LEFT",
+        PhysicalButton::DpadRight => "DPAD RIGHT",
+        PhysicalButton::MenuSet => "MENU/SET",
+        PhysicalButton::Display => "DISPLAY",
+        PhysicalButton::Playback => "PLAYBACK",
+        PhysicalButton::Fn1 => "FN1",
+        PhysicalButton::Fn2QMenu => "FN2 / Q.MENU",
+        PhysicalButton::RearDialPush => "DIAL PUSH",
+        PhysicalButton::ShutterHalfPress => "SHUTTER HALF",
+    }
+}
+
+fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
+    use embedded_graphics::{
+        mono_font::{ascii::FONT_9X15_BOLD, MonoTextStyle},
+        pixelcolor::Rgb888,
+        prelude::*,
+        primitives::{PrimitiveStyle, Rectangle},
+        text::Text,
+    };
+    const W: u32 = 1080;
+    const H: u32 = 640;
+    struct Canvas(Vec<u8>);
+    impl OriginDimensions for Canvas {
+        fn size(&self) -> Size {
+            Size::new(1080, 640)
+        }
+    }
+    impl DrawTarget for Canvas {
+        type Color = Rgb888;
+        type Error = core::convert::Infallible;
+        fn draw_iter<I: IntoIterator<Item = Pixel<Self::Color>>>(
+            &mut self,
+            pixels: I,
+        ) -> Result<(), Self::Error> {
+            for Pixel(p, c) in pixels {
+                if p.x >= 0 && p.y >= 0 && p.x < 1080 && p.y < 640 {
+                    let i = ((p.y * 1080 + p.x) * 3) as usize;
+                    self.0[i] = c.r();
+                    self.0[i + 1] = c.g();
+                    self.0[i + 2] = c.b();
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut c = Canvas(vec![14; (W * H * 3) as usize]);
+    let _ = Rectangle::new(Point::new(179, 79), Size::new(722, 482))
+        .into_styled(PrimitiveStyle::with_stroke(Rgb888::new(95, 115, 132), 2))
+        .draw(&mut c);
+    for y in 0..480usize {
+        let src = y * 720 * 3;
+        let dst = ((y + 80) * 1080 + 180) * 3;
+        c.0[dst..dst + 720 * 3].copy_from_slice(&screen[src..src + 720 * 3]);
+    }
+    let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(218, 230, 240));
+    let _ = Text::new("LUMIX GM1 CONTROLS", Point::new(24, 35), style).draw(&mut c);
+    // Rough rear-view body layout: shutter/dial at upper right, D-pad and
+    // surrounding controls on the right edge, with Fn controls below the screen.
+    let controls = [
+        ("SHUTTER HALF", 916, 102, 150, 30),
+        ("DIAL PUSH", 916, 143, 150, 30),
+        ("DIAL TURN", 916, 181, 150, 30),
+        ("PLAYBACK", 916, 219, 150, 30),
+        ("UP", 970, 260, 56, 26),
+        ("LEFT", 916, 290, 50, 26),
+        ("MENU/SET", 970, 290, 56, 26),
+        ("RIGHT", 1030, 290, 50, 26),
+        ("DOWN", 970, 320, 56, 26),
+        ("DISPLAY", 916, 358, 150, 30),
+        ("FN1", 328, 598, 150, 30),
+        ("FN2 / Q.MENU", 500, 598, 220, 30),
+    ];
+    for (label, x, y, width, height) in controls {
+        let highlight_label = active.map(|name| match name {
+            "DPAD UP" => "UP",
+            "DPAD DOWN" => "DOWN",
+            "DPAD LEFT" => "LEFT",
+            "DPAD RIGHT" => "RIGHT",
+            "HOLD FN1" => "FN1",
+            "HOLD DISPLAY" => "DISPLAY",
+            "REAR DIAL LEFT" | "REAR DIAL RIGHT" => "DIAL TURN",
+            _ => name,
+        });
+        let chosen = highlight_label == Some(label);
+        let color = if chosen {
+            Rgb888::new(255, 190, 35)
+        } else {
+            Rgb888::new(135, 160, 178)
+        };
+        if chosen {
+            let _ = Rectangle::new(Point::new(x, y), Size::new(width, height))
+                .into_styled(PrimitiveStyle::with_fill(color))
+                .draw(&mut c);
+        }
+        let _ = Rectangle::new(Point::new(x, y), Size::new(width, height))
+            .into_styled(PrimitiveStyle::with_stroke(
+                color,
+                if chosen { 3 } else { 1 },
+            ))
+            .draw(&mut c);
+        let font = if width < 100 {
+            &embedded_graphics::mono_font::ascii::FONT_6X10
+        } else {
+            &FONT_9X15_BOLD
+        };
+        let _ = Text::new(
+            label,
+            Point::new(x + 3, y + if width < 100 { 18 } else { 21 }),
+            MonoTextStyle::new(
+                font,
+                if chosen {
+                    Rgb888::new(16, 20, 24)
+                } else {
+                    color
+                },
+            ),
+        )
+        .draw(&mut c);
+    }
+    c.0
+}
+
 /// In-memory virtual SD card backing `/PRIVATE/LUMIX/LUTS/` and `STORM1_CFG.BIN`.
 #[derive(Default, Clone)]
 pub struct VirtualSdCard {
@@ -364,6 +491,7 @@ pub struct SimHarness {
     pub show_perf_overlay: bool,
     pub simulate_gm1_latency: bool,
     pub frame_count: usize,
+    demo_control: Option<&'static str>,
     pub preview_counter: u32,
     pub shot_counter: u32,
     shutter: bool,
@@ -471,6 +599,7 @@ impl SimHarness {
             show_perf_overlay: false,
             simulate_gm1_latency: false,
             frame_count: 0,
+            demo_control: None,
             preview_counter: 0,
             shot_counter: 0,
             shutter: false,
@@ -1180,18 +1309,30 @@ impl SimHarness {
     }
 
     pub fn press_button(&mut self, btn: PhysicalButton) {
+        self.demo_control = Some(button_demo_label(btn));
         self.dispatch(HardwareEvent::ButtonPress(btn));
     }
 
     pub fn hold_button(&mut self, btn: PhysicalButton) {
+        self.demo_control = Some(match btn {
+            PhysicalButton::Fn1 => "HOLD FN1",
+            PhysicalButton::Display => "HOLD DISPLAY",
+            _ => button_demo_label(btn),
+        });
         self.dispatch(HardwareEvent::ButtonHold(btn));
     }
 
     pub fn rotate_dial(&mut self, steps: i8) {
+        self.demo_control = Some(if steps < 0 {
+            "REAR DIAL LEFT"
+        } else {
+            "REAR DIAL RIGHT"
+        });
         self.dispatch(HardwareEvent::RearDial(steps));
     }
 
     pub fn tap(&mut self, x: u16, y: u16) {
+        self.demo_control = None;
         self.dispatch(HardwareEvent::TouchPoint { x, y });
     }
 
@@ -4467,7 +4608,7 @@ impl SimHarness {
         Ok(())
     }
 
-    /// Runs an extensive scripted interactive camera demo and writes raw 720×480 RGB24 frames
+    /// Runs an extensive scripted interactive camera demo and writes raw 1080×640 RGB24 frames
     /// (30 fps) to `out_path` for encoding with ffmpeg. Optionally saves 4 key PNG stills to `stills_dir`.
     pub fn record_demo_rgb24(
         &mut self,
@@ -4487,9 +4628,10 @@ impl SimHarness {
         let mut total_frames = 0usize;
 
         let mut emit = |sim: &SimHarness, count: usize| -> Result<(), String> {
-            let bytes = &sim.framebuffer().rgb;
-            for _ in 0..count {
-                writer.write_all(bytes).map_err(|e| e.to_string())?;
+            let bytes = demo_frame(&sim.framebuffer().rgb, sim.demo_control);
+            // Give viewers time to see both the button press and resulting UI change.
+            for _ in 0..count.saturating_mul(2) {
+                writer.write_all(&bytes).map_err(|e| e.to_string())?;
                 total_frames += 1;
             }
             Ok(())
@@ -4521,6 +4663,12 @@ impl SimHarness {
         // =========================================================================
         // SCENE 1: Chicago Riverwalk (Fujifilm X-T30 III `DSCF2320.JPG`) — Natural Golden Hour
         // =========================================================================
+        // Load the high-resolution Chicago Riverwalk source when the local photo set is
+        // present; scenes 2 and 3 similarly load their own local sources below.
+        let skyline_path = Path::new("tests/raw/fuji/candidates2/DSCF2320.JPG");
+        if skyline_path.is_file() {
+            let _ = self.set_source_photo(skyline_path);
+        }
         set_look(
             self,
             "STANDARD",
@@ -4532,22 +4680,27 @@ impl SimHarness {
         );
         emit(self, 22)?;
 
-        // 1-button direct Exposure Triangle: ISO -> Aperture -> EV Comp (+0.3 EV airy lift)
-        self.press_button(PhysicalButton::DpadUp); // ISO
-        emit(self, 12)?;
-        self.rotate_dial(1);
-        emit(self, 10)?;
-        self.press_button(PhysicalButton::DpadDown); // Aperture
-        emit(self, 12)?;
-        self.rotate_dial(-1);
-        emit(self, 10)?;
+        // Select the exposure field left/right, then change it up/down.
         self.press_button(PhysicalButton::DpadRight); // EV Comp
         emit(self, 10)?;
-        self.rotate_dial(1); // +0.3 EV
+        self.press_button(PhysicalButton::DpadRight); // Aperture
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadRight); // ISO
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadUp);
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadLeft); // Aperture
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 10)?;
+        self.press_button(PhysicalButton::DpadLeft); // EV Comp
+        self.press_button(PhysicalButton::DpadUp); // +0.3 EV
         emit(self, 16)?;
         save_still(self, "hud_live_view.png")?;
 
-        // Open L10 Quick Menu (Mode 1 split view) and browse curated recipes -> KODAK_GOLD_200
+        // Open Quick Menu and browse curated recipes -> KODAK_GOLD_200
         self.press_button(PhysicalButton::Fn2QMenu);
         emit(self, 16)?;
         let gold_idx = catalog
@@ -4555,7 +4708,7 @@ impl SimHarness {
             .position(|n| n == "KODAK_GOLD_200")
             .unwrap_or(3);
         for _ in 0..5 {
-            self.rotate_dial(1);
+            self.press_button(PhysicalButton::DpadDown);
             emit(self, 12)?;
         }
         {
@@ -4566,55 +4719,107 @@ impl SimHarness {
         self.reload_active_lut();
         self.render_frame();
         emit(self, 22)?;
-        save_still(self, "qmenu_l10.png")?;
+        save_still(self, "quick_menu.png")?;
 
-        // Toggle L10 Quick Menu Mode 2 (compact top bar)
+        // Toggle compact Quick Menu layout
         self.press_button(PhysicalButton::Display);
         emit(self, 22)?;
 
         // Enter LUT Editor -> dial a clean, well-lit Golden Hour film grade (lifted shadows, soft sky!)
+        // D-pad Up/Down selects which setting is edited; D-pad Left/Right adjusts the selected value.
         self.press_button(PhysicalButton::MenuSet);
         emit(self, 14)?;
+        // Each D-pad selection press is shown highlighted, then briefly released so repeated
+        // presses read as discrete taps switching between settings.
         // Opacity: 100% -> 90%
         self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(-2);
-        emit(self, 10)?;
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadLeft);
+            emit(self, 4)?;
+        }
         // Contrast: 0 -> +10
         self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(2);
-        emit(self, 10)?;
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadRight);
+            emit(self, 4)?;
+        }
         // Highlights: 0 -> -25 (smooth golden sunstar roll-off)
         self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
         for _ in 0..5 {
-            self.rotate_dial(-1);
+            self.press_button(PhysicalButton::DpadLeft);
             emit(self, 4)?;
         }
         // Shadows: 0 -> +25 (preserve full castle stone & timber detail!)
         self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
         for _ in 0..5 {
-            self.rotate_dial(1);
+            self.press_button(PhysicalButton::DpadRight);
             emit(self, 4)?;
         }
         // Saturation: 0 -> +10
         self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(2);
-        emit(self, 10)?;
-        // Skip Hue -> WB Temp: 0 -> +15
-        self.press_button(PhysicalButton::DpadDown);
-        self.press_button(PhysicalButton::DpadDown);
-        self.rotate_dial(3);
-        emit(self, 10)?;
-        // Skip WB Tint -> ColorChrome (WEAK) -> snapshot GRADE tab -> switch to FX & HUD tab -> DYECLOUD
-        self.press_button(PhysicalButton::DpadDown);
-        self.press_button(PhysicalButton::DpadDown); // ColorChrome
-        self.rotate_dial(1); // Off -> Weak
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadRight);
+            emit(self, 4)?;
+        }
+        // Skip Hue -> WB Temp: 0 -> +15 (each down press is shown before editing)
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 8)?;
+            self.demo_control = None;
+            emit(self, 2)?;
+        }
+        for _ in 0..3 {
+            self.press_button(PhysicalButton::DpadRight);
+            emit(self, 4)?;
+        }
+        // Skip WB Tint -> ColorChrome (WEAK) -> snapshot GRADE tab
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 8)?;
+            self.demo_control = None;
+            emit(self, 2)?;
+        }
+        self.press_button(PhysicalButton::DpadRight); // Off -> Weak
         emit(self, 12)?;
         save_still(self, "lut_editor.png")?;
 
-        // Switch to FX & HUD tab -> GrainAlgo -> DYECLOUD (5)
-        self.tap(620, 50);
-        self.rotate_dial(5); // Off -> ColorDyeCloud (auto sets Weak / Small)
-        emit(self, 18)?;
+        // D-pad down moves through the remaining Grade rows into FX; right edits GrainAlgo.
+        for _ in 0..4 {
+            self.press_button(PhysicalButton::DpadDown);
+            emit(self, 8)?;
+            self.demo_control = None;
+            emit(self, 2)?;
+        }
+        for _ in 0..5 {
+            self.press_button(PhysicalButton::DpadRight);
+            emit(self, 8)?;
+        }
+        emit(self, 12)?;
+        // Show Up/Down stepping between FX settings: Down to GrainStrength, Up back to GrainAlgo.
+        self.press_button(PhysicalButton::DpadDown);
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        self.press_button(PhysicalButton::DpadUp);
+        emit(self, 8)?;
+        self.demo_control = None;
+        emit(self, 2)?;
+        emit(self, 12)?;
         save_still(self, "lut_editor_fx_tab.png")?;
 
         // Snapshot both tabs of the 12-stage modular Glitch Rack sub-screen
@@ -4650,8 +4855,13 @@ impl SimHarness {
         emit(self, 18)?;
 
         // Live View [A|B] Split-Screen Compare on Castle (Clean RAW vs Warm Golden Film)
-        self.press_button(PhysicalButton::Playback);
-        emit(self, 14)?;
+        // Back out of the Editor to Quick Menu, then back to Live View.
+        for _ in 0..2 {
+            self.press_button(PhysicalButton::Playback);
+            emit(self, 10)?;
+            self.demo_control = None;
+            emit(self, 2)?;
+        }
         self.tap(675, 20); // Toggle [A|B] ON
         emit(self, 42)?;
         save_still(self, "split_compare.png")?;
@@ -4904,6 +5114,17 @@ mod tests {
     use super::*;
     use gm1_ui_core::{ActiveScreen, DirectControlFocus, ShellMode};
     use std::path::PathBuf;
+
+    fn open_lut_editor(sim: &mut SimHarness) {
+        if sim.view_model().active_screen == ActiveScreen::LiveViewHud {
+            sim.press_button(PhysicalButton::Fn2QMenu);
+        }
+        if sim.view_model().active_screen == ActiveScreen::LutQuickMenu {
+            sim.press_button(PhysicalButton::MenuSet);
+        } else {
+            sim.press_button(PhysicalButton::DpadLeft);
+        }
+    }
 
     #[test]
     fn preview_quality_preserves_shutter() {
@@ -5408,20 +5629,25 @@ mod tests {
         assert!(sim.is_stock_osd_suppressed());
         let boot_hash = sim.framebuffer().pixel_hash();
 
-        // 1-button ISO -> dial +2 (200 -> 800)
-        sim.press_button(PhysicalButton::DpadUp);
+        // Select ISO horizontally, then adjust with up/down.
+        sim.press_button(PhysicalButton::DpadRight);
+        sim.press_button(PhysicalButton::DpadRight);
+        sim.press_button(PhysicalButton::DpadRight);
         assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
-        sim.rotate_dial(2);
+        sim.press_button(PhysicalButton::DpadUp);
+        sim.press_button(PhysicalButton::DpadUp);
         assert_eq!(sim.view_model().exposure.iso, 800);
 
-        // 1-button Aperture -> dial -1 (f/2.8 -> f/2.0)
+        // Left selects aperture; down reduces it one step.
+        sim.press_button(PhysicalButton::DpadLeft);
         sim.press_button(PhysicalButton::DpadDown);
-        sim.rotate_dial(-1);
         assert_eq!(sim.view_model().exposure.aperture_tenths, 20);
 
-        // 1-button EV Comp -> dial +3 (+1.0 EV)
-        sim.press_button(PhysicalButton::DpadRight);
-        sim.rotate_dial(3);
+        // Left selects EV; up increases it three thirds.
+        sim.press_button(PhysicalButton::DpadLeft);
+        for _ in 0..3 {
+            sim.press_button(PhysicalButton::DpadUp);
+        }
         assert_eq!(sim.view_model().exposure.ev_thirds, 3);
 
         sim.wait_frames(2);
@@ -5434,13 +5660,13 @@ mod tests {
     }
 
     #[test]
-    fn e2e_journey_2_l10_quick_menu_editor_sd_save_and_reboot() {
+    fn e2e_journey_2_quick_menu_editor_sd_save_and_reboot() {
         let mut sim = SimHarness::new(
             generate_test_scene_rgb(),
             VirtualSdCard::with_default_luts(),
         );
 
-        // Open L10 Quick Menu
+        // Open Quick Menu
         sim.press_button(PhysicalButton::Fn2QMenu);
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
 
@@ -5536,7 +5762,7 @@ mod tests {
         sim.select_secondary_lut(3);
         assert_eq!(sim.view_model().secondary_lut_name.as_str(), "CLASSIC_NEG");
 
-        sim.press_button(PhysicalButton::DpadLeft); // Open LUT Editor
+        open_lut_editor(&mut sim);
         for _ in 0..10 {
             sim.press_button(PhysicalButton::DpadDown);
         }
@@ -5627,7 +5853,7 @@ mod tests {
 
         // 3. Open LUT Editor -> FX & HUD tab -> select OrganicHalide -> test GrainStrength dial
         //    in both directions through Off -> Trace -> Fine -> Weak -> Strong -> Extra + wraparound.
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.tap(620, 50); // Switch to FX & HUD tab (GrainAlgo is row 0)
         sim.rotate_dial(2); // Off -> FastHashLuma -> OrganicHalide (auto-enables Weak)
         sim.press_button(PhysicalButton::DpadDown); // GrainStrength
@@ -5826,7 +6052,7 @@ mod tests {
             VirtualSdCard::with_default_luts(),
         );
         // Configure C1 -> KODAK_2383 (index 3) + contrast +25, shadows -20
-        sim.press_button(PhysicalButton::DpadLeft); // LUT Editor
+        open_lut_editor(&mut sim);
         sim.rotate_dial(3);
         sim.press_button(PhysicalButton::DpadDown); // Opacity
         sim.rotate_dial(-4); // 80%
@@ -5840,6 +6066,7 @@ mod tests {
         assert!(shot.is_file());
 
         // Return to Live View and verify 1-click RearDialPush cycles C1 -> C2
+        sim.press_button(PhysicalButton::Playback);
         sim.press_button(PhysicalButton::Playback);
         assert_eq!(sim.view_model().active_slot, 0);
         let hash_c1 = sim.framebuffer().pixel_hash();
@@ -5904,7 +6131,7 @@ mod tests {
             VirtualSdCard::with_default_luts(),
         );
         // 1. Open LUT Editor and tap directly on slider tracks (Opacity row 1, Contrast row 2)
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         // Opacity row 1 (y = 68 + 30 + 14 = 112): tap midpoint x = 571 (~50%)
         sim.tap(571, 112);
         assert_eq!(sim.view_model().lut_params.opacity_pct, 50);
@@ -5913,6 +6140,7 @@ mod tests {
         assert!(sim.view_model().lut_params.contrast >= 45);
 
         // 2. Return to Live View and tap [A|B] split pill (675, 20)
+        sim.press_button(PhysicalButton::Playback);
         sim.press_button(PhysicalButton::Playback);
         let hash_full = sim.framebuffer().pixel_hash();
         sim.tap(675, 20);
@@ -6232,7 +6460,7 @@ mod tests {
         assert!(!sim.view_model().zebra_enabled);
 
         // 4. Open LUT Editor, tweak sliders, then tap [RST] pill (610, 20) -> resets cleanly
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.press_button(PhysicalButton::DpadDown); // Opacity
         sim.rotate_dial(-4); // 80%
         sim.press_button(PhysicalButton::DpadDown); // Contrast
@@ -6309,7 +6537,7 @@ mod tests {
 
         // 3. Open LUT Editor -> Color Chrome on [GRADE] tab -> switch to [FX & HUD] tab ->
         //    enable Halation + Light Leak -> open 12-stage Glitch Rack
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.tap(500, 68 + 9 * 30 + 12); // Color Chrome row (tap selects & steps Off -> Weak)
         assert_eq!(
             sim.view_model().lut_params.color_chrome,
@@ -6943,12 +7171,14 @@ mod tests {
         let baseline_clean_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
 
         // 1. Direct exposure target selection & visibility before first dial turn
-        sim.press_button(PhysicalButton::DpadUp); // ISO
-        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
-        let iso_hud_hash = sim.framebuffer().pixel_hash();
-        sim.press_button(PhysicalButton::DpadDown); // Aperture
+        sim.press_button(PhysicalButton::DpadRight); // Select EV
+        sim.press_button(PhysicalButton::DpadRight); // Select aperture
         assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Aperture);
-        assert_ne!(sim.framebuffer().pixel_hash(), iso_hud_hash);
+        let aperture_hud_hash = sim.framebuffer().pixel_hash();
+        sim.press_button(PhysicalButton::DpadUp); // Change aperture value
+        assert_ne!(sim.framebuffer().pixel_hash(), aperture_hud_hash);
+        sim.press_button(PhysicalButton::DpadRight); // Select ISO
+        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
 
         // 2. Full tool chain & Back retracing with cursor + dial target restoration
         sim.press_button(PhysicalButton::Fn2QMenu);
@@ -6990,7 +7220,7 @@ mod tests {
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LutQuickMenu);
         sim.press_button(PhysicalButton::Playback);
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
-        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Aperture);
+        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
 
         // 3. One half-press from Studio returns to LiveView without firing or saving
         sim.hold_button(PhysicalButton::Display); // Lab
@@ -7077,7 +7307,7 @@ mod tests {
         assert_eq!(sim.last_capture.as_ref().unwrap().pixel_hash(), clean_ref);
 
         // 2. Linked Grain -> Studio Plate -> Back & turning effect OFF restores clean_ref!
-        sim.press_button(PhysicalButton::DpadLeft); // Editor
+        open_lut_editor(&mut sim);
         sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Fx);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::GrainAlgo;
         sim.press_button(PhysicalButton::MenuSet); // Linked jump -> Studio Grain seed (175)
@@ -7120,7 +7350,7 @@ mod tests {
         sim.press_button(PhysicalButton::ShutterHalfPress);
         sim.press_button(PhysicalButton::RearDialPush); // C2
         assert_eq!(sim.view_model().active_slot, 1);
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Opacity;
         sim.rotate_dial(-10); // 50% on C2
@@ -7134,7 +7364,7 @@ mod tests {
         assert_eq!(sim.view_model().lut_params.opacity_pct, 75);
         assert_eq!(sim.view_model().lut_params.contrast, 20);
         // Save with C1 active so C1 is the active persisted slot before cancel / full-card tests.
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.press_button(PhysicalButton::Display);
         sim.press_button(PhysicalButton::MenuSet);
         sim.press_button(PhysicalButton::ShutterHalfPress);
@@ -7144,7 +7374,7 @@ mod tests {
 
         // Cancel save: edit C1, jump to SaveCustomSlot, press Back instead of SET -> SD unchanged
         let sd_before_cancel = sim.sd.get_bytes(CFG_PATH).unwrap().to_vec();
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Opacity;
         sim.rotate_dial(-5); // 75 -> 50% (unsaved!)
         assert!(sim.view_model().slot_dirty);
@@ -7157,7 +7387,7 @@ mod tests {
 
         // Full card failure: attempt Save -> rolls back atomically, preserves last valid slot on SD!
         sim.sd.fail_writes = true;
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.press_button(PhysicalButton::Display);
         sim.press_button(PhysicalButton::MenuSet);
         assert!(sim.view_model().slot_dirty);
@@ -7290,13 +7520,13 @@ mod tests {
         assert_eq!(decoded1.as_raw(), &clean_probe);
 
         // 4. Keep: 2-action save C1 -> switch to C2 -> change setting -> return to C1 -> reboot -> recapture exact pixels
-        sim.press_button(PhysicalButton::DpadLeft); // Editor
+        open_lut_editor(&mut sim);
         sim.press_button(PhysicalButton::Display); // Jump to SaveCustomSlot (Action 1)
         sim.press_button(PhysicalButton::MenuSet); // Confirm Save C1 (Action 2)
         assert!(!sim.view_model().slot_dirty);
         sim.press_button(PhysicalButton::ShutterHalfPress);
         sim.press_button(PhysicalButton::RearDialPush); // C2
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Contrast;
         sim.rotate_dial(3); // +15 on C2 (not overwriting C1!)
@@ -7360,7 +7590,7 @@ mod tests {
 
         // 5. Recover: failed save preserves last good C1; locked manual roll reports AdvanceRequired & blocks duplicate shot
         sim.sd.fail_writes = true;
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Opacity;
         sim.rotate_dial(-5); // Unsaved 50%
         sim.press_button(PhysicalButton::Display);
@@ -7396,7 +7626,7 @@ mod tests {
         sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 0;
 
         // Rapid dial changes in Editor: final value reaches preview accurately
-        sim.press_button(PhysicalButton::DpadLeft);
+        open_lut_editor(&mut sim);
         sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);
         sim.ui.editor_field = gm1_ui_core::LutEditorField::Contrast;
         for step in [1, 1, 2, -1, 3, -2, 1, 1, -1, 2] {

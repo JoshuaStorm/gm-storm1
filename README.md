@@ -1,6 +1,6 @@
 # GM-STORM1 (`gm-storm1`)
 
-Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real-time in-camera film LUTs, analog film effects, a modular circuit-bend Glitch Rack, and a fast L10-inspired UI — built on [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research).
+Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real-time in-camera film LUTs, analog film effects, a modular circuit-bend Glitch Rack, and a fast camera UI — built on [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research).
 
 > **Status:** Simulator and ARM prototype. Camera integration, physical recovery and on-device measurements remain unverified. See [bring-up and recovery](docs/BRINGUP.md).
 > **Warning:** Do not flash current builds. Service-USB program captures alone cannot restore a bricked camera.
@@ -9,14 +9,14 @@ Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real
 
 ![GM-STORM1 Interactive UI Demo](docs/media/demo.gif)
 
-*[Full-res 720×480 30 fps MP4 walkthrough](docs/media/demo.mp4)*
+*[1080×640 30 fps MP4 walkthrough with highlighted GM1 controls](docs/media/demo.mp4)*
 
 ### In-Camera Grading Styles
 ![In-Camera Grading Styles Showcase Grid](docs/media/styles_showcase_grid.png)
 
-| Live View HUD (Exposure Triangle + Hyperfocal Bar) | L10 Quick Menu |
+| Live View HUD (Exposure Controls + Hyperfocal Bar) | Quick Menu |
 | :---: | :---: |
-| ![Live View HUD](docs/media/hud_live_view.png) | ![L10 Quick Menu](docs/media/qmenu_l10.png) |
+| ![Live View HUD](docs/media/hud_live_view.png) | ![Quick Menu](docs/media/quick_menu.png) |
 
 | LUT Editor — `[GRADE]` Tab | LUT Editor — `[FX & HUD]` Tab |
 | :---: | :---: |
@@ -95,7 +95,7 @@ Live preview while framing, paired with full-precision grading and grain on capt
 - **In-Camera Film Grading & Color Clone:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in recipes, point-and-shoot **`[CLN]` Color Clone**, dual-LUT A/B blending, Color Chrome Effect, and 5 custom slots (`C1`–`C5`) with live post-shot latency readout.
 - **Analog Film & Optical Effects:** 11 film grain profiles (including calibrated **`FUJI-X`**, **`POISSON`**, **`GABOR`**, and **`TRIPACK`**) across three sizes and five strengths with Boil/Plate motion; 9 highlight-optics presets with per-slot halation tuning, 4 light leaks, quartz-date LED stamp, and optional `.nn` Neural Look models.
 - **22-Stage Modular Glitch Rack:** Stackable digital circuit-bend, CRT, analog video-synth, and geometric warp stages across `[DIGITAL]`, `[ANALOG]` and `[WARP]` tabs with 11 curated patches and live-view `DRIFT`.
-- **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, 1-button Exposure Triangle, L10-inspired Quick Menu, live histogram, battery/shots readout, electronic horizon level, edge-detect Focus Peaking, live Hyperfocal DOF bar (`20mm` default), touch AF reticle, highlight zebras, `[A|B]` split compare, and `Fn1`-hold fallback to stock Panasonic menus.
+- **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, D-pad exposure field selection and adjustment, Quick Menu, live histogram, battery/shots readout, electronic horizon level, edge-detect Focus Peaking, live Hyperfocal DOF bar (`20mm` default), touch AF reticle, highlight zebras, `[A|B]` split compare, and `Fn1`-hold fallback to stock Panasonic menus.
 - **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD recipe export.
 
 ## Technical Details
