@@ -4663,6 +4663,12 @@ impl SimHarness {
         // =========================================================================
         // SCENE 1: Chicago Riverwalk (Fujifilm X-T30 III `DSCF2320.JPG`) — Natural Golden Hour
         // =========================================================================
+        // Load the high-resolution Chicago Riverwalk source when the local photo set is
+        // present; scenes 2 and 3 similarly load their own local sources below.
+        let skyline_path = Path::new("tests/raw/fuji/candidates2/DSCF2320.JPG");
+        if skyline_path.is_file() {
+            let _ = self.set_source_photo(skyline_path);
+        }
         set_look(
             self,
             "STANDARD",
