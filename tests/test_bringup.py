@@ -104,6 +104,21 @@ class TestGm1Bringup(unittest.TestCase):
             self.assertGreaterEqual(cubes, 13)
             self.assertTrue(cfg_ok)
 
+    def test_check_revision_recognizes_decoded_official_0110(self) -> None:
+        prog = ROOT / "build" / "gm1-v11-decoded" / "00_program.decoded.bin"
+        rev = gm1_bringup.evidence.inspect_program_revision(prog)
+        self.assertTrue(rev["recognized"])
+        self.assertEqual(rev["profile"], "gm1-official-0110")
+        self.assertEqual(rev["revision_words"], ["0x0110", "0x0110"])
+        self.assertEqual(
+            rev["expected_digests"]["program_sha256"],
+            gm1_bringup.EXPECTED_MAIN_SHA256,
+        )
+        self.assertEqual(
+            rev["expected_digests"]["secondary_sha256"],
+            gm1_bringup.EXPECTED_SEC_SHA256,
+        )
+
 
 class TestPortableBringup(unittest.TestCase):
     def test_physical_log_math_and_invalid_inputs(self) -> None:
@@ -290,6 +305,174 @@ class TestPortableBringup(unittest.TestCase):
                 (sd / gm1_bringup.STOCK_SD_FILENAME).write_bytes(alt_fw.read_bytes())
                 with self.assertRaises(ValueError):
                     gm1_bringup.cmd_verify_sd(sd, kind="stock")
+
+    def test_check_sd_clean_accepts_stock_tree_and_rejects_updaters(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-clean-sd-") as td:
+            sd = Path(td)
+            (sd / "DCIM" / "100_PANA").mkdir(parents=True)
+            (sd / "DCIM" / "100_PANA" / "P1000001.JPG").write_bytes(b"jpg")
+            (sd / "MISC").mkdir()
+            self.assertEqual(gm1_bringup.cmd_check_sd_clean(sd), 0)
+
+            for bad in (
+                "GM1__V11.bin",
+                "GM1__V11.experimental.bin",
+                "GM1.upd",
+                "gm1e.upd",
+                "GM1.AHX",
+                "CUSTOM.BIN",
+            ):
+                f = sd / bad
+                f.write_bytes(b"x")
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    gm1_bringup.cmd_check_sd_clean(sd)
+                f.unlink()
+            self.assertEqual(gm1_bringup.cmd_check_sd_clean(sd), 0)
+
+    def test_check_revision_guards_and_capture_dir_repeat_check(self) -> None:
+        import struct
+
+        with tempfile.TemporaryDirectory(prefix="gm1-rev-") as td:
+            root = Path(td)
+            # Too small rejected
+            tiny = root / "tiny.bin"
+            tiny.write_bytes(b"\x00" * 512)
+            with self.assertRaises(ValueError):
+                gm1_bringup.evidence.inspect_program_revision(tiny)
+
+            # Matching revision words WITHOUT matching 0x400..0x800 guard page -> unrecognized
+            cap = root / "gm1-usb-window-test"
+            res = cap / "result"
+            res.mkdir(parents=True)
+            win = bytearray(0x2000)
+            struct.pack_into("<HH", win, 0x6A0, 0x0111, 0x0111)
+            (res / "program-window.bin").write_bytes(win)
+            (res / "program-window-repeat.bin").write_bytes(win)
+            report = gm1_bringup.evidence.inspect_program_revision(cap)
+            self.assertFalse(report["recognized"])
+            self.assertEqual(report["profile"], "unrecognized")
+            self.assertEqual(report["revision_words"], ["0x0111", "0x0111"])
+            self.assertTrue(report["repeat_window_checked"])
+            self.assertTrue(report["repeat_window_equal"])
+
+            # Forward/reverse repeat mismatch raises immediately
+            bad_rep = bytearray(win)
+            bad_rep[0] ^= 0xFF
+            (res / "program-window-repeat.bin").write_bytes(bad_rep)
+            with self.assertRaises(ValueError):
+                gm1_bringup.evidence.inspect_program_revision(cap)
+
+            # Matching both words AND guard page recognizes the profile
+            (res / "program-window-repeat.bin").write_bytes(win)
+            synthetic_profiles = {
+                "0111": {
+                    **gm1_bringup.evidence.GM1_PROFILES["0111"],
+                    "guard_page_0x400_sha256": report["guard_page_0x400_sha256"],
+                }
+            }
+            with patch.object(gm1_bringup.evidence, "GM1_PROFILES", synthetic_profiles):
+                ok = gm1_bringup.evidence.inspect_program_revision(cap)
+                self.assertTrue(ok["recognized"])
+                self.assertEqual(ok["profile"], "gm1-factory-0111")
+
+    def test_verify_backup_pair_supports_0110_and_0111_and_rejects_mixed(self) -> None:
+        spec10 = gm1_bringup.evidence.GM1_PROFILES["0110"]
+        spec11 = gm1_bringup.evidence.GM1_PROFILES["0111"]
+
+        def make_rep(secondary: bool, sha: str) -> str:
+            return json.dumps({
+                "model": "DMC-GM1",
+                "mode": "secondary" if secondary else "program",
+                "complete": True,
+                "errors": [],
+                "program_file_base": "0x41400000" if secondary else "0x40000000",
+                "verified_prefix_bytes": 0x360000 if secondary else 0x900000,
+                "program_sha256": sha,
+            })
+
+        with patch("subprocess.run") as run:
+            run.side_effect = [
+                type("R", (), {"stdout": make_rep(False, spec11["program_sha256"])})(),
+                type("R", (), {"stdout": make_rep(True, spec11["secondary_sha256"])})(),
+            ]
+            out = gm1_bringup.evidence.verify_backup_pair(
+                Path("verifier"), Path("main"), Path("sec"), profile="auto"
+            )
+            self.assertEqual(out["profile"], "gm1-factory-0111")
+
+            # Mixed 0110 main + 0111 secondary MUST fail
+            run.side_effect = [
+                type("R", (), {"stdout": make_rep(False, spec10["program_sha256"])})(),
+                type("R", (), {"stdout": make_rep(True, spec11["secondary_sha256"])})(),
+            ]
+            with self.assertRaises(ValueError):
+                gm1_bringup.evidence.verify_backup_pair(
+                    Path("verifier"), Path("main"), Path("sec"), profile="auto"
+                )
+
+    def test_verify_archive_pair_and_init_run_template(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-arch-") as td:
+            root = Path(td)
+            a1, a2 = root / "copy1", root / "copy2"
+            (a1 / "sub").mkdir(parents=True)
+            (a2 / "sub").mkdir(parents=True)
+            (a1 / "sub" / "flash.bin").write_bytes(b"gm1-data")
+            (a2 / "sub" / "flash.bin").write_bytes(b"gm1-data")
+            (a1 / ".DS_Store").write_bytes(b"mac-noise")
+
+            res = gm1_bringup.evidence.verify_archive_pair(a1, a2)
+            self.assertTrue(res["verified"])
+            self.assertEqual(res["file_count"], 1)
+            self.assertEqual(res["total_bytes"], 8)
+
+            # Same path rejected
+            with self.assertRaises(ValueError):
+                gm1_bringup.evidence.verify_archive_pair(a1, a1)
+            # Corrupted byte rejected
+            (a2 / "sub" / "flash.bin").write_bytes(b"gm1-corrupt")
+            with self.assertRaises(ValueError):
+                gm1_bringup.evidence.verify_archive_pair(a1, a2)
+            # Missing file rejected
+            (a2 / "sub" / "flash.bin").unlink()
+            with self.assertRaises(ValueError):
+                gm1_bringup.evidence.verify_archive_pair(a1, a2)
+
+            # init-run creates valid starter JSON and refuses overwrite
+            tpl = root / "runs" / "stock_run.json"
+            self.assertEqual(
+                gm1_bringup.cmd_init_run(
+                    tpl, setup_id="gm1-day1-12-32", setup="DMC-GM1 stock baseline"
+                ),
+                0,
+            )
+            data = json.loads(tpl.read_text(encoding="utf-8"))
+            self.assertEqual(data["model"], "DMC-GM1")
+            self.assertEqual(data["setup_id"], "gm1-day1-12-32")
+            self.assertEqual(data["firmware_sha256"], gm1_bringup.OFFICIAL_SHA256)
+            with self.assertRaises(FileExistsError):
+                gm1_bringup.cmd_init_run(
+                    tpl, setup_id="gm1-day1-12-32", setup="overwrite attempt"
+                )
+
+    def test_probe_creates_captures_dir_on_live_and_supports_resume_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-probe-dir-") as td:
+            vendor = Path(td)
+            probe_sh = vendor / "tools" / "run_gm1_usb_probe.sh"
+            probe_sh.parent.mkdir(parents=True)
+            probe_sh.write_text("#!/bin/sh\nexit 0\n")
+            with patch.object(gm1_bringup, "VENDOR", vendor), patch.object(
+                gm1_bringup, "USB_PROBE", probe_sh
+            ):
+                self.assertEqual(gm1_bringup.run_probe_steps(["inspect"], dry_run=True), 0)
+                self.assertFalse((vendor / "captures").exists())
+                with patch("subprocess.run") as sub:
+                    self.assertEqual(gm1_bringup.run_probe_steps(["inspect"], dry_run=False), 0)
+                    self.assertTrue((vendor / "captures").is_dir())
+                    sub.assert_called_once()
+                self.assertEqual(
+                    gm1_bringup.run_probe_resume(vendor / "captures" / "partial", dry_run=True),
+                    0,
+                )
 
 
 if __name__ == "__main__":
