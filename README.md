@@ -62,16 +62,6 @@ Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real
 
 ![Analog Lab showing VHS phase controls and the graded photo](docs/media/analog_lab.png)
 
-Hold **DISP** or press **A** in the simulator. Shape the film response, try a worn tape deck, or mix lens flare with fixed sensor defects. Link effects to motion, light or the shutter, then shoot a 24- or 36-frame roll. [Try six starting looks](docs/ANALOG_LAB.md).
-
-### Photographic Studio
-
-Hold **DISP** twice to open [Studio](docs/STUDIO.md). Check a face with spot RGB, compare highlights on an RGB parade, then shape the grade with curves, selective color and split toning. Tap the picture to dodge or burn a small area.
-
-### Experimental shooting
-
-Compare six looks on the same scene and save two or three versions from one exposure. Mix a negative and paper, add clustered grain, or turn motion into colored trails with delayed channels. For a slower pace, limit the roll and wait until the last frame to review the sheet. [Try the shooting tools](docs/STUDIO.md#recipes-and-shooting).
-
 ### Live View vs. Final Captured Still
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
 
@@ -79,7 +69,8 @@ Live preview while framing, paired with full-precision grading and grain on capt
 
 ## Technical Details
 
-Recorded video passes through the stock encoder unchanged; see the [video support audit](docs/VIDEO_SUPPORT.md). Developed with AI code assistance; maintainability relies on formal methods and modular boundaries.
+This project was developed with AI code assistance by a professional software engineer. While I am an engineer by trade, this is a hobby project, so I am relying more
+on formal methods and well-isolated modules to ensure correctness and maintainability rather than high-effort code review. A nice consequence of this is I have been able to aggressively optimize with the formal methods giving confidence that the outputs are the same.
 
 - **Architecture:** Modular `#![no_std]` Rust workspace with zero dynamic heap allocation, linked into the DMC-GM1 ARMv7-A firmware code cave (`440 KiB`) with static `.bss`/`LUT_ARENA` scratch and explicit `DCCMVAC`/`DSB`/`ISB` cache maintenance.
 - **Latency & Capture:** Live preview uses the hardware-ISP `ModeA` 1D shaper + 10³ residual (`mean ΔE₀₀ < 1.5`) for every mode at 60 fps; full 33³ Q12 NEON grading (`ModeB`/`ModeC`), NEON grain, halation, and glitch run on capture. See [`notes/PERF_LOG.md`](notes/PERF_LOG.md).
