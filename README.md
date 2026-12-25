@@ -28,12 +28,8 @@ Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real
 ### Built-In Film & Retro Recipes
 ![Built-In Film Recipes](docs/media/recipes_12_sheet.png)
 
-15 curated presets spanning classic 35mm color and B&W film stocks, early-2000s CCD digicams, and vintage monochrome hardware looks.
-
 ### Analog FX & Retro Looks
 ![Analog FX Showcase](docs/media/analog_fx_showcase.png)
-
-In-camera Color Chrome Effect, organic film-door light leaks, and a 1990s quartz-date LED stamp with film-emulsion halation (shown full frame and 1:1 crop).
 
 ### Film Grain
 ![Core Film Grain Modes](docs/media/grain_modes_showcase.png)
@@ -48,16 +44,10 @@ In-camera Color Chrome Effect, organic film-door light leaks, and a 1990s quartz
 
 ![Novel Film Grain Engines: Poisson Boolean, Anisotropic Gabor, and Tri-Pack CMY](docs/media/pr_novel_grain_engines.png)
 
-Includes calibrated **Fuji X-Trans (`FUJI-X`)** grain, plus **Poisson Boolean**, **Anisotropic Gabor**, and **Tri-Pack CMY** engines (~5–11 ms live view). The Studio `HALATION + GRAIN` page switches Grain Seed between animated **Boil** and locked **Plate** grain.
-
 ### Film Halation, Black Pro-Mist & Anamorphic Flares
 ![Analog Film Halation Showcase](docs/media/halation_showcase.png)
 
-Remjet-free highlight halation, neutral Black Pro-Mist highlight diffusion, and horizontal cinema anamorphic streak flares (blue and vintage gold).
-
 ![Halation Tuning and New Modes](docs/media/halation_tuning_showcase.png)
-
-Adds a dedicated Studio `HALATION` page with gain, spread, threshold, tint/remjet and streak tuning, plus Ektachrome blue, vertical anamorphic and infrared-style halation modes.
 
 ### Modular Glitch Rack
 ![Circuit-Bend and Datamosh Glitch Showcase](docs/media/glitch_showcase.png)
@@ -66,11 +56,7 @@ Adds a dedicated Studio `HALATION` page with gain, spread, threshold, tint/remje
 | :---: | :---: |
 | ![Modular Glitch Rack Digital Tab](docs/media/glitch_rack_ui.png) | ![Modular Glitch Rack Analog Tab](docs/media/glitch_rack_analog_ui.png) |
 
-22 stackable circuit-bend, CRT, analog video-synth, and warp effects (wavefolding, Rutt/Etra extrusion, CRT feedback, DCT crush, Trinitron mask, lens warp, ripple, twirl, mirror) with curated patches, live-view `DRIFT`, per-stage sliders, and seed randomization.
-
 ![Glitch Rack Warp and Distortion Showcase](docs/media/warp_showcase.png)
-
-The third `[WARP]` tab adds lens squeeze, liquid ripple, block vortex twirl and mirror-fold stages, plus the new `LENS BEND` and `KALEIDO` patches.
 
 ### Analog Lab
 
@@ -90,13 +76,6 @@ Compare six looks on the same scene and save two or three versions from one expo
 ![In-Camera Live View vs Final Captured Still](docs/media/live_vs_capture_comparison.png)
 
 Live preview while framing, paired with full-precision grading and grain on captured stills.
-
-## Simulator Features
-- **In-Camera Film Grading & Color Clone:** Import `.cube`, `.vlt`, or `.3dl` LUTs alongside 15 built-in recipes, point-and-shoot **`[CLN]` Color Clone**, dual-LUT A/B blending, Color Chrome Effect, and 5 custom slots (`C1`–`C5`) with live post-shot latency readout.
-- **Analog Film & Optical Effects:** 11 film grain profiles (including calibrated **`FUJI-X`**, **`POISSON`**, **`GABOR`**, and **`TRIPACK`**) across three sizes and five strengths with Boil/Plate motion; 9 highlight-optics presets with per-slot halation tuning, 4 light leaks, quartz-date LED stamp, and optional `.nn` Neural Look models.
-- **22-Stage Modular Glitch Rack:** Stackable digital circuit-bend, CRT, analog video-synth, and geometric warp stages across `[DIGITAL]`, `[ANALOG]` and `[WARP]` tabs with 11 curated patches and live-view `DRIFT`.
-- **Fast Camera UI & Street-Photo Aids:** Two-tab `[GRADE]` | `[FX & HUD]` editor, D-pad exposure field selection and adjustment, Quick Menu, live histogram, battery/shots readout, electronic horizon level, edge-detect Focus Peaking, live Hyperfocal DOF bar (`20mm` default), touch AF reticle, highlight zebras, `[A|B]` split compare, and `Fn1`-hold fallback to stock Panasonic menus.
-- **Desktop Film-Lab Simulator:** Interactive macOS simulator supporting `.ARW`/`.RW2`/`.DNG`/JPEG/PNG, loupe zoom, latency HUD, and SD recipe export.
 
 ## Technical Details
 
