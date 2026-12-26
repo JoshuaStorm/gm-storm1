@@ -14,6 +14,8 @@ pub enum PhysicalButton {
     Playback,
     Fn1,
     Fn2QMenu,
+    /// Legacy alias kept for C-ABI compatibility (physical DMC-GM1 uses a rotary ring around
+    /// the D-pad with no separate dial-push switch; Live View slot cycling uses `Fn1` press).
     RearDialPush,
     ShutterHalfPress,
 }
@@ -84,7 +86,8 @@ impl Default for KeymapTable {
             live_menu_set: CameraAction::Confirm,
             live_display: CameraAction::ToggleQuickMenuMode,
             live_playback: CameraAction::Back,
-            live_fn1_press: CameraAction::OpenLutQuickMenu,
+            // Physical GM1 top-plate Fn1 short press cycles C1..C5; Fn1 hold toggles Stock Fallback.
+            live_fn1_press: CameraAction::CycleCustomSlot,
             live_fn2_qmenu: CameraAction::OpenLutQuickMenu,
             live_dial_push: CameraAction::CycleCustomSlot,
             fn1_hold: CameraAction::ToggleStockFallback,

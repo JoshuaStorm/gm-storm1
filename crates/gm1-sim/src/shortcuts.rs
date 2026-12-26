@@ -203,10 +203,10 @@ pub const DESKTOP_SHORTCUTS: &[ShortcutSpec] = &[
         key: DesktopKey::S,
         key_label: "S",
         short_label: "Slot",
-        description: "Rear dial push (Live: cycle C1..C5 / Menu: confirm)",
+        description: "Fn1 press (Live: cycle C1..C5 / Menu: Quick Menu)",
         category: ShortcutCategory::CameraControl,
         repeatable: false,
-        action: DesktopAction::ButtonPress(PhysicalButton::RearDialPush),
+        action: DesktopAction::ButtonPress(PhysicalButton::Fn1),
     },
     ShortcutSpec {
         key: DesktopKey::Space,
