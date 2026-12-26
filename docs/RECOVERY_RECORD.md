@@ -3,14 +3,14 @@
 > **Status: BLOCKED — NO INDEPENDENT RECOVERY ROUTE DEMONSTRATED.**
 > Until an independent stock restore is demonstrated on a matching test body (or qualified service recovery is confirmed), **all physical camera work remains strictly read-only**. Do not stage or flash experimental images to the arriving body.
 
-## 1. Target Body Identification (Fill On Arrival — Read-Only)
+## 1. Target Body Identification (Observed 2026-12-25 — Read-Only)
 | Field | Value | Rule |
 |---|---|---|
-| Model | `DMC-GM1` (strictly exclude `DMC-GM1S`, `DMC-GM5`) | Verify against [Panasonic GM1 download listing](https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/fts/dl/gm1.html) (check for separate `GM1EF-A` package) |
-| Region / Variant | *Pending physical arrival* | Stop on unsupported variant or uncertain identity |
-| Installed Firmware | Expected `v1.1` (pinned official `GM1__V11.bin` SHA-256 `3e8b4aab...30d90`) | Stop on version mismatch |
-| Service State | *Pending physical arrival* | Record without assuming another owner's service-entry state transfers |
-| Serial / Body ID | *Keep private (record offline under `build/`)* | Never commit identifiers or dumps |
+| Model | `DMC-GM1` (confirmed physically on bottom plate; not `DMC-GM1S` or `DMC-GM5`) | Matches [Panasonic GM1 download listing](https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/fts/dl/gm1.html) (not `GM1EF-A`) |
+| Region / Variant | Japanese domestic body (Japanese bottom-plate labeling & stock menus) | Same market variant studied by `vendor/lumix-firmware-research` |
+| Installed Firmware | Displayed `Ver. 1.1` (internal revision `0110` vs. `0111` pending `DMW-USBC1` readback) | Pinned official `GM1__V11.bin` SHA-256 `3e8b4aab...30d90` |
+| Service State | Normal consumer mode (clean Lumix-logo shutdown, no persistent yellow `!` triangle) | Temporary service-mode entry required for `04da:2370` once USB cable arrives |
+| Serial / Body ID | *Kept private offline (never committed to git)* | Never commit identifiers or dumps |
 
 ## 2. Independent Recovery & Service Options
 | Option | Status | What Must Already Work | Evidence / Blocker |

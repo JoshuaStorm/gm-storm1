@@ -94,21 +94,21 @@ fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
     }
     let style = MonoTextStyle::new(&FONT_9X15_BOLD, Rgb888::new(218, 230, 240));
     let _ = Text::new("LUMIX GM1 CONTROLS", Point::new(24, 35), style).draw(&mut c);
-    // Rough rear-view body layout: shutter/dial at upper right, D-pad and
-    // surrounding controls on the right edge, with Fn controls below the screen.
+    // Physical DMC-GM1 control layout: top-plate Fn1 & Shutter at upper right;
+    // rear-right column has Playback, rotary Control Dial around the 4-way D-pad +
+    // MENU/SET, and Q.MENU / DEL + DISP. below (GM1 has no separate dial-push switch).
     let controls = [
-        ("SHUTTER HALF", 916, 102, 150, 30),
-        ("DIAL PUSH", 916, 143, 150, 30),
-        ("DIAL TURN", 916, 181, 150, 30),
-        ("PLAYBACK", 916, 219, 150, 30),
-        ("UP", 970, 260, 56, 26),
-        ("LEFT", 916, 290, 50, 26),
-        ("MENU/SET", 970, 290, 56, 26),
-        ("RIGHT", 1030, 290, 50, 26),
-        ("DOWN", 970, 320, 56, 26),
-        ("DISPLAY", 916, 358, 150, 30),
-        ("FN1", 328, 598, 150, 30),
-        ("FN2 / Q.MENU", 500, 598, 220, 30),
+        ("FN1 (TOP)", 750, 20, 146, 30),
+        ("SHUTTER HALF", 916, 20, 150, 30),
+        ("PLAYBACK", 916, 118, 150, 30),
+        ("DIAL TURN", 916, 166, 150, 30),
+        ("UP", 970, 214, 56, 26),
+        ("LEFT", 916, 244, 50, 26),
+        ("MENU/SET", 970, 244, 56, 26),
+        ("RIGHT", 1030, 244, 50, 26),
+        ("DOWN", 970, 274, 56, 26),
+        ("Q.MENU / DEL", 916, 322, 150, 30),
+        ("DISP.", 916, 366, 150, 30),
     ];
     for (label, x, y, width, height) in controls {
         let highlight_label = active.map(|name| match name {
@@ -116,8 +116,9 @@ fn demo_frame(screen: &[u8], active: Option<&str>) -> Vec<u8> {
             "DPAD DOWN" => "DOWN",
             "DPAD LEFT" => "LEFT",
             "DPAD RIGHT" => "RIGHT",
-            "HOLD FN1" => "FN1",
-            "HOLD DISPLAY" => "DISPLAY",
+            "FN1" | "HOLD FN1" => "FN1 (TOP)",
+            "FN2 / Q.MENU" => "Q.MENU / DEL",
+            "DISPLAY" | "HOLD DISPLAY" => "DISP.",
             "REAR DIAL LEFT" | "REAR DIAL RIGHT" => "DIAL TURN",
             _ => name,
         });
@@ -6065,19 +6066,23 @@ mod tests {
         sim.framebuffer().save_png(&shot).unwrap();
         assert!(shot.is_file());
 
-        // Return to Live View and verify 1-click RearDialPush cycles C1 -> C2
+        // Return to Live View and verify physical GM1 top-plate Fn1 press cycles C1 -> C2
         sim.press_button(PhysicalButton::Playback);
         sim.press_button(PhysicalButton::Playback);
         assert_eq!(sim.view_model().active_slot, 0);
         let hash_c1 = sim.framebuffer().pixel_hash();
 
-        sim.press_button(PhysicalButton::RearDialPush);
+        sim.press_button(PhysicalButton::Fn1);
         assert_eq!(sim.view_model().active_slot, 1);
         assert_ne!(sim.framebuffer().pixel_hash(), hash_c1);
 
-        // Verify 1-tap on top-left LUT badge cycles C2 -> C3
-        sim.tap(60, 20);
+        // Legacy C-ABI RearDialPush alias still cycles C2 -> C3
+        sim.press_button(PhysicalButton::RearDialPush);
         assert_eq!(sim.view_model().active_slot, 2);
+
+        // Verify 1-tap on top-left LUT badge cycles C3 -> C4
+        sim.tap(60, 20);
+        assert_eq!(sim.view_model().active_slot, 3);
     }
 
     #[test]
