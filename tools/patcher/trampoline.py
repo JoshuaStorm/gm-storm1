@@ -30,8 +30,11 @@ def encode_arm_abs_jump(target_addr: int) -> bytes:
 
 
 CODE_CAVE_BASE = 0x002D2000
-COLD_BOOT_STUB_ADDR = 0x0033FE00  # 512 B below stock .bss (0x00340000), above payload end
-IPC_REG_STUB_ADDR = 0x0033FE40    # Disjoint from 44-byte cold-boot stub (0x0033FE00..0x0033FE2C)
+# Hardware-proven 92-byte zero pad in stock .rodata (0x00293674..0x002936d0, zero refs):
+# already copied by stock 0x020c and evicted to unified L2 before main(), so it can safely
+# execute DCCMVAU+ICIALLU+DSB+ISB over CODE_CAVE (0x002d2000..0x00340000) before any cave code runs.
+COLD_BOOT_STUB_ADDR = 0x00293674
+IPC_REG_STUB_ADDR = 0x0033FE40    # Inside CODE_CAVE; made I-cache coherent by COLD_BOOT_STUB_ADDR flush
 STOCK_MAIN_ADDR = 0x00005D68
 STOCK_MAIN_ORIG_HEX = "10b500f0f8f80849"  # push {r4, lr}; bl 0x5f5e; ldr r1, [pc, #0x20]
 STOCK_MAIN_CALLEE_THUMB = 0x00005F5E | 1
@@ -74,19 +77,36 @@ def encode_ipc_register_bridge(
 
 
 def encode_cold_boot_bridge(call_arm_fn: int | None = None) -> bytes:
-    """Encodes an ARMv7-A cold-boot bridge for stock `main()` (`0x00005d68`).
+    """Encodes a cache-coherent ARMv7-A cold-boot bridge for stock `main()` (`0x00005d68`).
 
-    Replays the displaced 8-byte Thumb-2 prologue (`push {r4, lr}; bl 0x5f5e; ldr r1, =0x199fa8`)
-    and resumes stock `main()` at `0x00005d70 | 1`.
+    Cleans D-cache to PoU (`DCCMVAU`) over all 440 KiB of `CODE_CAVE` (`0x002d2000..0x00340000`)
+    and invalidates I-cache (`ICIALLU` + `DSB` + `ISB`) so code copied by stock `0x020c` is
+    100% instruction-fetch coherent on physical Cortex-A9 silicon, then replays the displaced
+    8-byte Thumb-2 prologue (`push {r4, lr}; bl 0x5f5e; ldr r1, =0x199fa8`) and resumes `0x5d70 | 1`.
 
-    - `call_arm_fn is None` (Stage 0 `cold_boot_passthrough`, 32 B): zero `LUT_ARENA` access.
-    - `call_arm_fn` set (Stage 1 `cold_boot_init`, 44 B): calls `call_arm_fn()` in ARM mode
-      before `blx 0x5f5f`, then resumes stock `main()` at `0x5d71`.
+    - `call_arm_fn is None` (Stage 0 `cold_boot_passthrough`, 80 B): zero `LUT_ARENA` access.
+    - `call_arm_fn` set (Stage 1 `cold_boot_init`, 92 B): calls `call_arm_fn()` in ARM mode
+      after cache sync and before `blx 0x5f5f`, then resumes stock `main()` at `0x5d71`.
     """
+    cache_sync = (
+        0xE92D4010,  # push {r4, lr}
+        0xE3A0082D,  # mov  r0, #0x2d0000
+        0xE3800A02,  # orr  r0, r0, #0x2000  -> 0x002d2000
+        0xE3A01834,  # mov  r1, #0x340000
+        0xEE070F3B,  # mcr  p15, 0, r0, c7, c11, 1  (DCCMVAU)
+        0xE2800020,  # add  r0, r0, #32
+        0xE1500001,  # cmp  r0, r1
+        0x3AFFFFFB,  # blo  -5
+        0xF57FF04F,  # dsb  sy
+        0xE3A00000,  # mov  r0, #0
+        0xEE070F15,  # mcr  p15, 0, r0, c7, c5, 0   (ICIALLU)
+        0xF57FF04F,  # dsb  sy
+        0xF57FF06F,  # isb  sy
+    )
     if call_arm_fn is None:
         return struct.pack(
-            "<8I",
-            0xE92D4010,  # push {r4, lr}
+            "<20I",
+            *cache_sync,
             0xE59FC008,  # ldr  ip, [pc, #8]   ; STOCK_MAIN_CALLEE_THUMB
             0xE12FFF3C,  # blx  ip
             0xE59F1004,  # ldr  r1, [pc, #4]   ; STOCK_MAIN_LITERAL_R1
@@ -98,8 +118,8 @@ def encode_cold_boot_bridge(call_arm_fn: int | None = None) -> bytes:
     if (call_arm_fn & 3) != 0:
         raise ValueError(f"ARM cold-boot target 0x{call_arm_fn:08x} must be 4-byte aligned")
     return struct.pack(
-        "<11I",
-        0xE92D4010,  # push {r4, lr}
+        "<23I",
+        *cache_sync,
         0xE59FC010,  # ldr  ip, [pc, #16]  ; call_arm_fn
         0xE12FFF3C,  # blx  ip
         0xE59FC00C,  # ldr  ip, [pc, #12]  ; STOCK_MAIN_CALLEE_THUMB
@@ -200,7 +220,7 @@ def apply_hook_trampolines(
 
         if spec.get("kind") in ("cold_boot_bridge", "ipc_register_bridge"):
             stub_addr = int(spec["stub_addr"])
-            if CODE_CAVE_BASE + len(payload) > stub_addr:
+            if stub_addr >= CODE_CAVE_BASE and CODE_CAVE_BASE + len(payload) > stub_addr:
                 raise ValueError(
                     f"Payload end 0x{CODE_CAVE_BASE + len(payload):08x} overlaps bridge stub 0x{stub_addr:08x}"
                 )

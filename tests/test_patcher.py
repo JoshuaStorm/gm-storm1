@@ -59,11 +59,11 @@ class TestSyntheticCave(unittest.TestCase):
         words[30] = 0x002D4000  # synthetic gm1_cold_start
         payload = struct.pack("<45I", *words)
 
-        # Stage 0 passthrough: 32-byte bridge at 0x0033FE00
+        # Stage 0 passthrough: 80-byte cache-coherent bridge at 0x00293674
         p0, r0 = trampoline.apply_hook_trampolines(bytes(arm), payload, ["cold_boot_passthrough"])
         self.assertEqual([r["name"] for r in r0], ["cold_boot_passthrough"])
-        self.assertEqual(r0[0]["stub_bytes"], 32)
-        self.assertEqual(r0[0]["stub_end"], trampoline.COLD_BOOT_STUB_ADDR + 32)
+        self.assertEqual(r0[0]["stub_bytes"], 80)
+        self.assertEqual(r0[0]["stub_end"], trampoline.COLD_BOOT_STUB_ADDR + 80)
         self.assertEqual(
             p0[trampoline.STOCK_MAIN_ADDR : trampoline.STOCK_MAIN_ADDR + 8],
             trampoline.encode_thumb2_abs_jump_to_arm(
@@ -71,12 +71,12 @@ class TestSyntheticCave(unittest.TestCase):
             ),
         )
 
-        # Stage 1 init: 44-byte bridge embedding word 30 (gm1_cold_start)
+        # Stage 1 init: 92-byte cache-coherent bridge embedding word 30 (gm1_cold_start)
         p1, r1 = trampoline.apply_hook_trampolines(bytes(arm), payload, ["cold_boot_init"])
-        self.assertEqual(r1[0]["stub_bytes"], 44)
+        self.assertEqual(r1[0]["stub_bytes"], 92)
         self.assertEqual(r1[0]["call_arm_fn"], "0x002d4000")
         self.assertEqual(
-            struct.unpack_from("<I", p1, trampoline.COLD_BOOT_STUB_ADDR + 0x1C)[0],
+            struct.unpack_from("<I", p1, trampoline.COLD_BOOT_STUB_ADDR + 0x4C)[0],
             0x002D4000,
         )
 
@@ -105,7 +105,7 @@ class TestSyntheticCave(unittest.TestCase):
         )
 
     def test_stage_presets_cover_phase_c_progression(self) -> None:
-        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2"))
+        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a"))
         self.assertTrue(build_fw.STAGE_PRESETS["0a"]["arm_only"])
         self.assertEqual(build_fw.STAGE_PRESETS["0a"]["hook_names"], [])
         self.assertTrue(build_fw.STAGE_PRESETS["0b"]["arm_only"])
@@ -123,6 +123,22 @@ class TestSyntheticCave(unittest.TestCase):
             build_fw.STAGE_PRESETS["2"]["hook_names"],
             ["cold_boot_init", "ipc_register_0x8013"],
         )
+        self.assertFalse(build_fw.STAGE_PRESETS["3a"]["arm_only"])
+        self.assertTrue(build_fw.STAGE_PRESETS["3a"]["mn103_isp_lut_bridge"])
+
+        import mn103_bridge  # type: ignore
+
+        stub_default = mn103_bridge.encode_mn103_isp_lut_bridge()
+        stub_slot3 = mn103_bridge.encode_mn103_isp_lut_bridge(slot=3)
+        self.assertGreater(len(stub_slot3), len(stub_default))
+        self.assertLessEqual(len(stub_slot3), mn103_bridge.MN103_BRIDGE_ENVELOPE)
+        jmp5 = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_CONSTRUCTOR_TAIL_SITE, mn103_bridge.MN103_BRIDGE_ADDR
+        )
+        self.assertEqual(len(jmp5), 5)
+        self.assertEqual(jmp5[0], 0xDC)
+        with self.assertRaises(ValueError):
+            mn103_bridge.encode_mn103_isp_lut_bridge(slot=15)
 
 
 @unittest.skipUnless(firmware_artifacts_available(), SKIP_REASON)
