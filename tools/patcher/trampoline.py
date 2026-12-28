@@ -31,11 +31,46 @@ def encode_arm_abs_jump(target_addr: int) -> bytes:
 
 CODE_CAVE_BASE = 0x002D2000
 COLD_BOOT_STUB_ADDR = 0x0033FE00  # 512 B below stock .bss (0x00340000), above payload end
+IPC_REG_STUB_ADDR = 0x0033FE40    # Disjoint from 44-byte cold-boot stub (0x0033FE00..0x0033FE2C)
 STOCK_MAIN_ADDR = 0x00005D68
 STOCK_MAIN_ORIG_HEX = "10b500f0f8f80849"  # push {r4, lr}; bl 0x5f5e; ldr r1, [pc, #0x20]
 STOCK_MAIN_CALLEE_THUMB = 0x00005F5E | 1
 STOCK_MAIN_LITERAL_R1 = 0x00199FA8
 STOCK_MAIN_RESUME_THUMB = 0x00005D70 | 1
+STOCK_TASK1_TAIL_ADDR = 0x00007FB0
+STOCK_TASK1_TAIL_ORIG_HEX = "bde8104002f044b8"  # pop.w {r4, lr}; b.w 0xa040
+STOCK_IPC_REGISTER_THUMB = 0x000154AC | 1
+STOCK_TASK1_LOOP_THUMB = 0x0000A040 | 1
+IPC_SERVICE_ID_GM1_STORM1 = 0x8013
+
+
+def encode_ipc_register_bridge(
+    callback_arm_fn: int,
+    service_id: int = IPC_SERVICE_ID_GM1_STORM1,
+) -> bytes:
+    """Encodes a 40-byte ARMv7-A bridge for stock uITRON Task 1 tail (`0x00007fb0`).
+
+    Runs right after Task 1's stock `register_ipc_handler(0x8012, 0x00030b4f)`:
+    calls stock `0x000154ac(service_id, callback_arm_fn)` (Thumb), replays the displaced
+    `pop {r4, lr}`, and branches to stock Task 1 loop `0x0000a040 | 1` (Thumb).
+    """
+    if (callback_arm_fn & 3) != 0:
+        raise ValueError(f"ARM IPC callback 0x{callback_arm_fn:08x} must be 4-byte aligned")
+    if not (0x8001 <= service_id <= 0x8013):
+        raise ValueError(f"IPC class-2 service_id 0x{service_id:04x} outside 0x8001..=0x8013")
+    return struct.pack(
+        "<10I",
+        0xE59F0010,  # ldr  r0, [pc, #16]  ; service_id (0x8013)
+        0xE59F1010,  # ldr  r1, [pc, #16]  ; callback_arm_fn (word 45)
+        0xE59FC010,  # ldr  ip, [pc, #16]  ; STOCK_IPC_REGISTER_THUMB (0x000154ad)
+        0xE12FFF3C,  # blx  ip             ; register_ipc_handler(0x8013, callback)
+        0xE8BD4010,  # pop  {r4, lr}       ; displaced 0x7fb0
+        0xE59FF008,  # ldr  pc, [pc, #8]   ; STOCK_TASK1_LOOP_THUMB (0x0000a041)
+        service_id,
+        callback_arm_fn,
+        STOCK_IPC_REGISTER_THUMB,
+        STOCK_TASK1_LOOP_THUMB,
+    )
 
 
 def encode_cold_boot_bridge(call_arm_fn: int | None = None) -> bytes:
@@ -105,6 +140,14 @@ HOOK_TABLE: dict[str, dict] = {
         "dispatch_word_idx": 30,  # gm1_cold_start
         "description": "Stage 1 opt-in main() cold-start bridge (0x00005d68 -> gm1_cold_start -> stock 0x5f5e -> 0x5d70)",
     },
+    "ipc_register_0x8013": {
+        "patch_addr": STOCK_TASK1_TAIL_ADDR,
+        "expected_orig_hex": STOCK_TASK1_TAIL_ORIG_HEX,
+        "kind": "ipc_register_bridge",
+        "stub_addr": IPC_REG_STUB_ADDR,
+        "dispatch_word_idx": 45,  # gm1_ipc_native_callback
+        "description": "Opt-in uITRON Task 1 tail bridge (0x00007fb0 -> register_ipc_handler(0x8013, gm1_ipc_native_callback) -> 0xa040)",
+    },
     # Stock 0x26b1a initializes tables. Its caller supplies no verified frame
     # arguments. Never replace it with a pointer/length or frame callback.
 }
@@ -122,7 +165,7 @@ def apply_hook_trampolines(
     """
     if len(payload) < 48:
         raise ValueError("Payload too short for GM1_DISPATCH table")
-    word_count = min(len(payload) // 4, 45)
+    word_count = min(len(payload) // 4, 46)
     words = struct.unpack_from(f"<{word_count}I", payload, 0)
     if words[0] != 0x53545231:
         raise ValueError(f"Invalid GM1_DISPATCH magic: 0x{words[0]:08x}")
@@ -155,7 +198,7 @@ def apply_hook_trampolines(
             "description": spec["description"],
         }
 
-        if spec.get("kind") == "cold_boot_bridge":
+        if spec.get("kind") in ("cold_boot_bridge", "ipc_register_bridge"):
             stub_addr = int(spec["stub_addr"])
             if CODE_CAVE_BASE + len(payload) > stub_addr:
                 raise ValueError(
@@ -167,7 +210,11 @@ def apply_hook_trampolines(
                 if idx >= len(words):
                     raise ValueError(f"Payload too short for dispatch word {idx}")
                 call_arm_fn = words[idx]
-            stub = encode_cold_boot_bridge(call_arm_fn)
+            if spec["kind"] == "cold_boot_bridge":
+                stub = encode_cold_boot_bridge(call_arm_fn)
+            else:
+                assert call_arm_fn is not None
+                stub = encode_ipc_register_bridge(call_arm_fn)
             stub_end = stub_addr + len(stub)
             if stub_end > 0x00340000:
                 raise ValueError(f"Bridge stub end 0x{stub_end:08x} exceeds CODE_CAVE limit 0x00340000")

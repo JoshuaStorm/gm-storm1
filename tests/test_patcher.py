@@ -86,6 +86,24 @@ class TestSyntheticCave(unittest.TestCase):
                 bytes(arm), payload, ["cold_boot_passthrough", "cold_boot_init"]
             )
 
+        # ipc_register_0x8013 (0x00007fb0 -> 0x0033FE40) composes cleanly with cold_boot_init
+        arm[trampoline.STOCK_TASK1_TAIL_ADDR : trampoline.STOCK_TASK1_TAIL_ADDR + 8] = (
+            bytes.fromhex(trampoline.STOCK_TASK1_TAIL_ORIG_HEX)
+        )
+        words46 = words + [0x002D5000]  # synthetic word 45 (gm1_ipc_native_callback)
+        payload46 = struct.pack("<46I", *words46)
+        p2, r2 = trampoline.apply_hook_trampolines(
+            bytes(arm), payload46, ["cold_boot_init", "ipc_register_0x8013"]
+        )
+        self.assertEqual([r["name"] for r in r2], ["cold_boot_init", "ipc_register_0x8013"])
+        self.assertEqual(r2[1]["stub_addr"], "0x0033fe40")
+        self.assertEqual(r2[1]["stub_bytes"], 40)
+        self.assertEqual(r2[1]["call_arm_fn"], "0x002d5000")
+        self.assertEqual(
+            struct.unpack_from("<II", p2, trampoline.IPC_REG_STUB_ADDR + 0x18),
+            (0x8013, 0x002D5000),
+        )
+
 
 @unittest.skipUnless(firmware_artifacts_available(), SKIP_REASON)
 class TestFirmwarePatcher(unittest.TestCase):
