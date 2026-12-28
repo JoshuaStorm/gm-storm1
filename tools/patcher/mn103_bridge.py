@@ -1,0 +1,246 @@
+"""Hardware-verified Panasonic MN103 (AM33/2.0) Stage 3a IPC -> ISP 3D LUT bridge.
+
+Places a self-contained MN103 stub in the verified free 4 KiB NOR envelope
+``0x40830000..0x40831000`` (100% ``0xFF`` in stock GM1 v1.1 ``00_program`` and
+disjoint from ``gm1-v11-luts.json``), hooking ``0x7BD9BEAB`` (``02_program2``
+Task 29 ISP color-record constructor tail).
+
+On each Task 29 color-record construction:
+1. Executes stock ``native_constructor_tail`` (``0x7BDA5482``) verbatim.
+2. Validates normal task context (``*(0x8050) == 0``) and the 5,856-byte ISP
+   parent struct using the exact guards from ``gm1_lut_record_apply.S``.
+3. If the dedicated 4 KiB uncached IPC mailbox (``0x931FF000..0x93200000``,
+   aliasing ARM WBWA ``0x331FF000..0x33200000`` at the top of ``LUT_ARENA``)
+   does not yet hold ``STR1`` (``0x53545231``), sends a non-blocking 12-byte
+   packet ``[IPC_CMD_EXPORT_GM1_ISP_LUT (7), 0x931FF040, 0x931FF000]`` to ARM
+   service ``0x8013`` via stock ``0x7BC15CD5`` (``mn103_ipc_send``, timeout 0)
+   and polls ``*(0x931FF004) == 0x53545231`` for at most 200,000 iterations.
+4. When ARM has replied ``STR1`` with ``status == 0``, copies the 2,284-byte
+   canonical 8-bank ``9x9x9`` table at ``0x931FF040`` into ``parent + 2736``
+   via stock ``native_banked_copy`` (``0x7BD9A58A``) and enables ISP mode 7.
+5. Restores all registers + PSW and jumps to ``0x7BD9BEB2``.
+"""
+
+from __future__ import annotations
+
+import struct
+
+MN103_BRIDGE_ADDR = 0x40830000
+MN103_BRIDGE_ENVELOPE = 0x1000  # 4 KiB free 0xFF NOR window in 00_program
+
+MN103_CONSTRUCTOR_TAIL_SITE = 0x7BD9BEAB  # offset 0x19BEAB in 02_program2
+MN103_CONSTRUCTOR_TAIL_RETURN = 0x7BD9BEB2
+MN103_NATIVE_CONSTRUCTOR_TAIL = 0x7BDA5482
+MN103_NATIVE_BANKED_COPY = 0x7BD9A58A
+MN103_IPC_SEND = 0x7BC15CD5
+
+IPC_SERVICE_STORM1 = 0x00008013
+IPC_CMD_SELECT_SLOT = 5
+IPC_CMD_EXPORT_GM1_ISP_LUT = 7
+IPC_MAGIC_STR1 = 0x53545231
+
+# Uncached MN103 view of top 4 KiB of LUT_ARENA (ARM WBWA 0x331FF000..0x33200000)
+MN103_MBOX_REPLY = 0x931FF000  # 8 B: [status, STR1]
+MN103_MBOX_PKT = 0x931FF010    # 12 B: [cmd, arg, reply_ptr]
+MN103_MBOX_SLOT = 0x931FF020   # 8 B: optional [IPC_CMD_SELECT_SLOT, slot]
+MN103_MBOX_LUT = 0x931FF040    # 2,284 B canonical 8-bank 9x9x9 ISP LUT
+
+POLL_MAX_ITERS = 500_000
+
+
+def _call_rel32(pc: int, target: int, regs_mask: int, frame_bytes: int) -> bytes:
+    rel = (target - pc) & 0xFFFFFFFF
+    return b"\xdd" + struct.pack("<IBB", rel, regs_mask, frame_bytes)
+
+
+def _jmp_rel32(pc: int, target: int) -> bytes:
+    rel = (target - pc) & 0xFFFFFFFF
+    return b"\xdc" + struct.pack("<I", rel)
+
+
+def encode_mn103_jmp5(site_addr: int, target_addr: int) -> bytes:
+    """Encode a 5-byte AM33 ``jmp rel32`` (``0xDC <i32>``)."""
+    return _jmp_rel32(site_addr, target_addr)
+
+
+def encode_mn103_isp_lut_bridge(
+    base_addr: int = MN103_BRIDGE_ADDR, slot: int | None = None
+) -> bytes:
+    """Encode the Stage 3a MN103 -> ARM ``0x8013`` ISP LUT bridge stub."""
+    if slot is not None and not (0 <= slot < 15):
+        raise ValueError(f"slot must be in 0..14, got {slot}")
+    buf = bytearray()
+    fixups_bra16: list[tuple[int, str]] = []  # (offset of 0xCC, label)
+    fixups_br8: list[tuple[int, str]] = []    # (offset of cond opcode, label)
+    labels: dict[str, int] = {}
+
+    def emit(b: bytes) -> None:
+        buf.extend(b)
+
+    def pc() -> int:
+        return base_addr + len(buf)
+
+    def label(name: str) -> None:
+        labels[name] = len(buf)
+
+    def emit_bra16(target_label: str) -> None:
+        fixups_bra16.append((len(buf), target_label))
+        emit(b"\xcc\x00\x00")
+
+    def emit_skip_bra16(skip_cond_op: int, target_label: str) -> None:
+        # Inverted short branch (+5 skips 2B cond + 3B bra16)
+        emit(bytes([skip_cond_op, 5]))
+        emit_bra16(target_label)
+
+    def emit_br8(cond_op: int, target_label: str) -> None:
+        fixups_br8.append((len(buf), target_label))
+        emit(bytes([cond_op, 0]))
+
+    # 1. Exact prologue from hardware-verified lut_gm1_constructor_tail_wrapper
+    emit(b"\xf8\xfe\xe8")       # add -24, sp
+    emit(b"\xcf\xf8")           # movm [d2,d3,a2,a3,other], (sp)
+    emit(b"\xf2\xe7")           # mov psw, d3
+    emit(b"\x4e\x34")           # mov d3, (52, sp)
+    emit(b"\x43\x38")           # mov a0, (56, sp)  ; save 64B native ctx ptr
+    emit(b"\x5b\x34")           # mov (52, sp), d3
+    emit(b"\xf2\xff")           # mov d3, psw
+    emit(b"\xce\xf8")           # movm (sp), [d2,d3,a2,a3,other]
+    emit(b"\xcf\xf8")           # movm [d2,d3,a2,a3,other], (sp)
+    emit(_call_rel32(pc(), MN103_NATIVE_CONSTRUCTOR_TAIL, 0xF0, 36))
+    emit(b"\xf2\xe7")           # mov psw, d3
+    emit(b"\xcf\x08")           # movm [other], (sp)
+    emit(b"\x4e\x54")           # mov d3, (84, sp)  ; saved PSW; ctx is at (88, sp)
+
+    # 2. Validate normal context (0x8050 == 0) and 5,856-byte ISP parent struct
+    emit(b"\x30\x50\x80")       # mov (0x8050), d0
+    emit(b"\xa0\x00")           # cmp 0, d0
+    emit_skip_bra16(0xC8, "tail_return")  # beq +5; bra16 tail_return
+
+    emit(b"\x5d\x58")           # mov (88, sp), a1  ; a1 = 64B ctx
+    emit(b"\x94")               # mov a1, a0
+    emit(b"\xf1\xd0")           # mov a0, d0
+    emit(b"\xfc\xc8" + struct.pack("<I", 0x70000000))  # cmp 0x70000000, d0
+    emit_skip_bra16(0xC6, "tail_return")  # bcc +5; bra16 tail_return
+    emit(b"\xfc\xc8" + struct.pack("<I", 0x70FFFFC0))  # cmp 0x70FFFFC0, d0
+    emit_skip_bra16(0xC7, "tail_return")  # bls +5; bra16 tail_return
+
+    emit(b"\xf8\x25\x24")       # mov (36, a1), a1  ; a1 = 5856B parent
+    emit(b"\x94")               # mov a1, a0        ; a0 = parent
+    emit(b"\x92")               # mov a0, a2        ; a2 = parent (preserved across calls)
+    emit(b"\xf1\xd0")           # mov a0, d0
+    emit(b"\xf8\xe0\x03")       # and 3, d0
+    emit_skip_bra16(0xC8, "tail_return")
+    emit(b"\xf1\xd0")           # mov a0, d0
+    emit(b"\xfc\xc8" + struct.pack("<I", 0x70000000))
+    emit_skip_bra16(0xC6, "tail_return")
+    emit(b"\xfc\xc8" + struct.pack("<I", 0x70FFE920))
+    emit_skip_bra16(0xC7, "tail_return")
+
+    emit(b"\xfa\x00\x88\x0a")   # mov (2696, a0), d0
+    emit(b"\xa0\x01")           # cmp 1, d0
+    emit_skip_bra16(0xC7, "tail_return")  # bls +5; bra16 tail_return
+    emit(b"\xfa\x04\xa4\x0a")   # mov (2724, a0), d1
+    emit(b"\xa1")               # cmp d0, d1
+    emit_skip_bra16(0xC8, "tail_return")  # beq +5; bra16 tail_return
+    emit(b"\xfa\x60\x8c\x0a")   # movhu (2700, a0), d0
+    emit(b"\xfa\xc8\x80\x00")   # cmp 128, d0
+    emit_br8(0xC8, "parent_valid")        # beq parent_valid
+    emit(b"\xfa\xc8\x83\x00")   # cmp 131, d0
+    emit_skip_bra16(0xC8, "tail_return")  # beq +5; bra16 tail_return
+
+    label("parent_valid")
+    # 3. Fast path: if ARM already populated STR1 at 0x931FF004, reuse cached table
+    emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_REPLY + 4))  # mov (0x931FF004), d0
+    emit(b"\xfc\xc8" + struct.pack("<I", IPC_MAGIC_STR1))        # cmp STR1, d0
+    emit_skip_bra16(0xC9, "have_lut")                            # bne +5; bra16 have_lut
+
+    # 4. Zero reply mailbox [0x931FF000..0x931FF008]
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_REPLY))      # mov 0x931FF000, a0
+    emit(b"\x00")                                                # clr d0
+    emit(b"\x60\x50\x60")                                        # mov d0,(a0); inc4 a0; mov d0,(a0)
+
+    if slot is not None:
+        # Optional fire-and-forget IPC_CMD_SELECT_SLOT (5) queued before EXPORT_GM1_ISP_LUT
+        emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_SLOT))   # mov 0x931FF020, a0
+        emit(bytes([0x80, IPC_CMD_SELECT_SLOT]))                 # mov 5, d0
+        emit(b"\x60\x50")                                        # mov d0,(a0); inc4 a0
+        emit(bytes([0x80, slot]))                                # mov slot, d0
+        emit(b"\x60")                                            # mov d0,(a0)
+        emit(b"\xfc\xcc" + struct.pack("<I", IPC_SERVICE_STORM1))
+        emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_SLOT))
+        emit(b"\x85\x08")                                        # mov 8, d1
+        emit(b"\x95\x00")                                        # mov 0, a1
+        emit(_call_rel32(pc(), MN103_IPC_SEND, 0xF0, 24))
+
+    # Write 12B EXPORT_GM1_ISP_LUT packet at 0x931FF010
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_PKT))        # mov 0x931FF010, a0
+    emit(bytes([0x80, IPC_CMD_EXPORT_GM1_ISP_LUT]))              # mov 7, d0
+    emit(b"\x60\x50")                                            # mov d0,(a0); inc4 a0
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_MBOX_LUT))        # mov 0x931FF040, d0
+    emit(b"\x60\x50")                                            # mov d0,(a0); inc4 a0
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_MBOX_REPLY))      # mov 0x931FF000, d0
+    emit(b"\x60")                                                # mov d0,(a0)
+
+    # Call stock mn103_ipc_send(0x8013, 0x931FF010, 12, timeout=0)
+    emit(b"\xfc\xcc" + struct.pack("<I", IPC_SERVICE_STORM1))    # mov 0x8013, d0
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_PKT))        # mov 0x931FF010, a0
+    emit(b"\x85\x0c")                                            # mov 12, d1
+    emit(b"\x95\x00")                                            # mov 0, a1 (non-blocking)
+    emit(_call_rel32(pc(), MN103_IPC_SEND, 0xF0, 24))
+    emit(b"\xa0\x00")                                            # cmp 0, d0
+    emit_br8(0xC9, "tail_return")                                # bne tail_return
+
+    # 5. Bounded poll for ARM reply[1] == STR1 (never blocks/hangs!)
+    emit(b"\xfc\xcd" + struct.pack("<I", POLL_MAX_ITERS))        # mov 200000, d1
+    label("poll_loop")
+    emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_REPLY + 4))  # mov (0x931FF004), d0
+    emit(b"\xfc\xc8" + struct.pack("<I", IPC_MAGIC_STR1))        # cmp STR1, d0
+    emit_br8(0xC8, "have_lut")                                   # beq have_lut
+    emit(b"\xfc\xc5\x01\x00\x00\x00")                            # sub 1, d1
+    emit_br8(0xC9, "poll_loop")                                  # bne poll_loop
+    emit_br8(0xCA, "tail_return")                                # bra tail_return
+
+    # 6. Check ARM status == 0, then upload 2,284B table via stock native_banked_copy
+    label("have_lut")
+    emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_REPLY))      # mov (0x931FF000), d0
+    emit(b"\xa0\x00")                                            # cmp 0, d0
+    emit_br8(0xC9, "tail_return")                                # bne tail_return
+
+    emit(b"\x98")                                                # mov a2, a0 (parent)
+    emit(b"\xfa\xd0\xb0\x0a")                                    # add 2736, a0
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_MBOX_LUT))        # mov 0x931FF040, a1
+    emit(_call_rel32(pc(), MN103_NATIVE_BANKED_COPY, 0xF0, 124))
+    emit(b"\x80\x07")                                            # mov 7, d0
+    emit(b"\xfa\x52\xa8\x0a")                                    # movbu d0, (2728, a2)
+    emit(b"\xfa\x12\xac\x0a")                                    # mov d0, (2732, a2)
+    emit(b"\x00")                                                # clr d0
+    emit(b"\xfa\x72\xaa\x0a")                                    # movhu d0, (2730, a2)
+    emit(b"\x2c\x83\x00")                                        # mov 131, d0
+    emit(b"\xfa\x72\x8c\x0a")                                    # movhu d0, (2700, a2)
+
+    # 7. Exact epilogue from hardware-verified lut_gm1_constructor_tail_wrapper
+    label("tail_return")
+    emit(b"\x5b\x54")           # mov (84, sp), d3
+    emit(b"\xf2\xff")           # mov d3, psw
+    emit(b"\xce\x08")           # movm (sp), [other]
+    emit(b"\xf8\xfe\x20")       # add 32, sp
+    emit(b"\xce\xf0")           # movm (sp), [d2,d3,a2,a3]
+    emit(b"\xf8\xfe\x18")       # add 24, sp
+    emit(_jmp_rel32(pc(), MN103_CONSTRUCTOR_TAIL_RETURN))
+
+    # Patch branch displacements
+    for off, target_label in fixups_bra16:
+        disp = labels[target_label] - off
+        if not (-32768 <= disp <= 32767):
+            raise ValueError(f"bra16 out of range for {target_label}: {disp}")
+        struct.pack_into("<h", buf, off + 1, disp)
+
+    for off, target_label in fixups_br8:
+        disp = labels[target_label] - off
+        if not (-128 <= disp <= 127):
+            raise ValueError(f"br8 out of range for {target_label}: {disp}")
+        struct.pack_into("<b", buf, off + 1, disp)
+
+    if len(buf) > MN103_BRIDGE_ENVELOPE:
+        raise ValueError(f"MN103 bridge exceeds 4 KiB envelope: {len(buf)} bytes")
+    return bytes(buf)

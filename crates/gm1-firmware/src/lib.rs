@@ -11,6 +11,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 }
 
 mod camera;
+pub mod gm1_isp_lut;
 mod peaking;
 pub use camera::*;
 use core::mem::MaybeUninit;
@@ -239,6 +240,7 @@ struct FirmwareRuntime {
     metadata: [u8; gm1_ui_core::shooting::META_BYTES],
     has_metadata: bool,
     last_saved_id: u32,
+    slot_baked: bool,
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -282,6 +284,7 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
             &mut rt.base_lut_33,
         );
     }
+    rt.slot_baked = true;
     rt.cached_17 = false;
     let studio = *rt.ui.studio();
     bake_grade_33(
@@ -1865,6 +1868,11 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         let start = addr_of_mut!(__bss_start);
         let bytes = addr_of_mut!(__bss_end) as usize - start as usize;
         start.write_bytes(0, bytes);
+        // Zero and flush the dedicated 64-byte IPC reply header at the top of LUT_ARENA so
+        // MN103 never observes stale STR1 across warm reboots.
+        let mbox = IPC_MAILBOX_ARM_BASE as *mut u8;
+        mbox.write_bytes(0, 64);
+        Armv7CacheControl.clean_dcache_range(mbox.cast_const(), 64);
     }
     gm1_storm1_entry()
 }
@@ -1877,16 +1885,24 @@ pub const IPC_CMD_CAPTURE_FRAME: u32 = 3;
 pub const IPC_CMD_PREVIEW_FRAME: u32 = 4;
 pub const IPC_CMD_SELECT_SLOT: u32 = 5;
 pub const IPC_CMD_SET_FALLBACK: u32 = 6;
+pub const IPC_CMD_EXPORT_GM1_ISP_LUT: u32 = 7;
 const IPC_INVALID: u32 = u32::MAX;
+/// Dedicated 4 KiB MN103<->ARM IPC mailbox at the top of `LUT_ARENA` (`0x331F_F000..0x3320_0000`),
+/// strictly above `.bss` (`0x3310_0000..~0x331F_0000`) and below `movie_pool1` (`0x3320_0000`).
+pub const IPC_MAILBOX_ARM_BASE: u32 = 0x331F_F000;
+pub const IPC_MAILBOX_ARM_END: u32 = 0x3320_0000;
 
-/// Translates an MN103 SDRAM address (`0x1000_0000..=0x1FFF_FFFF`) into the cached ARMv7-A WBWA
-/// window (`0x3000_0000..=0x3FFF_FFFF`), matching stock `03_armcode` `FUN_0000823a` and `0x0000a04c`.
-/// Rejects null/unaligned pointers, out-of-window addresses, and any pointer inside `pool10`
-/// (`0x3300_0000..0x3320_0000`, covering both `gm1-v11-luts.json` low backing and `LUT_ARENA`).
+/// Translates an MN103 SDRAM address (`0x1000_0000..=0x1FFF_FFFF` cached or
+/// `0x9000_0000..=0x9FFF_FFFF` uncached alias) into the cached ARMv7-A WBWA window
+/// (`0x3000_0000..=0x3FFF_FFFF`), matching stock `03_armcode` `FUN_0000823a` and `0x0000a04c`.
+/// Rejects null/unaligned pointers, out-of-window addresses, and any pointer inside protected
+/// `pool10` (`0x3300_0000..0x331F_F000`, covering `gm1-v11-luts.json` low backing and `.bss`),
+/// while permitting the dedicated 4 KiB IPC mailbox at `0x331F_F000..0x3320_0000`.
 pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
-    let arm_addr = if (raw_addr & 0xF000_0000) == 0x1000_0000 {
+    let top = raw_addr & 0xF000_0000;
+    let arm_addr = if top == 0x1000_0000 || top == 0x9000_0000 {
         (raw_addr & 0x0FFF_FFFF) + 0x3000_0000
-    } else if (raw_addr & 0xF000_0000) == 0x3000_0000 {
+    } else if top == 0x3000_0000 {
         raw_addr
     } else {
         return None;
@@ -1894,7 +1910,7 @@ pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
     if (arm_addr & 3) != 0 {
         return None;
     }
-    if arm_addr >= 0x3300_0000 && arm_addr < 0x3320_0000 {
+    if arm_addr >= 0x3300_0000 && arm_addr < IPC_MAILBOX_ARM_BASE {
         return None;
     }
     Some(arm_addr)
@@ -1962,6 +1978,37 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
                 ShellMode::StockFallbackMode
             };
             arg
+        }
+        IPC_CMD_EXPORT_GM1_ISP_LUT => {
+            let Some(arm_addr) = translate_mn103_to_arm_sdram(arg) else {
+                return IPC_INVALID;
+            };
+            let Some(end_addr) = arm_addr.checked_add(gm1_isp_lut::GM1_ISP_LUT_BYTES as u32) else {
+                return IPC_INVALID;
+            };
+            if end_addr > 0x4000_0000
+                || (arm_addr >= IPC_MAILBOX_ARM_BASE && end_addr > IPC_MAILBOX_ARM_END)
+                || (arm_addr < 0x3300_0000 && end_addr > 0x3300_0000)
+            {
+                return IPC_INVALID;
+            }
+            let Some(_lease) = RuntimeLease::acquire() else {
+                return BUSY;
+            };
+            let rt = runtime_mut();
+            if rt.ui.shell_mode == ShellMode::StockFallbackMode {
+                return 1;
+            }
+            if !rt.slot_baked {
+                rebake_active_slot(rt, true);
+            }
+            let out = &mut *(arm_addr as usize as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_BYTES]);
+            gm1_isp_lut::pack_gm1_isp_lut(&rt.working_lut_33, out, arg);
+            Armv7CacheControl.clean_dcache_range(
+                arm_addr as usize as *const u8,
+                gm1_isp_lut::GM1_ISP_LUT_BYTES,
+            );
+            0
         }
         _ => IPC_INVALID,
     }
@@ -2601,8 +2648,12 @@ mod tests {
     #[test]
     fn ipc_dispatch_allowlist_and_address_translation() {
         assert_eq!(translate_mn103_to_arm_sdram(0x1400_0040), Some(0x3400_0040));
+        assert_eq!(translate_mn103_to_arm_sdram(0x9400_0040), Some(0x3400_0040));
         assert_eq!(translate_mn103_to_arm_sdram(0x3320_0000), Some(0x3320_0000));
-        // Reject null, low RAM, unaligned, NOR/MMIO, and all of pool10 (0x1300_xxxx..0x131F_xxxx / 0x3300_xxxx..0x331F_xxxx)
+        // Dedicated 4 KiB IPC mailbox at top of LUT_ARENA (0x331F_F000..0x3320_0000) is permitted.
+        assert_eq!(translate_mn103_to_arm_sdram(0x931F_F000), Some(0x331F_F000));
+        assert_eq!(translate_mn103_to_arm_sdram(0x931F_F040), Some(0x331F_F040));
+        // Reject null, low RAM, unaligned, NOR/MMIO, and protected pool10 (0x3300_0000..0x331F_F000)
         assert_eq!(translate_mn103_to_arm_sdram(0), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x002d_2000), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x1400_0002), None);
@@ -2610,7 +2661,7 @@ mod tests {
         assert_eq!(translate_mn103_to_arm_sdram(0x1300_0000), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x1310_0040), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x3300_0040), None);
-        assert_eq!(translate_mn103_to_arm_sdram(0x331F_FFFC), None);
+        assert_eq!(translate_mn103_to_arm_sdram(0x331F_EFFC), None);
 
         unsafe {
             assert_eq!(gm1_ipc_dispatch(IPC_CMD_PING, 0), DISPATCH_MAGIC);

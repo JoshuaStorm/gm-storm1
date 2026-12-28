@@ -297,6 +297,8 @@ def build_firmware(
     patch_hooks: bool = False,
     hook_names: list[str] | None = None,
     arm_only: bool = False,
+    mn103_isp_lut_bridge: bool = False,
+    mn103_slot: int | None = None,
 ) -> dict:
     if not OFFICIAL_FW.is_file():
         raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
@@ -340,6 +342,41 @@ def build_firmware(
             program_prefix = program_full[:BANK_PRESERVING_PREFIX]
             guires_plain = (base_out / "guires.bin").read_bytes()
             program2_plain = (base_out / "program2.bin").read_bytes()
+            mn103_bridge_info: dict | None = None
+            if mn103_isp_lut_bridge:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                import mn103_bridge  # type: ignore
+
+                prog_mut = bytearray(program_prefix)
+                p2_mut = bytearray(program2_plain)
+                stub_off = mn103_bridge.MN103_BRIDGE_ADDR - 0x40000000
+                env_end = stub_off + mn103_bridge.MN103_BRIDGE_ENVELOPE
+                if prog_mut[stub_off:env_end] != b"\xff" * mn103_bridge.MN103_BRIDGE_ENVELOPE:
+                    raise ValueError(
+                        f"MN103 bridge envelope 0x{mn103_bridge.MN103_BRIDGE_ADDR:08x} is not erased 0xFF"
+                    )
+                if prog_mut[0x5C5B40] != 0x00:
+                    raise ValueError("Unsigned update policy byte 0x5c5b40 is not 0x00")
+                stub = mn103_bridge.encode_mn103_isp_lut_bridge(slot=mn103_slot)
+                prog_mut[stub_off : stub_off + len(stub)] = stub
+
+                hook_off = mn103_bridge.MN103_CONSTRUCTOR_TAIL_SITE - 0x7BC00000
+                jmp5 = mn103_bridge.encode_mn103_jmp5(
+                    mn103_bridge.MN103_CONSTRUCTOR_TAIL_SITE, mn103_bridge.MN103_BRIDGE_ADDR
+                )
+                prev_bytes = bytes(p2_mut[hook_off : hook_off + 5])
+                p2_mut[hook_off : hook_off + 5] = jmp5
+                program_prefix = bytes(prog_mut)
+                program2_plain = bytes(p2_mut)
+                mn103_bridge_info = {
+                    "stub_addr": f"0x{mn103_bridge.MN103_BRIDGE_ADDR:08x}",
+                    "stub_bytes": len(stub),
+                    "hook_site": f"0x{mn103_bridge.MN103_CONSTRUCTOR_TAIL_SITE:08x}",
+                    "prev_bytes": prev_bytes.hex(),
+                    "patch_bytes": jmp5.hex(),
+                }
+        else:
+            mn103_bridge_info = None
 
         # Inject GM-STORM1 ARMv7-A payload into 03_armcode.decoded.bin, apply any opt-in
         # hooks, and extend the stock boot loader's NOR->RAM copy limit (`0x025c`) to cover
@@ -432,6 +469,7 @@ def build_firmware(
             "boot_copy_end_patch": boot_copy_patch,
         },
         "hooks": applied_hooks,
+        "mn103_bridge": mn103_bridge_info,
         "components": {
             name: {"bytes": len(data), "sha256": sha256_hex(data)}
             for name, data in ordered_plains.items()
@@ -465,7 +503,14 @@ STAGE_PRESETS: dict[str, dict] = {
     "2": {
         "arm_only": False,
         "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
+        "mn103_isp_lut_bridge": False,
         "description": "Stage 2: Full 4-component gm1-v11-luts (low pool10) + live GM-STORM1 ARM runtime (upper pool10)",
+    },
+    "3a": {
+        "arm_only": False,
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
+        "mn103_isp_lut_bridge": True,
+        "description": "Stage 3a: Full 4-component + MN103 0x40830000 -> ARM 0x8013 live GM-STORM1 9x9x9 ISP LUT bridge",
     },
 }
 
@@ -496,15 +541,23 @@ def main() -> int:
         action="store_true",
         help="Stage-0 safe package: emit only 03_armcode, leaving MN103 program/guires/program2 untouched on flash",
     )
+    parser.add_argument(
+        "--slot",
+        type=int,
+        default=None,
+        help="Optional GM-STORM1 recipe slot (0..14) to select in Stage 3a MN103 bridge (e.g. 3=AcrosMono)",
+    )
     args = parser.parse_args()
     if args.stage is not None:
         preset = STAGE_PRESETS[args.stage]
         selected_hooks = list(preset["hook_names"]) if preset["hook_names"] else None
         arm_only = bool(preset["arm_only"])
+        mn103_isp_lut_bridge = bool(preset.get("mn103_isp_lut_bridge", False))
         patch_hooks = False
     else:
         selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
         arm_only = args.arm_only
+        mn103_isp_lut_bridge = False
         patch_hooks = args.patch_hooks
     build_firmware(
         args.out_dir,
@@ -512,6 +565,8 @@ def main() -> int:
         patch_hooks=patch_hooks,
         hook_names=selected_hooks,
         arm_only=arm_only,
+        mn103_isp_lut_bridge=mn103_isp_lut_bridge,
+        mn103_slot=args.slot,
     )
     return 0
 
