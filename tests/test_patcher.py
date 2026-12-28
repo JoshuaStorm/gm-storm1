@@ -104,6 +104,26 @@ class TestSyntheticCave(unittest.TestCase):
             (0x8013, 0x002D5000),
         )
 
+    def test_stage_presets_cover_phase_c_progression(self) -> None:
+        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2"))
+        self.assertTrue(build_fw.STAGE_PRESETS["0a"]["arm_only"])
+        self.assertEqual(build_fw.STAGE_PRESETS["0a"]["hook_names"], [])
+        self.assertTrue(build_fw.STAGE_PRESETS["0b"]["arm_only"])
+        self.assertEqual(
+            build_fw.STAGE_PRESETS["0b"]["hook_names"],
+            ["cold_boot_passthrough", "ipc_register_0x8013"],
+        )
+        self.assertTrue(build_fw.STAGE_PRESETS["1"]["arm_only"])
+        self.assertEqual(
+            build_fw.STAGE_PRESETS["1"]["hook_names"],
+            ["cold_boot_init", "ipc_register_0x8013"],
+        )
+        self.assertFalse(build_fw.STAGE_PRESETS["2"]["arm_only"])
+        self.assertEqual(
+            build_fw.STAGE_PRESETS["2"]["hook_names"],
+            ["cold_boot_init", "ipc_register_0x8013"],
+        )
+
 
 @unittest.skipUnless(firmware_artifacts_available(), SKIP_REASON)
 class TestFirmwarePatcher(unittest.TestCase):

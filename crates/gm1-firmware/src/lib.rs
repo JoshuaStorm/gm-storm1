@@ -1875,6 +1875,8 @@ pub const IPC_CMD_COLD_START: u32 = 1;
 pub const IPC_CMD_LIVE_FRAME: u32 = 2;
 pub const IPC_CMD_CAPTURE_FRAME: u32 = 3;
 pub const IPC_CMD_PREVIEW_FRAME: u32 = 4;
+pub const IPC_CMD_SELECT_SLOT: u32 = 5;
+pub const IPC_CMD_SET_FALLBACK: u32 = 6;
 const IPC_INVALID: u32 = u32::MAX;
 
 /// Translates an MN103 SDRAM address (`0x1000_0000..=0x1FFF_FFFF`) into the cached ARMv7-A WBWA
@@ -1934,6 +1936,33 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             };
             gm1_preview_frame(ptr as usize as *const CameraFrame)
         }
+        IPC_CMD_SELECT_SLOT => {
+            if arg >= 15 {
+                return IPC_INVALID;
+            }
+            let Some(_lease) = RuntimeLease::acquire() else {
+                return BUSY;
+            };
+            let rt = runtime_mut();
+            rt.ui.config.active_slot = arg as u8;
+            rebake_active_slot(rt, true);
+            arg
+        }
+        IPC_CMD_SET_FALLBACK => {
+            if arg > 1 {
+                return IPC_INVALID;
+            }
+            let Some(_lease) = RuntimeLease::acquire() else {
+                return BUSY;
+            };
+            let rt = runtime_mut();
+            rt.ui.shell_mode = if arg == 0 {
+                ShellMode::CustomShellActive
+            } else {
+                ShellMode::StockFallbackMode
+            };
+            arg
+        }
         _ => IPC_INVALID,
     }
 }
@@ -1941,11 +1970,17 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
 /// Native GM1 `03_armcode` IPC callback adapter (dispatch word 45), matching stock `0x00024376`
 /// (`dispatch_ipc_msg`) `blx handler(payload_ptr, payload_len)` ABI for service ID `0x8013`.
 ///
-/// Expects an 8-byte little-endian `[cmd: u32, arg: u32]` payload in the queued IPC object and
-/// forwards `(cmd, arg)` to `gm1_ipc_dispatch`.
+/// Accepts either:
+/// - 8-byte fire-and-forget packet `[cmd: u32, arg: u32]`, or
+/// - 12-byte synchronous packet `[cmd: u32, arg: u32, reply_ptr_mn103: u32]`: when
+///   `reply_ptr_mn103 != 0`, validates & translates it into cached ARM SDRAM, writes
+///   `[status: u32, DISPATCH_MAGIC: u32]` after dispatch, and cleans D-cache (`DCCMVAC`) so
+///   MN103 polling `reply[1] == 0x53545231` sees the result coherently without an ARM->MN103 IRQ.
 ///
 /// # Safety
 /// `payload_ptr` must be readable for `payload_len` bytes when non-null and `payload_len >= 8`.
+/// When `payload_len >= 12` and `reply_ptr_mn103 != 0`, the translated address must point to 8
+/// writable bytes of caller-owned shared SDRAM outside `pool10`.
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".text.gm1_ipc_native_callback")]
 pub unsafe extern "C" fn gm1_ipc_native_callback(payload_ptr: *const u32, payload_len: u32) -> u32 {
@@ -1954,7 +1989,27 @@ pub unsafe extern "C" fn gm1_ipc_native_callback(payload_ptr: *const u32, payloa
     }
     let cmd = payload_ptr.read();
     let arg = payload_ptr.add(1).read();
-    gm1_ipc_dispatch(cmd, arg)
+    let reply_arm = if payload_len >= 12 {
+        let raw_reply = payload_ptr.add(2).read();
+        if raw_reply != 0 {
+            let Some(translated) = translate_mn103_to_arm_sdram(raw_reply) else {
+                return IPC_INVALID;
+            };
+            Some(translated)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let status = gm1_ipc_dispatch(cmd, arg);
+    if let Some(arm_addr) = reply_arm {
+        let dst = arm_addr as usize as *mut u32;
+        dst.write_volatile(status);
+        dst.add(1).write_volatile(DISPATCH_MAGIC);
+        Armv7CacheControl.clean_dcache_range(dst.cast::<u8>(), 8);
+    }
+    status
 }
 
 /// C-ABI entry hook invoked from firmware trampoline. Initializes static runtime state.
@@ -2520,6 +2575,26 @@ mod tests {
         assert_eq!(
             unsafe { gm1_ipc_dispatch(IPC_CMD_COLD_START, 0) },
             DISPATCH_MAGIC
+        );
+        assert_eq!(unsafe { gm1_ipc_dispatch(IPC_CMD_SELECT_SLOT, 3) }, 3);
+        assert_eq!(unsafe { runtime_mut().ui.config.active_slot }, 3);
+        assert_eq!(
+            unsafe { gm1_ipc_dispatch(IPC_CMD_SELECT_SLOT, 15) },
+            IPC_INVALID
+        );
+        assert_eq!(unsafe { gm1_ipc_dispatch(IPC_CMD_SET_FALLBACK, 1) }, 1);
+        assert_eq!(
+            unsafe { runtime_mut().ui.shell_mode },
+            ShellMode::StockFallbackMode
+        );
+        assert_eq!(unsafe { gm1_ipc_dispatch(IPC_CMD_SET_FALLBACK, 0) }, 0);
+        assert_eq!(
+            unsafe { runtime_mut().ui.shell_mode },
+            ShellMode::CustomShellActive
+        );
+        assert_eq!(
+            unsafe { gm1_ipc_dispatch(IPC_CMD_SET_FALLBACK, 2) },
+            IPC_INVALID
         );
     }
 

@@ -596,19 +596,24 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             (1 << 18) | (1 << 19),
         )
 
-        # 4. Dispatch a live 0x8013 PING packet through stock ring_poll (0x00024028).
+        # 4. Dispatch a live 12-byte 0x8013 PING packet with synchronous reply mailbox through ring_poll.
+        mu.mem_map(ARM_SDRAM_WINDOW_BASE, ARENA_SIZE)
+        reply_arm = ARM_SDRAM_WINDOW_BASE + 0x800
+        reply_mn103 = 0x14000800
+        mu.mem_write(reply_arm, struct.pack("<II", 0, 0))
         cb_returns: list[int] = []
 
         def on_after_blx(uc: Uc, _addr: int, _size: int, _ud: object) -> None:
             cb_returns.append(uc.reg_read(UC_ARM_REG_R0))
 
         mu.hook_add(UC_HOOK_CODE, on_after_blx, begin=0x000243AE, end=0x000243AE)
-        mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 12))
-        mu.mem_write(0x93F01118, struct.pack("<HHII", 0x8013, 8, 0, 0))
+        mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 16))
+        mu.mem_write(0x93F01118, struct.pack("<HHIII", 0x8013, 12, 0, 0, reply_mn103))
         mu.reg_write(UC_ARM_REG_SP, sp_init)
         mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
         mu.emu_start(0x00024028 | 1, SENTINEL_THUMB_LR & ~1)
         self.assertEqual(cb_returns, [0x53545231])
+        self.assertEqual(struct.unpack("<II", mu.mem_read(reply_arm, 8)), (0x53545231, 0x53545231))
         self.assertEqual(arena_touches, [], "Task 1 0x8013 auto-register + PING must not touch LUT_ARENA")
 
 
