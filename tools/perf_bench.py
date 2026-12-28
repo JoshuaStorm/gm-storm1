@@ -108,6 +108,9 @@ class ArmProfiler:
         self.mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.mu.mem_map(CODE_BASE, CODE_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
+        # Stub Panasonic stock UniPhier L1+L2 clean-invalidate (0x00030af0) with Thumb `bx lr`.
+        self.mu.mem_map(0x00030000, 0x1000)
+        self.mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
         self.mu.mem_map(CALLER_BASE, ARENA_SIZE)
         self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)
         self.mu.mem_write(CODE_BASE, self.payload)
@@ -193,6 +196,7 @@ def live_preview_benchmarks(payload_path: Path) -> list[dict]:
         if word & INSN_DCCMVAC_MASK == INSN_DCCMVAC_VAL:
             pc = CODE_BASE + offset
             prof.mu.hook_add(UC_HOOK_CODE, clean, begin=pc, end=pc)
+    prof.mu.ctl_remove_cache(CODE_BASE, CODE_BASE + CODE_SIZE)
 
     results = []
     for name, event, x, y in (("hud", -1, 0, 0), ("peaking", 3, 540, 22)):

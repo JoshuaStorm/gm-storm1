@@ -251,3 +251,116 @@ def encode_mn103_isp_lut_bridge(
     if len(buf) > MN103_BRIDGE_ENVELOPE:
         raise ValueError(f"MN103 bridge exceeds 4 KiB envelope: {len(buf)} bytes")
     return bytes(buf)
+
+
+# Stage 3b pre-baked 6-recipe bank (`0xB31FB000 + (style - 1) * 0x900` for Photo Styles 1..6)
+MN103_STAGE3B_BANK_BASE = 0xB31FB000
+MN103_STAGE3B_BANK_STRIDE = 0x900
+
+
+def encode_mn103_stage3b_photo_style_bridge(base_addr: int = MN103_BRIDGE_ADDR) -> bytes:
+    """Encode Stage 3b MN103 bridge: Photo Style 0 = Stock, 1..6 = ARM-baked GM-STORM1 recipes."""
+    buf = bytearray()
+    fixups_bra16: list[tuple[int, str]] = []
+    fixups_br8: list[tuple[int, str]] = []
+    labels: dict[str, int] = {}
+
+    def emit(b: bytes) -> None:
+        buf.extend(b)
+
+    def pc() -> int:
+        return base_addr + len(buf)
+
+    def label(name: str) -> None:
+        labels[name] = len(buf)
+
+    def emit_bra16(target_label: str) -> None:
+        fixups_bra16.append((len(buf), target_label))
+        emit(b"\xcc\x00\x00")
+
+    def emit_skip_bra16(skip_cond_op: int, target_label: str) -> None:
+        emit(bytes([skip_cond_op, 5]))
+        emit_bra16(target_label)
+
+    def emit_br8(cond_op: int, target_label: str) -> None:
+        fixups_br8.append((len(buf), target_label))
+        emit(bytes([cond_op, 0]))
+
+    # 1. Exact prologue from hardware-verified lut_gm1_constructor_tail_wrapper
+    emit(b"\xf8\xfe\xe8\xcf\xf8\xf2\xe7\x4e\x34\x43\x38\x5b\x34\xf2\xff\xce\xf8\xcf\xf8")
+    emit(_call_rel32(pc(), MN103_NATIVE_CONSTRUCTOR_TAIL, 0xF0, 36))
+    emit(b"\xf2\xe7\xcf\x08\x4e\x54")
+
+    # 2. Validate normal context (0x8050 == 0), 64B ctx, and 5,856B ISP parent
+    emit(b"\x30\x50\x80\xa0\x00")
+    emit_skip_bra16(0xC8, "tail_return")
+
+    emit(b"\x5d\x58\x94\xf1\xd0")  # a1 = ctx, a0 = ctx, d0 = ctx
+    emit(b"\xfc\xc8" + struct.pack("<I", 0x70000000))
+    emit_skip_bra16(0xC6, "tail_return")
+    emit(b"\xfc\xc8" + struct.pack("<I", 0x70FFFFC0))
+    emit_skip_bra16(0xC7, "tail_return")
+
+    # Verify ARM finished pre-baking the 6-recipe bank (STR1 at 0xB31FF004 and status == 0)
+    emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_REPLY + 4))
+    emit(b"\xfc\xc8" + struct.pack("<I", IPC_MAGIC_STR1))
+    emit_skip_bra16(0xC8, "tail_return")
+    emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_REPLY))
+    emit(b"\xa0\x00")
+    emit_skip_bra16(0xC8, "tail_return")
+
+    # Validate 5,856B ISP parent = *(36, ctx) -> a2
+    emit(b"\x5d\x58\xf8\x25\x24\x94\x92")  # a1 = parent, a0 = parent, a2 = parent
+    emit(b"\xf1\xd0\xf8\xe0\x03")
+    emit_skip_bra16(0xC8, "tail_return")
+    emit(b"\xf1\xd0\xfc\xc8" + struct.pack("<I", 0x70000000))
+    emit_skip_bra16(0xC6, "tail_return")
+    emit(b"\xfc\xc8" + struct.pack("<I", 0x70FFE920))
+    emit_skip_bra16(0xC7, "tail_return")
+    emit(b"\xfa\x00\x88\x0a\xa0\x01")
+    emit_skip_bra16(0xC7, "tail_return")
+    emit(b"\xfa\x04\xa4\x0a\xa1")
+    emit_skip_bra16(0xC8, "tail_return")
+    emit(b"\xfa\x60\x8c\x0a\xfa\xc8\x80\x00")
+    emit_br8(0xC8, "parent_valid")
+    emit(b"\xfa\xc8\x83\x00")
+    emit_skip_bra16(0xC8, "tail_return")
+
+    label("parent_valid")
+    # 3. Read global GM1 Photo Style byte *(u8*)(0x70101252) (verified from 0x4020F4EB &
+    #    gm1_lut_fixed_style.S: 0=Standard -> stock, 1..6 -> ARM-baked GM-STORM1 recipes!)
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))  # movbu (0x70101252), d0
+    for style_idx in range(1, 7):
+        next_lbl = f"chk_{style_idx + 1}" if style_idx < 6 else "tail_return"
+        emit(bytes([0xA0, style_idx]))  # cmp style_idx, d0
+        emit_br8(0xC9, next_lbl)        # bne next_lbl
+        table_addr = MN103_STAGE3B_BANK_BASE + (style_idx - 1) * MN103_STAGE3B_BANK_STRIDE
+        emit(b"\xfc\xdd" + struct.pack("<I", table_addr))  # mov table_addr, a1
+        emit_br8(0xCA, "do_apply")
+        if style_idx < 6:
+            label(next_lbl)
+
+    label("do_apply")
+    emit(b"\x98\xfa\xd0\xb0\x0a")  # mov a2, a0; add 2736, a0
+    emit(_call_rel32(pc(), MN103_NATIVE_BANKED_COPY, 0xF0, 124))
+    emit(b"\x80\x07\xfa\x52\xa8\x0a\xfa\x12\xac\x0a\x00\xfa\x72\xaa\x0a\x2c\x83\x00\xfa\x72\x8c\x0a")
+
+    label("tail_return")
+    emit(b"\x5b\x54\xf2\xff\xce\x08\xf8\xfe\x20\xce\xf0\xf8\xfe\x18")
+    emit(_jmp_rel32(pc(), MN103_CONSTRUCTOR_TAIL_RETURN))
+
+    for off, target_label in fixups_bra16:
+        disp = labels[target_label] - off
+        if not (-32768 <= disp <= 32767):
+            raise ValueError(f"bra16 out of range for {target_label}: {disp}")
+        struct.pack_into("<h", buf, off + 1, disp)
+
+    for off, target_label in fixups_br8:
+        disp = labels[target_label] - off
+        if not (-128 <= disp <= 127):
+            raise ValueError(f"br8 out of range for {target_label}: {disp}")
+        struct.pack_into("<b", buf, off + 1, disp)
+
+    if len(buf) > MN103_BRIDGE_ENVELOPE:
+        raise ValueError(f"MN103 Stage 3b bridge exceeds 4 KiB envelope: {len(buf)} bytes")
+    return bytes(buf)
