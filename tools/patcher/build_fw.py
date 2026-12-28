@@ -443,10 +443,41 @@ def build_firmware(
     return manifest
 
 
+# Phase-C staged bring-up presets (strictly ordered from lowest to highest risk).
+STAGE_PRESETS: dict[str, dict] = {
+    "0a": {
+        "arm_only": True,
+        "hook_names": [],
+        "description": "Stage 0a: ARM-only inert CODE_CAVE + [0x025c] copy (zero hooks, zero MN103 edits)",
+    },
+    "0b": {
+        "arm_only": True,
+        "hook_names": ["cold_boot_passthrough", "ipc_register_0x8013"],
+        "description": "Stage 0b: ARM-only main() passthrough + Task 1 0x8013 registration (zero LUT_ARENA touch)",
+    },
+    "1": {
+        "arm_only": True,
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
+        "description": "Stage 1: ARM-only gm1_cold_start() in upper pool10 (0x33100000) + 0x8013 listener",
+    },
+    "2": {
+        "arm_only": False,
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
+        "description": "Stage 2: Full 4-component gm1-v11-luts (low pool10) + live GM-STORM1 ARM runtime (upper pool10)",
+    },
+}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build GM-STORM1 GM1__V11.bin firmware package")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--skip-cargo-build", action="store_true")
+    parser.add_argument(
+        "--stage",
+        choices=tuple(STAGE_PRESETS.keys()),
+        default=None,
+        help="Phase-C staged bring-up preset (0a, 0b, 1, 2); overrides --arm-only/--hooks",
+    )
     parser.add_argument(
         "--patch-hooks",
         action="store_true",
@@ -464,13 +495,21 @@ def main() -> int:
         help="Stage-0 safe package: emit only 03_armcode, leaving MN103 program/guires/program2 untouched on flash",
     )
     args = parser.parse_args()
-    selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
+    if args.stage is not None:
+        preset = STAGE_PRESETS[args.stage]
+        selected_hooks = list(preset["hook_names"]) if preset["hook_names"] else None
+        arm_only = bool(preset["arm_only"])
+        patch_hooks = False
+    else:
+        selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
+        arm_only = args.arm_only
+        patch_hooks = args.patch_hooks
     build_firmware(
         args.out_dir,
         skip_cargo_build=args.skip_cargo_build,
-        patch_hooks=args.patch_hooks,
+        patch_hooks=patch_hooks,
         hook_names=selected_hooks,
-        arm_only=args.arm_only,
+        arm_only=arm_only,
     )
     return 0
 

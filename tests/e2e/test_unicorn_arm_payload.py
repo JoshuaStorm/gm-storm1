@@ -1467,6 +1467,39 @@ class TestUnicornArmPayload(unittest.TestCase):
         # 4. LIVE_FRAME (cmd=2) with invalid/null pointer returns INVALID without faulting.
         self.assertEqual(self._call(ipc_dispatch, 2, 0), 0xFFFFFFFF)
 
+        # 5. SELECT_SLOT (cmd=5) & SET_FALLBACK (cmd=6) + 12-byte synchronous reply mailbox + DCCMVAC.
+        reply_arm = arm_base + 0x800
+        reply_mn103 = 0x14000800
+        self.mu.mem_write(reply_arm, struct.pack("<II", 0, 0))
+        # Reject reply_ptr inside pool10 before dispatching
+        self.mu.mem_write(pkt_addr, struct.pack("<III", 5, 2, 0x13100040))
+        self.assertEqual(self._call(ipc_native_cb, pkt_addr, 12), 0xFFFFFFFF)
+        # Valid 12-byte SELECT_SLOT(2) -> writes [2, STR1] to reply_arm
+        self.mu.mem_write(pkt_addr, struct.pack("<III", 5, 2, reply_mn103))
+        self.assertEqual(self._call(ipc_native_cb, pkt_addr, 12), 2)
+        self.assertEqual(struct.unpack("<II", self.mu.mem_read(reply_arm, 8)), (2, 0x53545231))
+        # Hook DCCMVAC only on the fast SET_FALLBACK calls (~50 insns, avoids slow Python hook on 33^3 rebake)
+        dccmvac_hits = [0]
+
+        def on_code(uc, address, size, _ud):
+            if size == 4:
+                w_op = struct.unpack("<I", uc.mem_read(address, 4))[0]
+                if (w_op & 0xFFFF0FFF) == 0xEE070F3A:
+                    dccmvac_hits[0] += 1
+
+        h_code = self.mu.hook_add(UC_HOOK_CODE, on_code)
+        self.mu.ctl_remove_cache(CODE_BASE, CODE_BASE + CODE_SIZE)
+        # SET_FALLBACK(1) -> StockFallbackMode, then SET_FALLBACK(0) -> CustomShellActive
+        self.mu.mem_write(pkt_addr, struct.pack("<III", 6, 1, reply_mn103))
+        self.assertEqual(self._call(ipc_native_cb, pkt_addr, 12), 1)
+        self.assertEqual(struct.unpack("<II", self.mu.mem_read(reply_arm, 8)), (1, 0x53545231))
+        self.assertGreaterEqual(dccmvac_hits[0], 1)
+        self.mu.mem_write(pkt_addr, struct.pack("<III", 6, 0, reply_mn103))
+        self.assertEqual(self._call(ipc_native_cb, pkt_addr, 12), 0)
+        self.assertEqual(self._call(ipc_dispatch, 5, 15), 0xFFFFFFFF)
+        self.assertEqual(self._call(ipc_dispatch, 6, 2), 0xFFFFFFFF)
+        self.mu.hook_del(h_code)
+
     def test_ext_extreme_rack_all_effects_and_modulation_yuyv_guard_bytes(self) -> None:
         import zlib
 
