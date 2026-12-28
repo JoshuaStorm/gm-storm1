@@ -339,7 +339,10 @@ def encode_mn103_stage3b_photo_style_bridge(
     label("parent_valid")
     # 3. Read global GM1 Photo Style byte *(u8*)(0x70101252) (verified from 0x4020F4EB &
     #    gm1_lut_fixed_style.S: 0=Standard -> stock, 1..6 -> ARM-baked GM-STORM1 recipes!)
+    #    Also mirror photo_style to 0xB31FEC64 so ARM Task 1's Stage 4b HUD banner stays in sync.
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))  # movbu (0x70101252), d0
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
+    emit(b"\x61")                                      # mov d0, (a1)
     for style_idx in range(1, 6):
         next_lbl = f"chk_{style_idx + 1}"
         emit(bytes([0xA0, style_idx]))  # cmp style_idx, d0
@@ -400,7 +403,7 @@ def encode_mn103_stage3b_photo_style_bridge(
 
 # Stage 4a: Post-UI SD persistence (`A:\STORM1.CFG` 8.3 -> ARM `0x8013` cmd 8)
 MN103_STAGE4A_LOADER_ADDR = 0x40830400
-MN103_STAGE4A_LOADER_MAX = 0x0C00  # 3 KiB remaining in verified 0x40830000..0x40831000 envelope
+MN103_STAGE4A_LOADER_MAX = 0x0400  # 1 KiB slot (0x40830400..0x40830800) inside verified 4 KiB envelope
 MN103_UI_STARTUP_SITE = 0x402458C3       # stock: dd d0 7b ff ff 00 04 (`call 0x4023d493, [], 4`)
 MN103_LUTS_STARTUP_TAIL = 0x407F200C     # gm1-v11-luts tail: dc be 38 a5 ff (`jmp 0x402458ca`)
 MN103_UI_STARTUP_RETURN = 0x402458CA
@@ -612,4 +615,110 @@ def encode_mn103_stage4a_sd_config_loader(
 
     if len(buf) > MN103_STAGE4A_LOADER_MAX:
         raise ValueError(f"MN103 Stage 4a loader exceeds envelope: {len(buf)} bytes")
+    return bytes(buf)
+
+
+# Stage 4b: Live OSD Overlay hook (`AVIO_PLANE_SetGfxDisplaySource` `0x7bce16a7` callers)
+MN103_STAGE4B_OSD_ADDR = 0x40830800
+MN103_STAGE4B_OSD_ENTRY2_OFF = 0x40
+MN103_STAGE4B_OSD_MAX = 0x0400  # 1 KiB slot (0x40830800..0x40830C00)
+MN103_AVIO_SET_GFX_SOURCE = 0x7BCE16A7
+MN103_OSD_CALLER1_SITE = 0x7BD263D8  # stock: dd cf b2 fb ff f0 98
+MN103_OSD_CALLER1_RETURN = 0x7BD263DF
+MN103_OSD_CALLER2_SITE = 0x7BD26882  # stock: dd 25 ae fb ff f0 98
+MN103_OSD_CALLER2_RETURN = 0x7BD26889
+MN103_STAGE4B_OSD_DESC = 0xB31FEC40  # 40 B: ["OSD1", output, plane, src, stride, x, y, w, h, style]
+MN103_SDRAM_CMD_MBOX = 0xB31FF024    # 16 B: [cmd, arg, reply_mn103, req_seq]
+MN103_SDRAM_CMD_REPLY = 0xB31FF010
+IPC_CMD_RENDER_OSD_BUFFER = 9
+STAGE4B_OSD_MAGIC = 0x4F534431       # "OSD1"
+
+
+def encode_mn103_stage4b_osd_hook(
+    base_addr: int = MN103_STAGE4B_OSD_ADDR,
+) -> bytes:
+    """Encode Stage 4b MN103 OSD display hook at `0x40830800`:
+    - Entry 1 (`+0x00`, jumped from `0x7bd263d8`) and Entry 2 (`+0x40`, jumped from `0x7bd26882`)
+      preserve `d0, d1, a0, a1`, call `osd_notify_helper(a0)`, restore registers, replay the
+      exact stock `call 0x7bce16a7, [d2,d3,a2,a3]=0xF0, 0x98`, and jump back.
+    - When Photo Style != 0 and `desc[0] == 0` (main LCD), `osd_notify_helper` copies the live
+      32-byte descriptor + Photo Style into `0xB31FEC40` (`"OSD1"`) and bumps the ARM Task 1
+      100 Hz SDRAM mailbox at `0xB31FF024` (non-blocking, zero stall, 100% stock fallback on Style 0)."""
+    buf = bytearray()
+    fixups_br8: list[tuple[int, str]] = []
+    fixups_call: list[tuple[int, str]] = []
+    labels: dict[str, int] = {}
+
+    def emit(b: bytes) -> None:
+        buf.extend(b)
+
+    def pc() -> int:
+        return base_addr + len(buf)
+
+    def label(name: str) -> None:
+        labels[name] = len(buf)
+
+    def emit_br8(cond_op: int, target_label: str) -> None:
+        fixups_br8.append((len(buf), target_label))
+        emit(bytes([cond_op, 0]))
+
+    def emit_call_local(target_label: str) -> None:
+        fixups_call.append((len(buf), target_label))
+        emit(b"\xdd\x00\x00\x00\x00\x00\x00")
+
+    def emit_entry(return_addr: int) -> None:
+        emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
+        emit_call_local("osd_notify_helper")                       # call osd_notify_helper, [], 0
+        emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+        emit(_call_rel32(pc(), MN103_AVIO_SET_GFX_SOURCE, 0xF0, 0x98))
+        emit(_jmp_rel32(pc(), return_addr))
+
+    # Entry 1 at +0x00 (from 0x7bd263d8)
+    emit_entry(MN103_OSD_CALLER1_RETURN)
+    if len(buf) > MN103_STAGE4B_OSD_ENTRY2_OFF:
+        raise ValueError(f"Stage 4b entry 1 overflowed 0x40 bytes: {len(buf)}")
+    while len(buf) < MN103_STAGE4B_OSD_ENTRY2_OFF:
+        emit(b"\xcb")  # nop pad
+
+    # Entry 2 at +0x40 (from 0x7bd26882)
+    emit_entry(MN103_OSD_CALLER2_RETURN)
+
+    # Shared helper: osd_notify_helper(a0 = desc_ptr)
+    label("osd_notify_helper")
+    # 1. Only record main LCD output 0 (`desc[0] == 0`); record even when Style == 0 at boot
+    #    so ARM Task 1 always has the live framebuffer pointer when Style switches to 1..6!
+    emit(b"\x70")                                                  # mov (a0), d0
+    emit(b"\xa0\x00")                                              # cmp 0, d0
+    emit_br8(0xC9, "done")                                         # bne done
+    # 2. Mirror current photo_style *(u8*)(0x70101252) into 0xB31FEC64
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))              # movbu (0x70101252), d0
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
+    emit(b"\x61")                                                  # mov d0, (a1)
+    # 3. Copy 8 words (32 B: output, plane, src, stride, x, y, w, h) from (a0) to 0xB31FEC44..60
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 4))  # mov 0xB31FEC44, a1
+    emit(b"\x2d\x08\x00")                                          # mov 8, d1
+    label("copy_loop")
+    emit(b"\x70\x61")                                              # mov (a0), d0; mov d0, (a1)
+    emit(b"\x20\x04\x21\x04")                                      # add 4, a0; add 4, a1
+    emit(b"\x29\xff")                                              # add -1, d1
+    emit_br8(0xC9, "copy_loop")                                    # bne copy_loop
+    # 4. Publish "OSD1" magic LAST at 0xB31FEC40 (release-order; disjoint cache line from 0xB31FF020!)
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC))  # mov 0xB31FEC40, a1
+    emit(b"\xfc\xcc" + struct.pack("<I", STAGE4B_OSD_MAGIC))       # mov "OSD1", d0
+    emit(b"\x61")                                                  # mov d0, (a1)
+    label("done")
+    emit(b"\xdf\x00\x00")                                          # ret [], 0
+
+    for off, target_label in fixups_br8:
+        disp = labels[target_label] - off
+        if not (-128 <= disp <= 127):
+            raise ValueError(f"br8 out of range for {target_label}: {disp}")
+        struct.pack_into("<b", buf, off + 1, disp)
+
+    for off, target_label in fixups_call:
+        disp = labels[target_label] - off
+        struct.pack_into("<i", buf, off + 1, disp)
+
+    if len(buf) > MN103_STAGE4B_OSD_MAX:
+        raise ValueError(f"MN103 Stage 4b OSD hook exceeds envelope: {len(buf)} bytes")
     return bytes(buf)

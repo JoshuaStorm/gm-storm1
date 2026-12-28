@@ -861,7 +861,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
 
         self.assertEqual(events[:3], [("reg", 0x8013, words[45]), ("a040",), ("sleep", 500)])
-        self.assertEqual(sleep_calls, [500, 50])
+        self.assertEqual(sleep_calls, [500, 30])
         self.assertEqual(mu.reg_read(UC_ARM_REG_R4), 0x11223344, "Task 1 r4 must be preserved")
         self.assertEqual(mu.reg_read(UC_ARM_REG_SP), sp_top, "Task 1 sp must be balanced")
         self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0x53545231))
@@ -872,6 +872,30 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertIn((0x331FB000, 0x5000), cln_calls)
         self.assertNotEqual(bytes(mu.mem_read(0x331FB000, 2284)), slot0_before, "Vivid bank must update to TriX400")
         self.assertNotEqual(bytes(mu.mem_read(0x331FB000 + 2 * 0x900, 2284)), slot2_before, "Monochrome bank must update to GameBoy1998")
+
+        # 4. Stage 4b: Verify live "OSD1" descriptor (0x331FEC40) renders 32px banner for BOTH
+        #    32-bit (720x480, stride=2880) and 16-bit (640x480, stride=1280) planes without
+        #    touching rows >= 32, and flushes exactly 32 * stride bytes via 0x00030AF2!
+        osd_arm = 0x34400000
+        mu.mem_map(osd_arm, 0x200000)
+        for idx, (w, h, stride, style) in enumerate([(720, 480, 2880, 1), (640, 480, 1280, 3)]):
+            mu.mem_write(osd_arm, b"\x55" * (stride * 40))
+            mu.mem_write(
+                0x331FEC40,
+                struct.pack("<10I", 0x4F534431, 0, 6, 0x14400000, stride, 0, 0, w, h, style),
+            )
+            cln_calls.clear()
+            mu.reg_write(UC_ARM_REG_R0, 9)  # IPC_CMD_RENDER_OSD_BUFFER
+            mu.reg_write(UC_ARM_REG_R1, 0xB31FEC40)
+            mu.reg_write(UC_ARM_REG_SP, sp_top)
+            mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR & ~1)
+            mu.emu_start(words[44], SENTINEL_THUMB_LR & ~1)
+            self.assertEqual(mu.reg_read(UC_ARM_REG_R0), w * 32)
+            self.assertIn((osd_arm, 32 * stride), cln_calls)
+            bar_data = bytes(mu.mem_read(osd_arm, 32 * stride))
+            below_data = bytes(mu.mem_read(osd_arm + 32 * stride, 8 * stride))
+            self.assertNotEqual(bar_data, b"\x55" * (32 * stride), f"Banner {idx} must draw HUD pixels")
+            self.assertEqual(below_data, b"\x55" * (8 * stride), f"Banner {idx} must not touch rows >= 32")
 
 
 if __name__ == "__main__":

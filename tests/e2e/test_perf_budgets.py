@@ -56,7 +56,8 @@ class TestArmPerfBudgets(unittest.TestCase):
 
         # Tightened post-optimization regression ceilings (ARMv7-A instruction counts)
         self.assertLess(metrics["workflow_1btn_iso_dial_tick"]["insns"], 10_000)
-        self.assertLess(metrics["workflow_hud_render_720x480"]["insns"], 650_000)
+        # 659k insns (< 0.85 ms @ 800 MHz) after adding Stage 4b live banner to gm1-ui-theme.
+        self.assertLess(metrics["workflow_hud_render_720x480"]["insns"], 675_000)
         self.assertLess(metrics["workflow_isp_lut_upload_10x10x10"]["insns"], 50_000)
         self.assertLess(metrics["workflow_slider_preview_10_fast"]["insns"], 70_000)
         self.assertLess(metrics["workflow_slider_rebake_33_and_solve"]["insns"], 700_000)

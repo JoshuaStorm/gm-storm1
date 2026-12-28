@@ -2079,8 +2079,102 @@ unsafe fn ipc_reload_stage3b_config(arm_addr: u32) -> u32 {
     0
 }
 
+/// Dedicated 40-byte Stage 4b live `AVIO_PLANE_SetGfxDisplaySource` descriptor staging buffer
+/// (`[magic="OSD1", output, plane, src_addr, stride, x, y, w, h, photo_style]`), strictly above
+/// `STORM1.CFG` (`0x331F_EA00..0x331F_EC00`) and below the IPC mailbox (`0x331F_F000`).
+pub const STAGE4B_OSD_DESC_ARM_BASE: u32 = 0x331F_EC40;
+const STAGE4B_OSD_DESC_MAGIC: u32 = 0x4F53_4431; // "OSD1"
+
+const fn translate_osd_fb_addr(raw_addr: u32) -> Option<u32> {
+    let top = raw_addr & 0xF000_0000;
+    let offset = raw_addr & 0x0FFF_FFFF;
+    let arm_addr = match top {
+        0x0000_0000 | 0x1000_0000 | 0x3000_0000 | 0x7000_0000 | 0x8000_0000 | 0x9000_0000
+        | 0xA000_0000 | 0xB000_0000 => offset + 0x3000_0000,
+        _ => return None,
+    };
+    // Reject ARM kernel/text/stacks (0x3000_0000..0x3060_0000) and protected pool10 (0x3300_0000..0x3320_0000).
+    if (arm_addr & 3) != 0
+        || offset < 0x0060_0000
+        || (offset >= 0x0300_0000 && offset < 0x0320_0000)
+    {
+        return None;
+    }
+    Some(arm_addr)
+}
+
 #[inline(never)]
 unsafe fn ipc_render_osd_buffer(arm_addr: u32) -> u32 {
+    if arm_addr == STAGE4B_OSD_DESC_ARM_BASE {
+        invalidate_l1_l2_sdram(arm_addr, 40);
+        let d = arm_addr as usize as *const u32;
+        let magic = core::ptr::read_volatile(d);
+        let output = core::ptr::read_volatile(d.add(1));
+        let src_addr = core::ptr::read_volatile(d.add(3));
+        let stride = core::ptr::read_volatile(d.add(4)) as usize;
+        let w = core::ptr::read_volatile(d.add(7)) as usize;
+        let h = core::ptr::read_volatile(d.add(8)) as usize;
+        let photo_style = core::ptr::read_volatile(d.add(9));
+        if magic != STAGE4B_OSD_DESC_MAGIC
+            || output != 0
+            || !(160..=1280).contains(&w)
+            || !(120..=960).contains(&h)
+            || stride > 4096
+            || stride < w * 2
+        {
+            return IPC_INVALID;
+        }
+        let bpp = if stride >= w * 4 { 4 } else { 2 };
+        let Some(fb_arm) = translate_osd_fb_addr(src_addr) else {
+            return IPC_INVALID;
+        };
+        let Some(total_bytes) = h.checked_mul(stride) else {
+            return IPC_INVALID;
+        };
+        if (fb_arm as u64) + (total_bytes as u64) > 0x4000_0000 {
+            return IPC_INVALID;
+        }
+        let Some(_lease) = RuntimeLease::acquire() else {
+            return BUSY;
+        };
+        let rt = runtime_mut();
+        let (style_label, recipe_label) = match photo_style {
+            1..=5 => {
+                let idx = (photo_style - 1) as usize;
+                let lut_idx = rt.ui.config.slots[idx].lut_index as usize;
+                let recipe_name = if lut_idx < FilmRecipe::ALL.len() {
+                    FilmRecipe::ALL[lut_idx].name()
+                } else {
+                    "CUSTOM"
+                };
+                let s_lbl = match photo_style {
+                    1 => "S1",
+                    2 => "S2",
+                    3 => "S3",
+                    4 => "S4",
+                    _ => "S5",
+                };
+                (s_lbl, recipe_name)
+            }
+            6 => ("C6", "GAMEBOY 1998"),
+            _ => return 0,
+        };
+        let bar_bytes = (h.min(gm1_ui_theme::LIVE_HUD_BANNER_HEIGHT) * stride) as u32;
+        let drawn = gm1_ui_theme::render_live_hud_banner(
+            fb_arm as usize as *mut u8,
+            w,
+            h,
+            stride,
+            bpp,
+            style_label,
+            recipe_label,
+        );
+        if drawn > 0 {
+            flush_l1_l2_sdram(fb_arm, bar_bytes);
+        }
+        return drawn;
+    }
+
     let dst = arm_addr as usize as *mut u32;
     if !valid_osd(dst) || !camera::external(dst.cast(), OSD_BYTES) {
         return IPC_INVALID;
@@ -2324,7 +2418,20 @@ unsafe fn task1_mailbox_loop() -> u32 {
             }
         }
 
-        if sleep_ms(50) != 0 {
+        // 3. Stage 4b persistent live HUD top banner: whenever MN103 has recorded the live
+        //    AVIO_PLANE_SetGfxDisplaySource descriptor ("OSD1" at 0x331FEC40) and Photo Style
+        //    is 1..=6 (at 0x331FEC64), continuously refresh the 32px top banner at ~33 Hz so
+        //    Panasonic's stock GUI redraws cannot wipe it out. Standard (0) stops drawing.
+        invalidate_l1_l2_sdram(STAGE4B_OSD_DESC_ARM_BASE, 64);
+        let osd_desc = STAGE4B_OSD_DESC_ARM_BASE as *const u32;
+        if core::ptr::read_volatile(osd_desc) == STAGE4B_OSD_DESC_MAGIC {
+            let style = core::ptr::read_volatile(osd_desc.add(9));
+            if (1..=6).contains(&style) {
+                ipc_render_osd_buffer(STAGE4B_OSD_DESC_ARM_BASE);
+            }
+        }
+
+        if sleep_ms(30) != 0 {
             return 0;
         }
     }
