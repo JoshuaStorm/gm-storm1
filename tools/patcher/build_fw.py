@@ -293,6 +293,7 @@ def build_firmware(
     out_dir: Path,
     skip_cargo_build: bool = False,
     patch_hooks: bool = False,
+    hook_names: list[str] | None = None,
 ) -> dict:
     if not OFFICIAL_FW.is_file():
         raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
@@ -336,23 +337,28 @@ def build_firmware(
         guires_plain = (base_out / "guires.bin").read_bytes()
         program2_plain = (base_out / "program2.bin").read_bytes()
 
-        # Inject GM-STORM1 ARMv7-A payload into 03_armcode.decoded.bin and extend the
-        # stock boot loader's NOR->RAM copy limit (`0x025c`) so CODE_CAVE is loaded into RAM.
+        # Inject GM-STORM1 ARMv7-A payload into 03_armcode.decoded.bin, apply any opt-in
+        # hooks, and extend the stock boot loader's NOR->RAM copy limit (`0x025c`) to cover
+        # both CODE_CAVE payload and any emitted bridge stubs.
         armcode_orig = (DECODED_DIR / "03_armcode.decoded.bin").read_bytes()
         armcode_patched, inject_offset, cave_max = inject_payload_into_armcode(
             armcode_orig, payload, symbols
         )
-        armcode_patched, boot_copy_patch = extend_arm_boot_copy_end(
-            armcode_patched, inject_offset + len(payload)
-        )
         applied_hooks: list[dict] = []
-        if patch_hooks:
+        if patch_hooks or hook_names is not None:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import trampoline  # type: ignore
 
             armcode_patched, applied_hooks = trampoline.apply_hook_trampolines(
-                armcode_patched, payload
+                armcode_patched, payload, hook_names=hook_names
             )
+        boot_copy_target_end = max(
+            [inject_offset + len(payload)]
+            + [int(h["stub_end"]) for h in applied_hooks if "stub_end" in h]
+        )
+        armcode_patched, boot_copy_patch = extend_arm_boot_copy_end(
+            armcode_patched, boot_copy_target_end
+        )
 
         official_dir = parse_official_directory(official_raw)
         ordered_plains = {
@@ -440,11 +446,19 @@ def main() -> int:
         action="store_true",
         help="Opt-in: patch verified Thumb-2 -> ARMv7-A hook trampolines into 03_armcode",
     )
+    parser.add_argument(
+        "--hooks",
+        type=str,
+        default=None,
+        help="Opt-in comma-separated hook names (e.g. cold_boot_passthrough or cold_boot_init)",
+    )
     args = parser.parse_args()
+    selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
     build_firmware(
         args.out_dir,
         skip_cargo_build=args.skip_cargo_build,
         patch_hooks=args.patch_hooks,
+        hook_names=selected_hooks,
     )
     return 0
 

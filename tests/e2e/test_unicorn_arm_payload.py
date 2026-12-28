@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 import unittest
 
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import (
     UC_ARM_REG_C1_C0_2,
     UC_ARM_REG_FPEXC,
@@ -1416,6 +1416,48 @@ class TestUnicornArmPayload(unittest.TestCase):
 
         # Subsequent still capture works cleanly after video recording stop/abort.
         self.assertNotEqual(self._call(capture, desc_addr), 0xFFFFFFFF)
+
+    def test_ipc_dispatch_ping_cold_start_and_mn103_ptr_translation(self) -> None:
+        ipc_dispatch = struct.unpack_from("<I", self.payload, 44 * 4)[0]
+
+        # 1. PING (cmd=0) and unknown cmd (cmd=99) must NOT touch LUT_ARENA (0x33000000..0x33100000).
+        arena_touches: list[int] = []
+
+        def on_arena_mem(_uc, _access, address, _size, _value, _user_data):
+            arena_touches.append(address)
+
+        h_arena = self.mu.hook_add(
+            UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE,
+            on_arena_mem,
+            begin=ARENA_BASE,
+            end=ARENA_BASE + ARENA_SIZE - 1,
+        )
+        self.assertEqual(self._call(ipc_dispatch, 0, 0), 0x53545231)
+        self.assertEqual(self._call(ipc_dispatch, 99, 0), 0xFFFFFFFF)
+        self.assertEqual(self._call(ipc_dispatch, 3, 0x13000040), 0xFFFFFFFF)
+        self.assertEqual(arena_touches, [], "PING / invalid IPC commands must not touch LUT_ARENA")
+        self.mu.hook_del(h_arena)
+
+        # 2. COLD_START (cmd=1) initializes LUT_ARENA and returns STR1.
+        self.assertEqual(self._call(ipc_dispatch, 1, 0), 0x53545231)
+
+        # 3. CAPTURE_FRAME (cmd=3) & PREVIEW_FRAME (cmd=4) translate MN103 0x14000000 -> ARM 0x34000000.
+        arm_base = 0x34000000
+        self.mu.mem_map(arm_base, 0x100000)
+        desc_arm = arm_base + 0x100
+        desc_mn103 = 0x14000100
+        frame_arm = arm_base + 0x1000
+        w, h = 16, 16
+        nbytes = w * h * 2
+        self.mu.mem_write(frame_arm, bytes([128, 128, 128, 128]) * (w * h // 2))
+        self.mu.mem_write(
+            desc_arm, struct.pack("<5I4sI", frame_arm, nbytes, w, h, w * 2, b"YUYV", 1)
+        )
+        self.assertNotEqual(self._call(ipc_dispatch, 4, desc_mn103), 0xFFFFFFFF)
+        self.assertNotEqual(self._call(ipc_dispatch, 3, desc_mn103), 0xFFFFFFFF)
+
+        # 4. LIVE_FRAME (cmd=2) with invalid/null pointer returns INVALID without faulting.
+        self.assertEqual(self._call(ipc_dispatch, 2, 0), 0xFFFFFFFF)
 
     def test_ext_extreme_rack_all_effects_and_modulation_yuyv_guard_bytes(self) -> None:
         import zlib

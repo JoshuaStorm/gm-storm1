@@ -6,7 +6,7 @@ import struct
 import sys
 import unittest
 
-from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM
+from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_ARM
 from unicorn.arm_const import (
     UC_ARM_REG_C1_C0_2,
     UC_ARM_REG_FPEXC,
@@ -313,6 +313,110 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         copied, bss_head = run_boot_copy(patched_nor)
         self.assertEqual(copied, self.payload)
         self.assertEqual(bss_head, bytes(0x1000))
+
+    def _run_boot_copy_then_main_prologue(
+        self, hook_name: str
+    ) -> tuple[Uc, list[int], list[int], dict[int, int]]:
+        import build_fw  # type: ignore
+
+        patched, records = trampoline.apply_hook_trampolines(
+            bytes(self.armcode), self.payload, [hook_name]
+        )
+        self.assertEqual(len(records), 1)
+        stub_end = int(records[0]["stub_end"])
+        patched_nor, _ = build_fw.extend_arm_boot_copy_end(patched, stub_end)
+
+        mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        mu.reg_write(UC_ARM_REG_C1_C0_2, mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
+        mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
+        mu.mem_map(0x00000000, 0x00500000)
+        mu.mem_map(0x41760000, 0x00380000)
+        mu.mem_map(ARENA_BASE, ARENA_SIZE)
+        mu.mem_map(CALLER_BASE, ARENA_SIZE)
+        mu.mem_write(0x41760000, patched_nor)
+        mu.mem_write(0x00000000, patched_nor[:0x5D68])
+
+        # 1. Run real stock ARM boot loader (0x020c) to copy .text/.rodata/.data + CODE_CAVE + bridge stub.
+        mu.reg_write(UC_ARM_REG_LR, 0x00000028)
+        mu.emu_start(0x0000020C, 0x00000028)
+
+        # 2. Stub stock HW IRQ init 0x00005f5e with Thumb `bx lr` (0x4770) and trace its call.
+        mu.mem_write(0x00005F5E, struct.pack("<H", 0x4770))
+        irq_init_calls: list[int] = []
+
+        def on_irq_init(uc: Uc, address: int, _size: int, _user_data: object) -> None:
+            irq_init_calls.append(address)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_SP) & 7, 0, "SP must be 8-byte aligned at 0x5f5e")
+
+        mu.hook_add(UC_HOOK_CODE, on_irq_init, begin=0x00005F5E, end=0x00005F5E)
+
+        arena_touches: list[int] = []
+
+        def on_arena(_uc: Uc, _access: int, address: int, _size: int, _val: int, _ud: object) -> None:
+            arena_touches.append(address)
+
+        mu.hook_add(
+            UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE,
+            on_arena,
+            begin=ARENA_BASE,
+            end=ARENA_BASE + ARENA_SIZE - 1,
+        )
+
+        sp_init = CALLER_BASE + ARENA_SIZE - 0x200
+        canaries = {
+            UC_ARM_REG_R4: 0x44444444,
+            UC_ARM_REG_R5: 0x55555555,
+            UC_ARM_REG_R6: 0x66666666,
+            UC_ARM_REG_R7: 0x77777777,
+            UC_ARM_REG_R8: 0x88888888,
+            UC_ARM_REG_R9: 0x99999999,
+            UC_ARM_REG_R10: 0xAAAAAAAA,
+            UC_ARM_REG_R11: 0xBBBBBBBB,
+        }
+        for reg, val in canaries.items():
+            mu.reg_write(reg, val)
+        mu.reg_write(UC_ARM_REG_SP, sp_init)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+
+        # 3. Enter real Thumb-2 main() at 0x00005d68 -> bridge -> 0x5f5e -> resume at 0x00005d70.
+        mu.emu_start(0x00005D68 | 1, 0x00005D70)
+        self.assertEqual(irq_init_calls, [0x00005F5E])
+        self.assertEqual(mu.reg_read(UC_ARM_REG_PC), 0x00005D70)
+        self.assertEqual(mu.reg_read(UC_ARM_REG_R1), 0x00199FA8)
+        self.assertEqual(mu.reg_read(UC_ARM_REG_SP), sp_init - 8)
+        saved_r4, saved_lr = struct.unpack("<II", mu.mem_read(sp_init - 8, 8))
+        self.assertEqual(saved_r4, canaries[UC_ARM_REG_R4])
+        self.assertEqual(saved_lr, SENTINEL_THUMB_LR)
+        for reg, val in canaries.items():
+            self.assertEqual(mu.reg_read(reg), val, f"Callee-saved reg {reg} clobbered!")
+        return mu, irq_init_calls, arena_touches, canaries
+
+    def test_stage0_cold_boot_passthrough_replays_real_main_with_zero_arena_touch(self) -> None:
+        _mu, _calls, arena_touches, _canaries = self._run_boot_copy_then_main_prologue(
+            "cold_boot_passthrough"
+        )
+        self.assertEqual(
+            arena_touches,
+            [],
+            "Stage 0 cold_boot_passthrough must never read or write LUT_ARENA (0x33000000)",
+        )
+
+    def test_stage1_cold_boot_init_runs_gm1_cold_start_and_resumes_real_main(self) -> None:
+        mu, _calls, arena_touches, _canaries = self._run_boot_copy_then_main_prologue(
+            "cold_boot_init"
+        )
+        self.assertGreater(
+            len(arena_touches),
+            0,
+            "Stage 1 cold_boot_init must initialize LUT_ARENA via gm1_cold_start",
+        )
+        # Verify word 44 (gm1_ipc_dispatch) is live in RAM after boot copy + cold_start.
+        ipc_dispatch = struct.unpack_from("<I", self.payload, 44 * 4)[0]
+        mu.reg_write(UC_ARM_REG_R0, 0)  # IPC_CMD_PING
+        mu.reg_write(UC_ARM_REG_R1, 0)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR & ~1)
+        mu.emu_start(ipc_dispatch, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(mu.reg_read(UC_ARM_REG_R0), 0x53545231)
 
 
 if __name__ == "__main__":
