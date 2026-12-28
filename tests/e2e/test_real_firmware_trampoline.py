@@ -769,6 +769,110 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertTrue(all(abs(u - 128) <= 8 for u in u_vals), f"Expected neutral U for TriX400, got {set(u_vals)}")
         self.assertTrue(all(abs(v - 128) <= 8 for v in v_vals), f"Expected neutral V for TriX400, got {set(v_vals)}")
 
+    def test_stage4a_task1_mailbox_poller_reloads_cfg_on_ckpt5(self) -> None:
+        """Stage 4a Task 1 poller (`ipc_register_0x8013_poller` at 0x7fb0) in Unicorn:
+        proves register(0x8013) -> stock 0x0000a040 (act_tsk(47)) -> os_sleep_ms(500) ->
+        ckpt==5 reload of A:\\STORM1.CFG + generic SDRAM cmd mailbox -> ckpt==6 -> os_sleep_ms(50)."""
+        patched_arm, records = trampoline.apply_hook_trampolines(
+            bytes(self.armcode),
+            self.payload,
+            hook_names=["cold_boot_init", "ipc_register_0x8013_poller"],
+        )
+        self.assertEqual(len(records), 2)
+        mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        mu.mem_map(0x00000000, 0x00600000)
+        mu.mem_map(0x33100000, 0x00100000)
+        mu.mem_map(0x93F00000, 0x00010000)
+        mu.mem_write(0x00000000, patched_arm)
+        mu.mem_write(CODE_CAVE_BASE, self.payload)
+
+        # Stub stock cache helpers (0x00030ac8 inv, 0x00030af2 clean+inv), register_ipc_handler
+        # (0x000154ac), act_tsk(47) (0x0000a040), and os_sleep_ms (0x000e1d1e) as Thumb bx lr.
+        bx_lr = struct.pack("<HH", 0x2000, 0x4770)  # movs r0, #0; bx lr
+        for stub_addr in (0x00030AC8, 0x00030AF2, 0x000154AC, 0x0000A040, 0x000E1D1E):
+            mu.mem_write(stub_addr, bx_lr)
+
+        events: list[tuple] = []
+        sleep_calls: list[int] = []
+        inv_calls: list[tuple[int, int]] = []
+        cln_calls: list[tuple[int, int]] = []
+
+        def on_reg(uc, addr, size, ud):
+            events.append(("reg", uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+
+        def on_a040(uc, addr, size, ud):
+            events.append(("a040",))
+
+        def on_sleep(uc, addr, size, ud):
+            ms = uc.reg_read(UC_ARM_REG_R0)
+            sleep_calls.append(ms)
+            events.append(("sleep", ms))
+            # Return 0 on first call (500 ms boot delay) so the loop runs once, then 1 on 50 ms to exit!
+            if len(sleep_calls) >= 2:
+                uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+        def on_inv(uc, addr, size, ud):
+            inv_calls.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+
+        def on_cln(uc, addr, size, ud):
+            cln_calls.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+
+        mu.hook_add(UC_HOOK_CODE, on_reg, begin=0x000154AC, end=0x000154AC)
+        mu.hook_add(UC_HOOK_CODE, on_a040, begin=0x0000A040, end=0x0000A040)
+        mu.hook_add(UC_HOOK_CODE, on_sleep, begin=0x000E1D1E, end=0x000E1D1E)
+        mu.hook_add(UC_HOOK_CODE, on_inv, begin=0x00030AC8, end=0x00030AC8)
+        mu.hook_add(UC_HOOK_CODE, on_cln, begin=0x00030AF2, end=0x00030AF2)
+
+        # 1. Run gm1_cold_start to initialize LUT_ARENA + default 6-recipe banks.
+        words = struct.unpack_from("<46I", self.payload, 0)
+        sp_top = 0x00439640  # real Task 1 8 KiB stack top
+        mu.reg_write(UC_ARM_REG_SP, sp_top)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR & ~1)
+        mu.emu_start(words[30], SENTINEL_THUMB_LR & ~1)
+        slot0_before = bytes(mu.mem_read(0x331FB000, 2284))
+        slot2_before = bytes(mu.mem_read(0x331FB000 + 2 * 0x900, 2284))
+
+        # 2. Simulate MN103 Stage 4a hardware-verified ckpt == 5 + A:\STORM1.CFG at 0x331FEA00
+        #    AND a generic SDRAM mailbox PING command at 0x331FF024 -> reply 0xB31FF010!
+        import make_storm1_cfg  # type: ignore
+
+        cfg_bytes = make_storm1_cfg.encode_storm1_cfg(
+            [
+                make_storm1_cfg.SlotSpec(lut_index=10),  # TriX400 B&W -> Photo Style 1 (Vivid)
+                make_storm1_cfg.SlotSpec(lut_index=9),   # FujiVelvia50
+                make_storm1_cfg.SlotSpec(lut_index=14),  # GameBoy1998 -> Photo Style 3 (Monochrome)
+                make_storm1_cfg.SlotSpec(lut_index=7),   # KodakGold200
+                make_storm1_cfg.SlotSpec(lut_index=5),   # ClassicNeg
+            ],
+            active_slot=0,
+        )
+        mu.mem_write(0x331FEA00, cfg_bytes)
+        mu.mem_write(0x331FF000, struct.pack("<IIII", 0, 0, 0, 0))
+        mu.mem_write(0x331FF010, struct.pack("<II", 0, 0))
+        mu.mem_write(0x331FF020, struct.pack("<IIIII", 5, 0, 0, 0xB31FF010, 1))
+
+        # 3. Enter patched Task 1 tail at 0x00007fb0 (with r4, lr pushed on stack as at 0x7fa0).
+        inv_calls.clear()
+        cln_calls.clear()
+        mu.reg_write(UC_ARM_REG_SP, sp_top - 8)
+        mu.mem_write(sp_top - 8, struct.pack("<II", 0x11223344, SENTINEL_THUMB_LR))
+        mu.reg_write(UC_ARM_REG_R4, 0)
+        mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
+
+        self.assertEqual(events[:3], [("reg", 0x8013, words[45]), ("a040",), ("sleep", 500)])
+        self.assertEqual(sleep_calls, [500, 50])
+        self.assertEqual(mu.reg_read(UC_ARM_REG_R4), 0x11223344, "Task 1 r4 must be preserved")
+        self.assertEqual(mu.reg_read(UC_ARM_REG_SP), sp_top, "Task 1 sp must be balanced")
+        self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0x53545231))
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FF020, 4))[0], 6, "ckpt must advance 5 -> 6")
+        self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF010, 8)), (0x53545231, 0x53545231))
+        self.assertIn((0x331FF020, 32), inv_calls)
+        self.assertIn((0x331FEA00, 512), inv_calls)
+        self.assertIn((0x331FB000, 0x5000), cln_calls)
+        self.assertNotEqual(bytes(mu.mem_read(0x331FB000, 2284)), slot0_before, "Vivid bank must update to TriX400")
+        self.assertNotEqual(bytes(mu.mem_read(0x331FB000 + 2 * 0x900, 2284)), slot2_before, "Monochrome bank must update to GameBoy1998")
+
 
 if __name__ == "__main__":
     unittest.main()

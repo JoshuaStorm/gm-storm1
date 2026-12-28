@@ -116,6 +116,96 @@ pub fn pack_gm1_isp_lut(
     debug_assert_eq!(cursor, GM1_ISP_LUT_BYTES);
 }
 
+/// Directly evaluates `recipe` (plus `opacity_pct` / `contrast` / `saturation` tweaks) at ONLY
+/// the 729 (`9×9×9`) GM1 hardware ISP nodes — 50× faster (`< 1 ms`/slot) and `< 300 B` stack
+/// compared to baking a full `33³` (`35,937`-node) LUT first.
+#[inline(never)]
+pub fn pack_gm1_isp_lut_recipe_9x9x9(
+    recipe: gm1_lut::FilmRecipe,
+    opacity_pct: u8,
+    contrast: i8,
+    saturation: i8,
+    out: &mut [u8; GM1_ISP_LUT_BYTES],
+    base_mn103_addr: u32,
+) {
+    out.fill(0);
+    let mut cursor: usize = 96;
+    let op = (opacity_pct.min(100) as f32) * 0.01;
+    let c_scale = 1.0 + (contrast as f32) * 0.008;
+    let s_scale = (1.0 + (saturation as f32) * 0.01).clamp(0.0, 2.0);
+
+    for (bank, &expected_count) in BANK_COUNTS.iter().enumerate() {
+        let first_off = cursor;
+        let packed_off = first_off + expected_count + (expected_count & 1);
+        let desc_off = bank * 12;
+
+        out[desc_off..desc_off + 2].copy_from_slice(&(expected_count as u16).to_le_bytes());
+        out[desc_off + 2..desc_off + 4].copy_from_slice(&0u16.to_le_bytes());
+        out[desc_off + 4..desc_off + 8]
+            .copy_from_slice(&base_mn103_addr.wrapping_add(first_off as u32).to_le_bytes());
+        out[desc_off + 8..desc_off + 12].copy_from_slice(
+            &base_mn103_addr
+                .wrapping_add(packed_off as u32)
+                .to_le_bytes(),
+        );
+
+        let mut idx = 0usize;
+        for &boundary in &BOUNDARIES {
+            if (boundary & bank) != 0 {
+                continue;
+            }
+            let (a0, n0) = axis_indices(boundary, bank, 4);
+            let (a2, n2) = axis_indices(boundary, bank, 2);
+            let (a1, n1) = axis_indices(boundary, bank, 1);
+
+            for &c0 in &a0[..n0] {
+                let y_in = ANCHORS8[c0];
+                for &c2 in &a2[..n2] {
+                    let cb_s = ANCHORS8[c2] - 128;
+                    for &c1 in &a1[..n1] {
+                        let cr_s = ANCHORS8[c1] - 128;
+                        let (r8, g8, b8) = ycbcr_to_rgb8(y_in, cb_s, cr_s);
+                        let rf = r8 as f32 * (1.0 / 255.0);
+                        let gf = g8 as f32 * (1.0 / 255.0);
+                        let bf = b8 as f32 * (1.0 / 255.0);
+                        let (mut r, mut g, mut b) =
+                            gm1_lut::recipes::eval_recipe_rgb(recipe, rf, gf, bf);
+                        if opacity_pct < 100 {
+                            r = rf + (r - rf) * op;
+                            g = gf + (g - gf) * op;
+                            b = bf + (b - bf) * op;
+                        }
+                        if contrast != 0 {
+                            r = ((r - 0.5) * c_scale + 0.5).clamp(0.0, 1.0);
+                            g = ((g - 0.5) * c_scale + 0.5).clamp(0.0, 1.0);
+                            b = ((b - 0.5) * c_scale + 0.5).clamp(0.0, 1.0);
+                        }
+                        if saturation != 0 {
+                            let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                            r = (l + (r - l) * s_scale).clamp(0.0, 1.0);
+                            g = (l + (g - l) * s_scale).clamp(0.0, 1.0);
+                            b = (l + (b - l) * s_scale).clamp(0.0, 1.0);
+                        }
+                        let ro = (r * 255.0 + 0.5) as i32;
+                        let go = (g * 255.0 + 0.5) as i32;
+                        let bo = (b * 255.0 + 0.5) as i32;
+                        let (y6, cr6, cb6) =
+                            rgb8_to_ycr_cb6(ro.clamp(0, 255), go.clamp(0, 255), bo.clamp(0, 255));
+                        out[first_off + idx] = y6;
+                        let packed: u16 = (cr6 & 63) | ((cb6 & 63) << 6);
+                        let p_off = packed_off + idx * 2;
+                        out[p_off..p_off + 2].copy_from_slice(&packed.to_le_bytes());
+                        idx += 1;
+                    }
+                }
+            }
+        }
+        debug_assert_eq!(idx, expected_count);
+        cursor = packed_off + expected_count * 2;
+    }
+    debug_assert_eq!(cursor, GM1_ISP_LUT_BYTES);
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;

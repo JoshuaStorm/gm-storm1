@@ -50,29 +50,55 @@ IPC_SERVICE_ID_GM1_STORM1 = 0x8013
 def encode_ipc_register_bridge(
     callback_arm_fn: int,
     service_id: int = IPC_SERVICE_ID_GM1_STORM1,
+    enable_mailbox_loop: bool = False,
 ) -> bytes:
-    """Encodes a 40-byte ARMv7-A bridge for stock uITRON Task 1 tail (`0x00007fb0`).
+    """Encodes an ARMv7-A bridge for stock uITRON Task 1 tail (`0x00007fb0`).
 
     Runs right after Task 1's stock `register_ipc_handler(0x8012, 0x00030b4f)`:
-    calls stock `0x000154ac(service_id, callback_arm_fn)` (Thumb), replays the displaced
-    `pop {r4, lr}`, and branches to stock Task 1 loop `0x0000a040 | 1` (Thumb).
+    calls stock `0x000154ac(service_id, callback_arm_fn)` (Thumb), and either:
+    - `enable_mailbox_loop=False` (40 B): replays `pop {r4, lr}` and jumps to `0x0000a041`
+      (`act_tsk(47)` + exit).
+    - `enable_mailbox_loop=True` (68 B, Stage 4a+): calls `0x0000a041` (`act_tsk(47)`) FIRST
+      so boot completes normally, then calls `callback_arm_fn(NULL, 0x53545231)` to enter the
+      20 Hz `os_sleep_ms(50)` SDRAM mailbox poller on Task 1's 8 KiB stack.
     """
     if (callback_arm_fn & 3) != 0:
         raise ValueError(f"ARM IPC callback 0x{callback_arm_fn:08x} must be 4-byte aligned")
     if not (0x8001 <= service_id <= 0x8013):
         raise ValueError(f"IPC class-2 service_id 0x{service_id:04x} outside 0x8001..=0x8013")
+    if not enable_mailbox_loop:
+        return struct.pack(
+            "<10I",
+            0xE59F0010,  # ldr  r0, [pc, #16]  ; service_id (0x8013)
+            0xE59F1010,  # ldr  r1, [pc, #16]  ; callback_arm_fn (word 45)
+            0xE59FC010,  # ldr  ip, [pc, #16]  ; STOCK_IPC_REGISTER_THUMB (0x000154ad)
+            0xE12FFF3C,  # blx  ip             ; register_ipc_handler(0x8013, callback)
+            0xE8BD4010,  # pop  {r4, lr}       ; displaced 0x7fb0
+            0xE59FF008,  # ldr  pc, [pc, #8]   ; STOCK_TASK1_LOOP_THUMB (0x0000a041)
+            service_id,
+            callback_arm_fn,
+            STOCK_IPC_REGISTER_THUMB,
+            STOCK_TASK1_LOOP_THUMB,
+        )
     return struct.pack(
-        "<10I",
-        0xE59F0010,  # ldr  r0, [pc, #16]  ; service_id (0x8013)
-        0xE59F1010,  # ldr  r1, [pc, #16]  ; callback_arm_fn (word 45)
-        0xE59FC010,  # ldr  ip, [pc, #16]  ; STOCK_IPC_REGISTER_THUMB (0x000154ad)
-        0xE12FFF3C,  # blx  ip             ; register_ipc_handler(0x8013, callback)
-        0xE8BD4010,  # pop  {r4, lr}       ; displaced 0x7fb0
-        0xE59FF008,  # ldr  pc, [pc, #8]   ; STOCK_TASK1_LOOP_THUMB (0x0000a041)
+        "<17I",
+        0xE59F0028,  # +0x00: ldr  r0, [pc, #0x28]  -> +0x30 (service_id)
+        0xE59F1028,  # +0x04: ldr  r1, [pc, #0x28]  -> +0x34 (callback_arm_fn)
+        0xE59FC028,  # +0x08: ldr  ip, [pc, #0x28]  -> +0x38 (STOCK_IPC_REGISTER_THUMB)
+        0xE12FFF3C,  # +0x0c: blx  ip               ; register_ipc_handler(0x8013, callback)
+        0xE59FC024,  # +0x10: ldr  ip, [pc, #0x24]  -> +0x3c (STOCK_TASK1_LOOP_THUMB)
+        0xE12FFF3C,  # +0x14: blx  ip               ; stock 0x0000a040 (act_tsk(47))
+        0xE3A00000,  # +0x18: mov  r0, #0           ; payload_ptr = NULL
+        0xE59F101C,  # +0x1c: ldr  r1, [pc, #0x1c]  -> +0x40 (DISPATCH_MAGIC)
+        0xE59FC00C,  # +0x20: ldr  ip, [pc, #0x0c]  -> +0x34 (callback_arm_fn)
+        0xE12FFF3C,  # +0x24: blx  ip               ; task1_mailbox_loop()
+        0xE8BD4010,  # +0x28: pop  {r4, lr}         ; displaced 0x7fb0
+        0xE12FFF1E,  # +0x2c: bx   lr               ; return
         service_id,
         callback_arm_fn,
         STOCK_IPC_REGISTER_THUMB,
         STOCK_TASK1_LOOP_THUMB,
+        0x53545231,
     )
 
 
@@ -168,6 +194,15 @@ HOOK_TABLE: dict[str, dict] = {
         "dispatch_word_idx": 45,  # gm1_ipc_native_callback
         "description": "Opt-in uITRON Task 1 tail bridge (0x00007fb0 -> register_ipc_handler(0x8013, gm1_ipc_native_callback) -> 0xa040)",
     },
+    "ipc_register_0x8013_poller": {
+        "patch_addr": STOCK_TASK1_TAIL_ADDR,
+        "expected_orig_hex": STOCK_TASK1_TAIL_ORIG_HEX,
+        "kind": "ipc_register_bridge",
+        "enable_mailbox_loop": True,
+        "stub_addr": IPC_REG_STUB_ADDR,
+        "dispatch_word_idx": 45,  # gm1_ipc_native_callback(NULL, DISPATCH_MAGIC) -> task1_mailbox_loop
+        "description": "Stage 4a+ uITRON Task 1 tail bridge (0x00007fb0 -> register 0x8013 -> 0xa040 act_tsk(47) -> 20 Hz SDRAM mailbox poller)",
+    },
     # Stock 0x26b1a initializes tables. Its caller supplies no verified frame
     # arguments. Never replace it with a pointer/length or frame callback.
 }
@@ -234,7 +269,10 @@ def apply_hook_trampolines(
                 stub = encode_cold_boot_bridge(call_arm_fn)
             else:
                 assert call_arm_fn is not None
-                stub = encode_ipc_register_bridge(call_arm_fn)
+                stub = encode_ipc_register_bridge(
+                    call_arm_fn,
+                    enable_mailbox_loop=bool(spec.get("enable_mailbox_loop", False)),
+                )
             stub_end = stub_addr + len(stub)
             if stub_end > 0x00340000:
                 raise ValueError(f"Bridge stub end 0x{stub_end:08x} exceeds CODE_CAVE limit 0x00340000")

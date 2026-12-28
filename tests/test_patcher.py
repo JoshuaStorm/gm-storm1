@@ -376,9 +376,9 @@ class TestFirmwarePatcher(unittest.TestCase):
             mn103_bridge.MN103_STAGE4A_LOADER_ADDR - mn103_bridge.MN103_BRIDGE_ADDR,
         )
         base = mn103_bridge.MN103_STAGE4A_LOADER_ADDR
-        loader = mn103_bridge.encode_mn103_stage4a_sd_config_loader(base, replay_ui_startup=False)
+        loader = mn103_bridge.encode_mn103_stage4a_sd_config_loader(base)
         self.assertLessEqual(len(loader), mn103_bridge.MN103_STAGE4A_LOADER_MAX)
-        self.assertIn(b"A:\\STORM1_CFG.BIN\x00", loader)
+        self.assertIn(b"A:\\STORM1.CFG\x00", loader)
         self.assertIn(b"rb\x00", loader)
 
         # Decode every 7-byte `call rel32, [regs], frame` (0xDD) and verify exact GM1 targets & ABIs.
@@ -388,6 +388,7 @@ class TestFirmwarePatcher(unittest.TestCase):
                 rel, mask, frame = struct.unpack_from("<iBB", loader, i + 1)
                 target = (base + i + rel) & 0xFFFFFFFF
                 if target in (
+                    mn103_bridge.MN103_NATIVE_TASK9_RECEIVE,
                     mn103_bridge.MN103_NATIVE_FILE_OPEN,
                     mn103_bridge.MN103_NATIVE_FILE_SIZE,
                     mn103_bridge.MN103_NATIVE_FILE_READ,
@@ -398,6 +399,7 @@ class TestFirmwarePatcher(unittest.TestCase):
         self.assertEqual(
             calls,
             {
+                mn103_bridge.MN103_NATIVE_TASK9_RECEIVE: (0xA0, 16),
                 mn103_bridge.MN103_NATIVE_FILE_OPEN: (0xC0, 32),
                 mn103_bridge.MN103_NATIVE_FILE_SIZE: (0x00, 8),
                 mn103_bridge.MN103_NATIVE_FILE_READ: (0x20, 20),
@@ -405,10 +407,10 @@ class TestFirmwarePatcher(unittest.TestCase):
                 mn103_bridge.MN103_IPC_SEND: (0xF0, 24),
             },
         )
-        # Verify entry `jmp 0x402458CA` at offset 7 (right after 7-byte `call load_cfg_helper`).
-        self.assertEqual(loader[7], 0xDC)
-        jmp_rel = struct.unpack_from("<i", loader, 8)[0]
-        self.assertEqual((base + 7 + jmp_rel) & 0xFFFFFFFF, mn103_bridge.MN103_UI_STARTUP_RETURN)
+        # Verify entry `jmp 0x402458D7` immediately after `movm (sp), [...]` (offset 56).
+        self.assertEqual(loader[56], 0xDC)
+        jmp_rel = struct.unpack_from("<i", loader, 57)[0]
+        self.assertEqual((base + 56 + jmp_rel) & 0xFFFFFFFF, mn103_bridge.MN103_TASK9_RECEIVE_RETURN)
 
         # 2. Verify make_storm1_cfg produces valid 512B STM1 sector with IEEE CRC32.
         cfg = make_storm1_cfg.encode_storm1_cfg(

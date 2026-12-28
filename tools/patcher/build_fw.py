@@ -359,7 +359,9 @@ def build_firmware(
                 if prog_mut[0x5C5B40] != 0x00:
                     raise ValueError("Unsigned update policy byte 0x5c5b40 is not 0x00")
                 if mn103_slot == -1:
-                    stub = mn103_bridge.encode_mn103_stage3b_photo_style_bridge()
+                    stub = mn103_bridge.encode_mn103_stage3b_photo_style_bridge(
+                        diag_custom_checkpoint=mn103_stage4a_sd_loader
+                    )
                 else:
                     stub = mn103_bridge.encode_mn103_isp_lut_bridge(slot=mn103_slot)
                 prog_mut[stub_off : stub_off + len(stub)] = stub
@@ -384,27 +386,27 @@ def build_firmware(
                         raise ValueError("Stage 3b stub overlaps Stage 4a loader at 0x40830400")
                     if prog_mut[loader_off:loader_end] != b"\xff" * mn103_bridge.MN103_STAGE4A_LOADER_MAX:
                         raise ValueError("MN103 Stage 4a loader envelope 0x40830400 is not erased 0xFF")
-                    # Chain at gm1-v11-luts post-UI startup tail (0x407F200C: `jmp 0x402458ca`)
-                    # so both native_ui_startup and lut_startup_restore run before our SD loader.
-                    tail_off = mn103_bridge.MN103_LUTS_STARTUP_TAIL - 0x40000000
-                    expected_tail = bytes.fromhex("dcbe38a5ff")
-                    if bytes(prog_mut[tail_off : tail_off + 5]) != expected_tail:
+                    # Hook Task 9 Receive (`0x402458D0`: `call 0x7bc8733f, [d2,a2], 16`) so
+                    # A:\STORM1.CFG (strict 8.3) loads once SD mount & ARM 0x8013 are both ready.
+                    rx_off = mn103_bridge.MN103_TASK9_RECEIVE_SITE - 0x40000000
+                    expected_rx = bytes.fromhex("dd6f1aa43ba010")
+                    if bytes(prog_mut[rx_off : rx_off + 7]) != expected_rx:
                         raise ValueError(
-                            f"Unexpected bytes at 0x407f200c: {bytes(prog_mut[tail_off : tail_off + 5]).hex()}"
+                            f"Unexpected bytes at 0x402458d0: {bytes(prog_mut[rx_off : rx_off + 7]).hex()}"
                         )
-                    loader_stub = mn103_bridge.encode_mn103_stage4a_sd_config_loader(replay_ui_startup=False)
+                    loader_stub = mn103_bridge.encode_mn103_stage4a_sd_config_loader()
                     prog_mut[loader_off : loader_off + len(loader_stub)] = loader_stub
-                    jmp5_tail = mn103_bridge.encode_mn103_jmp5(
-                        mn103_bridge.MN103_LUTS_STARTUP_TAIL,
+                    jmp7_rx = mn103_bridge.encode_mn103_jmp7_nop2(
+                        mn103_bridge.MN103_TASK9_RECEIVE_SITE,
                         mn103_bridge.MN103_STAGE4A_LOADER_ADDR,
                     )
-                    prog_mut[tail_off : tail_off + 5] = jmp5_tail
+                    prog_mut[rx_off : rx_off + 7] = jmp7_rx
                     mn103_bridge_info["stage4a_sd_loader"] = {
                         "loader_addr": f"0x{mn103_bridge.MN103_STAGE4A_LOADER_ADDR:08x}",
                         "loader_bytes": len(loader_stub),
-                        "ui_hook_site": f"0x{mn103_bridge.MN103_LUTS_STARTUP_TAIL:08x}",
-                        "prev_bytes": expected_tail.hex(),
-                        "patch_bytes": jmp5_tail.hex(),
+                        "ui_hook_site": f"0x{mn103_bridge.MN103_TASK9_RECEIVE_SITE:08x}",
+                        "prev_bytes": expected_rx.hex(),
+                        "patch_bytes": jmp7_rx.hex(),
                     }
                 program_prefix = bytes(prog_mut)
                 program2_plain = bytes(p2_mut)
@@ -556,11 +558,11 @@ STAGE_PRESETS: dict[str, dict] = {
     },
     "4a": {
         "arm_only": False,
-        "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013_poller"],
         "mn103_isp_lut_bridge": True,
         "mn103_slot": -1,
         "mn103_stage4a_sd_loader": True,
-        "description": "Stage 4a: Stage 3b + post-UI SD loader (0x402458c3 -> 0x40830400) reading A:\\STORM1_CFG.BIN into 0xB31FEA00 -> ARM 0x8013 cmd 8",
+        "description": "Stage 4a: Stage 3b + Task 9 8.3 A:\\STORM1.CFG SD loader (0x402458d0 -> 0x40830400) + ARM Task 1 20 Hz mailbox poller",
     },
 }
 
