@@ -1853,15 +1853,41 @@ pub unsafe extern "C" fn gm1_hook_pre_jpeg_yuv(yuyv_ptr: *mut u8, len: usize) ->
     process_yuv(yuyv_ptr, len)
 }
 
-/// Stock GM1 v1.1 `03_armcode` bare-metal L1 (`DCCIMVAC`) + UniPhier L2 (`0x612c0248 = 0x8002`)
-/// clean-and-invalidate range helper (`extern "C" fn(addr: u32, len: u32)`, Thumb mode).
+/// Stock GM1 v1.1 `03_armcode` bare-metal L1 (`DCIMVAC`) + UniPhier L2 (`0x612c0248 = 0x8000`)
+/// invalidate range helper (`extern "C" fn(addr: u32, len: u32)`, Thumb mode, verified at `0x30ac8`).
 #[cfg(target_os = "none")]
-const GM1_STOCK_L1_L2_CLEAN_INV_THUMB: usize = 0x0003_0AF1;
+const GM1_STOCK_L1_L2_INV_THUMB: usize = 0x0003_0AC9;
+
+/// Stock GM1 v1.1 `03_armcode` bare-metal L1 (`DCCIMVAC`) + UniPhier L2 (`0x612c0248 = 0x8002`)
+/// clean-and-invalidate range helper (`extern "C" fn(addr: u32, len: u32)`, Thumb mode, verified at `0x30af2`).
+#[cfg(target_os = "none")]
+const GM1_STOCK_L1_L2_CLEAN_INV_THUMB: usize = 0x0003_0AF3;
+
+/// Invalidates `[addr..addr+len)` in both Cortex-A9 L1 D-cache and Panasonic's UniPhier L2
+/// cache (`0x612c0000`) so ARM sees fresh writes made by MN103 or DMA in physical SDRAM.
+#[inline(never)]
+unsafe fn invalidate_l1_l2_sdram(addr: u32, len: u32) {
+    if len == 0 {
+        return;
+    }
+    #[cfg(target_os = "none")]
+    {
+        let f: unsafe extern "C" fn(u32, u32) = core::mem::transmute(GM1_STOCK_L1_L2_INV_THUMB);
+        f(addr, len);
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        let _ = (addr, len);
+    }
+}
 
 /// Flushes `[addr..addr+len)` out of both Cortex-A9 L1 D-cache and Panasonic's UniPhier L2
 /// cache (`0x612c0000`) into physical SDRAM so MN103 (`0xB3xxxxxx`) sees writes coherently.
 #[inline(never)]
 unsafe fn flush_l1_l2_sdram(addr: u32, len: u32) {
+    if len == 0 {
+        return;
+    }
     Armv7CacheControl.clean_dcache_range(addr as usize as *const u8, len as usize);
     #[cfg(target_os = "none")]
     {
@@ -1941,10 +1967,15 @@ pub const IPC_CMD_PREVIEW_FRAME: u32 = 4;
 pub const IPC_CMD_SELECT_SLOT: u32 = 5;
 pub const IPC_CMD_SET_FALLBACK: u32 = 6;
 pub const IPC_CMD_EXPORT_GM1_ISP_LUT: u32 = 7;
+pub const IPC_CMD_RELOAD_STAGE3B_CONFIG: u32 = 8;
+pub const IPC_CMD_RENDER_OSD_BUFFER: u32 = 9;
 const IPC_INVALID: u32 = u32::MAX;
+/// Dedicated 512-byte Stage 4a `STORM1_CFG.BIN` staging buffer strictly above the 6-recipe bank
+/// (`0x331F_B000..0x331F_E600`) and strictly below the IPC mailbox (`0x331F_F000..0x3320_0000`).
+pub const STAGE4A_CFG_ARM_BASE: u32 = 0x331F_EA00;
 /// Dedicated 4 KiB MN103<->ARM IPC mailbox at the top of `LUT_ARENA`, strictly above `.bss`
 /// (`0x3310_0000..~0x331F_0000`) and below `movie_pool1` (`0x3320_0000`):
-/// - ARM WBWA view (flushed via stock `0x0003_0AF1` L1 + UniPhier L2 clean-invalidate): `0x331F_F000`
+/// - ARM WBWA view (flushed via stock `0x0003_0AF3` L1 + UniPhier L2 clean-invalidate): `0x331F_F000`
 /// - MN103 uncached view: `0xB31F_F000..0xB320_0000`
 pub const IPC_MAILBOX_ARM_BASE: u32 = 0x331F_F000;
 pub const IPC_MAILBOX_ARM_END: u32 = 0x3320_0000;
@@ -1954,7 +1985,8 @@ pub const IPC_MAILBOX_ARM_END: u32 = 0x3320_0000;
 /// SDRAM window (`0x3000_0000..=0x3FFF_FFFF`), matching stock `03_armcode` `FUN_0000823a`.
 ///
 /// Rejects null/unaligned pointers, out-of-window addresses, and any pointer inside protected
-/// `pool10` (`0x3300_0000..0x331F_F000`), while permitting the 4 KiB IPC mailbox at `0x331F_F000`.
+/// `pool10` (`0x3300_0000..0x331F_EA00`), while permitting the Stage 4a config staging buffer
+/// (`0x331F_EA00..0x331F_F000`) and the 4 KiB IPC mailbox (`0x331F_F000..0x3320_0000`).
 pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
     let top = raw_addr & 0xF000_0000;
     let offset = raw_addr & 0x0FFF_FFFF;
@@ -1968,10 +2000,106 @@ pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
     if (arm_addr & 3) != 0 {
         return None;
     }
-    if offset >= 0x0300_0000 && offset < 0x031F_F000 {
+    if offset >= 0x0300_0000 && offset < 0x031F_EA00 {
         return None;
     }
     Some(arm_addr)
+}
+
+#[inline(never)]
+unsafe fn ipc_reload_stage3b_config(arm_addr: u32) -> u32 {
+    let off = arm_addr & 0x0FFF_FFFF;
+    let Some(end_off) = off.checked_add(STORM_CFG_BYTES as u32) else {
+        return IPC_INVALID;
+    };
+    if end_off > 0x1000_0000
+        || (off >= 0x031F_EA00 && end_off > 0x0320_0000)
+        || (off < 0x0300_0000 && end_off > 0x0300_0000)
+    {
+        return IPC_INVALID;
+    }
+    let Some(_lease) = RuntimeLease::acquire() else {
+        return BUSY;
+    };
+    invalidate_l1_l2_sdram(arm_addr, STORM_CFG_BYTES as u32);
+    let raw = core::slice::from_raw_parts(arm_addr as usize as *const u8, STORM_CFG_BYTES);
+    let Some(cfg) = StormConfig::decode(raw) else {
+        return 1;
+    };
+    let rt = runtime_mut();
+    let saved_active = cfg.active_slot;
+    rt.ui.config = cfg;
+    for idx in 0..gm1_ui_core::CUSTOM_SLOT_COUNT {
+        rt.ui.config.active_slot = idx as u8;
+        rebake_active_slot(rt, true);
+        #[cfg(target_os = "none")]
+        {
+            let bank_off = (idx as u32) * STAGE3B_ISP_BANK_STRIDE;
+            let arm_dst = (STAGE3B_ISP_BANK_ARM_BASE + bank_off) as usize
+                as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_BYTES];
+            let mn103_dst = STAGE3B_ISP_BANK_MN103_BASE + bank_off;
+            gm1_isp_lut::pack_gm1_isp_lut(&rt.working_lut_33, &mut *arm_dst, mn103_dst);
+        }
+    }
+    rt.ui.config.active_slot = saved_active;
+    rebake_active_slot(rt, true);
+    #[cfg(target_os = "none")]
+    flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 0x5000);
+    0
+}
+
+#[inline(never)]
+unsafe fn ipc_render_osd_buffer(arm_addr: u32) -> u32 {
+    let dst = arm_addr as usize as *mut u32;
+    if !valid_osd(dst) || !camera::external(dst.cast(), OSD_BYTES) {
+        return IPC_INVALID;
+    }
+    let drawn = gm1_render_osd_frame(dst);
+    if drawn != BUSY {
+        flush_l1_l2_sdram(arm_addr, OSD_BYTES as u32);
+    }
+    drawn
+}
+
+#[inline(never)]
+unsafe fn ipc_grade_camera_frame(ptr: u32, shutter: bool) -> u32 {
+    let desc = ptr as usize as *const CameraFrame;
+    if !camera::external(desc.cast(), core::mem::size_of::<CameraFrame>()) {
+        return IPC_INVALID;
+    }
+    invalidate_l1_l2_sdram(ptr, core::mem::size_of::<CameraFrame>() as u32);
+    let f = desc.read();
+    if !f.valid() {
+        return IPC_INVALID;
+    }
+    invalidate_l1_l2_sdram(f.data as usize as u32, f.bytes as u32);
+    let status = if shutter {
+        gm1_capture_frame(desc)
+    } else {
+        gm1_preview_frame(desc)
+    };
+    if status != IPC_INVALID && status != BUSY {
+        flush_l1_l2_sdram(f.data as usize as u32, f.bytes as u32);
+    }
+    status
+}
+
+#[inline(never)]
+unsafe fn ipc_live_frame_coherent(ptr: u32) -> u32 {
+    let desc = ptr as usize as *const LiveFrame;
+    if !camera::external(desc.cast(), core::mem::size_of::<LiveFrame>()) {
+        return IPC_INVALID;
+    }
+    invalidate_l1_l2_sdram(ptr, core::mem::size_of::<LiveFrame>() as u32);
+    let d = desc.read();
+    if d.frame.valid() {
+        invalidate_l1_l2_sdram(d.frame.data as usize as u32, d.frame.bytes as u32);
+    }
+    let status = gm1_live_frame(desc);
+    if status != IPC_INVALID && status != BUSY && (status & 1) == 0 && valid_osd(d.overlay) {
+        flush_l1_l2_sdram(d.overlay as usize as u32, OSD_BYTES as u32);
+    }
+    status
 }
 
 /// Strict MN103 -> ARMv7-A IPC command dispatcher (dispatch word 44).
@@ -1979,13 +2107,17 @@ pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
 /// - `IPC_CMD_PING` (`0`): returns `DISPATCH_MAGIC` (`0x53545231`) without touching `LUT_ARENA`.
 /// - `IPC_CMD_COLD_START` (`1`): runs `gm1_cold_start()`.
 /// - `IPC_CMD_LIVE_FRAME` (`2`), `IPC_CMD_CAPTURE_FRAME` (`3`), `IPC_CMD_PREVIEW_FRAME` (`4`):
-///   translates `arg` from MN103 `0x1000_0000..0x2000_0000` (or accepts ARM `0x3000_0000..0x4000_0000`)
-///   and forwards to the corresponding descriptor-validated entry point.
+///   translates `arg` from MN103 `0x1000_0000..0x2000_0000` (or accepts ARM `0x3000_0000..0x4000_0000`),
+///   invalidates L1+UniPhier-L2 before reading, runs grading/OSD, and cleans L1+UniPhier-L2 after.
+/// - `IPC_CMD_RELOAD_STAGE3B_CONFIG` (`8`): invalidates & decodes a 512-byte `STORM1_CFG.BIN`
+///   from MN103 SDRAM, re-bakes Photo Styles `1..5` (`C1..C5`) into `0x331F_B000..`, and flushes L1+L2.
+/// - `IPC_CMD_RENDER_OSD_BUFFER` (`9`): renders the 720×480 ARGB8888 HUD into an MN103-supplied
+///   external SDRAM framebuffer and flushes L1+L2 for `AVIO_PLANE_SetGfxDisplaySource`.
 /// - Any unknown command or invalid pointer returns `0xFFFF_FFFF` (`INVALID`) without mutating state.
 ///
 /// # Safety
-/// For frame commands (`2..=4`), `arg` must point to a valid, CPU-owned descriptor in the translated
-/// ARM cached SDRAM window outside `LUT_ARENA`.
+/// For frame/config/OSD commands, `arg` must point to a valid, CPU-owned buffer in the translated
+/// ARM cached SDRAM window outside protected `pool10`.
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".text.gm1_ipc_dispatch")]
 pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
@@ -1996,19 +2128,19 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             let Some(ptr) = translate_mn103_to_arm_sdram(arg) else {
                 return IPC_INVALID;
             };
-            gm1_live_frame(ptr as usize as *const LiveFrame)
+            ipc_live_frame_coherent(ptr)
         }
         IPC_CMD_CAPTURE_FRAME => {
             let Some(ptr) = translate_mn103_to_arm_sdram(arg) else {
                 return IPC_INVALID;
             };
-            gm1_capture_frame(ptr as usize as *const CameraFrame)
+            ipc_grade_camera_frame(ptr, true)
         }
         IPC_CMD_PREVIEW_FRAME => {
             let Some(ptr) = translate_mn103_to_arm_sdram(arg) else {
                 return IPC_INVALID;
             };
-            gm1_preview_frame(ptr as usize as *const CameraFrame)
+            ipc_grade_camera_frame(ptr, false)
         }
         IPC_CMD_SELECT_SLOT => {
             if arg >= 15 {
@@ -2047,7 +2179,7 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
                 return IPC_INVALID;
             };
             if end_off > 0x1000_0000
-                || (off >= 0x031F_F000 && end_off > 0x0320_0000)
+                || (off >= 0x031F_EA00 && end_off > 0x0320_0000)
                 || (off < 0x0300_0000 && end_off > 0x0300_0000)
             {
                 return IPC_INVALID;
@@ -2066,6 +2198,18 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             gm1_isp_lut::pack_gm1_isp_lut(&rt.working_lut_33, out, arg);
             flush_l1_l2_sdram(arm_addr, gm1_isp_lut::GM1_ISP_LUT_BYTES as u32);
             0
+        }
+        IPC_CMD_RELOAD_STAGE3B_CONFIG => {
+            let Some(arm_addr) = translate_mn103_to_arm_sdram(arg) else {
+                return IPC_INVALID;
+            };
+            ipc_reload_stage3b_config(arm_addr)
+        }
+        IPC_CMD_RENDER_OSD_BUFFER => {
+            let Some(arm_addr) = translate_mn103_to_arm_sdram(arg) else {
+                return IPC_INVALID;
+            };
+            ipc_render_osd_buffer(arm_addr)
         }
         _ => IPC_INVALID,
     }
@@ -2707,11 +2851,13 @@ mod tests {
         assert_eq!(translate_mn103_to_arm_sdram(0x1400_0040), Some(0x3400_0040));
         assert_eq!(translate_mn103_to_arm_sdram(0x9400_0040), Some(0x3400_0040));
         assert_eq!(translate_mn103_to_arm_sdram(0x3320_0000), Some(0x3320_0000));
-        // Dedicated 4 KiB IPC mailbox at top of LUT_ARENA: MN103 uncached 0xB31F_F000 maps to
-        // ARM WBWA 0x331F_F000 (flushed to SDRAM via stock 0x0003_0AF1 L1 + UniPhier L2 clean).
+        // Dedicated Stage 4a config staging buffer (`0xB31F_EA00`) and 4 KiB IPC mailbox
+        // (`0xB31F_F000`) at top of LUT_ARENA map to ARM WBWA `0x331F_EA00..0x3320_0000`
+        // (flushed/invalidated via stock `0x0003_0AF3` / `0x0003_0AC9` L1 + UniPhier L2 helpers).
+        assert_eq!(translate_mn103_to_arm_sdram(0xB31F_EA00), Some(0x331F_EA00));
         assert_eq!(translate_mn103_to_arm_sdram(0xB31F_F000), Some(0x331F_F000));
         assert_eq!(translate_mn103_to_arm_sdram(0xB31F_F040), Some(0x331F_F040));
-        // Reject null, low RAM, unaligned, NOR/MMIO, and protected pool10 (0x3300_0000..0x331F_F000)
+        // Reject null, low RAM, unaligned, NOR/MMIO, and protected pool10 (0x3300_0000..0x331F_EA00)
         assert_eq!(translate_mn103_to_arm_sdram(0), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x002d_2000), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x1400_0002), None);
@@ -2719,12 +2865,25 @@ mod tests {
         assert_eq!(translate_mn103_to_arm_sdram(0x1300_0000), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x1310_0040), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x3300_0040), None);
-        assert_eq!(translate_mn103_to_arm_sdram(0x331F_EFFC), None);
+        assert_eq!(translate_mn103_to_arm_sdram(0x331F_E9FC), None);
 
         unsafe {
             assert_eq!(gm1_ipc_dispatch(IPC_CMD_PING, 0), DISPATCH_MAGIC);
             assert_eq!(gm1_ipc_dispatch(99, 0), IPC_INVALID);
             assert_eq!(gm1_ipc_dispatch(IPC_CMD_LIVE_FRAME, 0), IPC_INVALID);
+            assert_eq!(
+                gm1_ipc_dispatch(IPC_CMD_RELOAD_STAGE3B_CONFIG, 0),
+                IPC_INVALID
+            );
+            assert_eq!(
+                gm1_ipc_dispatch(IPC_CMD_RELOAD_STAGE3B_CONFIG, 0xB31F_FF00),
+                IPC_INVALID
+            );
+            assert_eq!(gm1_ipc_dispatch(IPC_CMD_RENDER_OSD_BUFFER, 0), IPC_INVALID);
+            assert_eq!(
+                gm1_ipc_dispatch(IPC_CMD_RENDER_OSD_BUFFER, 0xB31F_F000),
+                IPC_INVALID
+            );
             assert_eq!(
                 gm1_ipc_dispatch(IPC_CMD_CAPTURE_FRAME, 0x1310_0040),
                 IPC_INVALID

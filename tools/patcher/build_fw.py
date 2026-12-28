@@ -299,6 +299,7 @@ def build_firmware(
     arm_only: bool = False,
     mn103_isp_lut_bridge: bool = False,
     mn103_slot: int | None = None,
+    mn103_stage4a_sd_loader: bool = False,
 ) -> dict:
     if not OFFICIAL_FW.is_file():
         raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
@@ -369,8 +370,6 @@ def build_firmware(
                 )
                 prev_bytes = bytes(p2_mut[hook_off : hook_off + 5])
                 p2_mut[hook_off : hook_off + 5] = jmp5
-                program_prefix = bytes(prog_mut)
-                program2_plain = bytes(p2_mut)
                 mn103_bridge_info = {
                     "stub_addr": f"0x{mn103_bridge.MN103_BRIDGE_ADDR:08x}",
                     "stub_bytes": len(stub),
@@ -378,6 +377,37 @@ def build_firmware(
                     "prev_bytes": prev_bytes.hex(),
                     "patch_bytes": jmp5.hex(),
                 }
+                if mn103_stage4a_sd_loader:
+                    loader_off = mn103_bridge.MN103_STAGE4A_LOADER_ADDR - 0x40000000
+                    loader_end = loader_off + mn103_bridge.MN103_STAGE4A_LOADER_MAX
+                    if len(stub) > (mn103_bridge.MN103_STAGE4A_LOADER_ADDR - mn103_bridge.MN103_BRIDGE_ADDR):
+                        raise ValueError("Stage 3b stub overlaps Stage 4a loader at 0x40830400")
+                    if prog_mut[loader_off:loader_end] != b"\xff" * mn103_bridge.MN103_STAGE4A_LOADER_MAX:
+                        raise ValueError("MN103 Stage 4a loader envelope 0x40830400 is not erased 0xFF")
+                    # Chain at gm1-v11-luts post-UI startup tail (0x407F200C: `jmp 0x402458ca`)
+                    # so both native_ui_startup and lut_startup_restore run before our SD loader.
+                    tail_off = mn103_bridge.MN103_LUTS_STARTUP_TAIL - 0x40000000
+                    expected_tail = bytes.fromhex("dcbe38a5ff")
+                    if bytes(prog_mut[tail_off : tail_off + 5]) != expected_tail:
+                        raise ValueError(
+                            f"Unexpected bytes at 0x407f200c: {bytes(prog_mut[tail_off : tail_off + 5]).hex()}"
+                        )
+                    loader_stub = mn103_bridge.encode_mn103_stage4a_sd_config_loader(replay_ui_startup=False)
+                    prog_mut[loader_off : loader_off + len(loader_stub)] = loader_stub
+                    jmp5_tail = mn103_bridge.encode_mn103_jmp5(
+                        mn103_bridge.MN103_LUTS_STARTUP_TAIL,
+                        mn103_bridge.MN103_STAGE4A_LOADER_ADDR,
+                    )
+                    prog_mut[tail_off : tail_off + 5] = jmp5_tail
+                    mn103_bridge_info["stage4a_sd_loader"] = {
+                        "loader_addr": f"0x{mn103_bridge.MN103_STAGE4A_LOADER_ADDR:08x}",
+                        "loader_bytes": len(loader_stub),
+                        "ui_hook_site": f"0x{mn103_bridge.MN103_LUTS_STARTUP_TAIL:08x}",
+                        "prev_bytes": expected_tail.hex(),
+                        "patch_bytes": jmp5_tail.hex(),
+                    }
+                program_prefix = bytes(prog_mut)
+                program2_plain = bytes(p2_mut)
         else:
             mn103_bridge_info = None
 
@@ -521,7 +551,16 @@ STAGE_PRESETS: dict[str, dict] = {
         "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
         "mn103_isp_lut_bridge": True,
         "mn103_slot": -1,
+        "mn103_stage4a_sd_loader": False,
         "description": "Stage 3b: Full 4-component + live 6-recipe Photo Style 1..6 switcher (0=Stock, 1=Kodak2383, 2=ClassicChrome, 3=AcrosMono, 4=Cinestill800T, 5=Portra400, 6=GameBoy1998)",
+    },
+    "4a": {
+        "arm_only": False,
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
+        "mn103_isp_lut_bridge": True,
+        "mn103_slot": -1,
+        "mn103_stage4a_sd_loader": True,
+        "description": "Stage 4a: Stage 3b + post-UI SD loader (0x402458c3 -> 0x40830400) reading A:\\STORM1_CFG.BIN into 0xB31FEA00 -> ARM 0x8013 cmd 8",
     },
 }
 
@@ -565,12 +604,14 @@ def main() -> int:
         arm_only = bool(preset["arm_only"])
         mn103_isp_lut_bridge = bool(preset.get("mn103_isp_lut_bridge", False))
         mn103_slot = args.slot if args.slot is not None else preset.get("mn103_slot")
+        mn103_stage4a_sd_loader = bool(preset.get("mn103_stage4a_sd_loader", False))
         patch_hooks = False
     else:
         selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
         arm_only = args.arm_only
         mn103_isp_lut_bridge = False
         mn103_slot = args.slot
+        mn103_stage4a_sd_loader = False
         patch_hooks = args.patch_hooks
     build_firmware(
         args.out_dir,
@@ -580,6 +621,7 @@ def main() -> int:
         arm_only=arm_only,
         mn103_isp_lut_bridge=mn103_isp_lut_bridge,
         mn103_slot=mn103_slot,
+        mn103_stage4a_sd_loader=mn103_stage4a_sd_loader,
     )
     return 0
 

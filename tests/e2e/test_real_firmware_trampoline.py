@@ -69,9 +69,10 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.mu.mem_map(CALLER_BASE, ARENA_SIZE)
         self.mu.mem_map(ARM_SDRAM_WINDOW_BASE, ARENA_SIZE)
         self.mu.mem_write(0x00000000, bytes(self.armcode))
-        # Stub Panasonic stock UniPhier L1+L2 clean-invalidate (0x00030af0) with Thumb `bx lr`
-        # after writing armcode so Unicorn doesn't fault on unmapped 0x612c0000 L2 MMIO.
-        self.mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
+        # Stub Panasonic stock UniPhier L1+L2 invalidate (0x00030ac8) & clean-invalidate (0x00030af2)
+        # with Thumb `bx lr` after writing armcode so Unicorn doesn't fault on 0x612c0000 L2 MMIO.
+        self.mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+        self.mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
 
     def test_stock_caller_loads_coordinates_and_resumes_after_touch(self) -> None:
         # LDRD r0,r1,[sp]; BL 0x1371c; CMP r0,#0; BEQ 0x119ee.
@@ -103,7 +104,8 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(stock.count(0x11A4E), 4)
         patched, _ = trampoline.apply_hook_trampolines(bytes(self.armcode), self.payload)
         self.mu.mem_write(0, patched)
-        self.mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
+        self.mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+        self.mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
         self.mu.ctl_remove_cache(0x1371C, 0x1373C)
         words = struct.unpack_from("<31I", self.payload)
         self.mu.reg_write(UC_ARM_REG_SP, sp)
@@ -344,9 +346,10 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.reg_write(UC_ARM_REG_LR, 0x00000028)
         mu.emu_start(0x0000020C, 0x00000028)
 
-        # 2. Stub stock HW IRQ init 0x00005f5e & UniPhier L1+L2 clean 0x00030af0 with Thumb `bx lr` (0x4770).
+        # 2. Stub stock HW IRQ init 0x00005f5e & UniPhier L1+L2 inv/clean (0x30ac8/0x30af2) with Thumb `bx lr`.
         mu.mem_write(0x00005F5E, struct.pack("<H", 0x4770))
-        mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
+        mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+        mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
         irq_init_calls: list[int] = []
 
         def on_irq_init(uc: Uc, address: int, _size: int, _user_data: object) -> None:
@@ -624,8 +627,9 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
 
         # 5. Stage 3a/3b end-to-end replay: run COLD_START then dispatch exact MN103 Stage 3a packet
         #    [IPC_CMD_EXPORT_GM1_ISP_LUT (7), 0xB31FF040, 0xB31FF000] into ARM WBWA 0x331FF000
-        #    (flushed through stock 0x00030af1 L1 + UniPhier L2 clean-invalidate on hardware).
-        mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
+        #    (flushed through stock 0x00030af3 L1 + UniPhier L2 clean-invalidate on hardware).
+        mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+        mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
         mu.mem_write(0x331FF000, struct.pack("<II", 0xDEADBEEF, 0x11223344))  # dirty pre-boot mailbox
         mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 12))
         mu.mem_write(0x93F01118, struct.pack("<HHII", 0x8013, 8, 1, 0))  # COLD_START
@@ -662,6 +666,108 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             self.assertTrue(all(w <= 4095 for w in words))
             cursor += cnt * 2
         self.assertEqual(cursor, 2284)
+
+        # 6. Stage 4a + 4b + 5 end-to-end replay through real 0x8013 IPC ring:
+        #    Track every call to stock UniPhier L1+L2 invalidate (0x00030ac8) and
+        #    clean-invalidate (0x00030af2) with their (r0=addr, r1=len) arguments.
+        inv_calls: list[tuple[int, int]] = []
+        cln_calls: list[tuple[int, int]] = []
+
+        def on_inv(uc: Uc, _addr: int, _sz: int, _ud: object) -> None:
+            inv_calls.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+
+        def on_cln(uc: Uc, _addr: int, _sz: int, _ud: object) -> None:
+            cln_calls.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+
+        mu.hook_add(UC_HOOK_CODE, on_inv, begin=0x00030AC8, end=0x00030AC8)
+        mu.hook_add(UC_HOOK_CODE, on_cln, begin=0x00030AF2, end=0x00030AF2)
+        mu.ctl_remove_cache(0x00030000, 0x00031000)
+
+        def send_ipc12(cmd: int, arg: int, reply_mn103: int = 0xB31FF000) -> int:
+            mu.mem_write(0x331FF000, struct.pack("<II", 0, 0))
+            mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 16))
+            mu.mem_write(0x93F01118, struct.pack("<HHIII", 0x8013, 12, cmd, arg, reply_mn103))
+            mu.reg_write(UC_ARM_REG_SP, sp_init)
+            mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+            mu.emu_start(0x00024028 | 1, SENTINEL_THUMB_LR & ~1)
+            return cb_returns[-1]
+
+        # 6a. Stage 4a: Stage a CRC32-signed 512B STORM1_CFG.BIN at 0x331FEA00 (MN103 0xB31FEA00)
+        #     assigning TriX400 (10, B&W) to Slot 0 (Photo Style 1), FujiVelvia50 (9) to Slot 1,
+        #     GameBoy1998 (14, green) to Slot 2 (Photo Style 3), KodakGold200 (7) to Slot 3,
+        #     and ClassicNeg (5) to Slot 4, with ModeB_SoftwareNeon on Slot 0 for Stage 5.
+        import make_storm1_cfg  # type: ignore
+
+        slot0_before = bytes(mu.mem_read(0x331FB000, 2284))
+        slot2_before = bytes(mu.mem_read(0x331FB000 + 2 * 0x900, 2284))
+        cfg_bytes = make_storm1_cfg.encode_storm1_cfg(
+            [
+                make_storm1_cfg.SlotSpec(lut_index=10, contrast=10, engine_mode=1),  # TriX400 ModeB
+                make_storm1_cfg.SlotSpec(lut_index=9),   # FujiVelvia50
+                make_storm1_cfg.SlotSpec(lut_index=14),  # GameBoy1998
+                make_storm1_cfg.SlotSpec(lut_index=7),   # KodakGold200
+                make_storm1_cfg.SlotSpec(lut_index=5),   # ClassicNeg
+            ],
+            active_slot=0,
+        )
+        mu.mem_write(0x331FEA00, cfg_bytes)
+        inv_calls.clear()
+        cln_calls.clear()
+        self.assertEqual(send_ipc12(8, 0xB31FEA00), 0)
+        self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0x53545231))
+        self.assertIn((0x331FEA00, 512), inv_calls, "Stage 4a must invalidate 512B STORM1_CFG.BIN")
+        self.assertIn((0x331FB000, 0x5000), cln_calls, "Stage 4a must clean+invalidate 6-recipe bank")
+        slot0_after = bytes(mu.mem_read(0x331FB000, 2284))
+        slot2_after = bytes(mu.mem_read(0x331FB000 + 2 * 0x900, 2284))
+        self.assertNotEqual(slot0_after, slot0_before, "Slot 0 (Photo Style 1) must update to TriX400")
+        self.assertNotEqual(slot2_after, slot2_before, "Slot 2 (Photo Style 3) must update to GameBoy1998")
+
+        # Corrupting 1 byte of STORM1_CFG.BIN must fail CRC32 (status 1) without mutating the bank.
+        bad_cfg = bytearray(cfg_bytes)
+        bad_cfg[20] ^= 0xFF
+        mu.mem_write(0x331FEA00, bytes(bad_cfg))
+        self.assertEqual(send_ipc12(8, 0xB31FEA00), 1)
+        self.assertEqual(bytes(mu.mem_read(0x331FB000, 2284)), slot0_after)
+
+        # 6b. Stage 4b: Render 720x480 ARGB8888 HUD into external SDRAM 0x34200000 (MN103 0x14200000)
+        osd_arm = 0x34200000
+        osd_mn103 = 0x14200000
+        osd_bytes = 720 * 480 * 4
+        mu.mem_map(osd_arm, 0x200000)
+        cln_calls.clear()
+        drawn = send_ipc12(9, osd_mn103)
+        self.assertGreater(drawn, 1000, "Stage 4b OSD render must draw visible HUD pixels")
+        self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (drawn, 0x53545231))
+        self.assertIn((osd_arm, osd_bytes), cln_calls, "Stage 4b must L1+L2 clean rendered OSD plane")
+        osd_sample = bytes(mu.mem_read(osd_arm, 720 * 40 * 4))
+        self.assertTrue(any(b != 0 for b in osd_sample), "Stage 4b OSD top bar must contain non-zero ARGB pixels")
+
+        # 6c. Stage 5: Pre-JPEG YUYV still grading (IPC_CMD_CAPTURE_FRAME = 3) with L1+L2 inv & clean
+        w, h = 64, 48
+        yuyv_bytes = w * h * 2
+        yuyv_arm = ARM_SDRAM_WINDOW_BASE + 0x10000
+        desc_arm = ARM_SDRAM_WINDOW_BASE + 0x1000
+        desc_mn103 = 0x14001000
+        # Vibrant blue/red YUYV pattern that TriX400 monochrome ModeB will neutralize to U/V ~ 128
+        raw_yuyv = bytes([160, 210, 160, 60] * (w * h // 2))
+        mu.mem_write(yuyv_arm, raw_yuyv)
+        # CameraFrame: { data, bytes, width, height, stride, format='YUYV', owner=1 }
+        cam_desc = struct.pack("<IIIIIII", yuyv_arm, yuyv_bytes, w, h, w * 2, int.from_bytes(b"YUYV", "little"), 1)
+        mu.mem_write(desc_arm, cam_desc)
+        inv_calls.clear()
+        cln_calls.clear()
+        stage_mask = send_ipc12(3, desc_mn103)
+        self.assertNotIn(stage_mask, (0xFFFFFFFF, 0xFFFFFFFE))
+        self.assertIn((desc_arm, 28), inv_calls, "Stage 5 must invalidate CameraFrame descriptor")
+        self.assertIn((yuyv_arm, yuyv_bytes), inv_calls, "Stage 5 must invalidate pre-JPEG YUYV frame")
+        self.assertIn((yuyv_arm, yuyv_bytes), cln_calls, "Stage 5 must clean+invalidate graded YUYV frame")
+        graded_yuyv = bytes(mu.mem_read(yuyv_arm, yuyv_bytes))
+        self.assertNotEqual(graded_yuyv, raw_yuyv, "Stage 5 ModeB must visibly grade YUYV still pixels")
+        # TriX400 is monochrome: U and V channels should move tightly toward neutral 128!
+        u_vals = graded_yuyv[1::4]
+        v_vals = graded_yuyv[3::4]
+        self.assertTrue(all(abs(u - 128) <= 8 for u in u_vals), f"Expected neutral U for TriX400, got {set(u_vals)}")
+        self.assertTrue(all(abs(v - 128) <= 8 for v in v_vals), f"Expected neutral V for TriX400, got {set(v_vals)}")
 
 
 if __name__ == "__main__":
