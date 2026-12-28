@@ -128,6 +128,41 @@ class TestFirmwarePatcher(unittest.TestCase):
                 manifest["arm_payload"]["code_cave_max_bytes"],
             )
             self.assertEqual(manifest["hooks"], [])
+            self.assertFalse(manifest["arm_only"])
+
+    def test_build_fw_arm_only_emits_single_component_container(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gm1-patcher-armonly-") as td:
+            out_dir = Path(td)
+            manifest = build_fw.build_firmware(
+                out_dir,
+                skip_cargo_build=True,
+                hook_names=["cold_boot_passthrough", "ipc_register_0x8013"],
+                arm_only=True,
+            )
+            self.assertTrue(manifest["arm_only"])
+            self.assertEqual(set(manifest["components"].keys()), {"armcode"})
+            self.assertEqual(
+                [h["name"] for h in manifest["hooks"]],
+                ["cold_boot_passthrough", "ipc_register_0x8013"],
+            )
+            self.assertEqual(
+                manifest["arm_payload"]["boot_copy_end_patch"]["patched"],
+                "0x0033fe68",
+            )
+            fw_path = out_dir / "GM1__V11.bin"
+            raw = fw_path.read_bytes()
+            self.assertEqual(struct.unpack_from("<I", raw, 0x2E8)[0], 1)
+            stored_crc = struct.unpack_from("<I", raw, 0x40)[0]
+            self.assertEqual(stored_crc, zlib.crc32(raw[0x200:]) & 0xFFFFFFFF)
+            rep = compare_fw.compare_stock_to_candidate(
+                build_fw.OFFICIAL_FW, fw_path, verify_signature=True
+            )
+            self.assertEqual(
+                rep["omitted_components"],
+                ["program", "guires", "program2", "other", "eep"],
+            )
+            present = [c["name"] for c in rep["components"] if c["name"] not in rep["omitted_components"]]
+            self.assertEqual(present, ["armcode"])
 
     def test_build_fw_with_opt_in_patch_hooks(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gm1-patcher-hooks-") as td:

@@ -294,6 +294,7 @@ def build_firmware(
     skip_cargo_build: bool = False,
     patch_hooks: bool = False,
     hook_names: list[str] | None = None,
+    arm_only: bool = False,
 ) -> dict:
     if not OFFICIAL_FW.is_file():
         raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
@@ -310,32 +311,33 @@ def build_firmware(
     # Reconstruct verified base GM1 v0.2.14 LUT components (program, guires, program2)
     with tempfile.TemporaryDirectory(prefix="gm1-storm1-fw-") as td:
         tmp = Path(td)
-        base_out = tmp / "base-luts"
-        subprocess.run(
-            [
-                sys.executable,
-                str(VENDOR / "tools" / "lumix_lut_components.py"),
-                "--recipe",
-                str(VENDOR / "recipes" / "gm1-v11-luts.json"),
-                "--program",
-                str(DECODED_DIR / "00_program.decoded.bin"),
-                "--guires",
-                str(DECODED_DIR / "01_guires.decoded.bin"),
-                "--program2",
-                str(DECODED_DIR / "02_program2.decoded.bin"),
-                "--out",
-                str(base_out),
-            ],
-            check=True,
-        )
+        if not arm_only:
+            base_out = tmp / "base-luts"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(VENDOR / "tools" / "lumix_lut_components.py"),
+                    "--recipe",
+                    str(VENDOR / "recipes" / "gm1-v11-luts.json"),
+                    "--program",
+                    str(DECODED_DIR / "00_program.decoded.bin"),
+                    "--guires",
+                    str(DECODED_DIR / "01_guires.decoded.bin"),
+                    "--program2",
+                    str(DECODED_DIR / "02_program2.decoded.bin"),
+                    "--out",
+                    str(base_out),
+                ],
+                check=True,
+            )
 
-        # Preserve NOR saved LUT banks by truncating program at 0x880000
-        program_full = (base_out / "program.bin").read_bytes()
-        if any(b != 0xFF for b in program_full[BANK_PRESERVING_PREFIX:]):
-            raise ValueError("program.bin tail above 0x880000 is not erased 0xFF")
-        program_prefix = program_full[:BANK_PRESERVING_PREFIX]
-        guires_plain = (base_out / "guires.bin").read_bytes()
-        program2_plain = (base_out / "program2.bin").read_bytes()
+            # Preserve NOR saved LUT banks by truncating program at 0x880000
+            program_full = (base_out / "program.bin").read_bytes()
+            if any(b != 0xFF for b in program_full[BANK_PRESERVING_PREFIX:]):
+                raise ValueError("program.bin tail above 0x880000 is not erased 0xFF")
+            program_prefix = program_full[:BANK_PRESERVING_PREFIX]
+            guires_plain = (base_out / "guires.bin").read_bytes()
+            program2_plain = (base_out / "program2.bin").read_bytes()
 
         # Inject GM-STORM1 ARMv7-A payload into 03_armcode.decoded.bin, apply any opt-in
         # hooks, and extend the stock boot loader's NOR->RAM copy limit (`0x025c`) to cover
@@ -361,12 +363,15 @@ def build_firmware(
         )
 
         official_dir = parse_official_directory(official_raw)
-        ordered_plains = {
-            "program": program_prefix,
-            "guires": guires_plain,
-            "program2": program2_plain,
-            "armcode": armcode_patched,
-        }
+        if arm_only:
+            ordered_plains = {"armcode": armcode_patched}
+        else:
+            ordered_plains = {
+                "program": program_prefix,
+                "guires": guires_plain,
+                "program2": program2_plain,
+                "armcode": armcode_patched,
+            }
 
         raw = bytearray(official_raw[:PAYLOAD_START])
         raw[0x200] = 0  # Unsigned policy marker (\0anasonic\0\0\0)
@@ -411,6 +416,7 @@ def build_firmware(
 
     manifest = {
         "model": "DMC-GM1",
+        "arm_only": arm_only,
         "output_file": str(fw_out),
         "output_bytes": len(container),
         "output_sha256": sha256_hex(container),
@@ -452,6 +458,11 @@ def main() -> int:
         default=None,
         help="Opt-in comma-separated hook names (e.g. cold_boot_passthrough or cold_boot_init)",
     )
+    parser.add_argument(
+        "--arm-only",
+        action="store_true",
+        help="Stage-0 safe package: emit only 03_armcode, leaving MN103 program/guires/program2 untouched on flash",
+    )
     args = parser.parse_args()
     selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
     build_firmware(
@@ -459,6 +470,7 @@ def main() -> int:
         skip_cargo_build=args.skip_cargo_build,
         patch_hooks=args.patch_hooks,
         hook_names=selected_hooks,
+        arm_only=args.arm_only,
     )
     return 0
 
