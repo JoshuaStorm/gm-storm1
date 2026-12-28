@@ -364,3 +364,163 @@ def encode_mn103_stage3b_photo_style_bridge(base_addr: int = MN103_BRIDGE_ADDR) 
     if len(buf) > MN103_BRIDGE_ENVELOPE:
         raise ValueError(f"MN103 Stage 3b bridge exceeds 4 KiB envelope: {len(buf)} bytes")
     return bytes(buf)
+
+
+# Stage 4a: Post-UI SD persistence (`A:\STORM1_CFG.BIN` -> ARM `0x8013` cmd 8)
+MN103_STAGE4A_LOADER_ADDR = 0x40830400
+MN103_STAGE4A_LOADER_MAX = 0x0C00  # 3 KiB remaining in verified 0x40830000..0x40831000 envelope
+MN103_UI_STARTUP_SITE = 0x402458C3       # stock: dd d0 7b ff ff 00 04 (`call 0x4023d493, [], 4`)
+MN103_LUTS_STARTUP_TAIL = 0x407F200C     # gm1-v11-luts tail: dc be 38 a5 ff (`jmp 0x402458ca`)
+MN103_UI_STARTUP_RETURN = 0x402458CA
+MN103_NATIVE_UI_STARTUP = 0x4023D493
+MN103_NATIVE_FILE_OPEN = 0x40246E3A      # a0=path, a1=mode, call [d2,d3]=0xC0, 32 -> a0=handle
+MN103_NATIVE_FILE_CLOSE = 0x40246EAC     # a0=handle, call [d2]=0x80, 8 -> d0=status
+MN103_NATIVE_FILE_READ = 0x40246EC8      # a0=dst, a1=handle, d0=len, call [a2]=0x20, 20 -> d0=read
+MN103_NATIVE_FILE_SIZE = 0x40246F28      # a0=handle, call []=0x00, 8 -> d0=size
+
+IPC_CMD_RELOAD_STAGE3B_CONFIG = 8
+MN103_STAGE4A_CFG_BUF = 0xB31FEA00       # 512 B (disjoint from 0xB31FB000..E600 & 0xB31FF000)
+MN103_STAGE4A_IPC_PKT = 0xB31FEC00       # 12 B [cmd=8, 0xB31FEA00, 0xB31FF000]
+STORM_CFG_BYTES = 512
+
+
+def encode_mn103_jmp7_nop2(site_addr: int, target_addr: int) -> bytes:
+    """Encode a 7-byte AM33 ``jmp rel32; nop; nop`` replacing a 7-byte ``call rel32``."""
+    return _jmp_rel32(site_addr, target_addr) + b"\xcb\xcb"
+
+
+def encode_mn103_stage4a_sd_config_loader(
+    base_addr: int = MN103_STAGE4A_LOADER_ADDR,
+    replay_ui_startup: bool = False,
+) -> bytes:
+    """Encode Stage 4a MN103 post-UI startup hook: reads ``A:\\STORM1_CFG.BIN`` (512 B)
+    into ``0xB31FEA00`` and dispatches non-blocking ``IPC_CMD_RELOAD_STAGE3B_CONFIG (8)``
+    to ARM ``0x8013`` so Photo Styles 1..5 re-bake from the user's SD config."""
+    buf = bytearray()
+    fixups_bra16: list[tuple[int, str]] = []
+    fixups_br8: list[tuple[int, str]] = []
+    fixups_abs32: list[tuple[int, str]] = []
+    labels: dict[str, int] = {}
+
+    def emit(b: bytes) -> None:
+        buf.extend(b)
+
+    def pc() -> int:
+        return base_addr + len(buf)
+
+    def label(name: str) -> None:
+        labels[name] = len(buf)
+
+    def emit_bra16(target_label: str) -> None:
+        fixups_bra16.append((len(buf), target_label))
+        emit(b"\xcc\x00\x00")
+
+    def emit_skip_bra16(skip_cond_op: int, target_label: str) -> None:
+        emit(bytes([skip_cond_op, 5]))
+        emit_bra16(target_label)
+
+    def emit_br8(cond_op: int, target_label: str) -> None:
+        fixups_br8.append((len(buf), target_label))
+        emit(bytes([cond_op, 0]))
+
+    def emit_mov_abs32_a(prefix: bytes, target_label: str) -> None:
+        emit(prefix)
+        fixups_abs32.append((len(buf), target_label))
+        emit(b"\x00\x00\x00\x00")
+
+    # Entry jumped from 0x407F200C (gm1-v11-luts tail, after native_ui_startup + lut_startup_restore)
+    # or directly from stock 0x402458C3 when replay_ui_startup=True.
+    if replay_ui_startup:
+        emit(_call_rel32(pc(), MN103_NATIVE_UI_STARTUP, 0x00, 4))
+    call_helper_off = len(buf)
+    emit(b"\xdd\x00\x00\x00\x00\xf0\x14")  # call load_cfg_helper, [d2,d3,a2,a3], 20
+    emit(_jmp_rel32(pc(), MN103_UI_STARTUP_RETURN))
+
+    label("load_cfg_helper")
+    struct.pack_into(
+        "<I",
+        buf,
+        call_helper_off + 1,
+        (labels["load_cfg_helper"] - call_helper_off) & 0xFFFFFFFF,
+    )
+
+    # 1. Require ARM Task 1 0x8013 registration (bit 19 at 0x93F0100C)
+    emit(b"\xfc\xa4" + struct.pack("<I", IPC_CLASS2_MASK_ADDR))   # mov (0x93F0100C), d0
+    emit(b"\xfc\xe0" + struct.pack("<I", IPC_SERVICE_0x8013_BIT)) # and (1<<19), d0
+    emit_skip_bra16(0xC9, "done")                                 # bne +5; bra16 done
+
+    # 2. Open "A:\STORM1_CFG.BIN" ("rb") via verified native_file_open (0x40246E3A)
+    emit_mov_abs32_a(b"\xfc\xdc", "str_cfg_path")                 # mov str_cfg_path, a0
+    emit_mov_abs32_a(b"\xfc\xdd", "str_rb")                       # mov str_rb, a1
+    emit(_call_rel32(pc(), MN103_NATIVE_FILE_OPEN, 0xC0, 32))
+    emit(b"\xf1\xd3")                                             # mov a0, d3 (save handle)
+    emit(b"\xaf\x00")                                             # cmp 0, d3
+    emit_skip_bra16(0xC9, "done")                                 # bne +5; bra16 done
+
+    # 3. Verify exact 512-byte size via native_file_size (0x40246F28; a0 still = handle)
+    emit(_call_rel32(pc(), MN103_NATIVE_FILE_SIZE, 0x00, 8))
+    emit(b"\xfa\xc8" + struct.pack("<H", STORM_CFG_BYTES))        # cmp 512, d0
+    emit_skip_bra16(0xC8, "close_only")                           # beq +5; bra16 close_only
+
+    # 4. Read 512 bytes into 0xB31FEA00 via native_file_read (0x40246EC8)
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4A_CFG_BUF))  # mov 0xB31FEA00, a0
+    emit(b"\xf1\xed")                                             # mov d3, a1 (handle)
+    emit(b"\x2c" + struct.pack("<H", STORM_CFG_BYTES))            # mov 512, d0
+    emit(_call_rel32(pc(), MN103_NATIVE_FILE_READ, 0x20, 20))
+    emit(b"\xfa\xc8" + struct.pack("<H", STORM_CFG_BYTES))        # cmp 512, d0
+    emit_skip_bra16(0xC8, "close_only")                           # beq +5; bra16 close_only
+
+    # 5. Close file handle, then send non-blocking IPC [8, 0xB31FEA00, 0xB31FF000] to 0x8013
+    emit(b"\xf1\xec")                                             # mov d3, a0
+    emit(_call_rel32(pc(), MN103_NATIVE_FILE_CLOSE, 0x80, 8))
+
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4A_IPC_PKT))  # mov 0xB31FEC00, a0
+    emit(bytes([0x80, IPC_CMD_RELOAD_STAGE3B_CONFIG]))            # mov 8, d0
+    emit(b"\x60\x50")                                             # mov d0,(a0); inc4 a0
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_STAGE4A_CFG_BUF))  # mov 0xB31FEA00, d0
+    emit(b"\x60\x50")                                             # mov d0,(a0); inc4 a0
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_MBOX_REPLY))       # mov 0xB31FF000, d0
+    emit(b"\x60")                                                 # mov d0,(a0)
+
+    emit(b"\xfc\xcc" + struct.pack("<I", IPC_SERVICE_STORM1))     # mov 0x8013, d0
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4A_IPC_PKT))  # mov 0xB31FEC00, a0
+    emit(b"\x85\x0c")                                             # mov 12, d1
+    emit(b"\x95\x00")                                             # mov 0, a1 (timeout=0)
+    emit(_call_rel32(pc(), MN103_IPC_SEND, 0xF0, 24))
+    emit_br8(0xCA, "done")                                        # bra done
+
+    label("close_only")
+    emit(b"\xf1\xec")                                             # mov d3, a0
+    emit(_call_rel32(pc(), MN103_NATIVE_FILE_CLOSE, 0x80, 8))
+
+    label("done")
+    emit(b"\xdf\xf0\x14")                                         # ret [d2,d3,a2,a3], 20
+
+    # 4-byte aligned string table
+    while len(buf) & 3:
+        emit(b"\x00")
+    label("str_cfg_path")
+    emit(b"A:\\STORM1_CFG.BIN\x00")
+    while len(buf) & 3:
+        emit(b"\x00")
+    label("str_rb")
+    emit(b"rb\x00")
+
+    for off, target_label in fixups_bra16:
+        disp = labels[target_label] - off
+        if not (-32768 <= disp <= 32767):
+            raise ValueError(f"bra16 out of range for {target_label}: {disp}")
+        struct.pack_into("<h", buf, off + 1, disp)
+
+    for off, target_label in fixups_br8:
+        disp = labels[target_label] - off
+        if not (-128 <= disp <= 127):
+            raise ValueError(f"br8 out of range for {target_label}: {disp}")
+        struct.pack_into("<b", buf, off + 1, disp)
+
+    for off, target_label in fixups_abs32:
+        struct.pack_into("<I", buf, off, base_addr + labels[target_label])
+
+    if len(buf) > MN103_STAGE4A_LOADER_MAX:
+        raise ValueError(f"MN103 Stage 4a loader exceeds envelope: {len(buf)} bytes")
+    return bytes(buf)

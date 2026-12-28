@@ -88,9 +88,11 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.mu.mem_map(CODE_BASE, CODE_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
-        # Stub Panasonic stock UniPhier L1+L2 clean-invalidate (0x00030af0) with Thumb `bx lr`.
+        # Stub Panasonic stock UniPhier L1+L2 invalidate (0x00030ac8) & clean-invalidate (0x00030af2)
+        # with Thumb `bx lr` so Unicorn doesn't fault on unmapped 0x612c0000 L2 MMIO.
         self.mu.mem_map(0x00030000, 0x1000)
-        self.mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
+        self.mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+        self.mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
         self.mu.mem_map(CALLER_BASE, ARENA_SIZE)
         self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)
         self.mu.mem_write(CODE_BASE, self.payload)

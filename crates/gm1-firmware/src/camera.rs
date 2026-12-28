@@ -20,7 +20,7 @@ pub struct CameraFrame {
 #[cfg(target_pointer_width = "32")]
 const _: () = assert!(core::mem::size_of::<CameraFrame>() == 28);
 
-fn external(ptr: *const u8, bytes: usize) -> bool {
+pub(crate) fn external(ptr: *const u8, bytes: usize) -> bool {
     let addr = ptr as usize;
     valid_span(ptr, bytes)
         && [0x1300_0000, 0x3300_0000]
@@ -31,7 +31,7 @@ fn external(ptr: *const u8, bytes: usize) -> bool {
 }
 
 impl CameraFrame {
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         self.owner == CPU_OWNED
             && self.format == YUYV
             && self.width >= 4

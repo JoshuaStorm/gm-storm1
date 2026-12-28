@@ -105,7 +105,7 @@ class TestSyntheticCave(unittest.TestCase):
         )
 
     def test_stage_presets_cover_phase_c_progression(self) -> None:
-        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a", "3b"))
+        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a", "3b", "4a"))
         self.assertTrue(build_fw.STAGE_PRESETS["0a"]["arm_only"])
         self.assertEqual(build_fw.STAGE_PRESETS["0a"]["hook_names"], [])
         self.assertTrue(build_fw.STAGE_PRESETS["0b"]["arm_only"])
@@ -363,6 +363,71 @@ class TestFirmwarePatcher(unittest.TestCase):
             compare_fw.check_allowlist(min_rep, {"armcode": [(0x002D2000, 0x002D2004)]})
             with self.assertRaisesRegex(ValueError, "outside allowlist"):
                 compare_fw.check_allowlist(min_rep, {"armcode": [(0x002D2000, 0x002D2003)]})
+
+    def test_stage4a_mn103_loader_opcodes_and_storm1_cfg_crc32(self) -> None:
+        import make_storm1_cfg  # type: ignore
+        import mn103_bridge  # type: ignore
+
+        # 1. Verify Stage 4a MN103 SD config loader fits cleanly after Stage 3b and contains
+        #    exact verified call targets, frame sizes, register masks, and string literals.
+        stub3b = mn103_bridge.encode_mn103_stage3b_photo_style_bridge()
+        self.assertLessEqual(
+            len(stub3b),
+            mn103_bridge.MN103_STAGE4A_LOADER_ADDR - mn103_bridge.MN103_BRIDGE_ADDR,
+        )
+        base = mn103_bridge.MN103_STAGE4A_LOADER_ADDR
+        loader = mn103_bridge.encode_mn103_stage4a_sd_config_loader(base, replay_ui_startup=False)
+        self.assertLessEqual(len(loader), mn103_bridge.MN103_STAGE4A_LOADER_MAX)
+        self.assertIn(b"A:\\STORM1_CFG.BIN\x00", loader)
+        self.assertIn(b"rb\x00", loader)
+
+        # Decode every 7-byte `call rel32, [regs], frame` (0xDD) and verify exact GM1 targets & ABIs.
+        calls: dict[int, tuple[int, int]] = {}
+        for i in range(len(loader) - 7):
+            if loader[i] == 0xDD:
+                rel, mask, frame = struct.unpack_from("<iBB", loader, i + 1)
+                target = (base + i + rel) & 0xFFFFFFFF
+                if target in (
+                    mn103_bridge.MN103_NATIVE_FILE_OPEN,
+                    mn103_bridge.MN103_NATIVE_FILE_SIZE,
+                    mn103_bridge.MN103_NATIVE_FILE_READ,
+                    mn103_bridge.MN103_NATIVE_FILE_CLOSE,
+                    mn103_bridge.MN103_IPC_SEND,
+                ):
+                    calls[target] = (mask, frame)
+        self.assertEqual(
+            calls,
+            {
+                mn103_bridge.MN103_NATIVE_FILE_OPEN: (0xC0, 32),
+                mn103_bridge.MN103_NATIVE_FILE_SIZE: (0x00, 8),
+                mn103_bridge.MN103_NATIVE_FILE_READ: (0x20, 20),
+                mn103_bridge.MN103_NATIVE_FILE_CLOSE: (0x80, 8),
+                mn103_bridge.MN103_IPC_SEND: (0xF0, 24),
+            },
+        )
+        # Verify entry `jmp 0x402458CA` at offset 7 (right after 7-byte `call load_cfg_helper`).
+        self.assertEqual(loader[7], 0xDC)
+        jmp_rel = struct.unpack_from("<i", loader, 8)[0]
+        self.assertEqual((base + 7 + jmp_rel) & 0xFFFFFFFF, mn103_bridge.MN103_UI_STARTUP_RETURN)
+
+        # 2. Verify make_storm1_cfg produces valid 512B STM1 sector with IEEE CRC32.
+        cfg = make_storm1_cfg.encode_storm1_cfg(
+            [
+                make_storm1_cfg.SlotSpec(lut_index=10, contrast=12),
+                make_storm1_cfg.SlotSpec(lut_index=9),
+                make_storm1_cfg.SlotSpec(lut_index=14),
+                make_storm1_cfg.SlotSpec(lut_index=7),
+                make_storm1_cfg.SlotSpec(lut_index=5),
+            ],
+            active_slot=2,
+        )
+        self.assertEqual(len(cfg), 512)
+        self.assertEqual(cfg[:5], b"STM1\x01")
+        self.assertEqual(cfg[5], 2)
+        self.assertEqual(
+            struct.unpack_from("<I", cfg, 508)[0],
+            zlib.crc32(cfg[:508]) & 0xFFFFFFFF,
+        )
 
 
 if __name__ == "__main__":
