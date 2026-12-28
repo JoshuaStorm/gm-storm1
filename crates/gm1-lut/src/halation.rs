@@ -361,6 +361,7 @@ fn extract_field(
 /// Processes 4 independent rows in lockstep (`FIELD_H = 120 = 30 × 4`) so LLVM auto-vectorizes
 /// the `i32` recurrence into 4-lane ARMv7-A NEON (`vsub.i32`/`vshr.s32`/`vadd.i32`).
 /// Invariant: inputs in `0..=65280` stay strictly in `0..=65280` without clamping.
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[inline(never)]
 fn iir_exp_horiz_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
     const _: () = assert!(FIELD_H.is_multiple_of(4));
@@ -405,6 +406,7 @@ fn iir_exp_horiz_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
 /// Const-shift row-major vertical forward + backward exponential IIR pass over `FIELD_W × FIELD_H`.
 /// Row-major traversal is bit-for-bit identical to column-major while keeping L1 access contiguous
 /// and enabling ARMv7-A NEON auto-vectorization (`vshr.s16` requires a compile-time shift).
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[inline(never)]
 fn iir_exp_vert_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
     for y in 1..FIELD_H {
@@ -489,6 +491,13 @@ fn sample_field_q8(buf: &[u16; FIELD_LEN], fx_q8: usize, fy_q8: usize) -> u16 {
 
 /// 1D horizontal forward + backward exponential IIR filter for long cinema anamorphic streak flares.
 fn iir_exp_horiz_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        if crate::halation_neon::iir_exp_horiz_q8_arm(buf, shift) {
+            return;
+        }
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     match shift {
         1 => iir_exp_horiz_const::<1>(buf),
         2 => iir_exp_horiz_const::<2>(buf),
@@ -521,6 +530,7 @@ fn iir_exp_vert_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
             return;
         }
     }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     match shift {
         1 => iir_exp_vert_const::<1>(buf),
         2 => iir_exp_vert_const::<2>(buf),
@@ -553,6 +563,11 @@ fn iir_exp_vert_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
 
 /// Runs the dual-scale exponential IIR scatter on `field` (assumes `field.inner` holds raw Q8 mask).
 fn solve_dual_scale_field(field: &mut HalationField, mode: HalationMode, tuning: HalationTuning) {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    unsafe {
+        crate::halation_neon::copy_field_arm(field.outer.as_mut_ptr(), field.inner.as_ptr());
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     field.outer.copy_from_slice(&field.inner);
     let spread = tuning.spread_offset();
     let streak = tuning.streak_offset();
@@ -820,32 +835,49 @@ fn try_blend_yuyv_720x480(
 ) -> bool {
     const ROW_BYTES: usize = FIELD_W * 4 * 2;
     let mut row_bounds = [(FIELD_W as u16, 0u16); FIELD_H];
-    let mut max_in = 0u16;
-    let mut max_out = 0u16;
-    for (fy, bounds) in row_bounds.iter_mut().enumerate() {
-        let base = fy * FIELD_W;
-        let in_r = &field.inner[base..base + FIELD_W];
-        let out_r = &field.outer[base..base + FIELD_W];
-        let mut lo = FIELD_W;
-        let mut hi = 0usize;
-        for fx in 0..FIELD_W {
-            let iv = in_r[fx];
-            let ov = out_r[fx];
-            if iv > max_in {
-                max_in = iv;
-            }
-            if ov > max_out {
-                max_out = ov;
-            }
-            if iv >= in_min || ov >= out_min {
-                if lo == FIELD_W {
-                    lo = fx;
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    let (max_in, max_out) = {
+        let packed = unsafe {
+            crate::halation_neon::scan_bounds_720_neon(
+                field.inner.as_ptr(),
+                field.outer.as_ptr(),
+                row_bounds.as_mut_ptr() as *mut u16,
+                in_min,
+                out_min,
+            )
+        };
+        ((packed & 0xFFFF) as u16, (packed >> 16) as u16)
+    };
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    let (max_in, max_out) = {
+        let mut max_in = 0u16;
+        let mut max_out = 0u16;
+        for (fy, bounds) in row_bounds.iter_mut().enumerate() {
+            let base = fy * FIELD_W;
+            let in_r = &field.inner[base..base + FIELD_W];
+            let out_r = &field.outer[base..base + FIELD_W];
+            let mut lo = FIELD_W;
+            let mut hi = 0usize;
+            for fx in 0..FIELD_W {
+                let iv = in_r[fx];
+                let ov = out_r[fx];
+                if iv > max_in {
+                    max_in = iv;
                 }
-                hi = fx;
+                if ov > max_out {
+                    max_out = ov;
+                }
+                if iv >= in_min || ov >= out_min {
+                    if lo == FIELD_W {
+                        lo = fx;
+                    }
+                    hi = fx;
+                }
             }
+            *bounds = (lo as u16, hi as u16);
         }
-        *bounds = (lo as u16, hi as u16);
-    }
+        (max_in, max_out)
+    };
     let max_h_in = (u32::from(max_in) * in_gain) >> 16;
     let max_h_out = (u32::from(max_out) * out_gain) >> 16;
     let stride = (max_h_out + 1) as usize;
@@ -853,70 +885,138 @@ fn try_blend_yuyv_720x480(
     if entries > BLEND_LUT_ENTRIES {
         return false;
     }
-    for hi in 0..=max_h_in {
-        let base = hi as usize * stride;
-        if hi == 0 {
-            for ho in 0..=max_h_out {
-                let heff = ho.min(255);
-                let hr = ((heff * tout[0]) >> 8).min(255) as i32;
-                let hg = ((heff * tout[1]) >> 8).min(255) as i32;
-                let hb = ((heff * tout[2]) >> 8).min(255) as i32;
-                let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8;
-                let du = ((-43 * hr - 85 * hg + 128 * hb) >> 8) as u8;
-                let dv = ((128 * hr - 107 * hg - 21 * hb) >> 8) as u8;
-                blend_lut[base + ho as usize] =
-                    u32::from(dy) | (u32::from(du) << 8) | (u32::from(dv) << 16);
-            }
-        } else {
-            let ir = hi * tin[0];
-            let ig = hi * tin[1];
-            let ib = hi * tin[2];
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    let direct = max_h_in + max_h_out <= 255;
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    let direct = false;
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    let direct_consts: [u16; 24] = [
+        tin[0] as u16,
+        tin[1] as u16,
+        tin[2] as u16,
+        tout[0] as u16,
+        tout[1] as u16,
+        tout[2] as u16,
+        77,
+        150,
+        29,
+        (-43i16) as u16,
+        (-85i16) as u16,
+        128,
+        128,
+        (-107i16) as u16,
+        (-21i16) as u16,
+        0,
+        in_gain as u16,
+        in_gain as u16,
+        in_gain as u16,
+        in_gain as u16,
+        out_gain as u16,
+        out_gain as u16,
+        out_gain as u16,
+        out_gain as u16,
+    ];
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    let fast_lut =
+        !direct && max_h_in <= 255 && max_h_out <= 255 && entries + 7 <= BLEND_LUT_ENTRIES;
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    let fast_lut = false;
+    if direct {
+    } else if fast_lut {
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        for hi in 0..=max_h_in {
+            let base = hi as usize * stride;
+            let params: [u16; 6] = [
+                (hi * tin[0]) as u16,
+                (hi * tin[1]) as u16,
+                (hi * tin[2]) as u16,
+                tout[0] as u16,
+                tout[1] as u16,
+                tout[2] as u16,
+            ];
             let mut ho = 0usize;
-            #[cfg(all(target_arch = "arm", target_os = "none"))]
-            unsafe {
-                let end = max_h_out as usize + 1;
-                let params: [u16; 6] = [
-                    ir as u16,
-                    ig as u16,
-                    ib as u16,
-                    tout[0] as u16,
-                    tout[1] as u16,
-                    tout[2] as u16,
-                ];
-                while ho + 8 <= end {
+            while ho <= max_h_out as usize {
+                unsafe {
                     crate::halation_neon::build_blend8_neon(
                         blend_lut.as_mut_ptr().add(base + ho),
                         ho as u32,
                         params.as_ptr(),
                     );
-                    ho += 8;
                 }
+                ho += 8;
             }
-            while ho <= max_h_out as usize {
-                let hr = ((ir + ho as u32 * tout[0]) >> 8).min(255) as i32;
-                let hg = ((ig + ho as u32 * tout[1]) >> 8).min(255) as i32;
-                let hb = ((ib + ho as u32 * tout[2]) >> 8).min(255) as i32;
-                let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8;
-                let du = ((-43 * hr - 85 * hg + 128 * hb) >> 8) as u8;
-                let dv = ((128 * hr - 107 * hg - 21 * hb) >> 8) as u8;
-                blend_lut[base + ho] = u32::from(dy) | (u32::from(du) << 8) | (u32::from(dv) << 16);
-                ho += 1;
+        }
+    } else {
+        for hi in 0..=max_h_in {
+            let base = hi as usize * stride;
+            if hi == 0 {
+                for ho in 0..=max_h_out {
+                    let heff = ho.min(255);
+                    let hr = ((heff * tout[0]) >> 8).min(255) as i32;
+                    let hg = ((heff * tout[1]) >> 8).min(255) as i32;
+                    let hb = ((heff * tout[2]) >> 8).min(255) as i32;
+                    let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8;
+                    let du = ((-43 * hr - 85 * hg + 128 * hb) >> 8) as u8;
+                    let dv = ((128 * hr - 107 * hg - 21 * hb) >> 8) as u8;
+                    blend_lut[base + ho as usize] =
+                        u32::from(dy) | (u32::from(du) << 8) | (u32::from(dv) << 16);
+                }
+            } else {
+                let ir = hi * tin[0];
+                let ig = hi * tin[1];
+                let ib = hi * tin[2];
+                let mut ho = 0usize;
+                #[cfg(all(target_arch = "arm", target_os = "none"))]
+                unsafe {
+                    let end = max_h_out as usize + 1;
+                    let params: [u16; 6] = [
+                        ir as u16,
+                        ig as u16,
+                        ib as u16,
+                        tout[0] as u16,
+                        tout[1] as u16,
+                        tout[2] as u16,
+                    ];
+                    while ho + 8 <= end {
+                        crate::halation_neon::build_blend8_neon(
+                            blend_lut.as_mut_ptr().add(base + ho),
+                            ho as u32,
+                            params.as_ptr(),
+                        );
+                        ho += 8;
+                    }
+                }
+                while ho <= max_h_out as usize {
+                    let hr = ((ir + ho as u32 * tout[0]) >> 8).min(255) as i32;
+                    let hg = ((ig + ho as u32 * tout[1]) >> 8).min(255) as i32;
+                    let hb = ((ib + ho as u32 * tout[2]) >> 8).min(255) as i32;
+                    let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8;
+                    let du = ((-43 * hr - 85 * hg + 128 * hb) >> 8) as u8;
+                    let dv = ((128 * hr - 107 * hg - 21 * hb) >> 8) as u8;
+                    blend_lut[base + ho] =
+                        u32::from(dy) | (u32::from(du) << 8) | (u32::from(dv) << 16);
+                    ho += 1;
+                }
             }
         }
     }
-
     let horizontal = FieldAxis::new(FIELD_W, FIELD_W * 4);
-    let vertical = FieldAxis::new(FIELD_H, FIELD_H * 4);
     let pairs = FIELD_W * 2;
     let mut cached = [usize::MAX; 2];
     let lut_ptr = blend_lut.as_ptr();
-    for sy in 0..FIELD_H * 4 {
-        let fy_q8 = vertical.q8(sy, 1);
-        let top = (fy_q8 >> 8).min(FIELD_H - 1);
-        let bottom = (top + 1).min(FIELD_H - 1);
+    let mut sy = 0usize;
+    for group in 0..FIELD_H {
+        let (top, bottom, n_rows) = if group == 0 {
+            (0usize, 1usize, 6usize)
+        } else if group == FIELD_H - 1 {
+            (FIELD_H - 1, FIELD_H - 1, 2usize)
+        } else {
+            (group, group + 1, 4usize)
+        };
         let (t_lo, t_hi) = row_bounds[top];
         let (b_lo, b_hi) = row_bounds[bottom];
         if t_lo > t_hi && b_lo > b_hi {
+            sy += n_rows;
             continue;
         }
         for y in [top, bottom] {
@@ -930,67 +1030,99 @@ fn try_blend_yuyv_720x480(
         let fx_hi = t_hi.max(b_hi) as usize;
         let p_lo = (fx_lo * 2).saturating_sub(1);
         let p_hi = (fx_hi * 2 + 3).min(pairs);
-        let f = (fy_q8 & 0xFF) as u32;
-        let inv_f = 256 - f;
         let row_a = &rows[top & 1];
         let row_b = &rows[bottom & 1];
-        let row = &mut yuyv[sy * ROW_BYTES..sy * ROW_BYTES + ROW_BYTES];
-        let mut idx = p_lo;
-        #[cfg(all(target_arch = "arm", target_os = "none"))]
-        {
-            let blocks = (p_hi - p_lo) / 8;
-            if blocks > 0 {
+        for k in 0..n_rows {
+            let f = if group == 0 {
+                if k < 2 {
+                    0u32
+                } else {
+                    32 + ((k - 2) as u32) * 64
+                }
+            } else {
+                32 + (k as u32) * 64
+            };
+            let inv_f = 256 - f;
+            let row = &mut yuyv[sy * ROW_BYTES..sy * ROW_BYTES + ROW_BYTES];
+            let mut idx = p_lo;
+            #[cfg(all(target_arch = "arm", target_os = "none"))]
+            {
+                let blocks = (p_hi - p_lo) / 8;
+                if blocks > 0 {
+                    unsafe {
+                        if direct {
+                            crate::halation_neon::halation_blend_row_direct_neon(
+                                row_a.as_ptr().add(p_lo) as *const u32,
+                                row_b.as_ptr().add(p_lo) as *const u32,
+                                row.as_mut_ptr().add(p_lo * 4),
+                                blocks,
+                                direct_consts.as_ptr(),
+                                inv_f | (f << 16),
+                            );
+                        } else {
+                            crate::halation_neon::halation_blend_row_neon(
+                                row_a.as_ptr().add(p_lo) as *const u32,
+                                row_b.as_ptr().add(p_lo) as *const u32,
+                                row.as_mut_ptr().add(p_lo * 4),
+                                blocks,
+                                lut_ptr,
+                                stride as u32,
+                                inv_f,
+                                f,
+                                in_gain,
+                                out_gain,
+                            );
+                        }
+                    }
+                    idx += blocks * 8;
+                }
+            }
+            let mut yp = unsafe { row.as_mut_ptr().add(idx * 4) };
+            while idx < p_hi {
                 unsafe {
-                    crate::halation_neon::halation_blend_row_neon(
-                        row_a.as_ptr().add(p_lo) as *const u32,
-                        row_b.as_ptr().add(p_lo) as *const u32,
-                        row.as_mut_ptr().add(p_lo * 4),
-                        blocks,
-                        lut_ptr,
-                        stride as u32,
-                        inv_f,
-                        f,
-                        in_gain,
-                        out_gain,
-                    );
+                    let wa = *(row_a.as_ptr().add(idx) as *const u32);
+                    let wb = *(row_b.as_ptr().add(idx) as *const u32);
+                    let a0 = wa & 0xFFFF;
+                    let b0 = wb & 0xFFFF;
+                    let a1 = wa >> 16;
+                    let b1 = wb >> 16;
+                    let inner = (a0 * inv_f + b0 * f) >> 8;
+                    let outer = (a1 * inv_f + b1 * f) >> 8;
+                    let h_in = (inner * in_gain) >> 16;
+                    let h_out = (outer * out_gain) >> 16;
+                    let packed = if direct {
+                        let hr = ((h_in * tin[0] + h_out * tout[0]) >> 8) as i32;
+                        let hg = ((h_in * tin[1] + h_out * tout[1]) >> 8) as i32;
+                        let hb = ((h_in * tin[2] + h_out * tout[2]) >> 8) as i32;
+                        let dy = ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8;
+                        let du = ((-43 * hr - 85 * hg + 128 * hb) >> 8) as u8;
+                        let dv = ((128 * hr - 107 * hg - 21 * hb) >> 8) as u8;
+                        u32::from(dy) | (u32::from(du) << 8) | (u32::from(dv) << 16)
+                    } else {
+                        *lut_ptr.add(h_in as usize * stride + h_out as usize)
+                    };
+                    let dy = packed & 0xFF;
+                    let du_raw = ((packed as i32) << 16) >> 24;
+                    let dv_raw = ((packed as i32) << 8) >> 24;
+                    let y0 = *yp;
+                    let y1 = *yp.add(2);
+                    *yp = (y0 as u32 + (((255 - y0 as u32) * dy + 128) >> 8)) as u8;
+                    *yp.add(2) = (y1 as u32 + (((255 - y1 as u32) * dy + 128) >> 8)) as u8;
+                    let y_avg = (y0 as u32 + y1 as u32) >> 1;
+                    let atten = (255 - ((y_avg * 245) >> 8)) as i32;
+                    if du_raw != 0 {
+                        let du = ((du_raw * atten) >> 8).clamp(-127, 127);
+                        *yp.add(1) = ((*yp.add(1) as i32 + du).clamp(0, 255)) as u8;
+                    }
+                    if dv_raw != 0 {
+                        let dv = ((dv_raw * atten) >> 8).clamp(-127, 127);
+                        *yp.add(3) = ((*yp.add(3) as i32 + dv).clamp(0, 255)) as u8;
+                    }
+                    yp = yp.add(4);
                 }
-                idx += blocks * 8;
+                idx += 1;
             }
-        }
-        let mut yp = unsafe { row.as_mut_ptr().add(idx * 4) };
-        while idx < p_hi {
-            unsafe {
-                let wa = *(row_a.as_ptr().add(idx) as *const u32);
-                let wb = *(row_b.as_ptr().add(idx) as *const u32);
-                let a0 = wa & 0xFFFF;
-                let b0 = wb & 0xFFFF;
-                let a1 = wa >> 16;
-                let b1 = wb >> 16;
-                let inner = (a0 * inv_f + b0 * f) >> 8;
-                let outer = (a1 * inv_f + b1 * f) >> 8;
-                let h_in = (inner * in_gain) >> 16;
-                let h_out = (outer * out_gain) >> 16;
-                let packed = *lut_ptr.add(h_in as usize * stride + h_out as usize);
-                let dy = packed & 0xFF;
-                let du_raw = ((packed as i32) << 16) >> 24;
-                let dv_raw = ((packed as i32) << 8) >> 24;
-                let y0 = *yp;
-                let y1 = *yp.add(2);
-                *yp = (y0 as u32 + (((255 - y0 as u32) * dy + 128) >> 8)) as u8;
-                *yp.add(2) = (y1 as u32 + (((255 - y1 as u32) * dy + 128) >> 8)) as u8;
-                let y_avg = (y0 as u32 + y1 as u32) >> 1;
-                let atten = (255 - ((y_avg * 245) >> 8)) as i32;
-                if du_raw != 0 {
-                    let du = ((du_raw * atten) >> 8).clamp(-127, 127);
-                    *yp.add(1) = ((*yp.add(1) as i32 + du).clamp(0, 255)) as u8;
-                }
-                if dv_raw != 0 {
-                    let dv = ((dv_raw * atten) >> 8).clamp(-127, 127);
-                    *yp.add(3) = ((*yp.add(3) as i32 + dv).clamp(0, 255)) as u8;
-                }
-                yp = yp.add(4);
-            }
-            idx += 1;
+            sy += 1;
         }
     }
     true
