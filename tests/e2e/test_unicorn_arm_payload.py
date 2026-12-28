@@ -23,7 +23,7 @@ PAYLOAD_BIN = ROOT / "build" / "gm1-payload.bin"
 
 CODE_BASE = 0x002D2000
 CODE_SIZE = 0x00070000      # 448 KiB mapped
-ARENA_BASE = 0x33000000     # Cached ARMv7-A WBWA view of pool10 (L1 desc 0x00015c06)
+ARENA_BASE = 0x33100000     # Upper 1 MiB of pool10 in cached ARMv7-A WBWA view (L1 desc 0x00015c06)
 CALLER_BASE = 0x15000000  # separate RTOS stack and caller-owned buffers
 ARENA_SIZE = 0x00100000     # 1 MiB (.bss only)
 OSD_FB_BASE = 0x14000000
@@ -1419,8 +1419,9 @@ class TestUnicornArmPayload(unittest.TestCase):
 
     def test_ipc_dispatch_ping_cold_start_and_mn103_ptr_translation(self) -> None:
         ipc_dispatch = struct.unpack_from("<I", self.payload, 44 * 4)[0]
+        ipc_native_cb = struct.unpack_from("<I", self.payload, 45 * 4)[0]
 
-        # 1. PING (cmd=0) and unknown cmd (cmd=99) must NOT touch LUT_ARENA (0x33000000..0x33100000).
+        # 1. PING (cmd=0) and unknown cmd (cmd=99) must NOT touch LUT_ARENA (0x33100000..0x33200000).
         arena_touches: list[int] = []
 
         def on_arena_mem(_uc, _access, address, _size, _value, _user_data):
@@ -1435,6 +1436,13 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(self._call(ipc_dispatch, 0, 0), 0x53545231)
         self.assertEqual(self._call(ipc_dispatch, 99, 0), 0xFFFFFFFF)
         self.assertEqual(self._call(ipc_dispatch, 3, 0x13000040), 0xFFFFFFFF)
+        self.assertEqual(self._call(ipc_dispatch, 3, 0x13100040), 0xFFFFFFFF)
+        # Native IPC callback wrapper (word 45): PING packet [0, 0] also touches zero arena bytes.
+        pkt_addr = CALLER_BASE + 0x400
+        self.mu.mem_write(pkt_addr, struct.pack("<II", 0, 0))
+        self.assertEqual(self._call(ipc_native_cb, pkt_addr, 8), 0x53545231)
+        self.assertEqual(self._call(ipc_native_cb, pkt_addr, 4), 0xFFFFFFFF)
+        self.assertEqual(self._call(ipc_native_cb, 0, 8), 0xFFFFFFFF)
         self.assertEqual(arena_touches, [], "PING / invalid IPC commands must not touch LUT_ARENA")
         self.mu.hook_del(h_arena)
 

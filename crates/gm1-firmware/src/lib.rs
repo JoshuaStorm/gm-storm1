@@ -162,10 +162,11 @@ pub struct DispatchTable {
         *mut VideoStats,
     ) -> u32,
     pub ipc_dispatch: unsafe extern "C" fn(u32, u32) -> u32,
+    pub ipc_native_callback: unsafe extern "C" fn(*const u32, u32) -> u32,
 }
 
 #[cfg(target_pointer_width = "32")]
-const _: () = assert!(core::mem::size_of::<DispatchTable>() == 180);
+const _: () = assert!(core::mem::size_of::<DispatchTable>() == 184);
 
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".rodata.gm1_dispatch")]
@@ -215,9 +216,10 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     capture_to_sink: gm1_capture_to_sink,
     video_hook: gm1_video_hook,
     ipc_dispatch: gm1_ipc_dispatch,
+    ipc_native_callback: gm1_ipc_native_callback,
 };
 
-/// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x33000000`, cached ARM view of `pool10`).
+/// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x33100000`, upper 1 MiB of cached ARM view of `pool10`).
 struct FirmwareRuntime {
     initialized: bool,
     cached_17: bool,
@@ -1877,8 +1879,8 @@ const IPC_INVALID: u32 = u32::MAX;
 
 /// Translates an MN103 SDRAM address (`0x1000_0000..=0x1FFF_FFFF`) into the cached ARMv7-A WBWA
 /// window (`0x3000_0000..=0x3FFF_FFFF`), matching stock `03_armcode` `FUN_0000823a` and `0x0000a04c`.
-/// Rejects null/unaligned pointers, out-of-window addresses, and any pointer inside `LUT_ARENA`
-/// (`0x3300_0000..0x3310_0000`).
+/// Rejects null/unaligned pointers, out-of-window addresses, and any pointer inside `pool10`
+/// (`0x3300_0000..0x3320_0000`, covering both `gm1-v11-luts.json` low backing and `LUT_ARENA`).
 pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
     let arm_addr = if (raw_addr & 0xF000_0000) == 0x1000_0000 {
         (raw_addr & 0x0FFF_FFFF) + 0x3000_0000
@@ -1890,7 +1892,7 @@ pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
     if (arm_addr & 3) != 0 {
         return None;
     }
-    if arm_addr >= 0x3300_0000 && arm_addr < 0x3310_0000 {
+    if arm_addr >= 0x3300_0000 && arm_addr < 0x3320_0000 {
         return None;
     }
     Some(arm_addr)
@@ -1934,6 +1936,25 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
         }
         _ => IPC_INVALID,
     }
+}
+
+/// Native GM1 `03_armcode` IPC callback adapter (dispatch word 45), matching stock `0x00024376`
+/// (`dispatch_ipc_msg`) `blx handler(payload_ptr, payload_len)` ABI for service ID `0x8013`.
+///
+/// Expects an 8-byte little-endian `[cmd: u32, arg: u32]` payload in the queued IPC object and
+/// forwards `(cmd, arg)` to `gm1_ipc_dispatch`.
+///
+/// # Safety
+/// `payload_ptr` must be readable for `payload_len` bytes when non-null and `payload_len >= 8`.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_ipc_native_callback")]
+pub unsafe extern "C" fn gm1_ipc_native_callback(payload_ptr: *const u32, payload_len: u32) -> u32 {
+    if payload_ptr.is_null() || !payload_ptr.is_aligned() || payload_len < 8 {
+        return IPC_INVALID;
+    }
+    let cmd = payload_ptr.read();
+    let arg = payload_ptr.add(1).read();
+    gm1_ipc_dispatch(cmd, arg)
 }
 
 /// C-ABI entry hook invoked from firmware trampoline. Initializes static runtime state.
@@ -2022,7 +2043,7 @@ mod tests {
     fn proof_layout_offsets_match_rust() {
         use core::mem::{offset_of, size_of};
         let p = size_of::<usize>();
-        assert_eq!(size_of::<DispatchTable>(), 45 * p);
+        assert_eq!(size_of::<DispatchTable>(), 46 * p);
         macro_rules! offsets {
             ($ty:ty, $($field:ident => $off:expr),* $(,)?) => {
                 $(assert_eq!(offset_of!($ty, $field), $off, stringify!($ty.$field));)*
@@ -2047,7 +2068,7 @@ mod tests {
             restore_slot => 35 * p, preview_frame => 36 * p, tools_io => 37 * p,
             audio_level => 38 * p, bracket => 39 * p, shot_metadata => 40 * p,
             snap_position => 41 * p, capture_to_sink => 42 * p, video_hook => 43 * p,
-            ipc_dispatch => 44 * p,
+            ipc_dispatch => 44 * p, ipc_native_callback => 45 * p,
         );
         assert_eq!(size_of::<CameraFrame>(), 5 * p + 8);
         offsets!(CameraFrame,
@@ -2505,28 +2526,36 @@ mod tests {
     #[test]
     fn ipc_dispatch_allowlist_and_address_translation() {
         assert_eq!(translate_mn103_to_arm_sdram(0x1400_0040), Some(0x3400_0040));
-        assert_eq!(translate_mn103_to_arm_sdram(0x3318_0000), Some(0x3318_0000));
-        // Reject null, low RAM, unaligned, NOR/MMIO, and LUT_ARENA (0x1300_xxxx / 0x3300_xxxx)
+        assert_eq!(translate_mn103_to_arm_sdram(0x3320_0000), Some(0x3320_0000));
+        // Reject null, low RAM, unaligned, NOR/MMIO, and all of pool10 (0x1300_xxxx..0x131F_xxxx / 0x3300_xxxx..0x331F_xxxx)
         assert_eq!(translate_mn103_to_arm_sdram(0), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x002d_2000), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x1400_0002), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x4176_0000), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x1300_0000), None);
-        assert_eq!(translate_mn103_to_arm_sdram(0x130F_FFFC), None);
+        assert_eq!(translate_mn103_to_arm_sdram(0x1310_0040), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x3300_0040), None);
+        assert_eq!(translate_mn103_to_arm_sdram(0x331F_FFFC), None);
 
         unsafe {
             assert_eq!(gm1_ipc_dispatch(IPC_CMD_PING, 0), DISPATCH_MAGIC);
             assert_eq!(gm1_ipc_dispatch(99, 0), IPC_INVALID);
             assert_eq!(gm1_ipc_dispatch(IPC_CMD_LIVE_FRAME, 0), IPC_INVALID);
             assert_eq!(
-                gm1_ipc_dispatch(IPC_CMD_CAPTURE_FRAME, 0x1300_0040),
+                gm1_ipc_dispatch(IPC_CMD_CAPTURE_FRAME, 0x1310_0040),
                 IPC_INVALID
             );
             assert_eq!(
                 gm1_ipc_dispatch(IPC_CMD_PREVIEW_FRAME, 0x1400_0002),
                 IPC_INVALID
             );
+            let ping_pkt = [IPC_CMD_PING, 0u32];
+            assert_eq!(
+                gm1_ipc_native_callback(ping_pkt.as_ptr(), 8),
+                DISPATCH_MAGIC
+            );
+            assert_eq!(gm1_ipc_native_callback(ping_pkt.as_ptr(), 4), IPC_INVALID);
+            assert_eq!(gm1_ipc_native_callback(core::ptr::null(), 8), IPC_INVALID);
         }
     }
 }

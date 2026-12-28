@@ -25,7 +25,7 @@ fn external(ptr: *const u8, bytes: usize) -> bool {
     valid_span(ptr, bytes)
         && [0x1300_0000, 0x3300_0000]
             .iter()
-            .all(|base| disjoint(addr, bytes, *base, 1 << 20))
+            .all(|base| disjoint(addr, bytes, *base, 2 << 20))
         && disjoint(addr, bytes, 0x002d_2000, 440 * 1024)
         && (!cfg!(target_os = "none") || (addr >= 0x3000_0000 && addr + bytes <= 0x4000_0000))
 }

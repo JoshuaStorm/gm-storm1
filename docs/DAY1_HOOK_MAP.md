@@ -7,7 +7,8 @@ These are static findings and emulator observations. Stock hardware callback con
 | Region | MN103 Address | ARMv7-A Address | Size | Source / Verification |
 | --- | --- | --- | --- | --- |
 | `CODE_CAVE` (`03_armcode.decoded.bin`) | — | `0x002d2000` | `440 KiB` (`0x6e000`) | Ghidra + `build_fw.py` (see `build/firmware-report.json` for usage and `GM1_DISPATCH` at `+0x00`) |
-| `pool10` / `LUT_ARENA` | `0x13000000` | `0x33000000` | `2 MiB` (`1 MiB` used) | Verified by stock `FUN_0000823a` (`(addr & 0x0fffffff) + 0x30000000`) |
+| `pool10` (low 128 KiB, `gm1-v11-luts`) | `0x13000000` | `0x33000000` | `128 KiB` (`0x20000`) | Upstream `gm1_lut_pool10_backing.S` child of native `pool10` (`0x702d2a14`) |
+| `pool10` / `LUT_ARENA` (upper 1 MiB) | `0x13100000` | `0x33100000` | `1 MiB` (`0x100000`) | `memory.x` WBWA cached view (`0x00015c06`), 896 KiB above `gm1-v11-luts` child & below `movie_pool1` |
 | `movie_pool1` | `0x13200000` | `0x33200000` | `84 MiB` | Upstream `gm1-v11-luts.json` |
 | ISP LUT Hardware Banks | `0x80880000` (Bank A) / `0x808a0000` (Bank B) | — | `9×9×9` 6-bit | Upstream `gm1_lut_*.S` |
 | MN103 Opacity Cache Hook / Routine | `0x407f434a` / `0x40740000` | — | `2,188 B` table | Upstream `gm1-v11-luts.json` |
@@ -21,7 +22,7 @@ Disassembly of the stock ARMv7-A boot sequence in `03_armcode.decoded.bin` (`0x0
   - `0x00000000..0x0fffffff` (256 MiB) & **`0x30000000..0x3fffffff`** (256 MiB, includes **`0x33000000`**): L1 flags `0x00015c06` (`TEX=101, C=0, B=1, S=1, AP=011, XN=0`) → **Normal Memory, Inner + Outer Write-Back Write-Allocate (FULLY CACHED), Shareable, RWX**.
   - `0x10000000..0x2fffffff` (512 MiB, includes **`0x13000000`**): L1 flags `0x00011c02` (`TEX=001, C=0, B=0, S=1, AP=011, XN=0`) → **Normal Memory, Inner + Outer Non-Cacheable (UNCACHED), Shareable, RWX**.
   - `0x40000000..0x60000000+` (NOR flash + MMIO): L1 flags `0x00002002` (`TEX=010, C=0, B=0`) → Non-shareable Device.
-  - **`memory.x` is therefore linked at `0x33000000`** (`LUT_ARENA`, cached WBWA view of `pool10`) rather than uncached `0x13000000`.
+  - **`memory.x` is therefore linked at `0x33100000`** (upper 1 MiB of `pool10` in the cached WBWA ARM view, `0x33100000..0x33200000`) rather than uncached `0x13000000` or the lower `0x33000000..0x33020000` window already allocated by `gm1-v11-luts.json`'s `128 KiB` `pool10` child.
 - **Verified Stock ARMv7-A NOR→RAM Loader (`0x020c..0x0264`, NOR base `0x41760000` at `[0x244]`):**
   - `.text`: `0x00005d68..0x00212e04` (`[0x248]..[0x24c]`)
   - `.rodata`: `0x00212e04..0x00294d94` (`[0x250]..[0x254]`)
@@ -32,17 +33,21 @@ Disassembly of the stock ARMv7-A boot sequence in `03_armcode.decoded.bin` (`0x0
 - **Dual-Core Split & Native MN103 → ARM IPC (`03_armcode.decoded.bin`):**
   - **MN103 (`00_program`)** owns primary shooting live view, main LCD OSD/menus, physical buttons/dial/touch, ISP LUT banks (`0x80880000`/`0x808a0000`), shutter/AF/AE, still capture, JPEG encode, and SD FAT32.
   - **ARMv7-A (`03_armcode`)** runs SMP Cortex-A9 + NEON + µITRON (`12` tasks at `0x60d4`) for Wi-Fi/DLNA/playback and MN103→ARM image-processing RPCs (e.g., `0x0000a04c`, translating MN103 pointers via `(addr & 0x0fffffff) + 0x30000000` and invalidating D-cache via `0x30ac8`).
-  - **Native IPC handler registration:** µITRON Task 1 (`0x00007fa0`) calls `0x000154ac(msg_id, handler)` (e.g., `0x8012 -> 0x00030b4f`), which acquires mutex `0x153e0` and inserts `handler` into class-2 table `(*(*0x243e0) + 0x474)[msg_id & ~0xc000]` via `0x0002428a`.
+  - **Native IPC stack (verified end-to-end in Unicorn via `0x8013`):**
+    - `0x0000607c` (`ipc_init`) stores `IPC_CTX = 0x003a4290` at `*0x002c4dc0` and initializes callback table `0x003a4708` (`IPC_CTX + 0x474`).
+    - Shared MN103↔ARM ring header at `0x93f01000` (`+0x0c`: class-2 service bitmask; `0x93f01110`: ring 0; `0x93f01510`: ring 1); MN103 doorbell MMIO at `0x9c013006`.
+    - `0x00024244` validates class-2 service IDs `0x8001..=0x8013` (19 slots). Stock `03_armcode` registers `0x8002`, `0x8005..0x800d`, `0x800f..0x8012`, leaving **`0x8013` (index 19)** unused.
+    - `0x00024028` (`ring_poll`) dequeues `(u16 msg_id, u16 len, u8 payload[len])` from `0x93f01110`/`0x93f01510` and dispatches via `0x00024376` (`blx handler(payload_ptr, payload_len)`), directly supporting ARM-mode `word 45` (`gm1_ipc_native_callback`).
 
 > **REMAINING BLOCKER BEFORE `gm1_cold_start`:** Although ARMv7-A MMU cacheability (`0x33000000` WBWA) and `CODE_CAVE` non-overlap with `.bss`/`stacks` are now proven from stock boot disassembly (and `0x002d2000..0x00340000` was confirmed 100% `0x00` in the 2026-12-27 physical 32 MiB flash dump), **live runtime exclusive ownership of `pool10` (`0x13000000` / `0x33000000`) across MN103 + ARM modes** still requires hardware/MN103 verification.
 
 | Region / Resource | Linked / Verified Address | Boot | Still Shooting | Movie Mode | Standby / Wake | Ownership Status |
 |---|---|---|---|---|---|---|
-| `LUT_ARENA` (`.bss`, `1 MiB`) | **`0x33000000`** (`memory.x`, ARM WBWA cached view of `pool10`) | MMU WBWA mapped (`0x00015c06`) | **Unknown** (MN103 `pool10` consumers unverified) | **Unknown** (adjacent to `movie_pool1` at `+0x200000`) | **Unknown** (DRAM retention / re-init untraced) | **MMU PROVEN / RUNTIME OWNERSHIP UNPROVEN (BLOCKING)** |
+| `LUT_ARENA` (`.bss`, `1 MiB`) | **`0x33100000`** (`memory.x`, upper 1 MiB of `pool10` WBWA) | MMU WBWA mapped (`0x00015c06`); disjoint from `gm1-v11-luts` `0x13000000..0x13020000` | **Pending HW check** (other MN103 `pool10` consumers) | Separate from `movie_pool1` (`0x13200000`) | **Unknown** (DRAM retention / re-init untraced) | **MMU & `gm1-v11-luts` DISJOINTNESS PROVEN / HW RUNTIME UNPROVEN** |
 | `CODE_CAVE` (`440 KiB`) | `0x002d2000..0x00340000` in `03_armcode` | Confirmed 100% `0x00` on physical body; copied via `[0x25c]` before `.bss` (`0x00340000`) | Static cached code region (`0x00015c06`) | Static cached code region | Outside `.bss` (`0x00340000..0x00436d3c`) & stacks (`0x00437640+`) | **BOOT & STATIC LAYOUT PROVEN** |
 | Separate RTOS Stack (`>= 8 KiB`) | µITRON `0x2000`-byte task stacks (`0x00437640+`) | Single-threaded `main()` at `0x00005d68` | Max static callchain `6,504 B` (`< 8 KiB` budget) | Video hook uses separate lock/stats | Stack lifetime across wake untraced | **STACK SIZE PROVEN (`8 KiB`) / RUNTIME CALLER UNWIRED** |
 
-- **Same-ELF size & stack provenance:** `tests/test_arm_stack.py` regenerates `build/firmware-report.json` with `elf_sha256`, `payload_sha256`, `bss_linked_origin` (`0x33000000`), `candidate_arm_view` (`0x33000000`), `arm_mmu_cached_wbwa_verified: true`, `bss_bytes`, `code_cave_free_bytes`, and `max_static_callchain_bytes` from the exact same unstripped ELF and extracted binary.
+- **Same-ELF size & stack provenance:** `tests/test_arm_stack.py` regenerates `build/firmware-report.json` with `elf_sha256`, `payload_sha256`, `bss_linked_origin` (`0x33100000`), `candidate_arm_view` (`0x33100000`), `arm_mmu_cached_wbwa_verified: true`, `bss_bytes`, `code_cave_free_bytes`, and `max_static_callchain_bytes` from the exact same unstripped ELF and extracted binary.
 
 ## 2. Candidate `03_armcode.decoded.bin` Hook Candidates
 
@@ -98,7 +103,8 @@ Default packages install no hooks. The opt-in patcher redirects only the touch h
 | 37–41 | Studio persistence, audio, brackets, metadata and snap focus. See the [Studio adapter contract](STUDIO.md#capture-adapter). |
 | 42 | Optional synchronous [save acknowledgement](STUDIO.md#save-acknowledgement) in place of word 33. Do not call both for one exposure. |
 | 43 | Opt-in passive video recording observer (`gm1_video_hook`). Observes `START`/`FRAME`/`STOP`/`ABORT` with bounded `VideoStats`, passes valid `YUYV`/`NV12` frames through unchanged to `VideoFrameSink` once without retaining pointers, and leaves still-shot state untouched. Keep disabled until physical recording qualification under [BRINGUP.md](BRINGUP.md). |
-| 44 | Strict MN103 → ARMv7-A IPC command dispatcher (`gm1_ipc_dispatch(cmd, arg)`). Allowlists `0=PING` (returns `STR1` with zero `LUT_ARENA` touch), `1=COLD_START`, `2=LIVE_FRAME`, `3=CAPTURE_FRAME`, and `4=PREVIEW_FRAME`; translates MN103 `0x1000_0000..0x1FFF_FFFF` pointers to cached ARM `0x3000_0000..0x3FFF_FFFF` while rejecting null/unaligned/out-of-window/`LUT_ARENA` pointers and unknown commands (`0xFFFF_FFFF`). |
+| 44 | Strict MN103 → ARMv7-A IPC command dispatcher (`gm1_ipc_dispatch(cmd, arg)`). Allowlists `0=PING` (returns `STR1` with zero `LUT_ARENA` touch), `1=COLD_START`, `2=LIVE_FRAME`, `3=CAPTURE_FRAME`, and `4=PREVIEW_FRAME`; translates MN103 `0x1000_0000..0x1FFF_FFFF` pointers to cached ARM `0x3000_0000..0x3FFF_FFFF` while rejecting null/unaligned/out-of-window/`pool10` pointers and unknown commands (`0xFFFF_FFFF`). |
+| 45 | Native GM1 `03_armcode` IPC callback adapter (`gm1_ipc_native_callback(payload_ptr, payload_len)`). Matches stock `0x00024376` `blx` ABI for unused service ID `0x8013`, unpacking `[cmd: u32, arg: u32]` (`len >= 8`) into `gm1_ipc_dispatch`. Verified end-to-end through stock `0x0000607c`, `0x0002428a`, `0x00024028`, and `0x00024376` in Unicorn. |
 
 The worker must reserve its scratch separately from the arena, live frame, capture and display buffers. The SD driver receives synchronous operations. Begin (0) creates a private transaction for the slot path. Append (1) writes cube chunks of up to 512 bytes. Stage config (2) stores the configuration, stage source (5) stores the Q12 file and stage tools (6) stores the Studio sector. Commit (3) publishes all four together and abort (4) discards them. Return exact byte counts on transfers and zero on successful control operations. Keep every previous file recoverable until commit succeeds. The driver is responsible for recovery after power loss. No real camera driver has been verified.
 
