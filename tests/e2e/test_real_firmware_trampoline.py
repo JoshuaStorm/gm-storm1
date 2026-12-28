@@ -616,6 +616,43 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(struct.unpack("<II", mu.mem_read(reply_arm, 8)), (0x53545231, 0x53545231))
         self.assertEqual(arena_touches, [], "Task 1 0x8013 auto-register + PING must not touch LUT_ARENA")
 
+        # 5. Stage 3a end-to-end replay: run COLD_START then dispatch exact MN103 Stage 3a packet
+        #    [IPC_CMD_EXPORT_GM1_ISP_LUT (7), 0x931FF040, 0x931FF000] into top 4 KiB mailbox of LUT_ARENA.
+        mu.mem_write(0x331FF000, struct.pack("<II", 0xDEADBEEF, 0x53545231))  # dirty pre-boot mailbox
+        mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 12))
+        mu.mem_write(0x93F01118, struct.pack("<HHII", 0x8013, 8, 1, 0))  # COLD_START
+        mu.reg_write(UC_ARM_REG_SP, sp_init)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+        mu.emu_start(0x00024028 | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0))
+
+        # Send Stage 3a EXPORT_GM1_ISP_LUT packet targeting 0xB31FF040 with reply at 0xB31FF000.
+        mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 16))
+        mu.mem_write(0x93F01118, struct.pack("<HHIII", 0x8013, 12, 7, 0xB31FF040, 0xB31FF000))
+        mu.reg_write(UC_ARM_REG_SP, sp_init)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+        mu.emu_start(0x00024028 | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(cb_returns[-1], 0)
+        self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0x53545231))
+
+        # Validate the exported 2,284-byte canonical GM1 8-bank 9x9x9 table at 0x331FF040.
+        table = bytes(mu.mem_read(0x331FF040, 2284))
+        self.assertEqual(table[221], 0, "Odd bank-0 pad byte at offset 221 must be zero")
+        counts = (125, 100, 100, 80, 100, 80, 80, 64)
+        cursor = 96
+        for bank, expected_count in enumerate(counts):
+            cnt, pad, first_ptr, packed_ptr = struct.unpack_from("<HHII", table, bank * 12)
+            self.assertEqual(cnt, expected_count)
+            self.assertEqual(pad, 0)
+            self.assertEqual(first_ptr, 0xB31FF040 + cursor)
+            self.assertTrue(all(b <= 63 for b in table[cursor : cursor + cnt]))
+            cursor += cnt + (cnt & 1)
+            self.assertEqual(packed_ptr, 0xB31FF040 + cursor)
+            words = struct.unpack_from(f"<{cnt}H", table, cursor)
+            self.assertTrue(all(w <= 4095 for w in words))
+            cursor += cnt * 2
+        self.assertEqual(cursor, 2284)
+
 
 if __name__ == "__main__":
     unittest.main()
