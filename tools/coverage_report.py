@@ -408,7 +408,7 @@ EXPECTED_ARM_EXPORTS = frozenset({
     "gm1_audio_level", "gm1_benchmark_slider_rebake", "gm1_bracket",
     "gm1_capture_frame", "gm1_capture_to_sink", "gm1_clean_dcache_range", "gm1_clone_look_from_yuyv",
     "gm1_cold_start", "gm1_config_io", "gm1_hook_pre_jpeg_yuv",
-    "gm1_hook_touch_hitbox", "gm1_ipc_dispatch", "gm1_live_frame", "gm1_load_config_bytes",
+    "gm1_hook_touch_hitbox", "gm1_ipc_dispatch", "gm1_ipc_native_callback", "gm1_live_frame", "gm1_load_config_bytes",
     "gm1_load_lut_file_bytes", "gm1_load_neural_model_bytes",
     "gm1_on_input_event", "gm1_preview_frame", "gm1_process_still_frame_yuyv",
     "gm1_process_yuv_capture", "gm1_render_focus_peaking_osd",

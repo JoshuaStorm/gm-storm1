@@ -33,10 +33,10 @@ ARMCODE_BIN = ROOT / "build" / "gm1-v11-decoded" / "03_armcode.decoded.bin"
 PAYLOAD_BIN = ROOT / "build" / "gm1-payload.bin"
 
 ARMCODE_MAP_SIZE = 0x00400000  # 4 MiB covering 0x00000000..0x003fffff (includes 0x003aa8cc RAM)
-ARENA_BASE = 0x33000000        # Cached ARMv7-A WBWA view of pool10 (L1 desc 0x00015c06)
+ARENA_BASE = 0x33100000        # Upper 1 MiB of pool10 in cached ARMv7-A WBWA view (L1 desc 0x00015c06)
 CALLER_BASE = 0x15000000       # separate RTOS stack and caller-owned buffers
 ARENA_SIZE = 0x00100000
-ARM_SDRAM_WINDOW_BASE = 0x33100000  # Second 1 MiB of pool10 (0x13100000 + 0x20000000), disjoint from LUT_ARENA
+ARM_SDRAM_WINDOW_BASE = 0x34000000  # Cached ARM SDRAM window outside pool10 (0x14000000 + 0x20000000)
 CODE_CAVE_BASE = 0x002D2000
 SENTINEL_THUMB_LR = 0x0033FFF8 | 1  # Thumb return sentinel (end of code cave, outside payload)
 
@@ -167,15 +167,15 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             self.assertEqual(self.mu.reg_read(reg), val, f"Callee-saved reg {reg} clobbered!")
 
     def test_synthetic_yuv_call_over_arm_sdram_window(self) -> None:
-        # 1. Convert an MN103 YUV address (0x13180000) via real stock FUN_0000823a -> 0x33180000
+        # 1. Convert an MN103 YUV address (0x14080000) via real stock FUN_0000823a -> 0x34080000
         param_addr = CALLER_BASE + 0x90000
-        self.mu.mem_write(param_addr, struct.pack("<I", 0x13180000))
+        self.mu.mem_write(param_addr, struct.pack("<I", 0x14080000))
         self.mu.reg_write(UC_ARM_REG_SP, CALLER_BASE + ARENA_SIZE - 0x200)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
         self.mu.reg_write(UC_ARM_REG_R0, param_addr)
         self.mu.emu_start(0x0000823A | 1, 0x0000824A)
         arm_yuv_addr = struct.unpack("<I", self.mu.mem_read(param_addr, 4))[0]
-        self.assertEqual(arm_yuv_addr, 0x33180000)
+        self.assertEqual(arm_yuv_addr, 0x34080000)
 
         # 2. Seed a 32x4 YUYV buffer (256 bytes) at 0x33180000 in the ARM SDRAM window
         yuyv_len = 32 * 4 * 2
@@ -398,7 +398,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(
             arena_touches,
             [],
-            "Stage 0 cold_boot_passthrough must never read or write LUT_ARENA (0x33000000)",
+            "Stage 0 cold_boot_passthrough must never read or write LUT_ARENA (0x33100000)",
         )
 
     def test_stage1_cold_boot_init_runs_gm1_cold_start_and_resumes_real_main(self) -> None:
@@ -417,6 +417,103 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR & ~1)
         mu.emu_start(ipc_dispatch, SENTINEL_THUMB_LR & ~1)
         self.assertEqual(mu.reg_read(UC_ARM_REG_R0), 0x53545231)
+
+    def test_native_gm1_ipc_ring_0x8013_routes_mn103_packet_to_gm1_ipc_native_callback(
+        self,
+    ) -> None:
+        """Replay unmodified stock GM1 `03_armcode` IPC init, registration, ring poll, and dispatch.
+
+        Verifies that:
+        1. Stock `0x0000607c` initializes `*0x002c4dc0 = 0x003a4290` and service table `0x003a4708`.
+        2. Stock `0x0002428a` accepts unused class-2 service ID `0x8013`, installs ARM-mode
+           `gm1_ipc_native_callback` (word 45), sets bit 19 (`0x00080000`) at `0x93f0100c`,
+           and rings MN103 doorbell `0x9c013006`.
+        3. Stock `0x00024028` (`ring_poll`) -> `0x00024376` (`dispatch_ipc_msg`) dequeues real
+           MN103 ring packets from `0x93f01110`, invokes `gm1_ipc_native_callback` via `blx`,
+           and executes `PING` (zero arena touch), `COLD_START`, and `PREVIEW_FRAME` (with
+           MN103 `0x14000100` -> ARM `0x34000100` pointer translation).
+        """
+        ipc_native_cb = struct.unpack_from("<I", self.payload, 45 * 4)[0]
+        self.assertEqual(ipc_native_cb & 3, 0)
+
+        # Map GM1 native shared IPC ring (0x93f01000) and doorbell MMIO page (0x9c013000).
+        self.mu.mem_map(0x93F01000, 0x2000)
+        self.mu.mem_map(0x9C013000, 0x1000)
+
+        # Stub local GIC IRQ mask/ack helpers (0x60a8, 0x23d6c) with Thumb `bx lr` (0x4770).
+        self.mu.mem_write(0x000060A8, struct.pack("<H", 0x4770))
+        self.mu.mem_write(0x00023D6C, struct.pack("<H", 0x4770))
+
+        sp = CALLER_BASE + ARENA_SIZE - 0x400
+
+        def call_thumb(addr: int, r0: int = 0, r1: int = 0) -> int:
+            self.mu.reg_write(UC_ARM_REG_SP, sp)
+            self.mu.reg_write(UC_ARM_REG_R0, r0)
+            self.mu.reg_write(UC_ARM_REG_R1, r1)
+            self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+            self.mu.emu_start(addr | 1, SENTINEL_THUMB_LR & ~1)
+            return self.mu.reg_read(UC_ARM_REG_R0)
+
+        # 1. Run stock ipc_init (0x0000607c).
+        self.assertEqual(call_thumb(0x0000607C), 0)
+        self.assertEqual(struct.unpack("<I", self.mu.mem_read(0x002C4DC0, 4))[0], 0x003A4290)
+        self.assertEqual(struct.unpack("<I", self.mu.mem_read(0x003A4290 + 0x474, 4))[0], 0x003A4708)
+
+        # 2. Register unused service ID 0x8013 -> gm1_ipc_native_callback via stock 0x0002428a.
+        self.assertEqual(call_thumb(0x0002428A, 0x8013, ipc_native_cb), 0)
+        self.assertEqual(
+            struct.unpack("<I", self.mu.mem_read(0x003A4708 + 19 * 4, 4))[0],
+            ipc_native_cb,
+        )
+        self.assertEqual(struct.unpack("<I", self.mu.mem_read(0x93F0100C, 4))[0], 1 << 19)
+        self.assertEqual(struct.unpack("<H", self.mu.mem_read(0x9C013006, 2))[0], 1)
+
+        # Trace every invocation of gm1_ipc_native_callback and record its return value at 0x243ae.
+        cb_returns: list[int] = []
+
+        def on_after_blx(uc: Uc, _addr: int, _size: int, _ud: object) -> None:
+            cb_returns.append(uc.reg_read(UC_ARM_REG_R0))
+
+        self.mu.hook_add(UC_HOOK_CODE, on_after_blx, begin=0x000243AE, end=0x000243AE)
+
+        arena_touches: list[int] = []
+
+        def on_arena(_uc: Uc, _acc: int, addr: int, _sz: int, _val: int, _ud: object) -> None:
+            arena_touches.append(addr)
+
+        h_arena = self.mu.hook_add(
+            UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE,
+            on_arena,
+            begin=ARENA_BASE,
+            end=ARENA_BASE + ARENA_SIZE - 1,
+        )
+
+        # 3. Enqueue a real MN103 PING packet (service 0x8013, len 8, cmd=0, arg=0) in ring 0 (0x93f01110).
+        self.mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 12))
+        self.mu.mem_write(0x93F01118, struct.pack("<HHII", 0x8013, 8, 0, 0))
+        call_thumb(0x00024028)
+        self.assertEqual(struct.unpack("<IHH", self.mu.mem_read(0x93F01110, 8)), (768, 12, 12))
+        self.assertEqual(cb_returns, [0x53545231])
+        self.assertEqual(arena_touches, [], "Native IPC 0x8013 PING must not touch LUT_ARENA")
+        self.mu.hook_del(h_arena)
+
+        # 4. Enqueue COLD_START (cmd=1) + PREVIEW_FRAME (cmd=4, MN103 ptr 0x14000100 -> ARM 0x34000100).
+        desc_arm = ARM_SDRAM_WINDOW_BASE + 0x100
+        frame_arm = ARM_SDRAM_WINDOW_BASE + 0x1000
+        w, h = 16, 16
+        nbytes = w * h * 2
+        self.mu.mem_write(frame_arm, bytes([128, 128, 128, 128]) * (w * h // 2))
+        self.mu.mem_write(
+            desc_arm, struct.pack("<5I4sI", frame_arm, nbytes, w, h, w * 2, b"YUYV", 1)
+        )
+        self.mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 24))
+        self.mu.mem_write(0x93F01118, struct.pack("<HHII", 0x8013, 8, 1, 0))
+        self.mu.mem_write(0x93F01124, struct.pack("<HHII", 0x8013, 8, 4, 0x14000100))
+        call_thumb(0x00024028)
+        self.assertEqual(struct.unpack("<IHH", self.mu.mem_read(0x93F01110, 8)), (768, 24, 24))
+        self.assertEqual(len(cb_returns), 3)
+        self.assertEqual(cb_returns[1], 0x53545231)  # COLD_START -> STR1
+        self.assertNotEqual(cb_returns[2], 0xFFFFFFFF)  # PREVIEW_FRAME succeeded
 
 
 if __name__ == "__main__":

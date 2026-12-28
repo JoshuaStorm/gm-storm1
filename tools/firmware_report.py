@@ -45,7 +45,7 @@ def summarize(elf: Path, stack: dict) -> dict:
         "payload_bytes": len(payload),
         "code_cave_free_bytes": 440 * 1024 - len(payload),
         "bss_linked_origin": f"0x{bss_vma:08x}",
-        "candidate_arm_view": "0x33000000",
+        "candidate_arm_view": "0x33100000",
         "arm_mmu_cached_wbwa_verified": True,
         "physical_memory_ownership_verified": False,
         "bss_bytes": bss,
