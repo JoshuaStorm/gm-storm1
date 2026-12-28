@@ -215,7 +215,7 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     video_hook: gm1_video_hook,
 };
 
-/// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x13000000`).
+/// Static `#![no_std]` runtime state stored in `.bss` (`LUT_ARENA` at `0x33000000`, cached ARM view of `pool10`).
 struct FirmwareRuntime {
     initialized: bool,
     cached_17: bool,

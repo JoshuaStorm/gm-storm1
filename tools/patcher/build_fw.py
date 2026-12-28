@@ -107,6 +107,46 @@ def inject_payload_into_armcode(
     return bytes(patched), inject_offset, max_bytes
 
 
+# Verified stock 03_armcode.decoded.bin ARMv7-A boot-loader literal pool (0x020c..0x0264):
+# copies NOR 0x41760000 + [0x2c0684..0x2d16b8) into RAM before zeroing .bss [0x340000..0x436d3c).
+ARMCODE_BOOT_NOR_BASE_OFF = 0x00000244
+ARMCODE_BOOT_DATA_END_OFF = 0x0000025C
+ARMCODE_BOOT_BSS_START_OFF = 0x00000260
+STOCK_ARMCODE_NOR_BASE = 0x41760000
+STOCK_ARMCODE_DATA_END = 0x002D16B8
+STOCK_ARMCODE_BSS_START = 0x00340000
+
+
+def extend_arm_boot_copy_end(armcode: bytes, payload_end: int) -> tuple[bytes, dict]:
+    """Extend the stock ARMv7-A boot-loader `.data` NOR->RAM copy end (`0x025c`) to cover CODE_CAVE.
+
+    Without updating `0x025c`, the stock loader at `0x020c` stops copying at `0x002d16b8`,
+    leaving `0x002d2000..0x00340000` uninitialized in ARM RAM.
+    """
+    if len(armcode) < ARMCODE_BOOT_BSS_START_OFF + 4:
+        raise ValueError("03_armcode too short for boot-loader literal pool")
+    nor_base = struct.unpack_from("<I", armcode, ARMCODE_BOOT_NOR_BASE_OFF)[0]
+    data_end = struct.unpack_from("<I", armcode, ARMCODE_BOOT_DATA_END_OFF)[0]
+    bss_start = struct.unpack_from("<I", armcode, ARMCODE_BOOT_BSS_START_OFF)[0]
+    if nor_base != STOCK_ARMCODE_NOR_BASE or data_end != STOCK_ARMCODE_DATA_END or bss_start != STOCK_ARMCODE_BSS_START:
+        raise ValueError(
+            "Unexpected 03_armcode boot-loader literal pool: "
+            f"nor=0x{nor_base:08x} data_end=0x{data_end:08x} bss_start=0x{bss_start:08x}"
+        )
+    aligned_end = (payload_end + 3) & ~3
+    if not (0x002D2000 <= aligned_end <= STOCK_ARMCODE_BSS_START):
+        raise ValueError(
+            f"Boot copy end 0x{aligned_end:08x} outside [0x002d2000, 0x{STOCK_ARMCODE_BSS_START:08x}]"
+        )
+    patched = bytearray(armcode)
+    struct.pack_into("<I", patched, ARMCODE_BOOT_DATA_END_OFF, aligned_end)
+    return bytes(patched), {
+        "offset": f"0x{ARMCODE_BOOT_DATA_END_OFF:08x}",
+        "orig": f"0x{STOCK_ARMCODE_DATA_END:08x}",
+        "patched": f"0x{aligned_end:08x}",
+    }
+
+
 def parse_official_directory(raw: bytes) -> dict[str, dict]:
     sys.path.insert(0, str(VENDOR / "tools"))
     from panasonic_upd import parse  # type: ignore
@@ -296,10 +336,14 @@ def build_firmware(
         guires_plain = (base_out / "guires.bin").read_bytes()
         program2_plain = (base_out / "program2.bin").read_bytes()
 
-        # Inject GM-STORM1 ARMv7-A payload into 03_armcode.decoded.bin
+        # Inject GM-STORM1 ARMv7-A payload into 03_armcode.decoded.bin and extend the
+        # stock boot loader's NOR->RAM copy limit (`0x025c`) so CODE_CAVE is loaded into RAM.
         armcode_orig = (DECODED_DIR / "03_armcode.decoded.bin").read_bytes()
         armcode_patched, inject_offset, cave_max = inject_payload_into_armcode(
             armcode_orig, payload, symbols
+        )
+        armcode_patched, boot_copy_patch = extend_arm_boot_copy_end(
+            armcode_patched, inject_offset + len(payload)
         )
         applied_hooks: list[dict] = []
         if patch_hooks:
@@ -371,6 +415,7 @@ def build_firmware(
             "code_cave_max_bytes": cave_max,
             "utilization_pct": round(100.0 * len(payload) / cave_max, 3),
             "sha256": sha256_hex(payload),
+            "boot_copy_end_patch": boot_copy_patch,
         },
         "hooks": applied_hooks,
         "components": {

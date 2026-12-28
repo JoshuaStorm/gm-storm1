@@ -33,10 +33,10 @@ ARMCODE_BIN = ROOT / "build" / "gm1-v11-decoded" / "03_armcode.decoded.bin"
 PAYLOAD_BIN = ROOT / "build" / "gm1-payload.bin"
 
 ARMCODE_MAP_SIZE = 0x00400000  # 4 MiB covering 0x00000000..0x003fffff (includes 0x003aa8cc RAM)
-ARENA_BASE = 0x13000000
-CALLER_BASE = 0x15000000  # separate RTOS stack and caller-owned buffers
+ARENA_BASE = 0x33000000        # Cached ARMv7-A WBWA view of pool10 (L1 desc 0x00015c06)
+CALLER_BASE = 0x15000000       # separate RTOS stack and caller-owned buffers
 ARENA_SIZE = 0x00100000
-ARM_SDRAM_WINDOW_BASE = 0x33000000  # ARMv7-A window for pool10 (0x13000000 + 0x20000000)
+ARM_SDRAM_WINDOW_BASE = 0x33100000  # Second 1 MiB of pool10 (0x13100000 + 0x20000000), disjoint from LUT_ARENA
 CODE_CAVE_BASE = 0x002D2000
 SENTINEL_THUMB_LR = 0x0033FFF8 | 1  # Thumb return sentinel (end of code cave, outside payload)
 
@@ -167,17 +167,17 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             self.assertEqual(self.mu.reg_read(reg), val, f"Callee-saved reg {reg} clobbered!")
 
     def test_synthetic_yuv_call_over_arm_sdram_window(self) -> None:
-        # 1. Convert an MN103 YUV address (0x13080000) via real stock FUN_0000823a -> 0x33080000
+        # 1. Convert an MN103 YUV address (0x13180000) via real stock FUN_0000823a -> 0x33180000
         param_addr = CALLER_BASE + 0x90000
-        self.mu.mem_write(param_addr, struct.pack("<I", 0x13080000))
+        self.mu.mem_write(param_addr, struct.pack("<I", 0x13180000))
         self.mu.reg_write(UC_ARM_REG_SP, CALLER_BASE + ARENA_SIZE - 0x200)
         self.mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
         self.mu.reg_write(UC_ARM_REG_R0, param_addr)
         self.mu.emu_start(0x0000823A | 1, 0x0000824A)
         arm_yuv_addr = struct.unpack("<I", self.mu.mem_read(param_addr, 4))[0]
-        self.assertEqual(arm_yuv_addr, 0x33080000)
+        self.assertEqual(arm_yuv_addr, 0x33180000)
 
-        # 2. Seed a 32x4 YUYV buffer (256 bytes) at 0x33080000 in the ARM SDRAM window
+        # 2. Seed a 32x4 YUYV buffer (256 bytes) at 0x33180000 in the ARM SDRAM window
         yuyv_len = 32 * 4 * 2
         yuyv_src = bytearray(yuyv_len)
         for i in range(0, yuyv_len, 4):
@@ -270,6 +270,49 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(patched_arm[0x26B1A:0x26CCC], self.armcode[0x26B1A:0x26CCC])
         with self.assertRaises(ValueError):
             trampoline.apply_hook_trampolines(bytes(self.armcode), self.payload, ["pre_jpeg_yuv"])
+
+    def test_stock_arm_boot_loader_copies_code_cave_only_when_0x025c_extended(self) -> None:
+        """Execute stock ARMv7-A boot copy + BSS-zero routine (`0x020c`) in Unicorn.
+
+        Proves that:
+        1. Stock `0x025c == 0x002d16b8` leaves RAM `0x002d2000` uninitialized (all 0xAA).
+        2. Extending `0x025c` via `build_fw.extend_arm_boot_copy_end` causes stock `0x020c`
+           to copy `gm1-payload.bin` from NOR `0x41760000 + 0x2d2000` into RAM `0x002d2000`
+           byte-for-byte, while zeroing stock `.bss` (`0x00340000..0x00436d3c`) cleanly.
+        """
+        import build_fw  # type: ignore
+
+        def run_boot_copy(nor_image: bytes) -> tuple[bytes, bytes]:
+            mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            # 5 MiB RAM covering 0x00000000..0x00500000 (includes .bss 0x340000..0x436d3c)
+            mu.mem_map(0x00000000, 0x00500000)
+            # NOR flash mapping of 03_armcode at 0x41760000 (3.5 MiB aligned)
+            mu.mem_map(0x41760000, 0x00380000)
+            mu.mem_write(0x41760000, nor_image)
+            # Pre-seed boot stub (0x0000..0x5d68) as loaded by MN103 before releasing ARM reset
+            mu.mem_write(0x00000000, nor_image[:0x5D68])
+            # Fill CODE_CAVE and .bss with sentinel 0xAA to prove what gets copied vs zeroed
+            mu.mem_write(CODE_CAVE_BASE, b"\xAA" * len(self.payload))
+            mu.mem_write(0x00340000, b"\xAA" * 0x1000)
+            mu.reg_write(UC_ARM_REG_LR, 0x00000028)
+            mu.emu_start(0x0000020C, 0x00000028)
+            copied = bytes(mu.mem_read(CODE_CAVE_BASE, len(self.payload)))
+            bss_head = bytes(mu.mem_read(0x00340000, 0x1000))
+            return copied, bss_head
+
+        # 1. Unpatched 0x025c: stock boot loader stops at 0x002d16b8 -> CODE_CAVE stays 0xAA
+        unpatched_copied, unpatched_bss = run_boot_copy(bytes(self.armcode))
+        self.assertEqual(unpatched_copied, b"\xAA" * len(self.payload))
+        self.assertEqual(unpatched_bss, bytes(0x1000))
+
+        # 2. Patched 0x025c: stock boot loader copies full payload into RAM 0x002d2000 intact
+        patched_nor, info = build_fw.extend_arm_boot_copy_end(
+            bytes(self.armcode), CODE_CAVE_BASE + len(self.payload)
+        )
+        self.assertEqual(info["orig"], "0x002d16b8")
+        copied, bss_head = run_boot_copy(patched_nor)
+        self.assertEqual(copied, self.payload)
+        self.assertEqual(bss_head, bytes(0x1000))
 
 
 if __name__ == "__main__":
