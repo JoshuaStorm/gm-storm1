@@ -105,7 +105,7 @@ class TestSyntheticCave(unittest.TestCase):
         )
 
     def test_stage_presets_cover_phase_c_progression(self) -> None:
-        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a", "3b", "4a", "4b"))
+        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a", "3b", "4a", "4b", "5"))
         self.assertTrue(build_fw.STAGE_PRESETS["0a"]["arm_only"])
         self.assertEqual(build_fw.STAGE_PRESETS["0a"]["hook_names"], [])
         self.assertTrue(build_fw.STAGE_PRESETS["0b"]["arm_only"])
@@ -585,6 +585,42 @@ class TestFirmwarePatcher(unittest.TestCase):
         # Non-LCD output=1 does not overwrite "OSD1"
         ret3, calls3, r32_3 = sim(0, 1, [1, *desc[1:]], init_seq=3)
         self.assertEqual(r32_3(mn103_bridge.MN103_STAGE4B_OSD_DESC), 0)
+
+    def test_stage5_mn103_still_hook_gnu_disasm(self) -> None:
+        import subprocess
+        import mn103_bridge  # type: ignore
+
+        code = mn103_bridge.encode_mn103_stage5_still_hook()
+        base = mn103_bridge.MN103_STAGE5_STILL_ADDR
+        self.assertLessEqual(len(code), mn103_bridge.MN103_STAGE5_STILL_MAX)
+        self.assertIn("5", build_fw.STAGE_PRESETS)
+
+        mn103_dis = ROOT / "build" / "toolchain" / "mn10300" / "mn103-dis"
+        if mn103_dis.is_file():
+            with tempfile.NamedTemporaryFile(suffix=".bin") as tf:
+                tf.write(code)
+                tf.flush()
+                dis_out = subprocess.check_output(
+                    [str(mn103_dis), tf.name, hex(base), hex(base), hex(base + len(code)), "am33-2"],
+                    text=True,
+                )
+            for required in (
+                "movm\t[d2,d3,a2,a3,other],(sp)",
+                "movm\t(sp),[d2,d3,a2,a3,other]",
+                "call\t0x7bd2eb49,[d2,d3,a2,a3],36",
+                "jmp\t0x7bd554d1",
+                "movbu\t(0x70101252),d0",
+                "mov\t(20,a0),d0",
+                "mov\t(28,a0),d0",
+                "mov\t(52,a0),d0",
+                "mov\t(56,a0),d0",
+                "mov\t(16,a0),d0",
+                "cmp\t1398034993,d0",
+                "ret\t[],0",
+            ):
+                self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
+            for forbidden in (".byte", "unknown", "inc\t"):
+                self.assertNotIn(forbidden, dis_out, f"Unexpected `{forbidden}` in GNU AM33-2:\n{dis_out}")
 
 
 if __name__ == "__main__":

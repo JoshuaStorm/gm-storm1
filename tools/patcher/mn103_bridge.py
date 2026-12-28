@@ -722,3 +722,100 @@ def encode_mn103_stage4b_osd_hook(
     if len(buf) > MN103_STAGE4B_OSD_MAX:
         raise ValueError(f"MN103 Stage 4b OSD hook exceeds envelope: {len(buf)} bytes")
     return bytes(buf)
+
+
+# Stage 5: Pre-JPEG Full-Res Still Grading hook (`0x7bd554ca` -> `0x7bd2eb49`)
+MN103_STAGE5_STILL_ADDR = 0x40830C00
+MN103_STAGE5_STILL_MAX = 0x0400  # 1 KiB slot (0x40830C00..0x40831000)
+MN103_NATIVE_JPEG_ENC_SUBMIT = 0x7BD2EB49
+MN103_STILL_JPEG_CALL_SITE = 0x7BD554CA    # stock: dd 7f 96 fd ff f0 24 (`call 0x7bd2eb49, [d2,d3,a2,a3], 36`)
+MN103_STILL_JPEG_CALL_RETURN = 0x7BD554D1
+MN103_STAGE5_STILL_DESC = 0xB31FEC80       # 32 B: ["YC51", src_y, y_stride, w, h, fmt, style, done_magic]
+STAGE5_STILL_MAGIC = 0x59433531            # "YC51"
+STAGE5_DONE_MAGIC = 0x53545231             # "STR1"
+STAGE5_WAIT_ITERS = 0x00800000             # bounded safety timeout (~2 s on MN103, never hangs)
+
+
+def encode_mn103_stage5_still_hook(
+    base_addr: int = MN103_STAGE5_STILL_ADDR,
+) -> bytes:
+    """Encode Stage 5 MN103 pre-JPEG full-res still hook at `0x40830C00`:
+    Jumped from `0x7bd554ca` (stock `call 0x7bd2eb49, [d2,d3,a2,a3], 36`):
+    - On `Standard (0)`: 100% zero-overhead bypass straight to stock `0x7bd2eb49`.
+    - On Photo Styles `1..6`: publishes `["YC51", src_y, y_stride, w, h, fmt, style, 0]` to
+      `0xB31FEC80` (disjoint cache line from Stage 4a/4b), waits up to ~2 s for ARM Task 1
+      to apply in-place 35mm film grain + date stamp and write `STR1` to `0xB31FEC9C`,
+      restores all registers via `movm`, and replays stock `call 0x7bd2eb49`."""
+    buf = bytearray()
+    fixups_br8: list[tuple[int, str]] = []
+    fixups_call: list[tuple[int, str]] = []
+    labels: dict[str, int] = {}
+
+    def emit(b: bytes) -> None:
+        buf.extend(b)
+
+    def pc() -> int:
+        return base_addr + len(buf)
+
+    def label(name: str) -> None:
+        labels[name] = len(buf)
+
+    def emit_br8(cond_op: int, target_label: str) -> None:
+        fixups_br8.append((len(buf), target_label))
+        emit(bytes([cond_op, 0]))
+
+    def emit_call_local(target_label: str) -> None:
+        fixups_call.append((len(buf), target_label))
+        emit(b"\xdd\x00\x00\x00\x00\x00\x00")
+
+    # Entry jumped from 0x7bd554ca: save ALL registers, invoke helper, restore, replay stock call
+    emit(b"\xcf\xf8")                                              # movm [d2,d3,a2,a3,other], (sp)
+    emit_call_local("stage5_grade_helper")                         # call stage5_grade_helper, [], 0
+    emit(b"\xce\xf8")                                              # movm (sp), [d2,d3,a2,a3,other]
+    emit(_call_rel32(pc(), MN103_NATIVE_JPEG_ENC_SUBMIT, 0xF0, 36))
+    emit(_jmp_rel32(pc(), MN103_STILL_JPEG_CALL_RETURN))
+
+    label("stage5_grade_helper")
+    # 1. Bypass on Standard (0) = 100% untouched stock JPEG
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))              # movbu (0x70101252), d0
+    emit(b"\xa0\x00")                                              # cmp 0, d0
+    emit_br8(0xC8, "done")                                         # beq done
+    # 2. Write photo_style (0xB31FEC98) & clear done_magic = 0 (0xB31FEC9C)
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 24))
+    emit(b"\x61")                                                  # mov d0, (a1)
+    emit(b"\x21\x04\x00\x61")                                      # add 4, a1; clr d0; mov d0, (a1)
+    # 3. Copy verified fields from a0 (80-byte JPEG job desc) to 0xB31FEC84..94:
+    #    +20=src_y, +28=y_stride, +52=width, +56=height, +16=format
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 4))
+    for field_off in (20, 28, 52, 56, 16):
+        emit(bytes([0xF8, 0x00, field_off]))                       # mov (field_off, a0), d0
+        emit(b"\x61\x21\x04")                                      # mov d0, (a1); add 4, a1
+    # 4. Publish "YC51" magic LAST at 0xB31FEC80 (release-order!)
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC))
+    emit(b"\xfc\xcc" + struct.pack("<I", STAGE5_STILL_MAGIC))      # mov "YC51", d0
+    emit(b"\x61")                                                  # mov d0, (a1)
+    # 5. Bounded wait for ARM Task 1 to write "STR1" into 0xB31FEC9C
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 28))
+    emit(b"\xfc\xcd" + struct.pack("<I", STAGE5_WAIT_ITERS))       # mov STAGE5_WAIT_ITERS, d1
+    label("wait_loop")
+    emit(b"\x71")                                                  # mov (a1), d0
+    emit(b"\xfc\xc8" + struct.pack("<I", STAGE5_DONE_MAGIC))       # cmp "STR1", d0
+    emit_br8(0xC8, "done")                                         # beq done
+    emit(b"\x29\xff")                                              # add -1, d1
+    emit_br8(0xC9, "wait_loop")                                    # bne wait_loop
+    label("done")
+    emit(b"\xdf\x00\x00")                                          # ret [], 0
+
+    for off, target_label in fixups_br8:
+        disp = labels[target_label] - off
+        if not (-128 <= disp <= 127):
+            raise ValueError(f"br8 out of range for {target_label}: {disp}")
+        struct.pack_into("<b", buf, off + 1, disp)
+
+    for off, target_label in fixups_call:
+        disp = labels[target_label] - off
+        struct.pack_into("<i", buf, off + 1, disp)
+
+    if len(buf) > MN103_STAGE5_STILL_MAX:
+        raise ValueError(f"MN103 Stage 5 still hook exceeds envelope: {len(buf)} bytes")
+    return bytes(buf)

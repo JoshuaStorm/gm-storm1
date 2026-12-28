@@ -861,7 +861,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
 
         self.assertEqual(events[:3], [("reg", 0x8013, words[45]), ("a040",), ("sleep", 500)])
-        self.assertEqual(sleep_calls, [500, 30])
+        self.assertEqual(sleep_calls, [500, 20])
         self.assertEqual(mu.reg_read(UC_ARM_REG_R4), 0x11223344, "Task 1 r4 must be preserved")
         self.assertEqual(mu.reg_read(UC_ARM_REG_SP), sp_top, "Task 1 sp must be balanced")
         self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0x53545231))
@@ -896,6 +896,32 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             below_data = bytes(mu.mem_read(osd_arm + 32 * stride, 8 * stride))
             self.assertNotEqual(bar_data, b"\x55" * (32 * stride), f"Banner {idx} must draw HUD pixels")
             self.assertEqual(below_data, b"\x55" * (8 * stride), f"Banner {idx} must not touch rows >= 32")
+
+        # 5. Stage 5: Verify pre-JPEG full-res still grading ("YC51" at 0x331FEC80) runs inside
+        #    Task 1 poller, adds organic 35mm film grain + bottom-right '26 12 28 stamp onto the
+        #    semi-planar 8-bit Y plane, flushes via 0x00030AF2, clears magic, and writes STR1!
+        y_arm = 0x34800000
+        y_mn103 = 0x14800000
+        w5, h5, stride5 = 256, 240, 256
+        mu.mem_map(y_arm, 0x100000)
+        raw_y = bytes([128] * (stride5 * h5))
+        mu.mem_write(y_arm, raw_y)
+        mu.mem_write(
+            0x331FEC80,
+            struct.pack("<8I", 0x59433531, y_mn103, stride5, w5, h5, 57, 1, 0),
+        )
+        inv_calls.clear()
+        cln_calls.clear()
+        sleep_calls.clear()
+        mu.reg_write(UC_ARM_REG_SP, sp_top - 8)
+        mu.mem_write(sp_top - 8, struct.pack("<II", 0x11223344, SENTINEL_THUMB_LR))
+        mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FEC80, 4))[0], 0, "YC51 magic must clear")
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FEC9C, 4))[0], 0x53545231, "done_magic must be STR1")
+        graded_y = bytes(mu.mem_read(y_arm, stride5 * h5))
+        self.assertNotEqual(graded_y, raw_y, "Stage 5 must apply grain + date stamp to Y plane")
+        self.assertIn(248, graded_y[stride5 * (h5 - 20) :], "Bottom-right '26 12 28 date stamp must be drawn")
+        self.assertTrue(any(addr >= y_arm and addr < y_arm + stride5 * h5 for addr, _ in cln_calls))
 
 
 if __name__ == "__main__":

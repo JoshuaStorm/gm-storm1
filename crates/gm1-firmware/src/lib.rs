@@ -2103,6 +2103,153 @@ const fn translate_osd_fb_addr(raw_addr: u32) -> Option<u32> {
     Some(arm_addr)
 }
 
+/// Dedicated 32-byte Stage 5 pre-JPEG full-res still descriptor staging buffer (`0x331F_EC80`,
+/// MN103 `0xB31F_EC80`), strictly on its own 64 B cache line disjoint from Stage 4a (`0x331F_F020`)
+/// and Stage 4b (`0x331F_EC40`):
+/// `[magic="YC51", src_y_addr, y_stride, width, height, format, photo_style, done_magic]`.
+pub const STAGE5_STILL_DESC_ARM_BASE: u32 = 0x331F_EC80;
+#[cfg(target_os = "none")]
+const STAGE5_STILL_DESC_MAGIC: u32 = 0x5943_3531; // "YC51"
+
+/// Applies organic midtone-weighted 35mm luma film grain and a crisp bottom-right `'26 12 28`
+/// film date stamp directly in-place onto Panasonic's full-res 8-bit luma `Y` plane before
+/// hardware JPEG compression (`0x7bd554ca` -> `0x7bd2eb49`).
+#[inline(never)]
+#[cfg(target_os = "none")]
+unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
+    invalidate_l1_l2_sdram(desc_arm, 64);
+    let d = desc_arm as usize as *mut u32;
+    if core::ptr::read_volatile(d) != STAGE5_STILL_DESC_MAGIC {
+        return IPC_INVALID;
+    }
+    let src_y = core::ptr::read_volatile(d.add(1));
+    let y_stride = core::ptr::read_volatile(d.add(2)) as usize;
+    let width = core::ptr::read_volatile(d.add(3)) as usize;
+    let height = core::ptr::read_volatile(d.add(4)) as usize;
+    let photo_style = core::ptr::read_volatile(d.add(6));
+
+    let finish = |status: u32| {
+        core::ptr::write_volatile(d, 0);
+        core::ptr::write_volatile(d.add(7), DISPATCH_MAGIC);
+        flush_l1_l2_sdram(desc_arm, 64);
+        status
+    };
+
+    if !(64..=6000).contains(&width)
+        || !(64..=4500).contains(&height)
+        || y_stride < width
+        || y_stride > 8192
+        || !(1..=6).contains(&photo_style)
+    {
+        return finish(IPC_INVALID);
+    }
+    let Some(y_arm) = translate_osd_fb_addr(src_y) else {
+        return finish(IPC_INVALID);
+    };
+    let Some(total_bytes) = height.checked_mul(y_stride) else {
+        return finish(IPC_INVALID);
+    };
+    if (y_arm as u64) + (total_bytes as u64) > 0x4000_0000 {
+        return finish(IPC_INVALID);
+    }
+
+    let Some(_lease) = RuntimeLease::acquire() else {
+        return finish(BUSY);
+    };
+    let rt = runtime_mut();
+    rt.shot_counter = rt.shot_counter.wrapping_add(1);
+    let seed = rt.shot_counter.wrapping_mul(0x9E37_79B9) ^ (photo_style << 16);
+
+    // 1. Midtone-weighted 35mm organic luma grain in 64-row cache-coherent strips.
+    let y_base = y_arm as usize as *mut u8;
+    let mut strip_y = 0usize;
+    while strip_y < height {
+        let rows = (height - strip_y).min(64);
+        let strip_off = strip_y * y_stride;
+        let strip_bytes = (rows * y_stride) as u32;
+        invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        for dy in 0..rows {
+            let py = strip_y + dy;
+            let row_ptr = y_base.add(py * y_stride);
+            let row_h = (py as u32).wrapping_mul(0x85EB_CA6B) ^ seed;
+            // Process 2 pixels per hash step for ~2x throughput on Cortex-A9 (~120 ms @ 16 MP).
+            let mut px = 0usize;
+            while px + 1 < width {
+                let mut h = row_h ^ (px as u32).wrapping_mul(0xC2B2_AE35);
+                h ^= h >> 15;
+                h = h.wrapping_mul(0x2C1B_3C6D);
+                h ^= h >> 12;
+                let n0 = ((h & 0x1F) as i32) - 16; // [-16, +15]
+                let n1 = (((h >> 8) & 0x1F) as i32) - 16;
+                let p0 = row_ptr.add(px);
+                let y0 = *p0 as i32;
+                // Midtone envelope: full grain in midtones, tapered near pure black/white.
+                let w0 = (y0.min(255 - y0) + 16).min(96);
+                *p0 = (y0 + ((n0 * w0) >> 6)).clamp(0, 255) as u8;
+                let p1 = row_ptr.add(px + 1);
+                let y1 = *p1 as i32;
+                let w1 = (y1.min(255 - y1) + 16).min(96);
+                *p1 = (y1 + ((n1 * w1) >> 6)).clamp(0, 255) as u8;
+                px += 2;
+            }
+        }
+        flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        strip_y += rows;
+    }
+
+    // 2. Classic 35mm Film Date Stamp (`'26 12 28`) in the bottom-right corner on the Y plane.
+    //    Uses compact 5x7 7-segment-style digits scaled proportionally to still height.
+    const STAMP: &[u8] = b"'26 12 28";
+    let scale = (height / 240).clamp(1, 12);
+    let char_w = 6 * scale;
+    let stamp_w = STAMP.len() * char_w;
+    let stamp_h = 7 * scale;
+    if width > stamp_w + 16 * scale && height > stamp_h + 12 * scale {
+        let sx0 = width - stamp_w - 8 * scale;
+        let sy0 = height - stamp_h - 6 * scale;
+        let strip_off = sy0 * y_stride;
+        let strip_bytes = (stamp_h * y_stride) as u32;
+        invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        for (ci, &ch) in STAMP.iter().enumerate() {
+            let bits: [u8; 7] = match ch {
+                b'\'' => [
+                    0b00100, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000,
+                ],
+                b'1' => [
+                    0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+                ],
+                b'2' => [
+                    0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+                ],
+                b'6' => [
+                    0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
+                ],
+                b'8' => [
+                    0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+                ],
+                _ => [0; 7],
+            };
+            let cx = sx0 + ci * char_w;
+            for (gy, &row_mask) in bits.iter().enumerate() {
+                for gx in 0..5usize {
+                    if (row_mask & (1 << (4 - gx))) != 0 {
+                        for dy in 0..scale {
+                            let py = sy0 + gy * scale + dy;
+                            let row_ptr = y_base.add(py * y_stride + cx + gx * scale);
+                            for dx in 0..scale {
+                                *row_ptr.add(dx) = 248;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+    }
+
+    finish(0)
+}
+
 #[inline(never)]
 unsafe fn ipc_render_osd_buffer(arm_addr: u32) -> u32 {
     if arm_addr == STAGE4B_OSD_DESC_ARM_BASE {
@@ -2418,7 +2565,16 @@ unsafe fn task1_mailbox_loop() -> u32 {
             }
         }
 
-        // 3. Stage 4b persistent live HUD top banner: whenever MN103 has recorded the live
+        // 3. Stage 5 pre-JPEG full-res still grading: MN103 writes "YC51" at 0xB31FEC80
+        //    right before hardware JPEG encode (0x7bd554ca -> 0x7bd2eb49) and waits for STR1.
+        invalidate_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
+        if core::ptr::read_volatile(STAGE5_STILL_DESC_ARM_BASE as *const u32)
+            == STAGE5_STILL_DESC_MAGIC
+        {
+            stage5_grade_still_luma(STAGE5_STILL_DESC_ARM_BASE);
+        }
+
+        // 4. Stage 4b persistent live HUD top banner: whenever MN103 has recorded the live
         //    AVIO_PLANE_SetGfxDisplaySource descriptor ("OSD1" at 0x331FEC40) and Photo Style
         //    is 1..=6 (at 0x331FEC64), continuously refresh the 32px top banner at ~33 Hz so
         //    Panasonic's stock GUI redraws cannot wipe it out. Standard (0) stops drawing.
@@ -2431,7 +2587,7 @@ unsafe fn task1_mailbox_loop() -> u32 {
             }
         }
 
-        if sleep_ms(30) != 0 {
+        if sleep_ms(20) != 0 {
             return 0;
         }
     }
