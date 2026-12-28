@@ -23,7 +23,7 @@ PAYLOAD_BIN = ROOT / "build" / "gm1-payload.bin"
 
 CODE_BASE = 0x002D2000
 CODE_SIZE = 0x00070000      # 448 KiB mapped
-ARENA_BASE = 0x13000000
+ARENA_BASE = 0x33000000     # Cached ARMv7-A WBWA view of pool10 (L1 desc 0x00015c06)
 CALLER_BASE = 0x15000000  # separate RTOS stack and caller-owned buffers
 ARENA_SIZE = 0x00100000     # 1 MiB (.bss only)
 OSD_FB_BASE = 0x14000000

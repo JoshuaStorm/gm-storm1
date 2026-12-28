@@ -13,18 +13,31 @@ These are static findings and emulator observations. Stock hardware callback con
 | MN103 Opacity Cache Hook / Routine | `0x407f434a` / `0x40740000` | — | `2,188 B` table | Upstream `gm1-v11-luts.json` |
 | Unsigned Update Policy Flag (RAM) | `0x70903814` | — | 4 B | Upstream `lumix_updater` |
 
-## 1b. Memory Ownership & Address-Alias Reconciliation (P1.6 — Pre-Cold-Start Blocker)
+## 1b. Memory Ownership, ARMv7-A MMU Page Table & Boot Loader (`0x0000..0x0880`)
 
-> **HARD BLOCKER BEFORE `gm1_cold_start`:** `memory.x` links `.bss` (`LUT_ARENA`, `981,428 B`) at **`0x13000000`** (the MN103 `pool10` address), whereas stock `FUN_0000823a` (`Segment_YCIn_AdrConv`) maps MN103 addresses into the ARMv7-A window via `(addr & 0x0fffffff) + 0x30000000` -> **`0x33000000`**. Do **not** execute `gm1_cold_start` (which zeroes `__bss_start..__bss_end`) on physical hardware until the ARMv7-A MMU/TTB mapping and exclusive ownership of all three regions below are demonstrated.
+Disassembly of the stock ARMv7-A boot sequence in `03_armcode.decoded.bin` (`0x0020` → `0x0268` MMU init, `0x0024` → `0x020c` NOR→RAM copy + `.bss` zeroing, `0x0050` → `0x0120` single-threaded C init) resolves the `0x13000000` vs. `0x33000000` MMU cacheability question and proves `CODE_CAVE` (`0x002d2000..0x00340000`) sits strictly before stock `.bss`:
 
-| Region / Resource | Linked / Candidate Address | Boot | Still Shooting | Movie Mode | Standby / Wake | Ownership Status |
+- **Verified ARMv7-A L1 Section Table (`TTBR0 = 0x01000000`, `DACR = 0xFFFFFFFF` Manager, VFP/NEON enabled via `CPACR`/`FPEXC`, Cortex-A9 SMP `MPIDR` at `0x344`, MMU+D-cache enabled at `0x860`):**
+  - `0x00000000..0x0fffffff` (256 MiB) & **`0x30000000..0x3fffffff`** (256 MiB, includes **`0x33000000`**): L1 flags `0x00015c06` (`TEX=101, C=0, B=1, S=1, AP=011, XN=0`) → **Normal Memory, Inner + Outer Write-Back Write-Allocate (FULLY CACHED), Shareable, RWX**.
+  - `0x10000000..0x2fffffff` (512 MiB, includes **`0x13000000`**): L1 flags `0x00011c02` (`TEX=001, C=0, B=0, S=1, AP=011, XN=0`) → **Normal Memory, Inner + Outer Non-Cacheable (UNCACHED), Shareable, RWX**.
+  - `0x40000000..0x60000000+` (NOR flash + MMIO): L1 flags `0x00002002` (`TEX=010, C=0, B=0`) → Non-shareable Device.
+  - **`memory.x` is therefore linked at `0x33000000`** (`LUT_ARENA`, cached WBWA view of `pool10`) rather than uncached `0x13000000`.
+- **Verified Stock ARMv7-A NOR→RAM Loader (`0x020c..0x0264`, NOR base `0x41760000` at `[0x244]`):**
+  - `.text`: `0x00005d68..0x00212e04` (`[0x248]..[0x24c]`)
+  - `.rodata`: `0x00212e04..0x00294d94` (`[0x250]..[0x254]`)
+  - `.data`: `0x002c0684..0x002d16b8` (`[0x258]..[0x25c]`) — **critical:** stock `[0x25c] = 0x002d16b8` stops *before* `CODE_CAVE` (`0x002d2000`), so `build_fw.py` extends `[0x25c]` to `0x002d2000 + aligned_payload_len` (`<= 0x00340000`, verified via Unicorn replay of `0x020c`).
+  - `.bss` zeroed: `0x00340000..0x00436d3c` (`[0x260]..[0x264]`), with RTOS stacks starting at `0x00436d40` (`0x64d0..0x64f8`).
+- **Verified Single-Threaded Cold-Boot Hook Candidate (`0x00000118` / `0x00000134`):** Called once after MMU, NEON, NOR→RAM copy, and `.bss` zeroing complete, immediately before RTOS `main()` (`0x16eef8`).
+
+> **REMAINING BLOCKER BEFORE `gm1_cold_start`:** Although ARMv7-A MMU cacheability (`0x33000000` WBWA) and `CODE_CAVE` non-overlap with `.bss`/`stacks` are now proven from stock boot disassembly (and `0x002d2000..0x00340000` was confirmed 100% `0x00` in the 2026-12-27 physical 32 MiB flash dump), **live runtime exclusive ownership of `pool10` (`0x13000000` / `0x33000000`) across MN103 + ARM modes** still requires hardware/MN103 verification.
+
+| Region / Resource | Linked / Verified Address | Boot | Still Shooting | Movie Mode | Standby / Wake | Ownership Status |
 |---|---|---|---|---|---|---|
-| `LUT_ARENA` (`.bss`, `1 MiB`) | `0x13000000` (`memory.x`) vs `0x33000000` (ARM candidate) | **Unknown** (may fault or alias stock RAM) | **Unknown** (`pool10` consumers unverified) | **Unknown** (adjacent to `movie_pool1` at `+0x200000`) | **Unknown** (DRAM retention / re-init untraced) | **UNPROVEN (BLOCKING)** |
-| `CODE_CAVE` (`440 KiB`) | `0x002d2000..0x00340000` in `03_armcode` | Zero-filled in decoded image | Static code region | Static code region | Must verify not reused as runtime BSS/heap | **UNPROVEN (BLOCKING)** |
-| Separate RTOS Stack (`>= 8 KiB`) | Caller-provided (`CALLER_BASE` in Unicorn) | No stock init caller yet | Max static callchain `6,416 B` (`< 8 KiB` budget) | Video hook uses separate lock/stats | Stack lifetime across wake untraced | **UNPROVEN (BLOCKING)** |
+| `LUT_ARENA` (`.bss`, `1 MiB`) | **`0x33000000`** (`memory.x`, ARM WBWA cached view of `pool10`) | MMU WBWA mapped (`0x00015c06`) | **Unknown** (MN103 `pool10` consumers unverified) | **Unknown** (adjacent to `movie_pool1` at `+0x200000`) | **Unknown** (DRAM retention / re-init untraced) | **MMU PROVEN / RUNTIME OWNERSHIP UNPROVEN (BLOCKING)** |
+| `CODE_CAVE` (`440 KiB`) | `0x002d2000..0x00340000` in `03_armcode` | Confirmed 100% `0x00` on physical body; copied via `[0x25c]` before `.bss` (`0x00340000`) | Static cached code region (`0x00015c06`) | Static cached code region | Outside `.bss` (`0x00340000..0x00436d3c`) & stacks (`0x00436d40+`) | **BOOT & STATIC LAYOUT PROVEN** |
+| Separate RTOS Stack (`>= 8 KiB`) | Caller-provided (`CALLER_BASE` in Unicorn) | Single-threaded init candidate at `0x00000118` | Max static callchain `6,504 B` (`< 8 KiB` budget) | Video hook uses separate lock/stats | Stack lifetime across wake untraced | **UNPROVEN (BLOCKING)** |
 
-- **Why existing static evidence is insufficient:** `FUN_0000823a` only demonstrates an address-translation formula for YUV DMA buffers, and zero-filled bytes in `03_armcode.decoded.bin` only show unused image space — neither proves ARMv7-A page-table permissions, exclusive DMA/RTOS ownership across camera modes, or whether `0x13000000` is even mapped on the ARM core.
-- **Same-ELF size & stack provenance:** `tests/test_arm_stack.py` regenerates `build/firmware-report.json` with `elf_sha256`, `payload_sha256`, `bss_linked_origin`, `candidate_arm_view`, `bss_bytes`, `code_cave_free_bytes`, and `max_static_callchain_bytes` from the exact same unstripped ELF and extracted binary.
+- **Same-ELF size & stack provenance:** `tests/test_arm_stack.py` regenerates `build/firmware-report.json` with `elf_sha256`, `payload_sha256`, `bss_linked_origin` (`0x33000000`), `candidate_arm_view` (`0x33000000`), `arm_mmu_cached_wbwa_verified: true`, `bss_bytes`, `code_cave_free_bytes`, and `max_static_callchain_bytes` from the exact same unstripped ELF and extracted binary.
 
 ## 2. Candidate `03_armcode.decoded.bin` Hook Candidates
 

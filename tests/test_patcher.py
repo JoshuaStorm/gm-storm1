@@ -30,6 +30,23 @@ class TestSyntheticCave(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                 inject(source, payload, symbols)
 
+    def test_extend_arm_boot_copy_end_guards(self) -> None:
+        buf = bytearray(0x300)
+        struct.pack_into("<I", buf, build_fw.ARMCODE_BOOT_NOR_BASE_OFF, build_fw.STOCK_ARMCODE_NOR_BASE)
+        struct.pack_into("<I", buf, build_fw.ARMCODE_BOOT_DATA_END_OFF, build_fw.STOCK_ARMCODE_DATA_END)
+        struct.pack_into("<I", buf, build_fw.ARMCODE_BOOT_BSS_START_OFF, build_fw.STOCK_ARMCODE_BSS_START)
+        patched, info = build_fw.extend_arm_boot_copy_end(bytes(buf), 0x002D2001)
+        self.assertEqual(struct.unpack_from("<I", patched, build_fw.ARMCODE_BOOT_DATA_END_OFF)[0], 0x002D2004)
+        self.assertEqual(info["orig"], "0x002d16b8")
+        self.assertEqual(info["patched"], "0x002d2004")
+
+        with self.assertRaisesRegex(ValueError, "outside"):
+            build_fw.extend_arm_boot_copy_end(bytes(buf), 0x00340004)
+        bad = bytearray(buf)
+        struct.pack_into("<I", bad, build_fw.ARMCODE_BOOT_DATA_END_OFF, 0x12345678)
+        with self.assertRaisesRegex(ValueError, "Unexpected 03_armcode boot-loader"):
+            build_fw.extend_arm_boot_copy_end(bytes(bad), 0x002D2004)
+
 
 @unittest.skipUnless(firmware_artifacts_available(), SKIP_REASON)
 class TestFirmwarePatcher(unittest.TestCase):
