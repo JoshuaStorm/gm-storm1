@@ -1853,6 +1853,40 @@ pub unsafe extern "C" fn gm1_hook_pre_jpeg_yuv(yuyv_ptr: *mut u8, len: usize) ->
     process_yuv(yuyv_ptr, len)
 }
 
+/// Stock GM1 v1.1 `03_armcode` bare-metal L1 (`DCCIMVAC`) + UniPhier L2 (`0x612c0248 = 0x8002`)
+/// clean-and-invalidate range helper (`extern "C" fn(addr: u32, len: u32)`, Thumb mode).
+#[cfg(target_os = "none")]
+const GM1_STOCK_L1_L2_CLEAN_INV_THUMB: usize = 0x0003_0AF1;
+
+/// Flushes `[addr..addr+len)` out of both Cortex-A9 L1 D-cache and Panasonic's UniPhier L2
+/// cache (`0x612c0000`) into physical SDRAM so MN103 (`0xB3xxxxxx`) sees writes coherently.
+#[inline(never)]
+unsafe fn flush_l1_l2_sdram(addr: u32, len: u32) {
+    Armv7CacheControl.clean_dcache_range(addr as usize as *const u8, len as usize);
+    #[cfg(target_os = "none")]
+    {
+        let f: unsafe extern "C" fn(u32, u32) =
+            core::mem::transmute(GM1_STOCK_L1_L2_CLEAN_INV_THUMB);
+        f(addr, len);
+    }
+}
+
+/// Dedicated 20 KiB shared ARM<->MN103 ISP LUT bank + IPC mailbox at the top of `LUT_ARENA`,
+/// strictly above `.bss` (`0x3310_0000..~0x331F_0000`) and below `movie_pool1` (`0x3320_0000`):
+/// - `0x331F_B000..0x331F_E600` (MN103 `0xB31F_B000`): 6 pre-baked GM1 9x9x9 ISP tables (`0x900` B stride)
+/// - `0x331F_F000..0x3320_0000` (MN103 `0xB31F_F000`): IPC reply mailbox `[status, STR1]` + dynamic table
+pub const STAGE3B_ISP_BANK_ARM_BASE: u32 = 0x331F_B000;
+pub const STAGE3B_ISP_BANK_MN103_BASE: u32 = 0xB31F_B000;
+pub const STAGE3B_ISP_BANK_STRIDE: u32 = 0x900;
+pub const STAGE3B_ISP_BANK_RECIPES: [FilmRecipe; 6] = [
+    FilmRecipe::Kodak2383,     // Photo Style 1 (Vivid)
+    FilmRecipe::ClassicChrome, // Photo Style 2 (Natural)
+    FilmRecipe::AcrosMono,     // Photo Style 3 (Monochrome)
+    FilmRecipe::Cinestill800T, // Photo Style 4 (Scenery)
+    FilmRecipe::Portra400,     // Photo Style 5 (Portrait)
+    FilmRecipe::GameBoy1998,   // Photo Style 6 (Custom)
+];
+
 /// Initialize the raw payload before enabling any callbacks.
 /// # Safety
 /// The platform must exclusively reserve the arena, use an external stack,
@@ -1868,13 +1902,34 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         let start = addr_of_mut!(__bss_start);
         let bytes = addr_of_mut!(__bss_end) as usize - start as usize;
         start.write_bytes(0, bytes);
-        // Zero and flush the dedicated 64-byte IPC reply header at the top of LUT_ARENA so
-        // MN103 never observes stale STR1 across warm reboots.
         let mbox = IPC_MAILBOX_ARM_BASE as *mut u8;
         mbox.write_bytes(0, 64);
-        Armv7CacheControl.clean_dcache_range(mbox.cast_const(), 64);
+        flush_l1_l2_sdram(IPC_MAILBOX_ARM_BASE, 64);
     }
-    gm1_storm1_entry()
+    let res = gm1_storm1_entry();
+    #[cfg(target_os = "none")]
+    {
+        // Stage 3b: pre-bake 6 GM-STORM1 recipes into 0x331F_B000..0x331F_E600 (0x900 stride)
+        // and flush through Panasonic's stock 0x0003_0AF1 L1 + UniPhier L2 clean-invalidate so
+        // MN103 switches live across Photo Styles 1..6 at 60 fps with zero latency.
+        let rt = runtime_mut();
+        for (idx, &recipe) in STAGE3B_ISP_BANK_RECIPES.iter().enumerate() {
+            generate_recipe_lut_33(recipe, &mut rt.working_lut_33);
+            let off = (idx as u32) * STAGE3B_ISP_BANK_STRIDE;
+            let arm_dst = (STAGE3B_ISP_BANK_ARM_BASE + off) as usize
+                as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_BYTES];
+            let mn103_dst = STAGE3B_ISP_BANK_MN103_BASE + off;
+            gm1_isp_lut::pack_gm1_isp_lut(&rt.working_lut_33, &mut *arm_dst, mn103_dst);
+        }
+        // Leave Slot 0 (Kodak2383) active in working_lut_33 and mark ready with STR1.
+        rt.ui.config.active_slot = 0;
+        rebake_active_slot(rt, true);
+        let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
+        reply.write_volatile(0);
+        reply.add(1).write_volatile(DISPATCH_MAGIC);
+        flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 0x5000);
+    }
+    res
 }
 
 /// MN103 -> ARMv7-A IPC command codes accepted by `gm1_ipc_dispatch` (dispatch word 44).
@@ -1887,22 +1942,24 @@ pub const IPC_CMD_SELECT_SLOT: u32 = 5;
 pub const IPC_CMD_SET_FALLBACK: u32 = 6;
 pub const IPC_CMD_EXPORT_GM1_ISP_LUT: u32 = 7;
 const IPC_INVALID: u32 = u32::MAX;
-/// Dedicated 4 KiB MN103<->ARM IPC mailbox at the top of `LUT_ARENA` (`0x331F_F000..0x3320_0000`),
-/// strictly above `.bss` (`0x3310_0000..~0x331F_0000`) and below `movie_pool1` (`0x3320_0000`).
+/// Dedicated 4 KiB MN103<->ARM IPC mailbox at the top of `LUT_ARENA`, strictly above `.bss`
+/// (`0x3310_0000..~0x331F_0000`) and below `movie_pool1` (`0x3320_0000`):
+/// - ARM WBWA view (flushed via stock `0x0003_0AF1` L1 + UniPhier L2 clean-invalidate): `0x331F_F000`
+/// - MN103 uncached view: `0xB31F_F000..0xB320_0000`
 pub const IPC_MAILBOX_ARM_BASE: u32 = 0x331F_F000;
 pub const IPC_MAILBOX_ARM_END: u32 = 0x3320_0000;
 
-/// Translates an MN103 SDRAM address (`0x1000_0000..=0x1FFF_FFFF` physical/cached,
-/// `0x9000_0000..=0x9FFF_FFFF` IPC uncached alias, or `0xB000_0000..=0xBFFF_FFFF` MN103
-/// uncached `pool10` alias) into the cached ARMv7-A WBWA window (`0x3000_0000..=0x3FFF_FFFF`),
-/// matching stock `03_armcode` `FUN_0000823a` and `0x0000a04c`.
+/// Translates an MN103 SDRAM address (`0x1000_0000..=0x1FFF_FFFF` cached, `0x9000_0000..=0x9FFF_FFFF`
+/// IPC alias, or `0xB000_0000..=0xBFFF_FFFF` uncached `pool10` alias) into ARMv7-A's cached WBWA
+/// SDRAM window (`0x3000_0000..=0x3FFF_FFFF`), matching stock `03_armcode` `FUN_0000823a`.
+///
 /// Rejects null/unaligned pointers, out-of-window addresses, and any pointer inside protected
-/// `pool10` (`0x3300_0000..0x331F_F000`, covering `gm1-v11-luts.json` low backing and `.bss`),
-/// while permitting the dedicated 4 KiB IPC mailbox at `0x331F_F000..0x3320_0000`.
+/// `pool10` (`0x3300_0000..0x331F_F000`), while permitting the 4 KiB IPC mailbox at `0x331F_F000`.
 pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
     let top = raw_addr & 0xF000_0000;
+    let offset = raw_addr & 0x0FFF_FFFF;
     let arm_addr = if top == 0x1000_0000 || top == 0x9000_0000 || top == 0xB000_0000 {
-        (raw_addr & 0x0FFF_FFFF) + 0x3000_0000
+        offset + 0x3000_0000
     } else if top == 0x3000_0000 {
         raw_addr
     } else {
@@ -1911,7 +1968,7 @@ pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
     if (arm_addr & 3) != 0 {
         return None;
     }
-    if arm_addr >= 0x3300_0000 && arm_addr < IPC_MAILBOX_ARM_BASE {
+    if offset >= 0x0300_0000 && offset < 0x031F_F000 {
         return None;
     }
     Some(arm_addr)
@@ -1962,6 +2019,7 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             };
             let rt = runtime_mut();
             rt.ui.config.active_slot = arg as u8;
+            rt.ui.config.slots[arg as usize].lut_index = arg as u8;
             rebake_active_slot(rt, true);
             arg
         }
@@ -1984,12 +2042,13 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             let Some(arm_addr) = translate_mn103_to_arm_sdram(arg) else {
                 return IPC_INVALID;
             };
-            let Some(end_addr) = arm_addr.checked_add(gm1_isp_lut::GM1_ISP_LUT_BYTES as u32) else {
+            let off = arm_addr & 0x0FFF_FFFF;
+            let Some(end_off) = off.checked_add(gm1_isp_lut::GM1_ISP_LUT_BYTES as u32) else {
                 return IPC_INVALID;
             };
-            if end_addr > 0x4000_0000
-                || (arm_addr >= IPC_MAILBOX_ARM_BASE && end_addr > IPC_MAILBOX_ARM_END)
-                || (arm_addr < 0x3300_0000 && end_addr > 0x3300_0000)
+            if end_off > 0x1000_0000
+                || (off >= 0x031F_F000 && end_off > 0x0320_0000)
+                || (off < 0x0300_0000 && end_off > 0x0300_0000)
             {
                 return IPC_INVALID;
             }
@@ -2005,10 +2064,7 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             }
             let out = &mut *(arm_addr as usize as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_BYTES]);
             gm1_isp_lut::pack_gm1_isp_lut(&rt.working_lut_33, out, arg);
-            Armv7CacheControl.clean_dcache_range(
-                arm_addr as usize as *const u8,
-                gm1_isp_lut::GM1_ISP_LUT_BYTES,
-            );
+            flush_l1_l2_sdram(arm_addr, gm1_isp_lut::GM1_ISP_LUT_BYTES as u32);
             0
         }
         _ => IPC_INVALID,
@@ -2032,13 +2088,13 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".text.gm1_ipc_native_callback")]
 pub unsafe extern "C" fn gm1_ipc_native_callback(payload_ptr: *const u32, payload_len: u32) -> u32 {
-    if payload_ptr.is_null() || !payload_ptr.is_aligned() || payload_len < 8 {
+    if payload_ptr.is_null() || payload_len < 8 {
         return IPC_INVALID;
     }
-    let cmd = payload_ptr.read();
-    let arg = payload_ptr.add(1).read();
+    let cmd = core::ptr::read_unaligned(payload_ptr);
+    let arg = core::ptr::read_unaligned(payload_ptr.add(1));
     let reply_arm = if payload_len >= 12 {
-        let raw_reply = payload_ptr.add(2).read();
+        let raw_reply = core::ptr::read_unaligned(payload_ptr.add(2));
         if raw_reply != 0 {
             let Some(translated) = translate_mn103_to_arm_sdram(raw_reply) else {
                 return IPC_INVALID;
@@ -2055,7 +2111,7 @@ pub unsafe extern "C" fn gm1_ipc_native_callback(payload_ptr: *const u32, payloa
         let dst = arm_addr as usize as *mut u32;
         dst.write_volatile(status);
         dst.add(1).write_volatile(DISPATCH_MAGIC);
-        Armv7CacheControl.clean_dcache_range(dst.cast::<u8>(), 8);
+        flush_l1_l2_sdram(arm_addr, 8);
     }
     status
 }
@@ -2651,7 +2707,8 @@ mod tests {
         assert_eq!(translate_mn103_to_arm_sdram(0x1400_0040), Some(0x3400_0040));
         assert_eq!(translate_mn103_to_arm_sdram(0x9400_0040), Some(0x3400_0040));
         assert_eq!(translate_mn103_to_arm_sdram(0x3320_0000), Some(0x3320_0000));
-        // Dedicated 4 KiB IPC mailbox at top of LUT_ARENA (0x331F_F000..0x3320_0000) is permitted.
+        // Dedicated 4 KiB IPC mailbox at top of LUT_ARENA: MN103 uncached 0xB31F_F000 maps to
+        // ARM WBWA 0x331F_F000 (flushed to SDRAM via stock 0x0003_0AF1 L1 + UniPhier L2 clean).
         assert_eq!(translate_mn103_to_arm_sdram(0xB31F_F000), Some(0x331F_F000));
         assert_eq!(translate_mn103_to_arm_sdram(0xB31F_F040), Some(0x331F_F040));
         // Reject null, low RAM, unaligned, NOR/MMIO, and protected pool10 (0x3300_0000..0x331F_F000)

@@ -105,7 +105,7 @@ class TestSyntheticCave(unittest.TestCase):
         )
 
     def test_stage_presets_cover_phase_c_progression(self) -> None:
-        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a"))
+        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a", "3b"))
         self.assertTrue(build_fw.STAGE_PRESETS["0a"]["arm_only"])
         self.assertEqual(build_fw.STAGE_PRESETS["0a"]["hook_names"], [])
         self.assertTrue(build_fw.STAGE_PRESETS["0b"]["arm_only"])
@@ -125,13 +125,18 @@ class TestSyntheticCave(unittest.TestCase):
         )
         self.assertFalse(build_fw.STAGE_PRESETS["3a"]["arm_only"])
         self.assertTrue(build_fw.STAGE_PRESETS["3a"]["mn103_isp_lut_bridge"])
+        self.assertFalse(build_fw.STAGE_PRESETS["3b"]["arm_only"])
+        self.assertEqual(build_fw.STAGE_PRESETS["3b"]["mn103_slot"], -1)
 
         import mn103_bridge  # type: ignore
 
         stub_default = mn103_bridge.encode_mn103_isp_lut_bridge()
         stub_slot3 = mn103_bridge.encode_mn103_isp_lut_bridge(slot=3)
+        stub_3b = mn103_bridge.encode_mn103_stage3b_photo_style_bridge()
         self.assertGreater(len(stub_slot3), len(stub_default))
         self.assertLessEqual(len(stub_slot3), mn103_bridge.MN103_BRIDGE_ENVELOPE)
+        self.assertLessEqual(len(stub_3b), mn103_bridge.MN103_BRIDGE_ENVELOPE)
+        self.assertIn(bytes.fromhex("fca852121070"), stub_3b)
         jmp5 = mn103_bridge.encode_mn103_jmp5(
             mn103_bridge.MN103_CONSTRUCTOR_TAIL_SITE, mn103_bridge.MN103_BRIDGE_ADDR
         )

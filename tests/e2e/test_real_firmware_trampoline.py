@@ -69,6 +69,9 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.mu.mem_map(CALLER_BASE, ARENA_SIZE)
         self.mu.mem_map(ARM_SDRAM_WINDOW_BASE, ARENA_SIZE)
         self.mu.mem_write(0x00000000, bytes(self.armcode))
+        # Stub Panasonic stock UniPhier L1+L2 clean-invalidate (0x00030af0) with Thumb `bx lr`
+        # after writing armcode so Unicorn doesn't fault on unmapped 0x612c0000 L2 MMIO.
+        self.mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
 
     def test_stock_caller_loads_coordinates_and_resumes_after_touch(self) -> None:
         # LDRD r0,r1,[sp]; BL 0x1371c; CMP r0,#0; BEQ 0x119ee.
@@ -100,6 +103,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(stock.count(0x11A4E), 4)
         patched, _ = trampoline.apply_hook_trampolines(bytes(self.armcode), self.payload)
         self.mu.mem_write(0, patched)
+        self.mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
         self.mu.ctl_remove_cache(0x1371C, 0x1373C)
         words = struct.unpack_from("<31I", self.payload)
         self.mu.reg_write(UC_ARM_REG_SP, sp)
@@ -340,8 +344,9 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.reg_write(UC_ARM_REG_LR, 0x00000028)
         mu.emu_start(0x0000020C, 0x00000028)
 
-        # 2. Stub stock HW IRQ init 0x00005f5e with Thumb `bx lr` (0x4770) and trace its call.
+        # 2. Stub stock HW IRQ init 0x00005f5e & UniPhier L1+L2 clean 0x00030af0 with Thumb `bx lr` (0x4770).
         mu.mem_write(0x00005F5E, struct.pack("<H", 0x4770))
+        mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
         irq_init_calls: list[int] = []
 
         def on_irq_init(uc: Uc, address: int, _size: int, _user_data: object) -> None:
@@ -540,6 +545,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.mem_map(0x00000000, 0x00500000)
         mu.mem_map(0x41760000, 0x00380000)
         mu.mem_map(ARENA_BASE, ARENA_SIZE)
+        mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
         mu.mem_map(CALLER_BASE, ARENA_SIZE)
         mu.mem_map(0x93F01000, 0x2000)
         mu.mem_map(0x9C013000, 0x1000)
@@ -553,7 +559,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         # 2. Stub GIC helpers (0x60a8, 0x23d6c), Task 1 sub-init (0xa024), uITRON mutex
         #    lock/unlock (0x153e0, 0x15542), and uITRON sns_ctx() (ARM 0x19ecd8) to return 0.
         ret0_thumb = struct.pack("<HH", 0x2000, 0x4770)
-        for stub_pc in (0x000060A8, 0x00023D6C, 0x0000A024, 0x000153E0, 0x00015542):
+        for stub_pc in (0x000060A8, 0x00023D6C, 0x0000A024, 0x000153E0, 0x00015542, 0x00030AF0):
             mu.mem_write(stub_pc, ret0_thumb)
         mu.mem_write(0x0019ECD8, bytes.fromhex("0000a0e31eff2fe1"))  # ARM: mov r0, #0; bx lr
 
@@ -616,17 +622,21 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(struct.unpack("<II", mu.mem_read(reply_arm, 8)), (0x53545231, 0x53545231))
         self.assertEqual(arena_touches, [], "Task 1 0x8013 auto-register + PING must not touch LUT_ARENA")
 
-        # 5. Stage 3a end-to-end replay: run COLD_START then dispatch exact MN103 Stage 3a packet
-        #    [IPC_CMD_EXPORT_GM1_ISP_LUT (7), 0x931FF040, 0x931FF000] into top 4 KiB mailbox of LUT_ARENA.
-        mu.mem_write(0x331FF000, struct.pack("<II", 0xDEADBEEF, 0x53545231))  # dirty pre-boot mailbox
+        # 5. Stage 3a/3b end-to-end replay: run COLD_START then dispatch exact MN103 Stage 3a packet
+        #    [IPC_CMD_EXPORT_GM1_ISP_LUT (7), 0xB31FF040, 0xB31FF000] into ARM WBWA 0x331FF000
+        #    (flushed through stock 0x00030af1 L1 + UniPhier L2 clean-invalidate on hardware).
+        mu.mem_write(0x00030AF0, struct.pack("<H", 0x4770))
+        mu.mem_write(0x331FF000, struct.pack("<II", 0xDEADBEEF, 0x11223344))  # dirty pre-boot mailbox
         mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 12))
         mu.mem_write(0x93F01118, struct.pack("<HHII", 0x8013, 8, 1, 0))  # COLD_START
         mu.reg_write(UC_ARM_REG_SP, sp_init)
         mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
         mu.emu_start(0x00024028 | 1, SENTINEL_THUMB_LR & ~1)
-        self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0))
+        # Stage 3b cold_start pre-bakes 6 recipes into 0x331FB000..0x331FE600 and writes [0, STR1].
+        self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0x53545231))
 
         # Send Stage 3a EXPORT_GM1_ISP_LUT packet targeting 0xB31FF040 with reply at 0xB31FF000.
+        mu.mem_write(0x331FF000, struct.pack("<II", 0, 0))
         mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 16))
         mu.mem_write(0x93F01118, struct.pack("<HHIII", 0x8013, 12, 7, 0xB31FF040, 0xB31FF000))
         mu.reg_write(UC_ARM_REG_SP, sp_init)

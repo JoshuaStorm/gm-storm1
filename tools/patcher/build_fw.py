@@ -357,7 +357,10 @@ def build_firmware(
                     )
                 if prog_mut[0x5C5B40] != 0x00:
                     raise ValueError("Unsigned update policy byte 0x5c5b40 is not 0x00")
-                stub = mn103_bridge.encode_mn103_isp_lut_bridge(slot=mn103_slot)
+                if mn103_slot == -1:
+                    stub = mn103_bridge.encode_mn103_stage3b_photo_style_bridge()
+                else:
+                    stub = mn103_bridge.encode_mn103_isp_lut_bridge(slot=mn103_slot)
                 prog_mut[stub_off : stub_off + len(stub)] = stub
 
                 hook_off = mn103_bridge.MN103_CONSTRUCTOR_TAIL_SITE - 0x7BC00000
@@ -510,7 +513,15 @@ STAGE_PRESETS: dict[str, dict] = {
         "arm_only": False,
         "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
         "mn103_isp_lut_bridge": True,
+        "mn103_slot": None,
         "description": "Stage 3a: Full 4-component + MN103 0x40830000 -> ARM 0x8013 live GM-STORM1 9x9x9 ISP LUT bridge",
+    },
+    "3b": {
+        "arm_only": False,
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
+        "mn103_isp_lut_bridge": True,
+        "mn103_slot": -1,
+        "description": "Stage 3b: Full 4-component + live 6-recipe Photo Style 1..6 switcher (0=Stock, 1=Kodak2383, 2=ClassicChrome, 3=AcrosMono, 4=Cinestill800T, 5=Portra400, 6=GameBoy1998)",
     },
 }
 
@@ -553,11 +564,13 @@ def main() -> int:
         selected_hooks = list(preset["hook_names"]) if preset["hook_names"] else None
         arm_only = bool(preset["arm_only"])
         mn103_isp_lut_bridge = bool(preset.get("mn103_isp_lut_bridge", False))
+        mn103_slot = args.slot if args.slot is not None else preset.get("mn103_slot")
         patch_hooks = False
     else:
         selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
         arm_only = args.arm_only
         mn103_isp_lut_bridge = False
+        mn103_slot = args.slot
         patch_hooks = args.patch_hooks
     build_firmware(
         args.out_dir,
@@ -566,7 +579,7 @@ def main() -> int:
         hook_names=selected_hooks,
         arm_only=arm_only,
         mn103_isp_lut_bridge=mn103_isp_lut_bridge,
-        mn103_slot=args.slot,
+        mn103_slot=mn103_slot,
     )
     return 0
 
