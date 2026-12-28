@@ -39,13 +39,18 @@ IPC_CMD_SELECT_SLOT = 5
 IPC_CMD_EXPORT_GM1_ISP_LUT = 7
 IPC_MAGIC_STR1 = 0x53545231
 
-# Uncached MN103 view of top 4 KiB of LUT_ARENA (ARM WBWA 0x331FF000..0x33200000)
-MN103_MBOX_REPLY = 0x931FF000  # 8 B: [status, STR1]
-MN103_MBOX_PKT = 0x931FF010    # 12 B: [cmd, arg, reply_ptr]
-MN103_MBOX_SLOT = 0x931FF020   # 8 B: optional [IPC_CMD_SELECT_SLOT, slot]
-MN103_MBOX_LUT = 0x931FF040    # 2,284 B canonical 8-bank 9x9x9 ISP LUT
+# Uncached MN103 view of top 4 KiB of LUT_ARENA (`0xB3000000..0xB3200000`,
+# matching `gm1_lut_pool10_backing.S` `LUT_IMAGE_UNCACHED_START = 0xB3000000`,
+# aliasing ARM WBWA `0x331FF000..0x33200000`).
+MN103_MBOX_REPLY = 0xB31FF000  # 8 B: [status, STR1]
+MN103_MBOX_SENT = 0xB31FF008   # 4 B: 0=not yet requested, 1=sent (zeroed by ARM cold_start)
+MN103_MBOX_PKT = 0xB31FF010    # 12 B: [cmd, arg, reply_ptr]
+MN103_MBOX_SLOT = 0xB31FF020   # 8 B: optional [IPC_CMD_SELECT_SLOT, slot]
+MN103_MBOX_LUT = 0xB31FF040    # 2,284 B canonical 8-bank 9x9x9 ISP LUT
 
-POLL_MAX_ITERS = 500_000
+# Shared MN103<->ARM IPC header class-2 service bitmask (ARM sets bit 19 on 0x8013 register).
+IPC_CLASS2_MASK_ADDR = 0x93F0100C
+IPC_SERVICE_0x8013_BIT = 1 << 19
 
 
 def _call_rel32(pc: int, target: int, regs_mask: int, frame_bytes: int) -> bytes:
@@ -149,19 +154,32 @@ def encode_mn103_isp_lut_bridge(
     emit_skip_bra16(0xC8, "tail_return")  # beq +5; bra16 tail_return
 
     label("parent_valid")
-    # 3. Fast path: if ARM already populated STR1 at 0x931FF004, reuse cached table
-    emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_REPLY + 4))  # mov (0x931FF004), d0
+    # 3. Fast path: if ARM already populated STR1 at 0xB31FF004, reuse cached table immediately
+    emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_REPLY + 4))  # mov (0xB31FF004), d0
     emit(b"\xfc\xc8" + struct.pack("<I", IPC_MAGIC_STR1))        # cmp STR1, d0
     emit_skip_bra16(0xC9, "have_lut")                            # bne +5; bra16 have_lut
 
-    # 4. Zero reply mailbox [0x931FF000..0x931FF008]
-    emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_REPLY))      # mov 0x931FF000, a0
+    # 4. Zero-spin async handshake:
+    #    - Wait until ARM Task 1 has registered 0x8013 (bit 19 set at 0x93F0100C).
+    #    - Send the non-blocking request at most once (gated by 0xB31FF008 == 0), then
+    #      return immediately to stock ISP with ZERO spinloop so Task 29 can never stall.
+    emit(b"\xfc\xa4" + struct.pack("<I", IPC_CLASS2_MASK_ADDR))  # mov (0x93F0100C), d0
+    emit(b"\xfc\xe0" + struct.pack("<I", IPC_SERVICE_0x8013_BIT))  # and (1<<19), d0
+    emit_skip_bra16(0xC9, "tail_return")                         # bne +5; bra16 tail_return
+
+    emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_SENT))       # mov (0xB31FF008), d0
+    emit(b"\xa0\x00")                                            # cmp 0, d0
+    emit_skip_bra16(0xC8, "tail_return")                         # beq +5; bra16 tail_return
+
+    # Mark sent=1 and zero reply [0xB31FF000..0xB31FF008]
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_REPLY))      # mov 0xB31FF000, a0
     emit(b"\x00")                                                # clr d0
-    emit(b"\x60\x50\x60")                                        # mov d0,(a0); inc4 a0; mov d0,(a0)
+    emit(b"\x60\x50\x60\x50")                                    # reply[0]=0; reply[1]=0; a0=0xB31FF008
+    emit(b"\x80\x01\x60")                                        # mov 1, d0; mov d0, (0xB31FF008)
 
     if slot is not None:
         # Optional fire-and-forget IPC_CMD_SELECT_SLOT (5) queued before EXPORT_GM1_ISP_LUT
-        emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_SLOT))   # mov 0x931FF020, a0
+        emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_SLOT))   # mov 0xB31FF020, a0
         emit(bytes([0x80, IPC_CMD_SELECT_SLOT]))                 # mov 5, d0
         emit(b"\x60\x50")                                        # mov d0,(a0); inc4 a0
         emit(bytes([0x80, slot]))                                # mov slot, d0
@@ -172,35 +190,24 @@ def encode_mn103_isp_lut_bridge(
         emit(b"\x95\x00")                                        # mov 0, a1
         emit(_call_rel32(pc(), MN103_IPC_SEND, 0xF0, 24))
 
-    # Write 12B EXPORT_GM1_ISP_LUT packet at 0x931FF010
-    emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_PKT))        # mov 0x931FF010, a0
+    # Write 12B EXPORT_GM1_ISP_LUT packet at 0xB31FF010
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_PKT))        # mov 0xB31FF010, a0
     emit(bytes([0x80, IPC_CMD_EXPORT_GM1_ISP_LUT]))              # mov 7, d0
     emit(b"\x60\x50")                                            # mov d0,(a0); inc4 a0
-    emit(b"\xfc\xcc" + struct.pack("<I", MN103_MBOX_LUT))        # mov 0x931FF040, d0
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_MBOX_LUT))        # mov 0xB31FF040, d0
     emit(b"\x60\x50")                                            # mov d0,(a0); inc4 a0
-    emit(b"\xfc\xcc" + struct.pack("<I", MN103_MBOX_REPLY))      # mov 0x931FF000, d0
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_MBOX_REPLY))      # mov 0xB31FF000, d0
     emit(b"\x60")                                                # mov d0,(a0)
 
-    # Call stock mn103_ipc_send(0x8013, 0x931FF010, 12, timeout=0)
+    # Call stock mn103_ipc_send(0x8013, 0xB31FF010, 12, timeout=0) and return immediately (no spin!).
     emit(b"\xfc\xcc" + struct.pack("<I", IPC_SERVICE_STORM1))    # mov 0x8013, d0
-    emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_PKT))        # mov 0x931FF010, a0
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_MBOX_PKT))        # mov 0xB31FF010, a0
     emit(b"\x85\x0c")                                            # mov 12, d1
     emit(b"\x95\x00")                                            # mov 0, a1 (non-blocking)
     emit(_call_rel32(pc(), MN103_IPC_SEND, 0xF0, 24))
-    emit(b"\xa0\x00")                                            # cmp 0, d0
-    emit_br8(0xC9, "tail_return")                                # bne tail_return
+    emit_br8(0xCA, "tail_return")                                # bra tail_return (zero spin!)
 
-    # 5. Bounded poll for ARM reply[1] == STR1 (never blocks/hangs!)
-    emit(b"\xfc\xcd" + struct.pack("<I", POLL_MAX_ITERS))        # mov 200000, d1
-    label("poll_loop")
-    emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_REPLY + 4))  # mov (0x931FF004), d0
-    emit(b"\xfc\xc8" + struct.pack("<I", IPC_MAGIC_STR1))        # cmp STR1, d0
-    emit_br8(0xC8, "have_lut")                                   # beq have_lut
-    emit(b"\xfc\xc5\x01\x00\x00\x00")                            # sub 1, d1
-    emit_br8(0xC9, "poll_loop")                                  # bne poll_loop
-    emit_br8(0xCA, "tail_return")                                # bra tail_return
-
-    # 6. Check ARM status == 0, then upload 2,284B table via stock native_banked_copy
+    # 5. Check ARM status == 0, then upload 2,284B table via stock native_banked_copy
     label("have_lut")
     emit(b"\xfc\xa4" + struct.pack("<I", MN103_MBOX_REPLY))      # mov (0x931FF000), d0
     emit(b"\xa0\x00")                                            # cmp 0, d0

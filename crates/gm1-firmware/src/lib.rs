@@ -1892,15 +1892,16 @@ const IPC_INVALID: u32 = u32::MAX;
 pub const IPC_MAILBOX_ARM_BASE: u32 = 0x331F_F000;
 pub const IPC_MAILBOX_ARM_END: u32 = 0x3320_0000;
 
-/// Translates an MN103 SDRAM address (`0x1000_0000..=0x1FFF_FFFF` cached or
-/// `0x9000_0000..=0x9FFF_FFFF` uncached alias) into the cached ARMv7-A WBWA window
-/// (`0x3000_0000..=0x3FFF_FFFF`), matching stock `03_armcode` `FUN_0000823a` and `0x0000a04c`.
+/// Translates an MN103 SDRAM address (`0x1000_0000..=0x1FFF_FFFF` physical/cached,
+/// `0x9000_0000..=0x9FFF_FFFF` IPC uncached alias, or `0xB000_0000..=0xBFFF_FFFF` MN103
+/// uncached `pool10` alias) into the cached ARMv7-A WBWA window (`0x3000_0000..=0x3FFF_FFFF`),
+/// matching stock `03_armcode` `FUN_0000823a` and `0x0000a04c`.
 /// Rejects null/unaligned pointers, out-of-window addresses, and any pointer inside protected
 /// `pool10` (`0x3300_0000..0x331F_F000`, covering `gm1-v11-luts.json` low backing and `.bss`),
 /// while permitting the dedicated 4 KiB IPC mailbox at `0x331F_F000..0x3320_0000`.
 pub const fn translate_mn103_to_arm_sdram(raw_addr: u32) -> Option<u32> {
     let top = raw_addr & 0xF000_0000;
-    let arm_addr = if top == 0x1000_0000 || top == 0x9000_0000 {
+    let arm_addr = if top == 0x1000_0000 || top == 0x9000_0000 || top == 0xB000_0000 {
         (raw_addr & 0x0FFF_FFFF) + 0x3000_0000
     } else if top == 0x3000_0000 {
         raw_addr
@@ -2651,8 +2652,8 @@ mod tests {
         assert_eq!(translate_mn103_to_arm_sdram(0x9400_0040), Some(0x3400_0040));
         assert_eq!(translate_mn103_to_arm_sdram(0x3320_0000), Some(0x3320_0000));
         // Dedicated 4 KiB IPC mailbox at top of LUT_ARENA (0x331F_F000..0x3320_0000) is permitted.
-        assert_eq!(translate_mn103_to_arm_sdram(0x931F_F000), Some(0x331F_F000));
-        assert_eq!(translate_mn103_to_arm_sdram(0x931F_F040), Some(0x331F_F040));
+        assert_eq!(translate_mn103_to_arm_sdram(0xB31F_F000), Some(0x331F_F000));
+        assert_eq!(translate_mn103_to_arm_sdram(0xB31F_F040), Some(0x331F_F040));
         // Reject null, low RAM, unaligned, NOR/MMIO, and protected pool10 (0x3300_0000..0x331F_F000)
         assert_eq!(translate_mn103_to_arm_sdram(0), None);
         assert_eq!(translate_mn103_to_arm_sdram(0x002d_2000), None);

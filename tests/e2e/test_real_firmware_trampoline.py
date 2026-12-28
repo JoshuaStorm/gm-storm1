@@ -626,9 +626,9 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.emu_start(0x00024028 | 1, SENTINEL_THUMB_LR & ~1)
         self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0))
 
-        # Send Stage 3a EXPORT_GM1_ISP_LUT packet targeting 0x931FF040 with reply at 0x931FF000.
+        # Send Stage 3a EXPORT_GM1_ISP_LUT packet targeting 0xB31FF040 with reply at 0xB31FF000.
         mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 16))
-        mu.mem_write(0x93F01118, struct.pack("<HHIII", 0x8013, 12, 7, 0x931FF040, 0x931FF000))
+        mu.mem_write(0x93F01118, struct.pack("<HHIII", 0x8013, 12, 7, 0xB31FF040, 0xB31FF000))
         mu.reg_write(UC_ARM_REG_SP, sp_init)
         mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
         mu.emu_start(0x00024028 | 1, SENTINEL_THUMB_LR & ~1)
@@ -644,10 +644,10 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             cnt, pad, first_ptr, packed_ptr = struct.unpack_from("<HHII", table, bank * 12)
             self.assertEqual(cnt, expected_count)
             self.assertEqual(pad, 0)
-            self.assertEqual(first_ptr, 0x931FF040 + cursor)
+            self.assertEqual(first_ptr, 0xB31FF040 + cursor)
             self.assertTrue(all(b <= 63 for b in table[cursor : cursor + cnt]))
             cursor += cnt + (cnt & 1)
-            self.assertEqual(packed_ptr, 0x931FF040 + cursor)
+            self.assertEqual(packed_ptr, 0xB31FF040 + cursor)
             words = struct.unpack_from(f"<{cnt}H", table, cursor)
             self.assertTrue(all(w <= 4095 for w in words))
             cursor += cnt * 2
