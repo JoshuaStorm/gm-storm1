@@ -235,6 +235,40 @@ theorem halation_iir_bv32_no_clamp (acc v : BitVec 32)
     (acc + BitVec.sshiftRight (v - acc) 4) ≤ 65280#32 := by
   bv_decide
 
+/-- Unsigned halving add in 32-bit BitVec form (inputs fit below `2^16` so `a+v` does not
+    wrap): `(a + b) >>> 1 = floor((a+b)/2)`. -/
+def halationHadd (a b : BitVec 32) : BitVec 32 := (a + b) >>> 1
+
+/-- Exact BitVec proof that repeated unsigned halving-adds implement the signed floor-decay
+    IIR recurrence `a + ((v - a) >> s)` for `s ∈ {1, 2, 3, 4}` with no 16-bit overflow for
+    all field values in `[0, 65280]`. -/
+theorem halation_hadd_iir_bv (a v : BitVec 32)
+    (ha : a ≤ 65280#32) (hv : v ≤ 65280#32) :
+    let t1 := halationHadd a v
+    let t2 := halationHadd a t1
+    let t3 := halationHadd a t2
+    let t4 := halationHadd a t3
+    (a + BitVec.sshiftRight (v - a) 1) = t1 ∧
+    (a + BitVec.sshiftRight (v - a) 2) = t2 ∧
+    (a + BitVec.sshiftRight (v - a) 3) = t3 ∧
+    (a + BitVec.sshiftRight (v - a) 4) = t4 ∧
+    t1 ≤ 65280#32 ∧ t2 ≤ 65280#32 ∧ t3 ≤ 65280#32 ∧ t4 ≤ 65280#32 := by
+  dsimp [halationHadd]
+  bv_decide
+
+/-- Exact BitVec proof that the 720-wide horizontal expansion weights `(3a+b)>>2` and
+    `(a+3b)>>2` are produced by two unsigned halving-adds with shared first sum. -/
+theorem halation_hadd_expand_bv (a b : BitVec 32)
+    (ha : a ≤ 65280#32) (hb : b ≤ 65280#32) :
+    let t := halationHadd a b
+    ((3#32 * a + b) >>> 2) = halationHadd a t ∧
+    ((a + 3#32 * b) >>> 2) = halationHadd b t := by
+  dsimp [halationHadd]
+  bv_decide
+
+/-- The vectorized 720×480 field copy moves `675 × 4 × 8 = 21,600` `u16` cells. -/
+theorem halation_copy_cells : 675 * 4 * 8 = 21600 := by decide
+
 /-- Exact BitVec proof that `screen_blend_u8` is bounded in `[dst, 255]` with zero overflow
     and preserves `dst` identically when `halo = 0`. -/
 theorem halation_screen_blend_bv_bounds (dst halo : BitVec 8) :
@@ -282,5 +316,49 @@ theorem halation_cell_weight_bv (sum8 peak : BitVec 16)
 theorem halation_cine800t_norm_bv (x : BitVec 16) (hx : x ≤ 55#16) :
     ((x * 1187#16) >>> 8) = ((x * 255#16) / 55#16) := by
   bv_decide
+
+/-- Exact BitVec proof that the NEON `vqdmulh.s16` chroma-bias multiply
+    `((2 * v * 12288) >>> 16)` equals `floor(3v/8)` for every `v in 0..=255`. -/
+theorem halation_vqdmulh_bias_bv (v : BitVec 32) (hv : v ≤ 255#32) :
+    (((v * 12288#32) <<< 1) >>> 16) = ((v * 3#32) >>> 3) := by
+  bv_decide
+
+/-- Exact BitVec proof that the NEON `vqdmulh.s16` attenuation path with
+    `atten << 7` equals the ordered `(du_raw * atten) >> 8` for every signed
+    8-bit `du_raw` and unsigned 8-bit attenuation. -/
+theorem halation_vqdmulh_atten_bv (d8 a8 : BitVec 8) :
+    let d : BitVec 32 := BitVec.signExtend 32 d8
+    let a : BitVec 32 := a8.zeroExtend 32
+    BitVec.sshiftRight ((d * (a <<< 7)) <<< 1) 16 =
+      BitVec.sshiftRight (d * a) 8 := by
+  bv_decide
+
+/-- The no-clamp direct color path is exact whenever `max_h_in + max_h_out ≤ 255`
+    and every tint multiplier is at most 256: each channel interpolant fits unsigned
+    16-bit and the signed `du`/`dv` combinations stay inside `i16`. -/
+theorem halation_direct_color_bounds (hr hg hb : Int)
+    (hr0 : 0 ≤ hr) (hrb : hr ≤ 255)
+    (hg0 : 0 ≤ hg) (hgb : hg ≤ 255)
+    (hb0 : 0 ≤ hb) (hbb : hb ≤ 255) :
+    77 * hr + 150 * hg + 29 * hb ≤ 65280 ∧
+    77 * hr + 150 * hg + 29 * hb ≥ 0 ∧
+    -43 * hr - 85 * hg + 128 * hb ≤ 32640 ∧
+    -43 * hr - 85 * hg + 128 * hb ≥ -32640 ∧
+    128 * hr - 107 * hg - 21 * hb ≤ 32640 ∧
+    128 * hr - 107 * hg - 21 * hb ≥ -32640 := by
+  omega
+
+/-- For any nonnegative field pair with `hi + ho ≤ 255` and tint ≤ 256, the
+    direct channel interpolants stay ≤ 255 (matching the LUT clamp). -/
+theorem halation_direct_interp_bounds (hi ho tinr tr : Nat)
+    (hsum : hi + ho ≤ 255) (htin : tinr ≤ 256) (htr : tr ≤ 256) :
+    (hi * tinr + ho * tr) / 256 ≤ 255 := by
+  have h1 : hi * tinr ≤ hi * 256 := Nat.mul_le_mul_left hi htin
+  have h2 : ho * tr ≤ ho * 256 := Nat.mul_le_mul_left ho htr
+  have h3 : hi * 256 + ho * 256 = (hi + ho) * 256 := by
+    rw [Nat.add_mul]
+  have h4 : (hi + ho) * 256 ≤ 255 * 256 := Nat.mul_le_mul_right 256 hsum
+  have hnum : hi * tinr + ho * tr ≤ 255 * 256 := by omega
+  exact (Nat.div_le_iff_le_mul (by decide : 0 < 256)).mpr (by omega)
 
 end Gm1Formal.Effects
