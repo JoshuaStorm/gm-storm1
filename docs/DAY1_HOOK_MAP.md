@@ -48,6 +48,7 @@ Disassembly of the stock ARMv7-A boot sequence in `03_armcode.decoded.bin` (`0x0
       - Task 29 request dispatch / constructor tail: `0x7BCDEB37` (`cd0700002c`) / `0x7BD9BEAB` (`ddd7950000f024`)
       - Still-capture dimensions decoder: `0x7BD6D5C1` (`82fcccffff0000`)
     - **Stage-0 ARM-only safe packaging (`tools/patcher/build_fw.py --arm-only`):** Emits a 1-component `GM1__V11.bin` containing only `armcode` (omitting `program`, `guires`, `program2`, `other`, and `eep`), keeping MN103 boot, updater, and Service-USB 100% stock on flash during Stage-0 ARM trials.
+    - **MN103-side IPC driver (`02_program2.decoded.bin`):** References shared ring `0x93f01000` (`0x00015227`, `0x00015afa`), ring 0 `0x93f01110` (`0x0001527e`, `0x0001556e`), and doorbell `0x9c013006` (`0x000153f3`); `00_program` MMIO init table lists `0x9c013000..0x9c013012` at `0x403a5ca8..0x403a5cf8`.
 
 > **REMAINING BLOCKER BEFORE `gm1_cold_start`:** Although ARMv7-A MMU cacheability (`0x33000000` WBWA) and `CODE_CAVE` non-overlap with `.bss`/`stacks` are now proven from stock boot disassembly (and `0x002d2000..0x00340000` was confirmed 100% `0x00` in the 2026-12-27 physical 32 MiB flash dump), **live runtime exclusive ownership of `pool10` (`0x13000000` / `0x33000000`) across MN103 + ARM modes** still requires hardware/MN103 verification.
 
