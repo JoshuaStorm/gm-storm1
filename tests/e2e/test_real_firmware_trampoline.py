@@ -515,6 +515,102 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(cb_returns[1], 0x53545231)  # COLD_START -> STR1
         self.assertNotEqual(cb_returns[2], 0xFFFFFFFF)  # PREVIEW_FRAME succeeded
 
+    def test_task1_ipc_register_0x8013_boot_copy_registers_and_dispatches_live_packet(
+        self,
+    ) -> None:
+        """Boot-copy + uITRON Task 1 (`0x00007fa0`) auto-registration of `0x8013` -> `gm1_ipc_native_callback`.
+
+        Proves that combining `cold_boot_passthrough` (`0x0033FE00`) and `ipc_register_0x8013`
+        (`0x0033FE40`) copies cleanly via extended `[0x025c]`, runs unmodified stock Task 1
+        registration of `0x8012`, automatically registers `0x8013` via stock `0x000154ac`,
+        resumes Task 1 at `0x0000a040` with stack/registers intact, and dispatches a live
+        `0x8013` `PING` packet from `0x93f01110` with zero `LUT_ARENA` touch.
+        """
+        import build_fw  # type: ignore
+
+        patched, records = trampoline.apply_hook_trampolines(
+            bytes(self.armcode), self.payload, ["cold_boot_passthrough", "ipc_register_0x8013"]
+        )
+        max_stub_end = max(int(r["stub_end"]) for r in records)
+        patched_nor, _ = build_fw.extend_arm_boot_copy_end(patched, max_stub_end)
+
+        mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        mu.reg_write(UC_ARM_REG_C1_C0_2, mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
+        mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
+        mu.mem_map(0x00000000, 0x00500000)
+        mu.mem_map(0x41760000, 0x00380000)
+        mu.mem_map(ARENA_BASE, ARENA_SIZE)
+        mu.mem_map(CALLER_BASE, ARENA_SIZE)
+        mu.mem_map(0x93F01000, 0x2000)
+        mu.mem_map(0x9C013000, 0x1000)
+        mu.mem_write(0x41760000, patched_nor)
+        mu.mem_write(0x00000000, patched_nor[:0x5D68])
+
+        # 1. Run stock ARM boot copy (0x020c) -> copies payload + both bridge stubs from NOR.
+        mu.reg_write(UC_ARM_REG_LR, 0x00000028)
+        mu.emu_start(0x0000020C, 0x00000028)
+
+        # 2. Stub GIC helpers (0x60a8, 0x23d6c), Task 1 sub-init (0xa024), uITRON mutex
+        #    lock/unlock (0x153e0, 0x15542), and uITRON sns_ctx() (ARM 0x19ecd8) to return 0.
+        ret0_thumb = struct.pack("<HH", 0x2000, 0x4770)
+        for stub_pc in (0x000060A8, 0x00023D6C, 0x0000A024, 0x000153E0, 0x00015542):
+            mu.mem_write(stub_pc, ret0_thumb)
+        mu.mem_write(0x0019ECD8, bytes.fromhex("0000a0e31eff2fe1"))  # ARM: mov r0, #0; bx lr
+
+        sp_init = CALLER_BASE + ARENA_SIZE - 0x400
+        # Initialize stock IPC context (0x0000607c).
+        mu.reg_write(UC_ARM_REG_SP, sp_init)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+        mu.emu_start(0x0000607C | 1, SENTINEL_THUMB_LR & ~1)
+
+        # Monitor LUT_ARENA: neither Task 1 registration nor 0x8013 PING may touch LUT_ARENA.
+        arena_touches: list[int] = []
+
+        def on_arena(_uc: Uc, _acc: int, addr: int, _sz: int, _val: int, _ud: object) -> None:
+            arena_touches.append(addr)
+
+        mu.hook_add(
+            UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE,
+            on_arena,
+            begin=ARENA_BASE,
+            end=ARENA_BASE + ARENA_SIZE - 1,
+        )
+
+        # 3. Run real uITRON Task 1 entry (0x00007fa0) until stock loop entry (0x0000a040).
+        mu.reg_write(UC_ARM_REG_SP, sp_init)
+        mu.reg_write(UC_ARM_REG_R4, 0x44556677)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+        mu.emu_start(0x00007FA0 | 1, 0x0000A040)
+
+        self.assertEqual(mu.reg_read(UC_ARM_REG_PC), 0x0000A040)
+        self.assertEqual(mu.reg_read(UC_ARM_REG_SP), sp_init)
+        self.assertEqual(mu.reg_read(UC_ARM_REG_R4), 0x44556677)
+        self.assertEqual(mu.reg_read(UC_ARM_REG_LR), SENTINEL_THUMB_LR)
+
+        # Both stock 0x8012 (0x00030b4f) and GM-STORM1 0x8013 (word 45) must be registered!
+        ipc_native_cb = struct.unpack_from("<I", self.payload, 45 * 4)[0]
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x003A4708 + 18 * 4, 4))[0], 0x00030B4F)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x003A4708 + 19 * 4, 4))[0], ipc_native_cb)
+        self.assertEqual(
+            struct.unpack("<I", mu.mem_read(0x93F0100C, 4))[0],
+            (1 << 18) | (1 << 19),
+        )
+
+        # 4. Dispatch a live 0x8013 PING packet through stock ring_poll (0x00024028).
+        cb_returns: list[int] = []
+
+        def on_after_blx(uc: Uc, _addr: int, _size: int, _ud: object) -> None:
+            cb_returns.append(uc.reg_read(UC_ARM_REG_R0))
+
+        mu.hook_add(UC_HOOK_CODE, on_after_blx, begin=0x000243AE, end=0x000243AE)
+        mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 12))
+        mu.mem_write(0x93F01118, struct.pack("<HHII", 0x8013, 8, 0, 0))
+        mu.reg_write(UC_ARM_REG_SP, sp_init)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR)
+        mu.emu_start(0x00024028 | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(cb_returns, [0x53545231])
+        self.assertEqual(arena_touches, [], "Task 1 0x8013 auto-register + PING must not touch LUT_ARENA")
+
 
 if __name__ == "__main__":
     unittest.main()
