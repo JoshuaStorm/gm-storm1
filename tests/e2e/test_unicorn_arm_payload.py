@@ -1210,6 +1210,23 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertGreater(yuyv_out[2], yuyv_out[0])
 
 
+    def test_halation_720x480_direct_path_kernel_coverage(self) -> None:
+        cold = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        self.assertEqual(self._call(cold), self.magic)
+        w, h = 720, 480
+        nbytes = w * h * 2
+        buf_addr = 0x36000000
+        self.mu.mem_map(buf_addr, 0x100000)
+        source = bytes([(i * 29) & 0xFF for i in range(nbytes)])
+        self.mu.mem_write(buf_addr, source)
+        self.assertEqual(self._call(self.fn_apply_halation, buf_addr, w, h, 2, 0), 0)
+        out = bytes(self.mu.mem_read(buf_addr, nbytes))
+        self.assertNotEqual(out, source)
+        self.assertEqual(
+            hashlib.sha256(out).hexdigest(),
+            "1410da1cb4f82fe03daa181d7e42d63aceb8ca1f1d669b0b84a0bccb364ac039",
+        )
+
     def test_new_fx_hooks_mode_b17_halation_light_leak_and_glitch_rack(self) -> None:
         from unicorn.arm_const import UC_ARM_REG_R3  # noqa: F401 (imported at top)
 
