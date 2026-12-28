@@ -323,7 +323,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             bytes(self.armcode), self.payload, [hook_name]
         )
         self.assertEqual(len(records), 1)
-        stub_end = int(records[0]["stub_end"])
+        stub_end = max(CODE_CAVE_BASE + len(self.payload), int(records[0]["stub_end"]))
         patched_nor, _ = build_fw.extend_arm_boot_copy_end(patched, stub_end)
 
         mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)

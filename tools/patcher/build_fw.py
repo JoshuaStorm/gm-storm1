@@ -38,7 +38,9 @@ BANK_PRESERVING_PREFIX = 0x880000
 PAYLOAD_START = 0x1000
 TABLE_OFFSET = 0x2EC
 ENTRY_SIZE = 92
-ADVERTISED_VERSION = 0x0110
+# Must be strictly above installed GM1 v1.1 (0x0110) so the PLAYBACK updater prompts;
+# installed 00_program version words at 0x6a0/0x6a2 remain 0x0110 (matching gm1_lut_test_package.py).
+ADVERTISED_VERSION = 0x0111
 
 
 def sha256_hex(data: bytes) -> str:

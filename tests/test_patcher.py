@@ -59,11 +59,11 @@ class TestSyntheticCave(unittest.TestCase):
         words[30] = 0x002D4000  # synthetic gm1_cold_start
         payload = struct.pack("<45I", *words)
 
-        # Stage 0 passthrough: 32-byte bridge at 0x0033FE00
+        # Stage 0 passthrough: 80-byte cache-coherent bridge at 0x00293674
         p0, r0 = trampoline.apply_hook_trampolines(bytes(arm), payload, ["cold_boot_passthrough"])
         self.assertEqual([r["name"] for r in r0], ["cold_boot_passthrough"])
-        self.assertEqual(r0[0]["stub_bytes"], 32)
-        self.assertEqual(r0[0]["stub_end"], trampoline.COLD_BOOT_STUB_ADDR + 32)
+        self.assertEqual(r0[0]["stub_bytes"], 80)
+        self.assertEqual(r0[0]["stub_end"], trampoline.COLD_BOOT_STUB_ADDR + 80)
         self.assertEqual(
             p0[trampoline.STOCK_MAIN_ADDR : trampoline.STOCK_MAIN_ADDR + 8],
             trampoline.encode_thumb2_abs_jump_to_arm(
@@ -71,12 +71,12 @@ class TestSyntheticCave(unittest.TestCase):
             ),
         )
 
-        # Stage 1 init: 44-byte bridge embedding word 30 (gm1_cold_start)
+        # Stage 1 init: 92-byte cache-coherent bridge embedding word 30 (gm1_cold_start)
         p1, r1 = trampoline.apply_hook_trampolines(bytes(arm), payload, ["cold_boot_init"])
-        self.assertEqual(r1[0]["stub_bytes"], 44)
+        self.assertEqual(r1[0]["stub_bytes"], 92)
         self.assertEqual(r1[0]["call_arm_fn"], "0x002d4000")
         self.assertEqual(
-            struct.unpack_from("<I", p1, trampoline.COLD_BOOT_STUB_ADDR + 0x1C)[0],
+            struct.unpack_from("<I", p1, trampoline.COLD_BOOT_STUB_ADDR + 0x4C)[0],
             0x002D4000,
         )
 

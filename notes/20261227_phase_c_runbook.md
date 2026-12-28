@@ -88,4 +88,16 @@ python3 tools/bringup/gm1_bringup.py verify-sd --fw build/dist_stage2/GM1__V11.b
 
 ## Stock Restore Procedure (Anytime MN103 Is Bootable)
 
-Copy `firmware/official-gm1-v11/GM1__V11.bin` to the root of a clean SD card and trigger **PLAYBACK** (`▶`) update (or `Q.MENU + UP + PLAYBACK` startup updater).
+Copy `firmware/official-gm1-v11/GM1__V11.bin` (or a 4-component exact-body stock restore with `0x0111` advertised) to the root of a clean SD card as **`GM1.upd`** and hold **`Q.MENU/DELETE + UP + PLAYBACK`** while powering ON (verified live on physical DMC-GM1 on 2026-12-27).
+
+---
+
+## Physical DMC-GM1 Bring-Up Results (2026-12-27)
+
+| Stage | Result | Key Observation |
+| --- | --- | --- |
+| **Stage 0a** (`--stage 0a`, `0x0111` advertised) | **PASS** | Unsigned 1-component `armcode` flash accepted via PLAYBACK (`▶`); cold boot without SD normal. |
+| **Stage 0b** (initial `0x0033FE00` stub, no `DCCMVAU`/`ICIALLU`) | **STALL → RECOVERED** | ARM stalled (no UI, power-off hung); **proved `GM1.upd` (`Q.MENU/DELETE + UP + PLAYBACK`) restores stock `03_armcode` cleanly**. Bisect via `0x002936a0` proved missing `DCCMVAU`+`ICIALLU` cache sync after stock `0x020c` copy. |
+| **Cache-Coherent Rust `PING`** (`0x00293674` → `gm1_ipc_dispatch(0, 0)`) | **PASS** | First live execution of compiled Rust code in `CODE_CAVE` (`0x002db2c0`) on physical Cortex-A9 silicon; full UI, shooting, and power-off normal. |
+| **Stage 1** (`--stage 1`: `cold_boot_init` + `ipc_register_0x8013`) | **PASS** | `gm1_cold_start()` initialized `LUT_ARENA` (`0x33100000..0x33200000`) + Task 1 registered `0x8013`; stills, movie, UI, power-off all clean. |
+| **Stage 2** (`--stage 2`: full 4-component `gm1-v11-luts` + GM-STORM1 ARM) | **PASS** | Full 4-component `27.4 MiB` flash succeeded (`0x5c5b40 == 0x00` preserved); low `pool10` (`gm1-v11-luts`) and upper `pool10` (`LUT_ARENA`) coexist cleanly. Ready for Stage 3a (MN103 → ARM `0x8013` capture bridge). |
