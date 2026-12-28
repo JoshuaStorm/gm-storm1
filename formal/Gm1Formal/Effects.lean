@@ -317,4 +317,48 @@ theorem halation_cine800t_norm_bv (x : BitVec 16) (hx : x ≤ 55#16) :
     ((x * 1187#16) >>> 8) = ((x * 255#16) / 55#16) := by
   bv_decide
 
+/-- Exact BitVec proof that the NEON `vqdmulh.s16` chroma-bias multiply
+    `((2 * v * 12288) >>> 16)` equals `floor(3v/8)` for every `v in 0..=255`. -/
+theorem halation_vqdmulh_bias_bv (v : BitVec 32) (hv : v ≤ 255#32) :
+    (((v * 12288#32) <<< 1) >>> 16) = ((v * 3#32) >>> 3) := by
+  bv_decide
+
+/-- Exact BitVec proof that the NEON `vqdmulh.s16` attenuation path with
+    `atten << 7` equals the ordered `(du_raw * atten) >> 8` for every signed
+    8-bit `du_raw` and unsigned 8-bit attenuation. -/
+theorem halation_vqdmulh_atten_bv (d8 a8 : BitVec 8) :
+    let d : BitVec 32 := BitVec.signExtend 32 d8
+    let a : BitVec 32 := a8.zeroExtend 32
+    BitVec.sshiftRight ((d * (a <<< 7)) <<< 1) 16 =
+      BitVec.sshiftRight (d * a) 8 := by
+  bv_decide
+
+/-- The no-clamp direct color path is exact whenever `max_h_in + max_h_out ≤ 255`
+    and every tint multiplier is at most 256: each channel interpolant fits unsigned
+    16-bit and the signed `du`/`dv` combinations stay inside `i16`. -/
+theorem halation_direct_color_bounds (hr hg hb : Int)
+    (hr0 : 0 ≤ hr) (hrb : hr ≤ 255)
+    (hg0 : 0 ≤ hg) (hgb : hg ≤ 255)
+    (hb0 : 0 ≤ hb) (hbb : hb ≤ 255) :
+    77 * hr + 150 * hg + 29 * hb ≤ 65280 ∧
+    77 * hr + 150 * hg + 29 * hb ≥ 0 ∧
+    -43 * hr - 85 * hg + 128 * hb ≤ 32640 ∧
+    -43 * hr - 85 * hg + 128 * hb ≥ -32640 ∧
+    128 * hr - 107 * hg - 21 * hb ≤ 32640 ∧
+    128 * hr - 107 * hg - 21 * hb ≥ -32640 := by
+  omega
+
+/-- For any nonnegative field pair with `hi + ho ≤ 255` and tint ≤ 256, the
+    direct channel interpolants stay ≤ 255 (matching the LUT clamp). -/
+theorem halation_direct_interp_bounds (hi ho tinr tr : Nat)
+    (hsum : hi + ho ≤ 255) (htin : tinr ≤ 256) (htr : tr ≤ 256) :
+    (hi * tinr + ho * tr) / 256 ≤ 255 := by
+  have h1 : hi * tinr ≤ hi * 256 := Nat.mul_le_mul_left hi htin
+  have h2 : ho * tr ≤ ho * 256 := Nat.mul_le_mul_left ho htr
+  have h3 : hi * 256 + ho * 256 = (hi + ho) * 256 := by
+    rw [Nat.add_mul]
+  have h4 : (hi + ho) * 256 ≤ 255 * 256 := Nat.mul_le_mul_right 256 hsum
+  have hnum : hi * tinr + ho * tr ≤ 255 * 256 := by omega
+  exact (Nat.div_le_iff_le_mul (by decide : 0 < 256)).mpr (by omega)
+
 end Gm1Formal.Effects
