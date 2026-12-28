@@ -235,6 +235,40 @@ theorem halation_iir_bv32_no_clamp (acc v : BitVec 32)
     (acc + BitVec.sshiftRight (v - acc) 4) ≤ 65280#32 := by
   bv_decide
 
+/-- Unsigned halving add in 32-bit BitVec form (inputs fit below `2^16` so `a+v` does not
+    wrap): `(a + b) >>> 1 = floor((a+b)/2)`. -/
+def halationHadd (a b : BitVec 32) : BitVec 32 := (a + b) >>> 1
+
+/-- Exact BitVec proof that repeated unsigned halving-adds implement the signed floor-decay
+    IIR recurrence `a + ((v - a) >> s)` for `s ∈ {1, 2, 3, 4}` with no 16-bit overflow for
+    all field values in `[0, 65280]`. -/
+theorem halation_hadd_iir_bv (a v : BitVec 32)
+    (ha : a ≤ 65280#32) (hv : v ≤ 65280#32) :
+    let t1 := halationHadd a v
+    let t2 := halationHadd a t1
+    let t3 := halationHadd a t2
+    let t4 := halationHadd a t3
+    (a + BitVec.sshiftRight (v - a) 1) = t1 ∧
+    (a + BitVec.sshiftRight (v - a) 2) = t2 ∧
+    (a + BitVec.sshiftRight (v - a) 3) = t3 ∧
+    (a + BitVec.sshiftRight (v - a) 4) = t4 ∧
+    t1 ≤ 65280#32 ∧ t2 ≤ 65280#32 ∧ t3 ≤ 65280#32 ∧ t4 ≤ 65280#32 := by
+  dsimp [halationHadd]
+  bv_decide
+
+/-- Exact BitVec proof that the 720-wide horizontal expansion weights `(3a+b)>>2` and
+    `(a+3b)>>2` are produced by two unsigned halving-adds with shared first sum. -/
+theorem halation_hadd_expand_bv (a b : BitVec 32)
+    (ha : a ≤ 65280#32) (hb : b ≤ 65280#32) :
+    let t := halationHadd a b
+    ((3#32 * a + b) >>> 2) = halationHadd a t ∧
+    ((a + 3#32 * b) >>> 2) = halationHadd b t := by
+  dsimp [halationHadd]
+  bv_decide
+
+/-- The vectorized 720×480 field copy moves `675 × 4 × 8 = 21,600` `u16` cells. -/
+theorem halation_copy_cells : 675 * 4 * 8 = 21600 := by decide
+
 /-- Exact BitVec proof that `screen_blend_u8` is bounded in `[dst, 255]` with zero overflow
     and preserves `dst` identically when `halo = 0`. -/
 theorem halation_screen_blend_bv_bounds (dst halo : BitVec 8) :

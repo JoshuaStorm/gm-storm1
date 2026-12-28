@@ -361,6 +361,7 @@ fn extract_field(
 /// Processes 4 independent rows in lockstep (`FIELD_H = 120 = 30 × 4`) so LLVM auto-vectorizes
 /// the `i32` recurrence into 4-lane ARMv7-A NEON (`vsub.i32`/`vshr.s32`/`vadd.i32`).
 /// Invariant: inputs in `0..=65280` stay strictly in `0..=65280` without clamping.
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[inline(never)]
 fn iir_exp_horiz_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
     const _: () = assert!(FIELD_H.is_multiple_of(4));
@@ -405,6 +406,7 @@ fn iir_exp_horiz_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
 /// Const-shift row-major vertical forward + backward exponential IIR pass over `FIELD_W × FIELD_H`.
 /// Row-major traversal is bit-for-bit identical to column-major while keeping L1 access contiguous
 /// and enabling ARMv7-A NEON auto-vectorization (`vshr.s16` requires a compile-time shift).
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[inline(never)]
 fn iir_exp_vert_const<const SHIFT: u32>(buf: &mut [u16; FIELD_LEN]) {
     for y in 1..FIELD_H {
@@ -489,6 +491,13 @@ fn sample_field_q8(buf: &[u16; FIELD_LEN], fx_q8: usize, fy_q8: usize) -> u16 {
 
 /// 1D horizontal forward + backward exponential IIR filter for long cinema anamorphic streak flares.
 fn iir_exp_horiz_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        if crate::halation_neon::iir_exp_horiz_q8_arm(buf, shift) {
+            return;
+        }
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     match shift {
         1 => iir_exp_horiz_const::<1>(buf),
         2 => iir_exp_horiz_const::<2>(buf),
@@ -521,6 +530,7 @@ fn iir_exp_vert_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
             return;
         }
     }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     match shift {
         1 => iir_exp_vert_const::<1>(buf),
         2 => iir_exp_vert_const::<2>(buf),
@@ -553,6 +563,11 @@ fn iir_exp_vert_q8(buf: &mut [u16; FIELD_LEN], shift: u32) {
 
 /// Runs the dual-scale exponential IIR scatter on `field` (assumes `field.inner` holds raw Q8 mask).
 fn solve_dual_scale_field(field: &mut HalationField, mode: HalationMode, tuning: HalationTuning) {
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    unsafe {
+        crate::halation_neon::copy_field_arm(field.outer.as_mut_ptr(), field.inner.as_ptr());
+    }
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     field.outer.copy_from_slice(&field.inner);
     let spread = tuning.spread_offset();
     let streak = tuning.streak_offset();
@@ -820,32 +835,49 @@ fn try_blend_yuyv_720x480(
 ) -> bool {
     const ROW_BYTES: usize = FIELD_W * 4 * 2;
     let mut row_bounds = [(FIELD_W as u16, 0u16); FIELD_H];
-    let mut max_in = 0u16;
-    let mut max_out = 0u16;
-    for (fy, bounds) in row_bounds.iter_mut().enumerate() {
-        let base = fy * FIELD_W;
-        let in_r = &field.inner[base..base + FIELD_W];
-        let out_r = &field.outer[base..base + FIELD_W];
-        let mut lo = FIELD_W;
-        let mut hi = 0usize;
-        for fx in 0..FIELD_W {
-            let iv = in_r[fx];
-            let ov = out_r[fx];
-            if iv > max_in {
-                max_in = iv;
-            }
-            if ov > max_out {
-                max_out = ov;
-            }
-            if iv >= in_min || ov >= out_min {
-                if lo == FIELD_W {
-                    lo = fx;
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    let (max_in, max_out) = {
+        let packed = unsafe {
+            crate::halation_neon::scan_bounds_720_neon(
+                field.inner.as_ptr(),
+                field.outer.as_ptr(),
+                row_bounds.as_mut_ptr() as *mut u16,
+                in_min,
+                out_min,
+            )
+        };
+        ((packed & 0xFFFF) as u16, (packed >> 16) as u16)
+    };
+    #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+    let (max_in, max_out) = {
+        let mut max_in = 0u16;
+        let mut max_out = 0u16;
+        for (fy, bounds) in row_bounds.iter_mut().enumerate() {
+            let base = fy * FIELD_W;
+            let in_r = &field.inner[base..base + FIELD_W];
+            let out_r = &field.outer[base..base + FIELD_W];
+            let mut lo = FIELD_W;
+            let mut hi = 0usize;
+            for fx in 0..FIELD_W {
+                let iv = in_r[fx];
+                let ov = out_r[fx];
+                if iv > max_in {
+                    max_in = iv;
                 }
-                hi = fx;
+                if ov > max_out {
+                    max_out = ov;
+                }
+                if iv >= in_min || ov >= out_min {
+                    if lo == FIELD_W {
+                        lo = fx;
+                    }
+                    hi = fx;
+                }
             }
+            *bounds = (lo as u16, hi as u16);
         }
-        *bounds = (lo as u16, hi as u16);
-    }
+        (max_in, max_out)
+    };
     let max_h_in = (u32::from(max_in) * in_gain) >> 16;
     let max_h_out = (u32::from(max_out) * out_gain) >> 16;
     let stride = (max_h_out + 1) as usize;
