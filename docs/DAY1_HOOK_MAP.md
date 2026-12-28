@@ -26,16 +26,16 @@ Disassembly of the stock ARMv7-A boot sequence in `03_armcode.decoded.bin` (`0x0
   - `.text`: `0x00005d68..0x00212e04` (`[0x248]..[0x24c]`)
   - `.rodata`: `0x00212e04..0x00294d94` (`[0x250]..[0x254]`)
   - `.data`: `0x002c0684..0x002d16b8` (`[0x258]..[0x25c]`) — **critical:** stock `[0x25c] = 0x002d16b8` stops *before* `CODE_CAVE` (`0x002d2000`), so `build_fw.py` extends `[0x25c]` to `0x002d2000 + aligned_payload_len` (`<= 0x00340000`, verified via Unicorn replay of `0x020c`).
-  - `.bss` zeroed: `0x00340000..0x00436d3c` (`[0x260]..[0x264]`), with RTOS stacks starting at `0x00436d40` (`0x64d0..0x64f8`).
-- **Verified Single-Threaded Cold-Boot Hook Candidate (`0x00000118` / `0x00000134`):** Called once after MMU, NEON, NOR→RAM copy, and `.bss` zeroing complete, immediately before RTOS `main()` (`0x16eef8`).
+  - `.bss` zeroed: `0x00340000..0x00436d3c` (`[0x260]..[0x264]`), followed by µITRON kernel objects (`0x00436d40`) and **8 KiB (`0x2000`) task stacks** (`0x00437640`, `0x00439640`, `0x0043b640`, ... via `cre_tsk` at `0x19abc0` — validating our `< 8 KiB` stack budget!).
+- **Verified Single-Threaded Cold-Boot Hook Candidate (`0x00005d68`, `main()`):** Called from `_start` (`0x0000012a: bl 0x5d68`) after MMU, NEON, NOR→RAM copy, `.bss` zeroing, and C-runtime init (`0x00e4`) complete, immediately before IRQ setup (`0x5f5e`), µITRON init (`0x19a1e0`), task creation (`0x60a6`), and scheduler start (`0x19a244`). *(Note: `0x00000118` / `0x00003faa` is only the post-`main()` `exit()` stream-flush helper.)*
 
 > **REMAINING BLOCKER BEFORE `gm1_cold_start`:** Although ARMv7-A MMU cacheability (`0x33000000` WBWA) and `CODE_CAVE` non-overlap with `.bss`/`stacks` are now proven from stock boot disassembly (and `0x002d2000..0x00340000` was confirmed 100% `0x00` in the 2026-12-27 physical 32 MiB flash dump), **live runtime exclusive ownership of `pool10` (`0x13000000` / `0x33000000`) across MN103 + ARM modes** still requires hardware/MN103 verification.
 
 | Region / Resource | Linked / Verified Address | Boot | Still Shooting | Movie Mode | Standby / Wake | Ownership Status |
 |---|---|---|---|---|---|---|
 | `LUT_ARENA` (`.bss`, `1 MiB`) | **`0x33000000`** (`memory.x`, ARM WBWA cached view of `pool10`) | MMU WBWA mapped (`0x00015c06`) | **Unknown** (MN103 `pool10` consumers unverified) | **Unknown** (adjacent to `movie_pool1` at `+0x200000`) | **Unknown** (DRAM retention / re-init untraced) | **MMU PROVEN / RUNTIME OWNERSHIP UNPROVEN (BLOCKING)** |
-| `CODE_CAVE` (`440 KiB`) | `0x002d2000..0x00340000` in `03_armcode` | Confirmed 100% `0x00` on physical body; copied via `[0x25c]` before `.bss` (`0x00340000`) | Static cached code region (`0x00015c06`) | Static cached code region | Outside `.bss` (`0x00340000..0x00436d3c`) & stacks (`0x00436d40+`) | **BOOT & STATIC LAYOUT PROVEN** |
-| Separate RTOS Stack (`>= 8 KiB`) | Caller-provided (`CALLER_BASE` in Unicorn) | Single-threaded init candidate at `0x00000118` | Max static callchain `6,504 B` (`< 8 KiB` budget) | Video hook uses separate lock/stats | Stack lifetime across wake untraced | **UNPROVEN (BLOCKING)** |
+| `CODE_CAVE` (`440 KiB`) | `0x002d2000..0x00340000` in `03_armcode` | Confirmed 100% `0x00` on physical body; copied via `[0x25c]` before `.bss` (`0x00340000`) | Static cached code region (`0x00015c06`) | Static cached code region | Outside `.bss` (`0x00340000..0x00436d3c`) & stacks (`0x00437640+`) | **BOOT & STATIC LAYOUT PROVEN** |
+| Separate RTOS Stack (`>= 8 KiB`) | µITRON `0x2000`-byte task stacks (`0x00437640+`) | Single-threaded `main()` at `0x00005d68` | Max static callchain `6,504 B` (`< 8 KiB` budget) | Video hook uses separate lock/stats | Stack lifetime across wake untraced | **STACK SIZE PROVEN (`8 KiB`) / RUNTIME CALLER UNWIRED** |
 
 - **Same-ELF size & stack provenance:** `tests/test_arm_stack.py` regenerates `build/firmware-report.json` with `elf_sha256`, `payload_sha256`, `bss_linked_origin` (`0x33000000`), `candidate_arm_view` (`0x33000000`), `arm_mmu_cached_wbwa_verified: true`, `bss_bytes`, `code_cave_free_bytes`, and `max_static_callchain_bytes` from the exact same unstripped ELF and extracted binary.
 
