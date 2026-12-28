@@ -3,13 +3,14 @@
 > **Status: BLOCKED — NO INDEPENDENT RECOVERY ROUTE DEMONSTRATED.**
 > Until an independent stock restore is demonstrated on a matching test body (or qualified service recovery is confirmed), **all physical camera work remains strictly read-only**. Do not stage or flash experimental images to the arriving body.
 
-## 1. Target Body Identification (Observed 2026-12-25 — Read-Only)
+## 1. Target Body Identification (Observed 2026-12-25 & 2026-12-27 — Read-Only)
 | Field | Value | Rule |
 |---|---|---|
-| Model | `DMC-GM1` (confirmed physically on bottom plate; not `DMC-GM1S` or `DMC-GM5`) | Matches [Panasonic GM1 download listing](https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/fts/dl/gm1.html) (not `GM1EF-A`) |
-| Region / Variant | Japanese domestic body (Japanese bottom-plate labeling & stock menus) | Same market variant studied by `vendor/lumix-firmware-research` |
-| Installed Firmware | Displayed `Ver. 1.1` (internal revision `0110` vs. `0111` pending `DMW-USBC1` readback) | Pinned official `GM1__V11.bin` SHA-256 `3e8b4aab...30d90` |
-| Service State | Normal consumer mode (clean Lumix-logo shutdown, no persistent yellow `!` triangle) | Temporary service-mode entry required for `04da:2370` once USB cable arrives |
+| Model | `DMC-GM1` (confirmed physically on bottom plate and via USB `04da:2372` / `04da:2370`; not `DMC-GM1S` or `DMC-GM5`) | Matches [Panasonic GM1 download listing](https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/fts/dl/gm1.html) (not `GM1EF-A`) |
+| Region / Variant | Japanese domestic body (Japanese bottom-plate labeling) | Same market variant studied by `vendor/lumix-firmware-research` |
+| Installed Firmware | Displayed `Ver. 1.1` · **Internal `gm1-official-0110`** (`0x0110 / 0x0110`, guard page `0x400..0x800` matches official `0110`). `guires`, `program2`, `armcode`, and `other` match official `0110` byte-for-byte (440 KiB ARM code cave at `0x002d2000` confirmed 100% `0x00`). `program` differs by exactly **96 bytes**: a prior owner's 16-language unlock + ROM unsigned-update policy `0x00` at `0x5c5b40`. | Pinned official `GM1__V11.bin` SHA-256 `3e8b4aab...30d90` |
+| Service State | Normal consumer mode on standard boot (clean Lumix-logo shutdown, no persistent yellow `!`). **Verified 2026-12-27:** holding `PLAYBACK + Q.MENU/DELETE + RIGHT` while powering ON in `P` mode (with SD card containing ≥ 1 photo) enters live **`04da:2370` (`ff/a0/b0`) Service-USB** cleanly; powering OFF returns to normal mode. | Read-only acquisition verified with zero camera writes |
+| Full 32 MiB Backup | **Acquired & verified locally (2026-12-27):** `33,554,432 B` (`32,768 / 32,768` blocks verified, `camera_writes=false`, read-only `chmod 444`, kept strictly private offline under `build/`). Cross-checked byte-for-byte against independent 9 MiB `program` & 3.375 MiB `secondary` captures; 48 KiB fixed calibration area (`0x1fe0000..0x1fec000`) populated & intact. *Pending second offline archive copy.* | Never commit backups, identifiers, or dumps |
 | Serial / Body ID | *Kept private offline (never committed to git)* | Never commit identifiers or dumps |
 
 ## 2. Independent Recovery & Service Options
@@ -32,7 +33,7 @@
 - Rehearse a full stock restoration independent of normal boot on that test body, verifying cold boot without card, firmware version, preserved calibration, settings, and repeated `verify-backup` readbacks.
 
 ## 5. Open Blockers (Must Close Before Any Write)
-1. No verified 32 MiB full-flash readback/backup method is implemented in this repository.
+1. *(Closed locally 2026-12-27; dual-copy archive pending)* Complete 32 MiB mapped-flash read-only backup (`flash32m.bin`, 32,768 blocks) acquired and cross-verified offline via vendored `lumix_updater.backup.copy_flash`; archive a second independent offline copy and verify with `gm1_bringup.py verify-archive`.
 2. No processor-ROM or external-programmer recovery route has been demonstrated on a DMC-GM1.
 3. No matching spare DMC-GM1 test body is currently on hand for recovery rehearsal.
-4. **Decision:** Keep the arriving DMC-GM1 strictly **stock and read-only**.
+4. **Decision:** Keep the primary DMC-GM1 strictly **read-only** until an independent unbootable recovery route is demonstrated (and resolve `0x13000000` vs. `0x33000000` ARM memory ownership + packaging acceptance blockers).
