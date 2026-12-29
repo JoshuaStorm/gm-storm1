@@ -42,9 +42,10 @@ REG_D0, REG_D1, REG_D2, REG_D3 = 0, 1, 2, 3
 REG_A0, REG_A1, REG_A2, REG_A3 = 4, 5, 6, 7
 REG_SP, REG_PC = 8, 9
 
-# Hardware-verified GM1 GPIO button scanner table (00_program.decoded.bin):
-# - D-pad (0x4021580a..0x40215836): a0 points to GPIO word; bits 0..3 -> keys 3..6
-# - Main buttons (0x4021587f..0x402158dd): (4,sp) points to GPIO word; bits -> keys 7,9,10,14,15
+# Silicon-verified GM1 button dispatch table (00_program.decoded.bin + live key/router probes):
+# - D-pad (0x4021580a..0x40215836): a0 points to GPIO word; bits 0..3 -> keys 3..6 (0x0F000002)
+# - Main buttons (0x4021587f..0x402158dd): (4,sp) points to GPIO word; bits -> keys 7(SET),10(DISP),14/15(Dial)
+# - Q.MENU (0x4014e8f8): logical UI command d0=0x0F000003, d1=0x25 (`K:0325` silicon-verified!)
 GPIO_BUTTONS: dict[str, tuple[str, int, int, int, int]] = {
     # name: (group, start_pc, end_pc, bitmask, expected_key)
     "left":     ("dpad", 0x4021580A, 0x40215836, 0x00000001, 3),
@@ -52,8 +53,8 @@ GPIO_BUTTONS: dict[str, tuple[str, int, int, int, int]] = {
     "up":       ("dpad", 0x4021580A, 0x40215836, 0x00000004, 5),
     "down":     ("dpad", 0x4021580A, 0x40215836, 0x00000008, 6),
     "set":      ("main", 0x4021587F, 0x4021588F, 0x00000010, 7),
-    "disp":     ("main", 0x402158A1, 0x402158B3, 0x00000040, 9),
-    "qmenu":    ("main", 0x4021588F, 0x402158A1, 0x00000080, 10),
+    "disp":     ("main", 0x4021588F, 0x402158A1, 0x00000080, 0x0A),
+    "qmenu":    ("cmd3", 0x4014E8F8, 0x4014E8FF, 0x00000025, 0x25),
     "dial_ccw": ("main", 0x402158C8, 0x402158DD, 0x04000000, 14),
     "dial_cw":  ("main", 0x402158B3, 0x402158C8, 0x08000000, 15),
 }
@@ -382,6 +383,10 @@ class Gm1DualCpuMachine:
         prog[off_s6 : off_s6 + len(s6_stub)] = s6_stub
         for site, target in (
             (mn103_bridge.MN103_KEY_SITE1, mn103_bridge.MN103_STAGE6_INPUT_ADDR),
+            (
+                mn103_bridge.MN103_QMENU_CMD_SITE,
+                mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_ENTRY2_OFF,
+            ),
         ):
             off = site - 0x40000000
             prog[off : off + 7] = mn103_bridge.encode_mn103_jmp5(site, target) + b"\xcb\xcb"
@@ -526,12 +531,16 @@ class Gm1DualCpuMachine:
         return self.call_arm(self._ipc_dispatch_fn, 8, 0xB31FEA00)
 
     def press_gpio(self, button: str) -> dict:
-        """Press a physical GM1 button via Panasonic's unmodified GPIO scanner on GNU AM33-2."""
+        """Press a physical GM1 button via Panasonic's unmodified GPIO scanner (or 0x0F000003 cmd) on AM33-2."""
         group, start_pc, end_pc, mask, expected_key = GPIO_BUTTONS[button]
         sp_addr = 0x700F0000
         gpio_addr = 0x700F2000
-        regs = {REG_SP: sp_addr, REG_PC: start_pc, REG_A0: gpio_addr}
-        extra = {gpio_addr: struct.pack("<I", mask), sp_addr + 4: struct.pack("<I", gpio_addr)}
+        if group == "cmd3":
+            regs = {REG_D0: 0x0F000003, REG_D1: mask, REG_A0: 0, REG_SP: sp_addr, REG_PC: start_pc}
+            extra = None
+        else:
+            regs = {REG_SP: sp_addr, REG_PC: start_pc, REG_A0: gpio_addr}
+            extra = {gpio_addr: struct.pack("<I", mask), sp_addr + 4: struct.pack("<I", gpio_addr)}
 
         res, d = self._run_am33(
             regs,
@@ -617,7 +626,12 @@ class Gm1DualCpuMachine:
         """Press (`state=0`) AND release (`state=2`, `0x0002_xxxx`) a physical button on AM33-2,
         proving release events are swallowed without clobbering `key_code` or advancing `key_seq`."""
         info = self.press_gpio(button)
-        expected_key = info["expected_key"]
+        group, _, _, _, expected_key = GPIO_BUTTONS[button]
+        if group == "cmd3":
+            # 0x0F000003 logical UI commands (Q.MENU=0x25) are one-shot (no state=2 release packet)
+            info["release_stop"] = "swallowed_by_gm_storm1"
+            info["key_seq_after_release"] = info["key_seq"]
+            return info
         res_rel, d_rel = self._run_am33(
             {
                 REG_D0: 0x0F000002,

@@ -658,7 +658,7 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "movm\t(sp),[d2,d3,a2,a3,other]",
                 "call\t0x400fa5cb,[d2,d3,a2],20",
                 "jmp\t0x4014e70e",
-                "jmp\t0x4014e721",
+                "jmp\t0x4014e8ff",
                 "cmp\t10,d1",
                 "lsr\t16,d0",
                 "mov\td1,(4,a0)",

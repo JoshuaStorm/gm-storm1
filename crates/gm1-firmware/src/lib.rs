@@ -2554,6 +2554,50 @@ unsafe fn stage6_poll_step() -> u32 {
     let rt = runtime_mut();
 
     if shell_active == 0 {
+        // Pass-through hardware key-code probe (`--key-probe` writes "PROB" at mbox[11]):
+        // renders a non-blocking 28px top-left diagnostic strip with live key seq, latest key,
+        // last 4 key codes, and live OSD buffer address (`fb_arm >> 16`).
+        if core::ptr::read_volatile(mbox.add(11)) == 0x5052_4F42 {
+            if let Some((fb_arm, w, h, stride, bpp, _)) = read_live_osd_plane() {
+                let hex = b"0123456789ABCDEF";
+                let mut line = *b"S:00 K:0000 [00 00 00 00] B:0000";
+                line[2] = hex[((key_seq >> 4) & 0xF) as usize];
+                line[3] = hex[(key_seq & 0xF) as usize];
+                let k16 = key_code & 0xFFFF;
+                line[7] = hex[((k16 >> 12) & 0xF) as usize];
+                line[8] = hex[((k16 >> 8) & 0xF) as usize];
+                line[9] = hex[((k16 >> 4) & 0xF) as usize];
+                line[10] = hex[(k16 & 0xF) as usize];
+                for i in 0..4usize {
+                    let s = key_seq.wrapping_sub(4 - i as u32);
+                    let v = if key_seq as usize + i >= 4 {
+                        core::ptr::read_volatile(mbox.add(3 + (s as usize & 7))) & 0xFF
+                    } else {
+                        0
+                    };
+                    let p = 13 + i * 3;
+                    line[p] = hex[((v >> 4) & 0xF) as usize];
+                    line[p + 1] = hex[(v & 0xF) as usize];
+                }
+                let b16 = (fb_arm >> 16) & 0xFFFF;
+                line[28] = hex[((b16 >> 12) & 0xF) as usize];
+                line[29] = hex[((b16 >> 8) & 0xF) as usize];
+                line[30] = hex[((b16 >> 4) & 0xF) as usize];
+                line[31] = hex[(b16 & 0xF) as usize];
+                let text = core::str::from_utf8_unchecked(&line);
+                gm1_ui_theme::render_key_probe_strip(
+                    fb_arm as usize as *mut u8,
+                    w,
+                    h,
+                    stride,
+                    bpp,
+                    text,
+                );
+                flush_l1_l2_sdram(fb_arm, (28 * stride) as u32);
+                return 1;
+            }
+            return 0;
+        }
         if rt.stage6_pending_bake_ticks > 0 {
             rt.stage6_pending_bake_ticks = 0;
             stage6_commit_isp_bank(
@@ -2611,12 +2655,13 @@ unsafe fn stage6_poll_step() -> u32 {
             let key = raw_code & 0xFFFF;
             // Ignore hold-repeat on action/toggle buttons so a slightly long press never
             // double-toggles MENU/SET or immediately closes Q.MENU/DISP!
-            if key_state == 1 && matches!(key, 7..=10) {
+            if key_state == 1 && matches!(key, 7..=10 | 0x25) {
                 continue;
             }
-            let close_shell = key == 9
+            // Silicon-verified DMC-GM1 codes: DISP=0x0A (0x4014e707), Q.MENU=0x25 (0x4014e8f8).
+            let close_shell = key == 0x0A
                 || key == 8
-                || (key == 10 && rt.ui.active_screen == ActiveScreen::LutQuickMenu);
+                || (key == 0x25 && rt.ui.active_screen == ActiveScreen::LutQuickMenu);
             if close_shell {
                 if rt.stage6_pending_bake_ticks > 0 {
                     rt.stage6_pending_bake_ticks = 0;
@@ -2640,7 +2685,7 @@ unsafe fn stage6_poll_step() -> u32 {
                 flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
                 return 0;
             }
-            if key == 10 {
+            if key == 0x25 {
                 rt.ui.active_screen = ActiveScreen::LutQuickMenu;
                 need_render = true;
             } else {

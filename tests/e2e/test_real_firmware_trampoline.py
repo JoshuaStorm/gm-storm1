@@ -806,8 +806,8 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(send_ipc12(10, 0), 1)
         self.assertEqual(bytes(mu.mem_read(0x331FB000, 2284)), bank0_after)
 
-        # Simulate DISP (9) key (seq=4) -> clears shell_active=0 and restores transparent OSD plane!
-        mu.mem_write(0x331FECC0, struct.pack("<IIII", 1, 9, 4, 0))
+        # Simulate DISP (0x0A) key (seq=4) -> clears shell_active=0 and restores transparent OSD plane!
+        mu.mem_write(0x331FECC0, struct.pack("<IIII", 1, 0x0A, 4, 0))
         self.assertEqual(send_ipc12(10, 0), 0)
         self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FECC0, 4))[0], 0)
         row_mid_closed = bytes(mu.mem_read(fb16_arm + 240 * fb16_stride, fb16_stride))
