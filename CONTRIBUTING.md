@@ -53,6 +53,9 @@ Before opening a PR, make sure the full CI gate passes locally:
 ./tools/ci.sh
 ```
 
+### Performance Improvements
+Performance improvements are welcome! When submitting an optimization, **establish and commit the baseline benchmark/budget assertions in a separate commit first**, followed by the optimization commit in the same PR. That makes it easy to verify passing tests and exact before/after numbers on both the original and new implementations.
+
 Keep PR descriptions brief and structured using this template:
 
 ```markdown

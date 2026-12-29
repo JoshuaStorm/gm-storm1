@@ -41,7 +41,8 @@ This enforces six layers:
 - Give new issues a specific title and explain **how you discovered the problem**. Identify the `main` commit and the test, user action or code path that revealed it. Include expected and observed behavior, impact, and reproduction steps or supporting evidence. For a feature gap, describe the blocked workflow and what would satisfy it. Keep private inputs out of public reports.
 - Link the issue in the dated notes and reference it in the eventual fix PR. If filing is blocked, record the evidence and the blocker in the handoff.
 
-## Pull request media
+## Pull request media & Contributing Guidelines
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md) for succinct issue/PR templates, labels (`Bug Report`, `Feature Request`, `Question`), and **baseline-first commits for performance PRs** (commit baseline benchmark/budget values in a distinct commit before the optimization commit within the same PR).
 - Every PR must include images, a video, or GIFs demonstrating the added features or visible changes in the PR description. Only backend-only, testing-only, or combined backend and testing changes are exempt.
 - Prefer media from the passing journey. Show controls in a playable clip or GIF and photographic output in a clean saved image. Label direct algorithm demos, simulator output and physical-camera captures. The [comparison sheet example](crates/gm1-sim/examples/render_pr_media.rs) calls renderers directly and writes tracked images under `docs/media/`.
 - For subtle changes, show matched before/after crops. Hold the source, scale, seed and unrelated settings constant. Include the tested revision and a reproduction command or input sequence.

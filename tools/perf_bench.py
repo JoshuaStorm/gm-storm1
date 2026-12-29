@@ -521,7 +521,7 @@ def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
     """Profile every Stage 6 interactive GM-STORM1 UI transition on real 722x480 32-bit
     VG_sRGBA_8888 OSD geometry (stride=2944, matching physical DMC-GM1 silicon).
 
-    Target: every user-facing UI interaction strictly under 250 ms (conservative 150 MIPS + L1/L2)."""
+    Target: every user-facing UI interaction strictly under 100 ms (conservative 150 MIPS + L1/L2)."""
     prof = ArmProfiler(payload_path, native_counter=native_counter())
     cold_start_fn = struct.unpack_from("<I", prof.payload, 30 * 4)[0]
     ipc_dispatch_fn = struct.unpack_from("<I", prof.payload, 44 * 4)[0]
@@ -597,6 +597,18 @@ def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
         prof.profile_call(ipc_dispatch_fn, 10, 0)
     measure("ui_stage6_debounced_isp_bake")
 
+    # 5b. Sliding-window scroll into indices 8..14 (past initial 8-row page)
+    for _ in range(3):
+        push_key(15)
+        prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(15)
+    measure("ui_stage6_quick_scroll_page_wrap")
+
+    # 5c. Rapid 4-click rear-dial burst queued in MN103 ring buffer and drained in one ARM poll
+    for _ in range(4):
+        push_key(15)
+    measure("ui_stage6_rapid_dial_burst_4x")
+
     # 6. Cycle custom slot via D-pad Right (4)
     push_key(4)
     measure("ui_stage6_slot_cycle_lr")
@@ -605,13 +617,27 @@ def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
     push_key(7)
     measure("ui_stage6_open_lut_editor")
 
+    # 7b. Move cursor between rows inside LUT Editor via D-pad Down (6)
+    push_key(6)
+    measure("ui_stage6_editor_row_nav")
+
     # 8. Adjust slider in LUT Editor via D-pad Right (4)
     push_key(4)
     measure("ui_stage6_editor_slider_tick")
 
+    # 8b. Switch tab inside LUT Editor via MENU/SET (7)
+    push_key(7)
+    measure("ui_stage6_editor_tab_switch")
+
     # 9. Return from LUT Editor to Quick Menu via Q.MENU (10)
     push_key(10)
     measure("ui_stage6_editor_back_to_quick")
+
+    # 9b. Close shell cleanly via Q.MENU toggle on Quick Menu, then reopen for DISP close test
+    push_key(10)
+    measure("ui_stage6_close_qmenu_toggle")
+    push_key(10, shell_active=1)
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
 
     # 10. Close shell via DISP (9) and clear OSD plane
     push_key(9, shell_active=0)
