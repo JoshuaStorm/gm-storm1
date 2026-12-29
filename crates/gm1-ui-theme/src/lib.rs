@@ -2282,5 +2282,101 @@ mod tests {
     }
 }
 
+/// Height in pixels of the non-intrusive live GM-STORM1 HUD top banner.
+pub const LIVE_HUD_BANNER_HEIGHT: usize = 32;
+
+/// Renders a crisp 32-pixel-tall GM-STORM1 live HUD top bar directly onto a validated camera
+/// OSD framebuffer (either 32-bit ARGB8888 `bpp == 4` or 16-bit `bpp == 2`), using the live
+/// width/height/stride reported by Panasonic's `AVIO_PLANE_SetGfxDisplaySource` (`0x7bce16a7`).
+///
+/// # Safety
+/// `fb_ptr` must point to at least `h.min(LIVE_HUD_BANNER_HEIGHT) * stride` writable bytes,
+/// with `stride >= w * bpp` and `bpp` in `{2, 4}`.
+#[inline(never)]
+pub unsafe fn render_live_hud_banner(
+    fb_ptr: *mut u8,
+    w: usize,
+    h: usize,
+    stride: usize,
+    bpp: usize,
+    style_label: &str,
+    recipe_label: &str,
+) -> u32 {
+    const FONT_9X18_RAW: &[u8; 1944] = include_bytes!("font_9x18_bold.raw");
+    const GLYPH_W: usize = 9;
+    const GLYPH_H: usize = 18;
+    const CHARS_PER_ROW: usize = 16;
+    const STRIDE_BYTES: usize = (CHARS_PER_ROW * GLYPH_W) / 8;
+
+    let bar_h = h.min(LIVE_HUD_BANNER_HEIGHT);
+    if fb_ptr.is_null() || w == 0 || bar_h == 0 || (bpp != 2 && bpp != 4) || stride < w * bpp {
+        return 0;
+    }
+
+    let put_px = |x: usize, y: usize, argb: u32, px16: u16| {
+        if x < w && y < bar_h {
+            let off = y * stride + x * bpp;
+            if bpp == 4 {
+                core::ptr::write_unaligned(fb_ptr.add(off).cast::<u32>(), argb);
+            } else {
+                core::ptr::write_unaligned(fb_ptr.add(off).cast::<u16>(), px16);
+            }
+        }
+    };
+
+    // 1. Fill top bar with translucent charcoal and a 2-pixel bright amber bottom accent line.
+    for y in 0..bar_h {
+        let is_accent = y + 2 >= bar_h;
+        let argb = if is_accent { 0xFFFF_B000 } else { 0xE81C_1C24 };
+        let px16 = if is_accent { 0xFFB0 } else { 0xF223 };
+        for x in 0..w {
+            put_px(x, y, argb, px16);
+        }
+    }
+
+    // 2. Blit bold 9x18 ASCII text using the already-embedded `FONT_9X18_RAW`.
+    let draw_str = |start_x: usize, top_y: usize, text: &str, argb: u32, px16: u16| -> usize {
+        let mut cx = start_x;
+        for b in text.bytes() {
+            if cx + GLYPH_W > w {
+                break;
+            }
+            let idx = if (0x20..=0x7E).contains(&b) {
+                (b - 0x20) as usize
+            } else {
+                (b'?' - 0x20) as usize
+            };
+            let gx_px = (idx & (CHARS_PER_ROW - 1)) * GLYPH_W;
+            let gy_px = (idx / CHARS_PER_ROW) * GLYPH_H;
+            let byte_x = gx_px >> 3;
+            let bit_shift = (gx_px & 7) as u32;
+            for row in 0..GLYPH_H {
+                let py = top_y + row;
+                if py >= bar_h {
+                    break;
+                }
+                let off = (gy_px + row) * STRIDE_BYTES + byte_x;
+                let mut bits = (u16::from_be_bytes([FONT_9X18_RAW[off], FONT_9X18_RAW[off + 1]])
+                    << bit_shift)
+                    & 0xFF80;
+                while bits != 0 {
+                    let col = bits.leading_zeros() as usize;
+                    bits &= !(0x8000u16 >> col);
+                    put_px(cx + col, py, argb, px16);
+                }
+            }
+            cx += GLYPH_W;
+        }
+        cx
+    };
+
+    let text_y = bar_h.saturating_sub(GLYPH_H + 2) / 2;
+    let x1 = draw_str(12, text_y, "GM-STORM1", 0xFFFF_B000, 0xFFB0);
+    let x2 = draw_str(x1 + 14, text_y, style_label, 0xFFFF_FFFF, 0xFFFF);
+    let x3 = draw_str(x2, text_y, ": ", 0xFFB0_B0B8, 0xFCCC);
+    draw_str(x3, text_y, recipe_label, 0xFFFF_FFFF, 0xFFFF);
+    (w * bar_h) as u32
+}
+
 pub mod scopes;
 pub mod sheets;

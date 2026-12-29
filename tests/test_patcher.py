@@ -105,7 +105,7 @@ class TestSyntheticCave(unittest.TestCase):
         )
 
     def test_stage_presets_cover_phase_c_progression(self) -> None:
-        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a", "3b", "4a"))
+        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a", "3b", "4a", "4b", "5"))
         self.assertTrue(build_fw.STAGE_PRESETS["0a"]["arm_only"])
         self.assertEqual(build_fw.STAGE_PRESETS["0a"]["hook_names"], [])
         self.assertTrue(build_fw.STAGE_PRESETS["0b"]["arm_only"])
@@ -376,9 +376,9 @@ class TestFirmwarePatcher(unittest.TestCase):
             mn103_bridge.MN103_STAGE4A_LOADER_ADDR - mn103_bridge.MN103_BRIDGE_ADDR,
         )
         base = mn103_bridge.MN103_STAGE4A_LOADER_ADDR
-        loader = mn103_bridge.encode_mn103_stage4a_sd_config_loader(base, replay_ui_startup=False)
+        loader = mn103_bridge.encode_mn103_stage4a_sd_config_loader(base)
         self.assertLessEqual(len(loader), mn103_bridge.MN103_STAGE4A_LOADER_MAX)
-        self.assertIn(b"A:\\STORM1_CFG.BIN\x00", loader)
+        self.assertIn(b"A:\\STORM1.CFG\x00", loader)
         self.assertIn(b"rb\x00", loader)
 
         # Decode every 7-byte `call rel32, [regs], frame` (0xDD) and verify exact GM1 targets & ABIs.
@@ -388,6 +388,7 @@ class TestFirmwarePatcher(unittest.TestCase):
                 rel, mask, frame = struct.unpack_from("<iBB", loader, i + 1)
                 target = (base + i + rel) & 0xFFFFFFFF
                 if target in (
+                    mn103_bridge.MN103_NATIVE_TASK9_RECEIVE,
                     mn103_bridge.MN103_NATIVE_FILE_OPEN,
                     mn103_bridge.MN103_NATIVE_FILE_SIZE,
                     mn103_bridge.MN103_NATIVE_FILE_READ,
@@ -398,6 +399,7 @@ class TestFirmwarePatcher(unittest.TestCase):
         self.assertEqual(
             calls,
             {
+                mn103_bridge.MN103_NATIVE_TASK9_RECEIVE: (0xA0, 16),
                 mn103_bridge.MN103_NATIVE_FILE_OPEN: (0xC0, 32),
                 mn103_bridge.MN103_NATIVE_FILE_SIZE: (0x00, 8),
                 mn103_bridge.MN103_NATIVE_FILE_READ: (0x20, 20),
@@ -405,10 +407,10 @@ class TestFirmwarePatcher(unittest.TestCase):
                 mn103_bridge.MN103_IPC_SEND: (0xF0, 24),
             },
         )
-        # Verify entry `jmp 0x402458CA` at offset 7 (right after 7-byte `call load_cfg_helper`).
-        self.assertEqual(loader[7], 0xDC)
-        jmp_rel = struct.unpack_from("<i", loader, 8)[0]
-        self.assertEqual((base + 7 + jmp_rel) & 0xFFFFFFFF, mn103_bridge.MN103_UI_STARTUP_RETURN)
+        # Verify entry `jmp 0x402458D7` immediately after `movm (sp), [...]` (offset 56).
+        self.assertEqual(loader[56], 0xDC)
+        jmp_rel = struct.unpack_from("<i", loader, 57)[0]
+        self.assertEqual((base + 56 + jmp_rel) & 0xFFFFFFFF, mn103_bridge.MN103_TASK9_RECEIVE_RETURN)
 
         # 2. Verify make_storm1_cfg produces valid 512B STM1 sector with IEEE CRC32.
         cfg = make_storm1_cfg.encode_storm1_cfg(
@@ -428,6 +430,197 @@ class TestFirmwarePatcher(unittest.TestCase):
             struct.unpack_from("<I", cfg, 508)[0],
             zlib.crc32(cfg[:508]) & 0xFFFFFFFF,
         )
+
+    def test_stage4b_mn103_osd_hook_and_preset(self) -> None:
+        import subprocess
+        import mn103_bridge  # type: ignore
+
+        code = mn103_bridge.encode_mn103_stage4b_osd_hook()
+        base = mn103_bridge.MN103_STAGE4B_OSD_ADDR
+        self.assertLessEqual(len(code), mn103_bridge.MN103_STAGE4B_OSD_MAX)
+        self.assertIn("4b", build_fw.STAGE_PRESETS)
+
+        # 1. If official GNU binutils-2.42 AM33-2 decoder is built, verify EVERY instruction!
+        mn103_dis = ROOT / "build" / "toolchain" / "mn10300" / "mn103-dis"
+        if mn103_dis.is_file():
+            with tempfile.NamedTemporaryFile(suffix=".bin") as tf:
+                tf.write(code)
+                tf.flush()
+                dis_out = subprocess.check_output(
+                    [str(mn103_dis), tf.name, hex(base), hex(base), hex(base + len(code)), "am33-2"],
+                    text=True,
+                )
+            for required in (
+                "movm\t[d2,d3,a2,a3,other],(sp)",
+                "movm\t(sp),[d2,d3,a2,a3,other]",
+                "call\t0x7bce16a7,[d2,d3,a2,a3],152",
+                "jmp\t0x7bd263df",
+                "jmp\t0x7bd26889",
+                "movbu\t(0x70101252),d0",
+                "mov\t8,d1",
+                "ret\t[],0",
+            ):
+                self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
+            for forbidden in (".byte", "unknown", "clr\t", "inc\t"):
+                self.assertNotIn(forbidden, dis_out, f"Unexpected `{forbidden}` in GNU AM33-2:\n{dis_out}")
+
+        # 2. Simulate Entry 1 (+0x00) and Entry 2 (+0x40) with GNU-verified AM33-2 semantics.
+        def sim(entry_off: int, style: int, desc_words: list[int], init_seq: int = 0):
+            mem: dict[int, int] = {0x70101252: style}
+
+            def w32(a: int, v: int) -> None:
+                for idx, b in enumerate(struct.pack("<I", v & 0xFFFFFFFF)):
+                    mem[a + idx] = b
+
+            def r32(a: int) -> int:
+                return struct.unpack("<I", bytes(mem.get(a + idx, 0) for idx in range(4)))[0]
+
+            desc_addr = 0x700EE000
+            for idx, w in enumerate(desc_words):
+                w32(desc_addr + idx * 4, w)
+            w32(mn103_bridge.MN103_SDRAM_CMD_MBOX + 12, init_seq)
+            regs = {"d0": 0x11111111, "d1": 0x22222222, "a0": desc_addr, "a1": 0x7BCE1EB1, "sp": 0x700F0000}
+            saved_stack: list[dict[str, int]] = []
+            z_flag = False
+            pc = base + entry_off
+            avio_calls: list[dict[str, int]] = []
+            ret_pc = None
+            for _ in range(200):
+                off = pc - base
+                if not (0 <= off < len(code)):
+                    ret_pc = pc
+                    break
+                op = code[off]
+                if op == 0xCF and code[off + 1] == 0xF8:  # movm [d2,d3,a2,a3,other], (sp)
+                    saved_stack.append(dict(regs))
+                    regs["sp"] -= 60
+                    pc += 2
+                elif op == 0xCE and code[off + 1] == 0xF8:  # movm (sp), [d2,d3,a2,a3,other]
+                    regs = saved_stack.pop()
+                    pc += 2
+                elif op == 0xDD:
+                    rel, rmask, imm = struct.unpack_from("<iBB", code, off + 1)
+                    target = (pc + rel) & 0xFFFFFFFF
+                    if target == mn103_bridge.MN103_AVIO_SET_GFX_SOURCE:
+                        self.assertEqual((rmask, imm), (0xF0, 0x98))
+                        avio_calls.append(dict(regs))
+                        pc += 7
+                    else:
+                        self.assertEqual((rmask, imm), (0, 0))
+                        regs["sp"] -= 4
+                        w32(regs["sp"], pc + 7)
+                        pc = target
+                elif op == 0xDF:
+                    self.assertEqual((code[off + 1], code[off + 2]), (0, 0))
+                    pc = r32(regs["sp"])
+                    regs["sp"] += 4
+                elif op == 0xDC:
+                    pc = (pc + struct.unpack_from("<i", code, off + 1)[0]) & 0xFFFFFFFF
+                elif op == 0xFC and code[off + 1] in (0xA8, 0xCC, 0xDD):
+                    sub = code[off + 1]
+                    val = struct.unpack_from("<I", code, off + 2)[0]
+                    if sub == 0xA8:
+                        regs["d0"] = mem.get(val, 0)
+                    elif sub == 0xCC:
+                        regs["d0"] = val
+                    elif sub == 0xDD:
+                        regs["a1"] = val
+                    pc += 6
+                elif op == 0xA0:  # cmp imm8, d0
+                    z_flag = regs["d0"] == (struct.unpack_from("<b", code, off + 1)[0] & 0xFFFFFFFF)
+                    pc += 2
+                elif op in (0xC8, 0xC9):
+                    disp = struct.unpack_from("<b", code, off + 1)[0]
+                    pc = (pc + disp) if (z_flag if op == 0xC8 else not z_flag) else (pc + 2)
+                elif op == 0x81:  # mov d0, d1
+                    regs["d1"] = regs["d0"]
+                    pc += 1
+                elif op == 0x84:  # mov d1, d0
+                    regs["d0"] = regs["d1"]
+                    pc += 1
+                elif op == 0x70:  # mov (a0), d0
+                    regs["d0"] = r32(regs["a0"])
+                    pc += 1
+                elif op == 0x71:  # mov (a1), d0
+                    regs["d0"] = r32(regs["a1"])
+                    pc += 1
+                elif op == 0x61:  # mov d0, (a1)
+                    w32(regs["a1"], regs["d0"])
+                    pc += 1
+                elif op == 0x80:  # mov imm8, d0
+                    regs["d0"] = struct.unpack_from("<b", code, off + 1)[0] & 0xFFFFFFFF
+                    pc += 2
+                elif op == 0x2D:  # mov imm16, d1
+                    regs["d1"] = struct.unpack_from("<h", code, off + 1)[0] & 0xFFFFFFFF
+                    pc += 3
+                elif op in (0x20, 0x21, 0x28, 0x29):
+                    rname = {0x20: "a0", 0x21: "a1", 0x28: "d0", 0x29: "d1"}[op]
+                    regs[rname] = (regs[rname] + struct.unpack_from("<b", code, off + 1)[0]) & 0xFFFFFFFF
+                    z_flag = regs[rname] == 0
+                    pc += 2
+                else:
+                    self.fail(f"Unexpected AM33 opcode 0x{op:02x} at 0x{pc:08x}")
+            return ret_pc, avio_calls, r32
+
+        desc = [0, 6, 0x14400000, 2880, 0, 0, 720, 480]
+        # Boot-time Style 0 STILL records "OSD1" + live fb descriptor (with photo_style=0 so ARM doesn't draw yet)
+        ret1, calls1, r32_1 = sim(0, 0, desc, init_seq=3)
+        self.assertEqual(ret1, mn103_bridge.MN103_OSD_CALLER1_RETURN)
+        self.assertEqual(len(calls1), 1)
+        self.assertEqual(
+            [r32_1(mn103_bridge.MN103_STAGE4B_OSD_DESC + i * 4) for i in range(10)],
+            [mn103_bridge.STAGE4B_OSD_MAGIC, *desc, 0],
+        )
+        # Disjoint from 0xB31FF020..30 (zero shared-cache-line contention with Stage 4a ckpt!)
+        self.assertEqual(r32_1(mn103_bridge.MN103_SDRAM_CMD_MBOX + 12), 3)
+
+        # Active Style 1 records "OSD1" + live fb descriptor + style=1
+        ret2, calls2, r32_2 = sim(mn103_bridge.MN103_STAGE4B_OSD_ENTRY2_OFF, 1, desc, init_seq=3)
+        self.assertEqual(ret2, mn103_bridge.MN103_OSD_CALLER2_RETURN)
+        self.assertEqual(len(calls2), 1)
+        self.assertEqual(
+            [r32_2(mn103_bridge.MN103_STAGE4B_OSD_DESC + i * 4) for i in range(10)],
+            [mn103_bridge.STAGE4B_OSD_MAGIC, *desc, 1],
+        )
+        # Non-LCD output=1 does not overwrite "OSD1"
+        ret3, calls3, r32_3 = sim(0, 1, [1, *desc[1:]], init_seq=3)
+        self.assertEqual(r32_3(mn103_bridge.MN103_STAGE4B_OSD_DESC), 0)
+
+    def test_stage5_mn103_still_hook_gnu_disasm(self) -> None:
+        import subprocess
+        import mn103_bridge  # type: ignore
+
+        code = mn103_bridge.encode_mn103_stage5_still_hook()
+        base = mn103_bridge.MN103_STAGE5_STILL_ADDR
+        self.assertLessEqual(len(code), mn103_bridge.MN103_STAGE5_STILL_MAX)
+        self.assertIn("5", build_fw.STAGE_PRESETS)
+
+        mn103_dis = ROOT / "build" / "toolchain" / "mn10300" / "mn103-dis"
+        if mn103_dis.is_file():
+            with tempfile.NamedTemporaryFile(suffix=".bin") as tf:
+                tf.write(code)
+                tf.flush()
+                dis_out = subprocess.check_output(
+                    [str(mn103_dis), tf.name, hex(base), hex(base), hex(base + len(code)), "am33-2"],
+                    text=True,
+                )
+            for required in (
+                "movm\t[d2,d3,a2,a3,other],(sp)",
+                "movm\t(sp),[d2,d3,a2,a3,other]",
+                "call\t0x7bd2f055,[d2,d3,a2,a3],20",
+                "jmp\t0x7bd2ebbc",
+                "movbu\t(0x70101252),d0",
+                "mov\t(20,a0),d0",
+                "mov\t(28,a0),d0",
+                "mov\t(52,a0),d0",
+                "mov\t(56,a0),d0",
+                "mov\t(16,a0),d0",
+                "cmp\t1398034993,d0",
+                "ret\t[],0",
+            ):
+                self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
+            for forbidden in (".byte", "unknown", "inc\t"):
+                self.assertNotIn(forbidden, dis_out, f"Unexpected `{forbidden}` in GNU AM33-2:\n{dis_out}")
 
 
 if __name__ == "__main__":

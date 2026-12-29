@@ -300,6 +300,8 @@ def build_firmware(
     mn103_isp_lut_bridge: bool = False,
     mn103_slot: int | None = None,
     mn103_stage4a_sd_loader: bool = False,
+    mn103_stage4b_osd_hook: bool = False,
+    mn103_stage5_still_hook: bool = False,
 ) -> dict:
     if not OFFICIAL_FW.is_file():
         raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
@@ -359,7 +361,9 @@ def build_firmware(
                 if prog_mut[0x5C5B40] != 0x00:
                     raise ValueError("Unsigned update policy byte 0x5c5b40 is not 0x00")
                 if mn103_slot == -1:
-                    stub = mn103_bridge.encode_mn103_stage3b_photo_style_bridge()
+                    stub = mn103_bridge.encode_mn103_stage3b_photo_style_bridge(
+                        diag_custom_checkpoint=mn103_stage4a_sd_loader
+                    )
                 else:
                     stub = mn103_bridge.encode_mn103_isp_lut_bridge(slot=mn103_slot)
                 prog_mut[stub_off : stub_off + len(stub)] = stub
@@ -384,27 +388,98 @@ def build_firmware(
                         raise ValueError("Stage 3b stub overlaps Stage 4a loader at 0x40830400")
                     if prog_mut[loader_off:loader_end] != b"\xff" * mn103_bridge.MN103_STAGE4A_LOADER_MAX:
                         raise ValueError("MN103 Stage 4a loader envelope 0x40830400 is not erased 0xFF")
-                    # Chain at gm1-v11-luts post-UI startup tail (0x407F200C: `jmp 0x402458ca`)
-                    # so both native_ui_startup and lut_startup_restore run before our SD loader.
-                    tail_off = mn103_bridge.MN103_LUTS_STARTUP_TAIL - 0x40000000
-                    expected_tail = bytes.fromhex("dcbe38a5ff")
-                    if bytes(prog_mut[tail_off : tail_off + 5]) != expected_tail:
+                    # Hook Task 9 Receive (`0x402458D0`: `call 0x7bc8733f, [d2,a2], 16`) so
+                    # A:\STORM1.CFG (strict 8.3) loads once SD mount & ARM 0x8013 are both ready.
+                    rx_off = mn103_bridge.MN103_TASK9_RECEIVE_SITE - 0x40000000
+                    expected_rx = bytes.fromhex("dd6f1aa43ba010")
+                    if bytes(prog_mut[rx_off : rx_off + 7]) != expected_rx:
                         raise ValueError(
-                            f"Unexpected bytes at 0x407f200c: {bytes(prog_mut[tail_off : tail_off + 5]).hex()}"
+                            f"Unexpected bytes at 0x402458d0: {bytes(prog_mut[rx_off : rx_off + 7]).hex()}"
                         )
-                    loader_stub = mn103_bridge.encode_mn103_stage4a_sd_config_loader(replay_ui_startup=False)
+                    loader_stub = mn103_bridge.encode_mn103_stage4a_sd_config_loader()
                     prog_mut[loader_off : loader_off + len(loader_stub)] = loader_stub
-                    jmp5_tail = mn103_bridge.encode_mn103_jmp5(
-                        mn103_bridge.MN103_LUTS_STARTUP_TAIL,
+                    jmp7_rx = mn103_bridge.encode_mn103_jmp7_nop2(
+                        mn103_bridge.MN103_TASK9_RECEIVE_SITE,
                         mn103_bridge.MN103_STAGE4A_LOADER_ADDR,
                     )
-                    prog_mut[tail_off : tail_off + 5] = jmp5_tail
+                    prog_mut[rx_off : rx_off + 7] = jmp7_rx
                     mn103_bridge_info["stage4a_sd_loader"] = {
                         "loader_addr": f"0x{mn103_bridge.MN103_STAGE4A_LOADER_ADDR:08x}",
                         "loader_bytes": len(loader_stub),
-                        "ui_hook_site": f"0x{mn103_bridge.MN103_LUTS_STARTUP_TAIL:08x}",
-                        "prev_bytes": expected_tail.hex(),
-                        "patch_bytes": jmp5_tail.hex(),
+                        "ui_hook_site": f"0x{mn103_bridge.MN103_TASK9_RECEIVE_SITE:08x}",
+                        "prev_bytes": expected_rx.hex(),
+                        "patch_bytes": jmp7_rx.hex(),
+                    }
+                if mn103_stage4b_osd_hook:
+                    osd_off = mn103_bridge.MN103_STAGE4B_OSD_ADDR - 0x40000000
+                    osd_end = osd_off + mn103_bridge.MN103_STAGE4B_OSD_MAX
+                    if prog_mut[osd_off:osd_end] != b"\xff" * mn103_bridge.MN103_STAGE4B_OSD_MAX:
+                        raise ValueError("MN103 Stage 4b OSD envelope 0x40830800 is not erased 0xFF")
+                    osd_stub = mn103_bridge.encode_mn103_stage4b_osd_hook()
+                    prog_mut[osd_off : osd_off + len(osd_stub)] = osd_stub
+                    c1_off = mn103_bridge.MN103_OSD_CALLER1_SITE - 0x7BC00000
+                    c2_off = mn103_bridge.MN103_OSD_CALLER2_SITE - 0x7BC00000
+                    expected_c1 = bytes.fromhex("ddcfb2fbfff098")
+                    expected_c2 = bytes.fromhex("dd25aefbfff098")
+                    if bytes(p2_mut[c1_off : c1_off + 7]) != expected_c1:
+                        raise ValueError(
+                            f"Unexpected bytes at 0x7bd263d8: {bytes(p2_mut[c1_off : c1_off + 7]).hex()}"
+                        )
+                    if bytes(p2_mut[c2_off : c2_off + 7]) != expected_c2:
+                        raise ValueError(
+                            f"Unexpected bytes at 0x7bd26882: {bytes(p2_mut[c2_off : c2_off + 7]).hex()}"
+                        )
+                    jmp7_c1 = mn103_bridge.encode_mn103_jmp7_nop2(
+                        mn103_bridge.MN103_OSD_CALLER1_SITE,
+                        mn103_bridge.MN103_STAGE4B_OSD_ADDR,
+                    )
+                    jmp7_c2 = mn103_bridge.encode_mn103_jmp7_nop2(
+                        mn103_bridge.MN103_OSD_CALLER2_SITE,
+                        mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_ENTRY2_OFF,
+                    )
+                    p2_mut[c1_off : c1_off + 7] = jmp7_c1
+                    p2_mut[c2_off : c2_off + 7] = jmp7_c2
+                    mn103_bridge_info["stage4b_osd_hook"] = {
+                        "stub_addr": f"0x{mn103_bridge.MN103_STAGE4B_OSD_ADDR:08x}",
+                        "stub_bytes": len(osd_stub),
+                        "caller1_site": f"0x{mn103_bridge.MN103_OSD_CALLER1_SITE:08x}",
+                        "caller2_site": f"0x{mn103_bridge.MN103_OSD_CALLER2_SITE:08x}",
+                    }
+                if mn103_stage5_still_hook:
+                    s5_off = mn103_bridge.MN103_STAGE5_STILL_ADDR - 0x40000000
+                    s5_end = s5_off + mn103_bridge.MN103_STAGE5_STILL_MAX
+                    if prog_mut[s5_off:s5_end] != b"\xff" * mn103_bridge.MN103_STAGE5_STILL_MAX:
+                        raise ValueError("MN103 Stage 5 still envelope 0x40830C00 is not erased 0xFF")
+                    s5_stub = mn103_bridge.encode_mn103_stage5_still_hook()
+                    prog_mut[s5_off : s5_off + len(s5_stub)] = s5_stub
+                    s5_sites = [
+                        (
+                            mn103_bridge.MN103_STILL_JPEG_CALL_SITE,
+                            bytes.fromhex("cdf503f018"),
+                            mn103_bridge.MN103_STAGE5_STILL_ADDR,
+                        ),
+                        (
+                            mn103_bridge.MN103_STILL_21090_CALL_SITE,
+                            bytes.fromhex("cd2602f038"),
+                            mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_B_OFF,
+                        ),
+                        (
+                            mn103_bridge.MN103_STILL_1SLOT_CALL_SITE,
+                            bytes.fromhex("cd9e04f014"),
+                            mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_C_OFF,
+                        ),
+                    ]
+                    for site_addr, expected_5, target_addr in s5_sites:
+                        off_5 = site_addr - 0x7BC00000
+                        if bytes(p2_mut[off_5 : off_5 + 5]) != expected_5:
+                            raise ValueError(
+                                f"Unexpected bytes at 0x{site_addr:08x}: {bytes(p2_mut[off_5 : off_5 + 5]).hex()}"
+                            )
+                        p2_mut[off_5 : off_5 + 5] = mn103_bridge.encode_mn103_jmp5(site_addr, target_addr)
+                    mn103_bridge_info["stage5_still_hook"] = {
+                        "stub_addr": f"0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
+                        "stub_bytes": len(s5_stub),
+                        "sites": [f"0x{s[0]:08x}" for s in s5_sites],
                     }
                 program_prefix = bytes(prog_mut)
                 program2_plain = bytes(p2_mut)
@@ -556,11 +631,32 @@ STAGE_PRESETS: dict[str, dict] = {
     },
     "4a": {
         "arm_only": False,
-        "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013_poller"],
         "mn103_isp_lut_bridge": True,
         "mn103_slot": -1,
         "mn103_stage4a_sd_loader": True,
-        "description": "Stage 4a: Stage 3b + post-UI SD loader (0x402458c3 -> 0x40830400) reading A:\\STORM1_CFG.BIN into 0xB31FEA00 -> ARM 0x8013 cmd 8",
+        "mn103_stage4b_osd_hook": False,
+        "description": "Stage 4a: Stage 3b + Task 9 8.3 A:\\STORM1.CFG SD loader (0x402458d0 -> 0x40830400) + ARM Task 1 100 Hz mailbox poller",
+    },
+    "4b": {
+        "arm_only": False,
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013_poller"],
+        "mn103_isp_lut_bridge": True,
+        "mn103_slot": -1,
+        "mn103_stage4a_sd_loader": True,
+        "mn103_stage4b_osd_hook": True,
+        "mn103_stage5_still_hook": False,
+        "description": "Stage 4b: Stage 4a + live GM-STORM1 HUD top banner via AVIO_PLANE_SetGfxDisplaySource (0x7bd263d8/0x7bd26882 -> 0x40830800)",
+    },
+    "5": {
+        "arm_only": False,
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013_poller"],
+        "mn103_isp_lut_bridge": True,
+        "mn103_slot": -1,
+        "mn103_stage4a_sd_loader": True,
+        "mn103_stage4b_osd_hook": True,
+        "mn103_stage5_still_hook": True,
+        "description": "Stage 5: Stage 4a + 4b live HUD telemetry + 3-path Task 27 pre-JPEG still grading (0x7bd2eaeb/e9ef/ebb7 -> 0x40830c00)",
     },
 }
 
@@ -605,6 +701,8 @@ def main() -> int:
         mn103_isp_lut_bridge = bool(preset.get("mn103_isp_lut_bridge", False))
         mn103_slot = args.slot if args.slot is not None else preset.get("mn103_slot")
         mn103_stage4a_sd_loader = bool(preset.get("mn103_stage4a_sd_loader", False))
+        mn103_stage4b_osd_hook = bool(preset.get("mn103_stage4b_osd_hook", False))
+        mn103_stage5_still_hook = bool(preset.get("mn103_stage5_still_hook", False))
         patch_hooks = False
     else:
         selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
@@ -612,6 +710,8 @@ def main() -> int:
         mn103_isp_lut_bridge = False
         mn103_slot = args.slot
         mn103_stage4a_sd_loader = False
+        mn103_stage4b_osd_hook = False
+        mn103_stage5_still_hook = False
         patch_hooks = args.patch_hooks
     build_firmware(
         args.out_dir,
@@ -622,6 +722,8 @@ def main() -> int:
         mn103_isp_lut_bridge=mn103_isp_lut_bridge,
         mn103_slot=mn103_slot,
         mn103_stage4a_sd_loader=mn103_stage4a_sd_loader,
+        mn103_stage4b_osd_hook=mn103_stage4b_osd_hook,
+        mn103_stage5_still_hook=mn103_stage5_still_hook,
     )
     return 0
 

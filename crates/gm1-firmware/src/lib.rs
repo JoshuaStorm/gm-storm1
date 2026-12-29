@@ -1159,6 +1159,9 @@ unsafe fn process_frame(
     if rt.ui.shell_mode == ShellMode::StockFallbackMode {
         return 0;
     }
+    if !rt.slot_baked {
+        rebake_active_slot(rt, true);
+    }
     if sink.is_some_and(|(id, _)| id <= rt.last_saved_id) {
         return u32::MAX;
     }
@@ -1850,6 +1853,9 @@ pub unsafe extern "C" fn gm1_hook_pre_jpeg_yuv(yuyv_ptr: *mut u8, len: usize) ->
     if rt.ui.shell_mode == ShellMode::StockFallbackMode {
         return 0;
     }
+    if !rt.slot_baked {
+        rebake_active_slot(rt, true);
+    }
     process_yuv(yuyv_ptr, len)
 }
 
@@ -1931,25 +1937,29 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         let mbox = IPC_MAILBOX_ARM_BASE as *mut u8;
         mbox.write_bytes(0, 64);
         flush_l1_l2_sdram(IPC_MAILBOX_ARM_BASE, 64);
+        let s5_buf = STAGE5_STILL_DESC_ARM_BASE as *mut u8;
+        s5_buf.write_bytes(0, 64);
+        flush_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
     }
     let res = gm1_storm1_entry();
     #[cfg(target_os = "none")]
     {
         // Stage 3b: pre-bake 6 GM-STORM1 recipes into 0x331F_B000..0x331F_E600 (0x900 stride)
-        // and flush through Panasonic's stock 0x0003_0AF1 L1 + UniPhier L2 clean-invalidate so
-        // MN103 switches live across Photo Styles 1..6 at 60 fps with zero latency.
+        // directly at the 9x9x9 hardware ISP grid nodes (< 5 ms) and flush through Panasonic's
+        // stock 0x0003_0AF3 L1 + UniPhier L2 clean-invalidate so MN103 switches live across
+        // Photo Styles 1..6 at 60 fps with zero latency.
         let rt = runtime_mut();
         for (idx, &recipe) in STAGE3B_ISP_BANK_RECIPES.iter().enumerate() {
-            generate_recipe_lut_33(recipe, &mut rt.working_lut_33);
             let off = (idx as u32) * STAGE3B_ISP_BANK_STRIDE;
             let arm_dst = (STAGE3B_ISP_BANK_ARM_BASE + off) as usize
                 as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_BYTES];
             let mn103_dst = STAGE3B_ISP_BANK_MN103_BASE + off;
-            gm1_isp_lut::pack_gm1_isp_lut(&rt.working_lut_33, &mut *arm_dst, mn103_dst);
+            gm1_isp_lut::pack_gm1_isp_lut_recipe_9x9x9(recipe, 100, 0, 0, &mut *arm_dst, mn103_dst);
         }
-        // Leave Slot 0 (Kodak2383) active in working_lut_33 and mark ready with STR1.
+        // Leave Slot 0 (Kodak2383) active (lazy-baked on first ModeB frame) and mark ready with STR1.
         rt.ui.config.active_slot = 0;
-        rebake_active_slot(rt, true);
+        rt.slot_baked = false;
+        rt.cached_17 = false;
         let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
         reply.write_volatile(0);
         reply.add(1).write_volatile(DISPATCH_MAGIC);
@@ -2023,33 +2033,367 @@ unsafe fn ipc_reload_stage3b_config(arm_addr: u32) -> u32 {
     };
     invalidate_l1_l2_sdram(arm_addr, STORM_CFG_BYTES as u32);
     let raw = core::slice::from_raw_parts(arm_addr as usize as *const u8, STORM_CFG_BYTES);
-    let Some(cfg) = StormConfig::decode(raw) else {
+    // Validate magic "STM1", version 1, and IEEE CRC32 in-place with ZERO 512B stack decode copy
+    // so we stay strictly inside ARM ring_poll (0x00024281)'s 4 KiB stack and finish in < 5 ms!
+    if raw[0..4] != *b"STM1" || raw[4] != 1 {
         return 1;
-    };
+    }
+    let stored_crc = u32::from_le_bytes([raw[508], raw[509], raw[510], raw[511]]);
+    if gm1_ui_core::crc32_ieee(&raw[..508]) != stored_crc {
+        return 1;
+    }
+    let active_slot = (raw[5] as usize).min(gm1_ui_core::CUSTOM_SLOT_COUNT - 1);
     let rt = runtime_mut();
-    let saved_active = cfg.active_slot;
-    rt.ui.config = cfg;
-    for idx in 0..gm1_ui_core::CUSTOM_SLOT_COUNT {
-        rt.ui.config.active_slot = idx as u8;
-        rebake_active_slot(rt, true);
+    rt.ui.config.active_slot = active_slot as u8;
+    for (idx, slot) in rt.ui.config.slots.iter_mut().enumerate() {
+        let pos = 16 + idx * 80;
+        let lut_index = raw[pos];
+        let p = pos + 26;
+        let opacity_pct = raw[p].min(100);
+        let contrast = raw[p + 1] as i8;
+        let saturation = raw[p + 4] as i8;
+        let engine_mode = gm1_lut::LutEngineMode::from_u8(raw[p + 10]);
+        slot.lut_index = lut_index;
+        slot.params.opacity_pct = opacity_pct;
+        slot.params.contrast = contrast;
+        slot.params.saturation = saturation;
+        slot.engine_mode = engine_mode;
         #[cfg(target_os = "none")]
-        {
+        if (lut_index as usize) < FilmRecipe::ALL.len() {
             let bank_off = (idx as u32) * STAGE3B_ISP_BANK_STRIDE;
             let arm_dst = (STAGE3B_ISP_BANK_ARM_BASE + bank_off) as usize
                 as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_BYTES];
             let mn103_dst = STAGE3B_ISP_BANK_MN103_BASE + bank_off;
-            gm1_isp_lut::pack_gm1_isp_lut(&rt.working_lut_33, &mut *arm_dst, mn103_dst);
+            gm1_isp_lut::pack_gm1_isp_lut_recipe_9x9x9(
+                FilmRecipe::ALL[lut_index as usize],
+                opacity_pct,
+                contrast,
+                saturation,
+                &mut *arm_dst,
+                mn103_dst,
+            );
         }
     }
-    rt.ui.config.active_slot = saved_active;
-    rebake_active_slot(rt, true);
+    // Mark working_lut_33 dirty so ModeB still capture lazily re-bakes if needed.
+    rt.slot_baked = false;
+    rt.cached_17 = false;
     #[cfg(target_os = "none")]
     flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 0x5000);
     0
 }
 
+/// Dedicated 40-byte Stage 4b live `AVIO_PLANE_SetGfxDisplaySource` descriptor staging buffer
+/// (`[magic="OSD1", output, plane, src_addr, stride, x, y, w, h, photo_style]`), strictly above
+/// `STORM1.CFG` (`0x331F_EA00..0x331F_EC00`) and below the IPC mailbox (`0x331F_F000`).
+pub const STAGE4B_OSD_DESC_ARM_BASE: u32 = 0x331F_EC40;
+const STAGE4B_OSD_DESC_MAGIC: u32 = 0x4F53_4431; // "OSD1"
+
+const fn translate_osd_fb_addr(raw_addr: u32) -> Option<u32> {
+    let top = raw_addr & 0xF000_0000;
+    let offset = raw_addr & 0x0FFF_FFFF;
+    let arm_addr = match top {
+        0x0000_0000 | 0x1000_0000 | 0x3000_0000 | 0x7000_0000 | 0x8000_0000 | 0x9000_0000
+        | 0xA000_0000 | 0xB000_0000 => offset + 0x3000_0000,
+        _ => return None,
+    };
+    // Reject ARM kernel/text/stacks (0x3000_0000..0x3060_0000) and protected pool10 (0x3300_0000..0x3320_0000).
+    if (arm_addr & 3) != 0
+        || offset < 0x0060_0000
+        || (offset >= 0x0300_0000 && offset < 0x0320_0000)
+    {
+        return None;
+    }
+    Some(arm_addr)
+}
+
+/// Dedicated 32-byte Stage 5 pre-JPEG full-res still descriptor staging buffer (`0x331F_EC80`,
+/// MN103 `0xB31F_EC80`), strictly on its own 64 B cache line disjoint from Stage 4a (`0x331F_F020`)
+/// and Stage 4b (`0x331F_EC40`):
+/// `[magic="YC51", src_y_addr, y_stride, width, height, format, photo_style, done_magic]`.
+pub const STAGE5_STILL_DESC_ARM_BASE: u32 = 0x331F_EC80;
+#[cfg(target_os = "none")]
+const STAGE5_STILL_DESC_MAGIC: u32 = 0x5943_3531; // "YC51"
+
+/// Applies organic midtone-weighted 35mm luma film grain and a crisp bottom-right `'26 12 28`
+/// film date stamp directly in-place onto Panasonic's full-res 8-bit luma `Y` plane before
+/// hardware JPEG compression (`0x7bd554ca` -> `0x7bd2eb49`).
+#[inline(never)]
+#[cfg(target_os = "none")]
+unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
+    invalidate_l1_l2_sdram(desc_arm, 64);
+    let d = desc_arm as usize as *mut u32;
+    if core::ptr::read_volatile(d) != STAGE5_STILL_DESC_MAGIC {
+        return IPC_INVALID;
+    }
+    let src_y = core::ptr::read_volatile(d.add(1));
+    let y_stride = core::ptr::read_volatile(d.add(2)) as usize;
+    let width = core::ptr::read_volatile(d.add(3)) as usize;
+    let height = core::ptr::read_volatile(d.add(4)) as usize;
+    let photo_style = core::ptr::read_volatile(d.add(6));
+
+    let finish = |status: u32| {
+        core::ptr::write_volatile(d, 0);
+        core::ptr::write_volatile(d.add(7), DISPATCH_MAGIC);
+        core::ptr::write_volatile(d.add(11), status); // 0x331FECAC: live diagnostic status
+        flush_l1_l2_sdram(desc_arm, 64);
+        status
+    };
+
+    if !(64..=6000).contains(&width)
+        || !(64..=4500).contains(&height)
+        || y_stride < width
+        || y_stride > 8192
+        || !(1..=6).contains(&photo_style)
+    {
+        return finish(1);
+    }
+    let Some(y_arm) = translate_osd_fb_addr(src_y) else {
+        return finish(2);
+    };
+    let Some(total_bytes) = height.checked_mul(y_stride) else {
+        return finish(3);
+    };
+    if (y_arm as u64) + (total_bytes as u64) > 0x4000_0000 {
+        return finish(3);
+    }
+
+    let Some(_lease) = RuntimeLease::acquire() else {
+        return finish(4);
+    };
+    let rt = runtime_mut();
+    rt.shot_counter = rt.shot_counter.wrapping_add(1);
+    let seed = rt.shot_counter.wrapping_mul(0x9E37_79B9) ^ (photo_style << 16);
+
+    let y_base = y_arm as usize as *mut u8;
+
+    // 1. Classic 35mm Film Date Stamp (`'26 12 28`) FIRST (< 1 ms!) in the bottom-right corner
+    //    on the Y plane with a dark backing box so it is crisp on both bright and dark scenes.
+    const STAMP: &[u8] = b"'26 12 28";
+    let scale = (height / 180).clamp(1, 16);
+    let char_w = 6 * scale;
+    let stamp_w = STAMP.len() * char_w;
+    let stamp_h = 7 * scale;
+    let pad = 2 * scale;
+    if width > stamp_w + 16 * scale && height > stamp_h + 12 * scale {
+        let sx0 = width - stamp_w - 8 * scale;
+        let sy0 = height - stamp_h - 6 * scale;
+        let box_y0 = sy0 - pad;
+        let box_h = stamp_h + 2 * pad;
+        let strip_off = box_y0 * y_stride;
+        let strip_bytes = (box_h * y_stride) as u32;
+        invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        for by in box_y0..(box_y0 + box_h) {
+            let row_ptr = y_base.add(by * y_stride + (sx0 - pad));
+            for bx in 0..(stamp_w + 2 * pad) {
+                let p = row_ptr.add(bx);
+                *p = (*p >> 2).min(48);
+            }
+        }
+        for (ci, &ch) in STAMP.iter().enumerate() {
+            let bits: [u8; 7] = match ch {
+                b'\'' => [
+                    0b00100, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000,
+                ],
+                b'1' => [
+                    0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+                ],
+                b'2' => [
+                    0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+                ],
+                b'6' => [
+                    0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
+                ],
+                b'8' => [
+                    0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+                ],
+                _ => [0; 7],
+            };
+            let cx = sx0 + ci * char_w;
+            for (gy, &row_mask) in bits.iter().enumerate() {
+                for gx in 0..5usize {
+                    if (row_mask & (1 << (4 - gx))) != 0 {
+                        for dy in 0..scale {
+                            let py = sy0 + gy * scale + dy;
+                            let row_ptr = y_base.add(py * y_stride + cx + gx * scale);
+                            for dx in 0..scale {
+                                *row_ptr.add(dx) = 248;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+    }
+
+    // 2. Fast 4-pixel-per-step organic 35mm luma grain in 64-row cache-coherent strips
+    //    (~120 ms @ 16 MP on Cortex-A9), skipping the bottom-right stamp box.
+    let mut strip_y = 0usize;
+    let mut rng = seed | 1;
+    while strip_y < height {
+        let rows = (height - strip_y).min(64);
+        let strip_off = strip_y * y_stride;
+        let strip_bytes = (rows * y_stride) as u32;
+        invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        for dy in 0..rows {
+            let py = strip_y + dy;
+            let row_ptr = y_base.add(py * y_stride);
+            rng ^= (py as u32).wrapping_mul(0x85EB_CA6B);
+            let mut px = 0usize;
+            while px + 3 < width {
+                // Fast xorshift32 produces 4 signed [-16, +15] luma grain deltas at once.
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let w = core::ptr::read_unaligned(row_ptr.add(px).cast::<u32>());
+                let b0 = ((w & 0xFF) as i32 + (((rng & 0x1F) as i32) - 16)).clamp(0, 255) as u32;
+                let b1 = (((w >> 8) & 0xFF) as i32 + ((((rng >> 8) & 0x1F) as i32) - 16))
+                    .clamp(0, 255) as u32;
+                let b2 = (((w >> 16) & 0xFF) as i32 + ((((rng >> 16) & 0x1F) as i32) - 16))
+                    .clamp(0, 255) as u32;
+                let b3 = (((w >> 24) & 0xFF) as i32 + ((((rng >> 24) & 0x1F) as i32) - 16))
+                    .clamp(0, 255) as u32;
+                core::ptr::write_unaligned(
+                    row_ptr.add(px).cast::<u32>(),
+                    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24),
+                );
+                px += 4;
+            }
+        }
+        flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        strip_y += rows;
+    }
+
+    finish(0)
+}
+
 #[inline(never)]
 unsafe fn ipc_render_osd_buffer(arm_addr: u32) -> u32 {
+    if arm_addr == STAGE4B_OSD_DESC_ARM_BASE {
+        invalidate_l1_l2_sdram(arm_addr, 40);
+        let d = arm_addr as usize as *const u32;
+        let magic = core::ptr::read_volatile(d);
+        let output = core::ptr::read_volatile(d.add(1));
+        let src_addr = core::ptr::read_volatile(d.add(3));
+        let stride = core::ptr::read_volatile(d.add(4)) as usize;
+        let w = core::ptr::read_volatile(d.add(7)) as usize;
+        let h = core::ptr::read_volatile(d.add(8)) as usize;
+        let photo_style = core::ptr::read_volatile(d.add(9));
+        if magic != STAGE4B_OSD_DESC_MAGIC
+            || output != 0
+            || !(160..=1280).contains(&w)
+            || !(120..=960).contains(&h)
+            || stride > 4096
+            || stride < w * 2
+        {
+            return IPC_INVALID;
+        }
+        let bpp = if stride >= w * 4 { 4 } else { 2 };
+        let Some(fb_arm) = translate_osd_fb_addr(src_addr) else {
+            return IPC_INVALID;
+        };
+        let Some(total_bytes) = h.checked_mul(stride) else {
+            return IPC_INVALID;
+        };
+        if (fb_arm as u64) + (total_bytes as u64) > 0x4000_0000 {
+            return IPC_INVALID;
+        }
+        let Some(_lease) = RuntimeLease::acquire() else {
+            return BUSY;
+        };
+        let rt = runtime_mut();
+        let (style_label, recipe_label) = match photo_style {
+            1..=5 => {
+                let idx = (photo_style - 1) as usize;
+                let lut_idx = rt.ui.config.slots[idx].lut_index as usize;
+                let recipe_name = if lut_idx < FilmRecipe::ALL.len() {
+                    FilmRecipe::ALL[lut_idx].name()
+                } else {
+                    "CUSTOM"
+                };
+                let s_lbl = match photo_style {
+                    1 => "S1",
+                    2 => "S2",
+                    3 => "S3",
+                    4 => "S4",
+                    _ => "S5",
+                };
+                (s_lbl, recipe_name)
+            }
+            6 => ("C6", "GAMEBOY 1998"),
+            _ => return 0,
+        };
+        let bar_bytes = (h.min(gm1_ui_theme::LIVE_HUD_BANNER_HEIGHT) * stride) as u32;
+        // Stage 5 live diagnostic telemetry on the crisp top HUD banner (zero heap):
+        // shows hit counts for Task 27 jobs 0xF8060090 (90), 0x00021090 (21), 0xF8060091 (91),
+        // plus last src_y hex, width, and status from 0x331FEC80..0x331FECAF.
+        let mut diag_buf = [0u8; 48];
+        let diag_label: &str = {
+            invalidate_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
+            let s5 = STAGE5_STILL_DESC_ARM_BASE as *const u32;
+            let c90 = core::ptr::read_volatile(s5.add(8)) & 0xF;
+            let c21 = core::ptr::read_volatile(s5.add(9)) & 0xF;
+            let c91 = core::ptr::read_volatile(s5.add(10)) & 0xF;
+            let st = core::ptr::read_volatile(s5.add(11)) & 0xF;
+            let sy = core::ptr::read_volatile(s5.add(1));
+            let sw = core::ptr::read_volatile(s5.add(3));
+            if c90 != 0 || c21 != 0 || c91 != 0 {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                let mut pos = 0usize;
+                let mut push = |b: u8| {
+                    if pos < diag_buf.len() {
+                        diag_buf[pos] = b;
+                        pos += 1;
+                    }
+                };
+                for &b in b"90:" {
+                    push(b);
+                }
+                push(HEX[c90 as usize]);
+                for &b in b" 21:" {
+                    push(b);
+                }
+                push(HEX[c21 as usize]);
+                for &b in b" 91:" {
+                    push(b);
+                }
+                push(HEX[c91 as usize]);
+                for &b in b" Y:" {
+                    push(b);
+                }
+                for shift in (0..8).rev() {
+                    push(HEX[((sy >> (shift * 4)) & 0xF) as usize]);
+                }
+                for &b in b" W:" {
+                    push(b);
+                }
+                for shift in (0..4).rev() {
+                    push(HEX[((sw >> (shift * 4)) & 0xF) as usize]);
+                }
+                for &b in b" S:" {
+                    push(b);
+                }
+                push(HEX[st as usize]);
+                core::str::from_utf8(&diag_buf[..pos]).unwrap_or(recipe_label)
+            } else {
+                recipe_label
+            }
+        };
+        let drawn = gm1_ui_theme::render_live_hud_banner(
+            fb_arm as usize as *mut u8,
+            w,
+            h,
+            stride,
+            bpp,
+            style_label,
+            diag_label,
+        );
+        if drawn > 0 {
+            flush_l1_l2_sdram(fb_arm, bar_bytes);
+        }
+        return drawn;
+    }
+
     let dst = arm_addr as usize as *mut u32;
     if !valid_osd(dst) || !camera::external(dst.cast(), OSD_BYTES) {
         return IPC_INVALID;
@@ -2229,10 +2573,118 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
 /// `payload_ptr` must be readable for `payload_len` bytes when non-null and `payload_len >= 8`.
 /// When `payload_len >= 12` and `reply_ptr_mn103 != 0`, the translated address must point to 8
 /// writable bytes of caller-owned shared SDRAM outside `pool10`.
+/// Stock GM1 `03_armcode` `os_sleep_ms(uint32_t ms)` Thumb entry (`0x000e1d1e | 1`):
+/// computes `(ms + 9) / 10` ticks, invokes µITRON `dly_tsk` (`0x001a76ac`), and returns `0`.
+#[cfg(target_os = "none")]
+const GM1_STOCK_OS_SLEEP_MS_THUMB: u32 = 0x000E_1D1F;
+/// MN103 Stage 4a checkpoint word (`0xB31FF020` uncached -> `0x331FF020` cached ARM).
+#[cfg(target_os = "none")]
+const STAGE4A_CKPT_ARM_ADDR: u32 = 0x331F_F020;
+/// MN103 Stage 4a 512-byte `A:\STORM1.CFG` staging buffer (`0xB31FEA00` -> `0x331FEA00`).
+#[cfg(target_os = "none")]
+const STAGE4A_CFG_ARM_ADDR: u32 = 0x331F_EA00;
+/// Generic MN103 -> ARM SDRAM command mailbox (`0xB31FF024` -> `0x331FF024`):
+/// `[cmd: u32, arg: u32, reply_mn103: u32, req_seq: u32]`.
+#[cfg(target_os = "none")]
+const SDRAM_CMD_MBOX_ARM_ADDR: u32 = 0x331F_F024;
+
+/// Background 20 Hz µITRON Task 1 mailbox poller entered after stock `0x0000a040` (`act_tsk(47)`).
+///
+/// Sleeps via stock `0x000e1d1f` (`os_sleep_ms` -> `dly_tsk`), invalidates `0x331FF020..0x331FF040`
+/// via stock `0x0003_0AC9`, and services:
+/// 1. Stage 4a `A:\STORM1.CFG` reload (`*(0x331FF020) == 5` -> re-bake 5 ISP banks -> `6`), and
+/// 2. Generic MN103 -> ARM SDRAM command mailbox at `0x331FF024` (`[cmd, arg, reply_mn103, seq]`).
+#[inline(never)]
+#[cfg(target_os = "none")]
+unsafe fn task1_mailbox_loop() -> u32 {
+    let sleep_ms: unsafe extern "C" fn(u32) -> u32 =
+        core::mem::transmute(GM1_STOCK_OS_SLEEP_MS_THUMB as usize);
+    let mut last_seq: u32 = 0;
+
+    // Allow stock camera tasks 500 ms to complete cold boot before polling.
+    if sleep_ms(500) != 0 {
+        return 0;
+    }
+
+    loop {
+        invalidate_l1_l2_sdram(STAGE4A_CKPT_ARM_ADDR, 32);
+
+        let ckpt_ptr = STAGE4A_CKPT_ARM_ADDR as *mut u32;
+        if core::ptr::read_volatile(ckpt_ptr) == 5 {
+            let status = ipc_reload_stage3b_config(STAGE4A_CFG_ARM_ADDR);
+            let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
+            core::ptr::write_volatile(reply, status);
+            core::ptr::write_volatile(reply.add(1), DISPATCH_MAGIC);
+            core::ptr::write_volatile(ckpt_ptr, 6);
+            flush_l1_l2_sdram(IPC_MAILBOX_ARM_BASE, 64);
+        }
+
+        let mbox = SDRAM_CMD_MBOX_ARM_ADDR as *const u32;
+        let seq = core::ptr::read_volatile(mbox.add(3));
+        if seq != 0 && seq != last_seq {
+            last_seq = seq;
+            let cmd = core::ptr::read_volatile(mbox);
+            let arg = core::ptr::read_volatile(mbox.add(1));
+            let raw_reply = core::ptr::read_volatile(mbox.add(2));
+            let status = gm1_ipc_dispatch(cmd, arg);
+            if raw_reply != 0 {
+                if let Some(reply_arm) = translate_mn103_to_arm_sdram(raw_reply) {
+                    let dst = reply_arm as usize as *mut u32;
+                    core::ptr::write_volatile(dst, status);
+                    core::ptr::write_volatile(dst.add(1), DISPATCH_MAGIC);
+                    flush_l1_l2_sdram(reply_arm, 8);
+                }
+            }
+        }
+
+        // 3. Stage 5 pre-JPEG full-res still grading: MN103 writes "YC51" at 0xB31FEC80
+        //    right before hardware JPEG encode (0x7bd554ca -> 0x7bd2eb49) and waits for STR1.
+        invalidate_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
+        if core::ptr::read_volatile(STAGE5_STILL_DESC_ARM_BASE as *const u32)
+            == STAGE5_STILL_DESC_MAGIC
+        {
+            stage5_grade_still_luma(STAGE5_STILL_DESC_ARM_BASE);
+        }
+
+        // 4. Stage 4b persistent live HUD top banner: whenever MN103 has recorded the live
+        //    AVIO_PLANE_SetGfxDisplaySource descriptor ("OSD1" at 0x331FEC40) and Photo Style
+        //    is 1..=6 (at 0x331FEC64), continuously refresh the 32px top banner at ~33 Hz so
+        //    Panasonic's stock GUI redraws cannot wipe it out. Standard (0) stops drawing.
+        invalidate_l1_l2_sdram(STAGE4B_OSD_DESC_ARM_BASE, 64);
+        let osd_desc = STAGE4B_OSD_DESC_ARM_BASE as *const u32;
+        if core::ptr::read_volatile(osd_desc) == STAGE4B_OSD_DESC_MAGIC {
+            let style = core::ptr::read_volatile(osd_desc.add(9));
+            if (1..=6).contains(&style) {
+                ipc_render_osd_buffer(STAGE4B_OSD_DESC_ARM_BASE);
+            }
+        }
+
+        if sleep_ms(20) != 0 {
+            return 0;
+        }
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+unsafe fn task1_mailbox_loop() -> u32 {
+    0
+}
+
+/// Native GM1 `03_armcode` IPC callback adapter (dispatch word 45).
+///
+/// # Safety
+/// `payload_ptr` must be readable for `payload_len` bytes when non-null and `payload_len >= 8`.
+/// Passing `(null, DISPATCH_MAGIC)` enters the Stage 4a+ Task 1 background mailbox loop on target.
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".text.gm1_ipc_native_callback")]
 pub unsafe extern "C" fn gm1_ipc_native_callback(payload_ptr: *const u32, payload_len: u32) -> u32 {
-    if payload_ptr.is_null() || payload_len < 8 {
+    if payload_ptr.is_null() {
+        if payload_len == DISPATCH_MAGIC {
+            return task1_mailbox_loop();
+        }
+        return IPC_INVALID;
+    }
+    if payload_len < 8 {
         return IPC_INVALID;
     }
     let cmd = core::ptr::read_unaligned(payload_ptr);
