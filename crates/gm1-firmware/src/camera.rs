@@ -1030,6 +1030,7 @@ unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
     let frame = core::slice::from_raw_parts(f.data, f.bytes);
     let mut target = OsdArgb8888Target {
         fb: core::slice::from_raw_parts_mut(plane, OSD_BYTES / 4),
+        live: None,
         drawn_pixels: 0,
         dirty_rows: [0; 15],
     };

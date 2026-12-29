@@ -302,6 +302,7 @@ def build_firmware(
     mn103_stage4a_sd_loader: bool = False,
     mn103_stage4b_osd_hook: bool = False,
     mn103_stage5_still_hook: bool = False,
+    mn103_stage6_input_hook: bool = False,
 ) -> dict:
     if not OFFICIAL_FW.is_file():
         raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
@@ -396,7 +397,9 @@ def build_firmware(
                         raise ValueError(
                             f"Unexpected bytes at 0x402458d0: {bytes(prog_mut[rx_off : rx_off + 7]).hex()}"
                         )
-                    loader_stub = mn103_bridge.encode_mn103_stage4a_sd_config_loader()
+                    loader_stub = mn103_bridge.encode_mn103_stage4a_sd_config_loader(
+                        dump_osd_telemetry=False,
+                    )
                     prog_mut[loader_off : loader_off + len(loader_stub)] = loader_stub
                     jmp7_rx = mn103_bridge.encode_mn103_jmp7_nop2(
                         mn103_bridge.MN103_TASK9_RECEIVE_SITE,
@@ -439,11 +442,49 @@ def build_firmware(
                     )
                     p2_mut[c1_off : c1_off + 7] = jmp7_c1
                     p2_mut[c2_off : c2_off + 7] = jmp7_c2
+                    f1_off = mn103_bridge.MN103_OSD_FLIP1_SITE - 0x7BC00000
+                    f2_off = mn103_bridge.MN103_OSD_FLIP2_SITE - 0x7BC00000
+                    expected_f1 = bytes.fromhex("dd23abfbfff018")
+                    expected_f2 = bytes.fromhex("dda1aafbfff018")
+                    if bytes(p2_mut[f1_off : f1_off + 7]) != expected_f1:
+                        raise ValueError(
+                            f"Unexpected bytes at 0x7bd26e9f: {bytes(p2_mut[f1_off : f1_off + 7]).hex()}"
+                        )
+                    if bytes(p2_mut[f2_off : f2_off + 7]) != expected_f2:
+                        raise ValueError(
+                            f"Unexpected bytes at 0x7bd26f21: {bytes(p2_mut[f2_off : f2_off + 7]).hex()}"
+                        )
+                    p2_mut[f1_off : f1_off + 7] = mn103_bridge.encode_mn103_jmp7_nop2(
+                        mn103_bridge.MN103_OSD_FLIP1_SITE,
+                        mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_FLIP1_OFF,
+                    )
+                    p2_mut[f2_off : f2_off + 7] = mn103_bridge.encode_mn103_jmp7_nop2(
+                        mn103_bridge.MN103_OSD_FLIP2_SITE,
+                        mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_FLIP2_OFF,
+                    )
+                    d_off = mn103_bridge.MN103_OSD_DRAW_SITE - 0x7BC00000
+                    s_off = mn103_bridge.MN103_OSD_SWAP_SITE - 0x7BC00000
+                    if bytes(p2_mut[d_off : d_off + 5]) != bytes.fromhex("cdbe00f024"):
+                        raise ValueError(f"Unexpected bytes at 0x7bd25f9a: {bytes(p2_mut[d_off : d_off + 5]).hex()}")
+                    if bytes(p2_mut[s_off : s_off + 5]) != bytes.fromhex("cd640ef044"):
+                        raise ValueError(f"Unexpected bytes at 0x7bd25fb3: {bytes(p2_mut[s_off : s_off + 5]).hex()}")
+                    p2_mut[d_off : d_off + 5] = mn103_bridge.encode_mn103_jmp5(
+                        mn103_bridge.MN103_OSD_DRAW_SITE,
+                        mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_DRAW_OFF,
+                    )
+                    p2_mut[s_off : s_off + 5] = mn103_bridge.encode_mn103_jmp5(
+                        mn103_bridge.MN103_OSD_SWAP_SITE,
+                        mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_SWAP_OFF,
+                    )
                     mn103_bridge_info["stage4b_osd_hook"] = {
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE4B_OSD_ADDR:08x}",
                         "stub_bytes": len(osd_stub),
                         "caller1_site": f"0x{mn103_bridge.MN103_OSD_CALLER1_SITE:08x}",
                         "caller2_site": f"0x{mn103_bridge.MN103_OSD_CALLER2_SITE:08x}",
+                        "flip1_site": f"0x{mn103_bridge.MN103_OSD_FLIP1_SITE:08x}",
+                        "flip2_site": f"0x{mn103_bridge.MN103_OSD_FLIP2_SITE:08x}",
+                        "draw_site": f"0x{mn103_bridge.MN103_OSD_DRAW_SITE:08x}",
+                        "swap_site": f"0x{mn103_bridge.MN103_OSD_SWAP_SITE:08x}",
                     }
                 if mn103_stage5_still_hook:
                     s5_off = mn103_bridge.MN103_STAGE5_STILL_ADDR - 0x40000000
@@ -480,6 +521,34 @@ def build_firmware(
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
                         "stub_bytes": len(s5_stub),
                         "sites": [f"0x{s[0]:08x}" for s in s5_sites],
+                    }
+                if mn103_stage6_input_hook:
+                    s6_off = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
+                    s6_end = s6_off + mn103_bridge.MN103_STAGE6_INPUT_MAX
+                    if prog_mut[s6_off:s6_end] != b"\xff" * mn103_bridge.MN103_STAGE6_INPUT_MAX:
+                        raise ValueError("MN103 Stage 6 input envelope 0x40830D00 is not erased 0xFF")
+                    s6_stub = mn103_bridge.encode_mn103_stage6_input_hook()
+                    prog_mut[s6_off : s6_off + len(s6_stub)] = s6_stub
+                    s6_sites = [
+                        (
+                            mn103_bridge.MN103_KEY_SITE1,
+                            bytes.fromhex("ddc4befaffe014"),
+                            mn103_bridge.MN103_STAGE6_INPUT_ADDR,
+                        ),
+                    ]
+                    for site_addr, expected_7, target_addr in s6_sites:
+                        off_7 = site_addr - 0x40000000
+                        if bytes(prog_mut[off_7 : off_7 + 7]) != expected_7:
+                            raise ValueError(
+                                f"Unexpected bytes at 0x{site_addr:08x}: {bytes(prog_mut[off_7 : off_7 + 7]).hex()}"
+                            )
+                        prog_mut[off_7 : off_7 + 7] = (
+                            mn103_bridge.encode_mn103_jmp5(site_addr, target_addr) + b"\xcb\xcb"
+                        )
+                    mn103_bridge_info["stage6_input_hook"] = {
+                        "stub_addr": f"0x{mn103_bridge.MN103_STAGE6_INPUT_ADDR:08x}",
+                        "stub_bytes": len(s6_stub),
+                        "sites": [f"0x{s[0]:08x}" for s in s6_sites],
                     }
                 program_prefix = bytes(prog_mut)
                 program2_plain = bytes(p2_mut)
@@ -656,7 +725,19 @@ STAGE_PRESETS: dict[str, dict] = {
         "mn103_stage4a_sd_loader": True,
         "mn103_stage4b_osd_hook": True,
         "mn103_stage5_still_hook": True,
+        "mn103_stage6_input_hook": False,
         "description": "Stage 5: Stage 4a + 4b live HUD telemetry + 3-path Task 27 pre-JPEG still grading (0x7bd2eaeb/e9ef/ebb7 -> 0x40830c00)",
+    },
+    "6": {
+        "arm_only": False,
+        "hook_names": ["cold_boot_init", "ipc_register_0x8013_poller"],
+        "mn103_isp_lut_bridge": True,
+        "mn103_slot": -1,
+        "mn103_stage4a_sd_loader": True,
+        "mn103_stage4b_osd_hook": True,
+        "mn103_stage5_still_hook": False,
+        "mn103_stage6_input_hook": True,
+        "description": "Stage 6: Full interactive GM-STORM1 shell (Q.MENU button/dial hook 0x4014e707/1a -> 0x40830d00 + live 16-bit ARGB4444 UI + live ISP LUT re-bake)",
     },
 }
 
@@ -703,6 +784,7 @@ def main() -> int:
         mn103_stage4a_sd_loader = bool(preset.get("mn103_stage4a_sd_loader", False))
         mn103_stage4b_osd_hook = bool(preset.get("mn103_stage4b_osd_hook", False))
         mn103_stage5_still_hook = bool(preset.get("mn103_stage5_still_hook", False))
+        mn103_stage6_input_hook = bool(preset.get("mn103_stage6_input_hook", False))
         patch_hooks = False
     else:
         selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
@@ -712,6 +794,7 @@ def main() -> int:
         mn103_stage4a_sd_loader = False
         mn103_stage4b_osd_hook = False
         mn103_stage5_still_hook = False
+        mn103_stage6_input_hook = False
         patch_hooks = args.patch_hooks
     build_firmware(
         args.out_dir,
@@ -724,6 +807,7 @@ def main() -> int:
         mn103_stage4a_sd_loader=mn103_stage4a_sd_loader,
         mn103_stage4b_osd_hook=mn103_stage4b_osd_hook,
         mn103_stage5_still_hook=mn103_stage5_still_hook,
+        mn103_stage6_input_hook=mn103_stage6_input_hook,
     )
     return 0
 

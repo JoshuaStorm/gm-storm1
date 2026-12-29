@@ -769,6 +769,50 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertTrue(all(abs(u - 128) <= 8 for u in u_vals), f"Expected neutral U for TriX400, got {set(u_vals)}")
         self.assertTrue(all(abs(v - 128) <= 8 for v in v_vals), f"Expected neutral V for TriX400, got {set(v_vals)}")
 
+        # 6d. Stage 6: Interactive shell (Q.MENU opens right-half 16-bit ARGB4444 UI with
+        #     transparent left-half live view, DOWN updates live ISP bank 0, DISP closes cleanly).
+        fb16_arm = 0x34300000
+        fb16_mn103 = 0x14300000
+        fb16_w, fb16_h, fb16_stride = 720, 480, 720 * 2
+        # Point live "OSD1" descriptor (0x331FEC40) at 16-bit ARGB4444 framebuffer, Photo Style 1.
+        osd1_desc = struct.pack(
+            "<10I", 0x4F534431, 0, 6, fb16_mn103, fb16_stride, 0, 0, fb16_w, fb16_h, 1
+        )
+        mu.mem_write(0x331FEC40, osd1_desc)
+        # Simulate MN103 opening shell via GM1 Q.MENU (10), seq=1.
+        mu.mem_write(0x331FECC0, struct.pack("<IIII", 1, 10, 1, 0))
+        drawn_s6 = send_ipc12(10, 0)
+        self.assertGreater(drawn_s6, 10000, "Stage 6 open must render full right-half ARGB4444 UI")
+        # Left half must be transparent (0x0000) so live camera feed shows through; right half opaque.
+        row_mid = bytes(mu.mem_read(fb16_arm + 240 * fb16_stride, fb16_stride))
+        self.assertEqual(row_mid[: 350 * 2], bytes(350 * 2), "Left half must stay transparent for Live View")
+        self.assertTrue(any(b != 0 for b in row_mid[370 * 2 :]), "Right half must contain crisp ARGB4444 UI")
+
+        # Simulate DOWN (6) press (seq=2) -> selects next recipe and live-rebakes ISP bank 0
+        # (instant on cached default recipes, or after the 15-tick debounce for custom params).
+        bank0_before = bytes(mu.mem_read(0x331FB000, 2284))
+        mu.mem_write(0x331FECC0, struct.pack("<IIII", 1, 6, 2, 0))
+        drawn_s6_down = send_ipc12(10, 0)
+        self.assertGreater(drawn_s6_down, 10000)
+        for _ in range(15):
+            if bytes(mu.mem_read(0x331FB000, 2284)) != bank0_before:
+                break
+            send_ipc12(10, 0)
+        bank0_after = bytes(mu.mem_read(0x331FB000, 2284))
+        self.assertNotEqual(bank0_after, bank0_before, "Stage 6 DOWN must live-rebake active ISP bank 0")
+
+        # Simulate DOWN release (0x00020006, seq=3) -> ignored without moving cursor or re-baking!
+        mu.mem_write(0x331FECC0, struct.pack("<IIII", 1, 0x00020006, 3, 0))
+        self.assertEqual(send_ipc12(10, 0), 1)
+        self.assertEqual(bytes(mu.mem_read(0x331FB000, 2284)), bank0_after)
+
+        # Simulate DISP (9) key (seq=4) -> clears shell_active=0 and restores transparent OSD plane!
+        mu.mem_write(0x331FECC0, struct.pack("<IIII", 1, 9, 4, 0))
+        self.assertEqual(send_ipc12(10, 0), 0)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FECC0, 4))[0], 0)
+        row_mid_closed = bytes(mu.mem_read(fb16_arm + 240 * fb16_stride, fb16_stride))
+        self.assertEqual(row_mid_closed, bytes(fb16_stride), "Closing Stage 6 must clear OSD plane to transparent")
+
     def test_stage4a_task1_mailbox_poller_reloads_cfg_on_ckpt5(self) -> None:
         """Stage 4a Task 1 poller (`ipc_register_0x8013_poller` at 0x7fb0) in Unicorn:
         proves register(0x8013) -> stock 0x0000a040 (act_tsk(47)) -> os_sleep_ms(500) ->

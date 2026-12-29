@@ -1,0 +1,730 @@
+"""Coupled GNU AM33-2 (MN103) <-> Unicorn ARMv7-A co-simulation E2E tests.
+
+Executes the REAL patched GM1 v1.1 `00_program` + `02_program2` hooks on GNU GDB 16.3's
+official AM33-2 CPU simulator (`build/toolchain/mn103-sim/gdb-mn10300-build/gm5-mn103-sim-rtos_aliases`)
+and feeds the resulting shared SDRAM (`0xB31FEC40..0xB31FED00` -> `0x331FEC40..0x331FED00`)
+directly into the REAL compiled `build/gm1-payload.bin` running on Unicorn ARMv7-A.
+
+Skips cleanly if the local GNU AM33-2 simulator or decoded firmware images are not present.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "patcher"))
+import mn103_bridge  # type: ignore
+
+SIM_BIN = ROOT / "build" / "toolchain" / "mn103-sim" / "gdb-mn10300-build" / "gm5-mn103-sim-rtos_aliases"
+DECODED_DIR = ROOT / "build" / "gm1-v11-decoded"
+PROG_BIN = DECODED_DIR / "00_program.decoded.bin"
+PROG2_BIN = DECODED_DIR / "02_program2.decoded.bin"
+
+# AM33-2 GDB register indices (matches GNU sim/mn10300):
+REG_D0, REG_D1, REG_D2, REG_D3 = 0, 1, 2, 3
+REG_A0, REG_A1, REG_A2, REG_A3 = 4, 5, 6, 7
+REG_SP, REG_PC = 8, 9
+
+
+def run_am33_scenario(
+    prog_path: Path,
+    prog2_path: Path,
+    regs: dict[int, int],
+    stops: dict[int, str],
+    mem_writes: dict[int, bytes] | None = None,
+    dumps: dict[str, tuple[int, int]] | None = None,
+    budget: int = 20000,
+) -> tuple[dict, dict[str, bytes]]:
+    with tempfile.TemporaryDirectory(prefix="gm1-am33-cosim-") as td:
+        tmp = Path(td)
+        lines = [
+            "MAP 0x40000000 0x00880000",
+            f"LOAD 0x40000000 {prog_path}",
+            "MAP 0x7BC00000 0x00360000",
+            f"LOAD 0x7BC00000 {prog2_path}",
+            "MAP 0x70000000 0x01000000",
+            "MAP 0xB31F0000 0x00010000",
+        ]
+        for addr, data in (mem_writes or {}).items():
+            lines.append(f"BYTES 0x{addr:08x} {data.hex()}")
+        for idx, val in regs.items():
+            lines.append(f"REG {idx} 0x{val:08x}")
+        for pc_addr, label in stops.items():
+            lines.append(f"STOP 0x{pc_addr:08x} {label}")
+        lines.append("MODE fast")
+        lines.append(f"BUDGET {budget}")
+        lines.append("RUN")
+        dump_paths: dict[str, Path] = {}
+        for name, (addr, size) in (dumps or {}).items():
+            dp = tmp / f"{name}.bin"
+            dump_paths[name] = dp
+            lines.append(f"DUMP 0x{addr:08x} 0x{size:x} {dp}")
+        proto = tmp / "scenario.txt"
+        proto.write_text("\n".join(lines) + "\n")
+        out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+        result = json.loads(out.strip().splitlines()[-1])
+        dumped = {name: path.read_bytes() for name, path in dump_paths.items()}
+        return result, dumped
+
+
+@unittest.skipUnless(
+    SIM_BIN.is_file() and PROG_BIN.is_file() and PROG2_BIN.is_file(),
+    "Requires GNU AM33-2 simulator (build/toolchain/mn103-sim) and decoded GM1 v1.1 images",
+)
+class TestMn103ArmCosim(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory(prefix="gm1-cosim-imgs-")
+        tmp = Path(cls._tmp.name)
+        prog = bytearray(PROG_BIN.read_bytes()[:0x880000])
+        prog2 = bytearray(PROG2_BIN.read_bytes())
+
+        # Install Stage 3b ISP LUT bridge at 0x40830000
+        s3b_stub = mn103_bridge.encode_mn103_stage3b_photo_style_bridge()
+        off_s3b = mn103_bridge.MN103_BRIDGE_ADDR - 0x40000000
+        prog[off_s3b : off_s3b + len(s3b_stub)] = s3b_stub
+
+        # Install Stage 4b OSD + draw/swap/flip hooks at 0x40830800
+        osd_stub = mn103_bridge.encode_mn103_stage4b_osd_hook()
+        off_osd = mn103_bridge.MN103_STAGE4B_OSD_ADDR - 0x40000000
+        prog[off_osd : off_osd + len(osd_stub)] = osd_stub
+
+        for site, target in (
+            (mn103_bridge.MN103_OSD_CALLER1_SITE, mn103_bridge.MN103_STAGE4B_OSD_ADDR),
+            (
+                mn103_bridge.MN103_OSD_CALLER2_SITE,
+                mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_ENTRY2_OFF,
+            ),
+            (
+                mn103_bridge.MN103_OSD_FLIP1_SITE,
+                mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_FLIP1_OFF,
+            ),
+            (
+                mn103_bridge.MN103_OSD_FLIP2_SITE,
+                mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_FLIP2_OFF,
+            ),
+        ):
+            off = site - 0x7BC00000
+            prog2[off : off + 7] = mn103_bridge.encode_mn103_jmp7_nop2(site, target)
+
+        for site, target in (
+            (
+                mn103_bridge.MN103_OSD_DRAW_SITE,
+                mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_DRAW_OFF,
+            ),
+            (
+                mn103_bridge.MN103_OSD_SWAP_SITE,
+                mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_SWAP_OFF,
+            ),
+        ):
+            off = site - 0x7BC00000
+            prog2[off : off + 5] = mn103_bridge.encode_mn103_jmp5(site, target)
+
+        # Install Stage 6 input hook at 0x40830D00
+        s6_stub = mn103_bridge.encode_mn103_stage6_input_hook()
+        off_s6 = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
+        prog[off_s6 : off_s6 + len(s6_stub)] = s6_stub
+        for site, target in (
+            (mn103_bridge.MN103_KEY_SITE1, mn103_bridge.MN103_STAGE6_INPUT_ADDR),
+            (
+                mn103_bridge.MN103_KEY_SITE2,
+                mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_ENTRY2_OFF,
+            ),
+        ):
+            off = site - 0x40000000
+            prog[off : off + 7] = mn103_bridge.encode_mn103_jmp5(site, target) + b"\xcb\xcb"
+
+        cls.prog_path = tmp / "00_program_stage6.bin"
+        cls.prog2_path = tmp / "02_program2_stage6.bin"
+        cls.prog_path.write_bytes(prog)
+        cls.prog2_path.write_bytes(prog2)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def test_stage6_input_hook_real_am33_cpu(self) -> None:
+        """Real AM33-2 execution of 0x4014e707 -> 0x40830D00:
+        - Style 0 + Q.MENU (10): passes through to 0x400fa5cb with exact d0/d1/a0.
+        - Style 1 + Q.MENU (10): swallowed (skips 0x400fa5cb -> 0x4014e70e), sets shell_active=1.
+        - Style 1 + shell_active=1 + DOWN (6): swallowed, updates key_code=6 & key_seq=2."""
+        base_regs = {
+            REG_D0: 0x0F000002,
+            REG_D1: 10,  # GM1 Q.MENU
+            REG_A0: 0,
+            REG_SP: 0x700F0000,
+            REG_PC: mn103_bridge.MN103_KEY_SITE1,
+        }
+        stops = {
+            mn103_bridge.MN103_KEY_DISPATCH_TARGET: "reached_stock_router",
+            mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed_to_ret",
+        }
+
+        # 1. Style 0 -> must pass through to stock 0x400fa5cb with intact d0/d1/a0!
+        res0, d0 = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            base_regs,
+            stops,
+            mem_writes={0x70101252: b"\x00", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+        )
+        self.assertEqual(res0["stop"], "reached_stock_router")
+        self.assertEqual(int(res0["registers"][REG_D0], 16), 0x0F000002)
+        self.assertEqual(int(res0["registers"][REG_D1], 16), 10)
+        self.assertEqual(struct.unpack("<4I", d0["mbox"]), (0, 0, 0, 0))
+
+        # 2. Style 1 + Q.MENU (10) -> must swallow and open GM-STORM1 shell!
+        res1, d1 = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            base_regs,
+            stops,
+            mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+        )
+        self.assertEqual(res1["stop"], "swallowed_to_ret")
+        self.assertEqual(int(res1["registers"][REG_D0], 16), 0)
+        self.assertEqual(struct.unpack("<4I", d1["mbox"]), (1, 10, 1, 10))
+
+        # Case 3b: Release event (0x0002_000A) while open -> swallowed, does NOT clobber key_code or key_seq!
+        res_rel, d_rel = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {
+                REG_D0: 0x0F000002,
+                REG_D1: 0x0002000A,
+                REG_A0: 0,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_KEY_SITE1,
+            },
+            {
+                mn103_bridge.MN103_KEY_DISPATCH_TARGET: "passthrough",
+                mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed",
+            },
+            mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: d1["mbox"]},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+        )
+        self.assertEqual(res_rel["stop"], "swallowed")
+        self.assertEqual(struct.unpack("<4I", d_rel["mbox"]), (1, 10, 1, 10))
+
+        # 3. shell_active=1 + DOWN (6) -> must swallow and advance key_seq to 2!
+        res2, d2 = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {**base_regs, REG_D1: 6},
+            stops,
+            mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: d1["mbox"]},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 20)},
+        )
+        self.assertEqual(res2["stop"], "swallowed_to_ret")
+        self.assertEqual(struct.unpack("<5I", d2["mbox"]), (1, 6, 2, 10, 6))
+
+    def test_stage6_osd_draw_swap_flip_suppression_real_am33_cpu(self) -> None:
+        """Real AM33-2 execution proves:
+        - shell_active=0: draw (0x7bd25f9a) calls 0x7bd26058, swap (0x7bd25fb3) calls 0x7bd26e17,
+          and flip (0x7bd26e9f) updates OSD1.src_addr ONLY for plane 6 (not plane 18/19/20).
+        - shell_active=1: ALL THREE are skipped cleanly so stock UI cannot touch the LCD!"""
+        # A. Draw gate (0x7bd25f9a -> 0x7bd26058)
+        for shell_active, expected_stop in ((0, "stock_draw"), (1, "skipped_draw")):
+            res, _ = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_DRAW_SITE},
+                {
+                    mn103_bridge.MN103_OSD_DRAW_TARGET: "stock_draw",
+                    mn103_bridge.MN103_OSD_DRAW_RETURN: "skipped_draw",
+                },
+                mem_writes={
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", shell_active),
+                },
+            )
+            self.assertEqual(res["stop"], expected_stop, f"draw gate shell_active={shell_active}")
+
+        # B. Swap gate (0x7bd25fb3 -> 0x7bd26e17)
+        for shell_active, expected_stop in ((0, "stock_swap"), (1, "skipped_swap")):
+            res, _ = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_SWAP_SITE},
+                {
+                    mn103_bridge.MN103_OSD_SWAP_TARGET: "stock_swap",
+                    mn103_bridge.MN103_OSD_SWAP_RETURN: "skipped_swap",
+                },
+                mem_writes={
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", shell_active),
+                },
+            )
+            self.assertEqual(res["stop"], expected_stop, f"swap gate shell_active={shell_active}")
+
+        # C. Flip gate (0x7bd26e9f -> 0x7bce19c2): plane 6 updates 0xB31FEC4C, plane 18 does NOT
+        res_p6, d_p6 = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {
+                REG_D0: 0,
+                REG_D1: 6,
+                REG_A1: 0x14400000,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_OSD_FLIP1_SITE,
+            },
+            {
+                mn103_bridge.MN103_AVIO_CHANGE_GFX_ADDR: "stock_flip",
+                mn103_bridge.MN103_OSD_FLIP1_RETURN: "skipped_flip",
+            },
+            mem_writes={
+                mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", 0),
+                mn103_bridge.MN103_STAGE4B_OSD_DESC + 12: struct.pack("<I", 0x11111111),
+            },
+            dumps={"src": (mn103_bridge.MN103_STAGE4B_OSD_DESC + 12, 4)},
+        )
+        self.assertEqual(res_p6["stop"], "stock_flip")
+        self.assertEqual(struct.unpack("<I", d_p6["src"])[0], 0x14400000)
+
+        res_p18, d_p18 = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {
+                REG_D0: 0,
+                REG_D1: 18,
+                REG_A1: 0x14499999,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_OSD_FLIP1_SITE,
+            },
+            {
+                mn103_bridge.MN103_AVIO_CHANGE_GFX_ADDR: "stock_flip",
+                mn103_bridge.MN103_OSD_FLIP1_RETURN: "skipped_flip",
+            },
+            mem_writes={
+                mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", 0),
+                mn103_bridge.MN103_STAGE4B_OSD_DESC + 12: struct.pack("<I", 0x14400000),
+            },
+            dumps={"src": (mn103_bridge.MN103_STAGE4B_OSD_DESC + 12, 4)},
+        )
+        self.assertEqual(res_p18["stop"], "stock_flip")
+        self.assertEqual(struct.unpack("<I", d_p18["src"])[0], 0x14400000)
+
+    def test_coupled_am33_to_arm_unicorn_stage6_roundtrip(self) -> None:
+        """Full dual-CPU co-simulation: GNU AM33-2 (MN103) -> shared SDRAM -> Unicorn ARMv7-A -> AM33-2.
+        1. AM33-2 executes 0x7bd263d8 (SetGfxDisplaySource) -> writes 'OSD1' at 0xB31FEC40.
+        2. AM33-2 executes 0x4014e707 (Q.MENU=10, Style 1) -> swallows key, sets shell_active=1.
+        3. Unicorn ARMv7-A ingests exact AM33-2 SDRAM bytes -> renders GM-STORM1 UI to 0x34300000.
+        4. AM33-2 executes 0x4014e707 (DISP=9) -> Unicorn closes shell (shell_active=0, clears OSD).
+        5. AM33-2 ingests ARM's shell_active=0 -> confirms stock draw (0x7bd25f9a) immediately resumes."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+
+        from unicorn import UC_ARCH_ARM, UC_MODE_ARM, Uc
+        from unicorn.arm_const import (
+            UC_ARM_REG_C1_C0_2,
+            UC_ARM_REG_FPEXC,
+            UC_ARM_REG_LR,
+            UC_ARM_REG_R0,
+            UC_ARM_REG_R1,
+            UC_ARM_REG_SP,
+        )
+
+        # Step 1: AM33-2 runs SetGfxDisplaySource hook at 0x7bd263d8 (output=0, plane=6, fb=0x14300000, 720x480x4)
+        desc_addr = 0x700F1000
+        desc_bytes = struct.pack("<8I", 0, 6, 0x14300000, 720 * 4, 0, 0, 720, 480)
+        res_osd, d_osd = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {REG_A0: desc_addr, REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_CALLER1_SITE},
+            {mn103_bridge.MN103_AVIO_SET_GFX_SOURCE: "reached_avio"},
+            mem_writes={
+                desc_addr: desc_bytes,
+                0x70101252: b"\x01",
+                mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16),
+            },
+            dumps={"osd1": (mn103_bridge.MN103_STAGE4B_OSD_DESC, 40)},
+        )
+        self.assertEqual(res_osd["stop"], "reached_avio")
+        self.assertEqual(struct.unpack_from("<I", d_osd["osd1"], 0)[0], mn103_bridge.STAGE4B_OSD_MAGIC)
+
+        # Step 2: AM33-2 runs Q.MENU (10) press in Style 1 -> swallows and populates 0xB31FECC0
+        res_q, d_q = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {
+                REG_D0: 0x0F000002,
+                REG_D1: 10,
+                REG_A0: 0,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_KEY_SITE1,
+            },
+            {
+                mn103_bridge.MN103_KEY_DISPATCH_TARGET: "stock_router",
+                mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed",
+            },
+            mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+        )
+        self.assertEqual(res_q["stop"], "swallowed")
+
+        # Step 3: Boot Unicorn ARMv7-A with real gm1-payload.bin + exact AM33-2 SDRAM state
+        payload = payload_bin.read_bytes()
+        mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        mu.mem_map(0x00000000, 0x00400000)  # stock cache stubs + CODE_CAVE at 0x002d2000
+        mu.mem_map(0x33100000, 0x00100000)  # LUT_ARENA + shared mailboxes
+        mu.mem_map(0x34300000, 0x00200000)  # live 720x480x4 OSD framebuffer
+        mu.mem_map(0x00400000, 0x00020000)  # stack
+        # Stub stock Thumb L1+L2 invalidate (0x00030ac8) & clean-inv (0x00030af2) as `bx lr`
+        mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+        mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
+        mu.mem_write(0x002D2000, payload)
+        # Enable VFP/NEON
+        mu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)
+        mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
+
+        cold_start_fn = struct.unpack_from("<I", payload, 30 * 4)[0]
+        ipc_dispatch_fn = struct.unpack_from("<I", payload, 44 * 4)[0]
+        sentinel = 0x003FFFF0
+
+        def call_arm(fn_addr: int, r0: int = 0, r1: int = 0) -> int:
+            mu.reg_write(UC_ARM_REG_SP, 0x0041F000)
+            mu.reg_write(UC_ARM_REG_LR, sentinel)
+            mu.reg_write(UC_ARM_REG_R0, r0)
+            mu.reg_write(UC_ARM_REG_R1, r1)
+            mu.emu_start(fn_addr, sentinel)
+            return mu.reg_read(UC_ARM_REG_R0)
+
+        self.assertEqual(call_arm(cold_start_fn), 0x53545231)
+        # Load verbatim AM33-2 SDRAM outputs into ARM cached view (0x331FEC40 / 0x331FECC0)
+        mu.mem_write(0x331FEC40, d_osd["osd1"])
+        mu.mem_write(0x331FECC0, d_q["mbox"])
+        drawn = call_arm(ipc_dispatch_fn, 10, 0)  # IPC_CMD_STAGE6_STEP
+        self.assertGreater(drawn, 10000)
+        mid_row = bytes(mu.mem_read(0x34300000 + 240 * 720 * 4, 720 * 4))
+        self.assertEqual(
+            mid_row[: 350 * 4],
+            b"\x00" * (350 * 4),
+            "Left half must remain untouched so Panasonic's own Live View stays transparent",
+        )
+        self.assertTrue(any(b != 0 for b in mid_row[370 * 4 :]), "Right half must render UI")
+
+        # Step 4: AM33-2 runs DISP (9) press -> Unicorn closes shell & clears framebuffer
+        res_disp, d_disp = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {
+                REG_D0: 0x0F000002,
+                REG_D1: 9,
+                REG_A0: 0,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_KEY_SITE1,
+            },
+            {mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed"},
+            mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: d_q["mbox"]},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+        )
+        self.assertEqual(res_disp["stop"], "swallowed")
+        mu.mem_write(0x331FECC0, d_disp["mbox"])
+        self.assertEqual(call_arm(ipc_dispatch_fn, 10, 0), 0)
+        arm_mbox_after_close = bytes(mu.mem_read(0x331FECC0, 16))
+        self.assertEqual(struct.unpack_from("<I", arm_mbox_after_close, 0)[0], 0)
+
+        # Step 5: Feed ARM's cleared shell_active=0 back into AM33-2 -> stock draw resumes!
+        res_resume, _ = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_DRAW_SITE},
+            {
+                mn103_bridge.MN103_OSD_DRAW_TARGET: "stock_draw_resumed",
+                mn103_bridge.MN103_OSD_DRAW_RETURN: "still_skipped",
+            },
+            mem_writes={mn103_bridge.MN103_STAGE6_INPUT_MBOX: arm_mbox_after_close},
+        )
+        self.assertEqual(res_resume["stop"], "stock_draw_resumed")
+
+    def test_zero_visual_snow_idle_and_a8i8_clut_palette_guard_cosim(self) -> None:
+        """Guards against BOTH regressions we saw on physical GM1 silicon:
+        1. Idle visual snow: once GM-STORM1 is open, 10 idle ARM ticks + 5 stock AM33-2
+           draw/swap ticks must produce ZERO framebuffer mutations (fb_after == fb_before).
+        2. Format 23 A8I8 pixel safety: in 16-bit mode (stride=720*2), every non-zero pixel
+           must use ONLY silicon-verified CLUT indices {0x00, 0x0F, 0x1F, 0xB0, 0xE0, 0xFF}.
+        3. Live ISP bank handoff: DOWN + MENU/SET + RIGHT in Stage 6 re-bakes 0x331FB000
+           and real AM33-2 Stage 3b bridge (0x40830000) selects it for Photo Style 1 while
+           keeping Standard (0) 100% stock."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+
+        from unicorn import UC_ARCH_ARM, UC_MODE_ARM, Uc
+        from unicorn.arm_const import (
+            UC_ARM_REG_C1_C0_2,
+            UC_ARM_REG_FPEXC,
+            UC_ARM_REG_LR,
+            UC_ARM_REG_R0,
+            UC_ARM_REG_R1,
+            UC_ARM_REG_SP,
+        )
+
+        # 1. Boot ARMv7-A payload in Unicorn
+        payload = payload_bin.read_bytes()
+        mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        mu.mem_map(0x00000000, 0x00400000)
+        mu.mem_map(0x33100000, 0x00100000)
+        mu.mem_map(0x34300000, 0x00200000)
+        mu.mem_map(0x00400000, 0x00020000)
+        mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+        mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
+        mu.mem_write(0x002D2000, payload)
+        mu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)
+        mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
+
+        cold_start_fn = struct.unpack_from("<I", payload, 30 * 4)[0]
+        ipc_dispatch_fn = struct.unpack_from("<I", payload, 44 * 4)[0]
+        sentinel = 0x003FFFF0
+
+        def call_arm(fn_addr: int, r0: int = 0, r1: int = 0) -> int:
+            mu.reg_write(UC_ARM_REG_SP, 0x0041F000)
+            mu.reg_write(UC_ARM_REG_LR, sentinel)
+            mu.reg_write(UC_ARM_REG_R0, r0)
+            mu.reg_write(UC_ARM_REG_R1, r1)
+            mu.emu_start(fn_addr, sentinel)
+            return mu.reg_read(UC_ARM_REG_R0)
+
+        self.assertEqual(call_arm(cold_start_fn), 0x53545231)
+
+        # 2. Configure 16-bit format 23 (A8I8) OSD1 descriptor (720x480, stride=1440) via AM33-2
+        desc_addr = 0x700F1000
+        desc_bytes = struct.pack("<8I", 0, 6, 0x14300000, 720 * 2, 0, 0, 720, 480)
+        _, d_osd = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {REG_A0: desc_addr, REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_CALLER1_SITE},
+            {mn103_bridge.MN103_AVIO_SET_GFX_SOURCE: "reached_avio"},
+            mem_writes={desc_addr: desc_bytes, 0x70101252: b"\x01"},
+            dumps={"osd1": (mn103_bridge.MN103_STAGE4B_OSD_DESC, 40)},
+        )
+        mu.mem_write(0x331FEC40, d_osd["osd1"])
+
+        # 3. Open GM-STORM1 shell via AM33-2 Q.MENU (10) -> ARM renders 16-bit A8I8 UI
+        _, d_q = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {
+                REG_D0: 0x0F000002,
+                REG_D1: 10,
+                REG_A0: 0,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_KEY_SITE1,
+            },
+            {mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed"},
+            mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+        )
+        mu.mem_write(0x331FECC0, d_q["mbox"])
+        drawn = call_arm(ipc_dispatch_fn, 10, 0)
+        self.assertGreater(drawn, 10000)
+
+        # Verify every non-transparent 16-bit pixel uses ONLY silicon-verified A8I8 CLUT indices!
+        fb_snap = bytes(mu.mem_read(0x34300000, 720 * 480 * 2))
+        verified_clut = {0x00, 0x0F, 0x1F, 0xB0, 0xE0, 0xFF}
+        used_clut: set[int] = set()
+        for px in struct.iter_unpack("<H", fb_snap):
+            v = px[0]
+            if v != 0:
+                used_clut.add(v & 0xFF)
+        self.assertTrue(
+            used_clut.issubset(verified_clut),
+            f"Unverified CLUT indices written to 16-bit OSD: {sorted(hex(c) for c in used_clut - verified_clut)}",
+        )
+        self.assertIn(0xE0, used_clut, "Expected dark charcoal panel (0xE0)")
+        self.assertIn(0xFF, used_clut, "Expected crisp white text (0xFF)")
+        self.assertIn(0xB0, used_clut, "Expected amber highlight (0xB0)")
+
+        # 4. Zero-visual-snow idle guard: 10 idle ARM ticks must NOT re-draw or mutate a single byte!
+        for _ in range(10):
+            self.assertEqual(call_arm(ipc_dispatch_fn, 10, 0), 1)
+        self.assertEqual(
+            bytes(mu.mem_read(0x34300000, 720 * 480 * 2)),
+            fb_snap,
+            "Idle Stage 6 ticks must not redraw/mutate the live OSD framebuffer (prevents visual snow!)",
+        )
+
+        # 5. Live ISP bank handoff: DOWN (6) via AM33-2 -> ARM re-bakes 0x331FB000 ->
+        #    AM33-2 Stage 3b bridge (0x40830000) selects 0xB31FB000 on Style 1 & stock on Style 0!
+        bank0_before = bytes(mu.mem_read(0x331FB000, 2284))
+        _, d_down = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {
+                REG_D0: 0x0F000002,
+                REG_D1: 6,
+                REG_A0: 0,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_KEY_SITE1,
+            },
+            {mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed"},
+            mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: d_q["mbox"]},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+        )
+        mu.mem_write(0x331FECC0, d_down["mbox"])
+        self.assertGreater(call_arm(ipc_dispatch_fn, 10, 0), 10000)
+        bank0_after = bytes(mu.mem_read(0x331FB000, 2284))
+        self.assertNotEqual(bank0_after, bank0_before)
+
+        # 5. Real GM1 hardware button scanner (0x4021588f, bit 0x80 = Q.MENU) ->
+        #    0x4014e6fa -> 0x4014e707 -> Stage 6 hook (0x40830D00) -> swallows & opens shell!
+        gpio_addr = 0x700F2000
+        sp_addr = 0x700F0000
+        res_scan, d_scan = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {REG_SP: sp_addr, REG_PC: 0x4021588F},
+            {
+                mn103_bridge.MN103_KEY_DISPATCH_TARGET: "reached_stock_router",
+                0x402158A1: "scanner_finished_qmenu",
+            },
+            mem_writes={
+                sp_addr + 4: struct.pack("<I", gpio_addr),
+                gpio_addr: struct.pack("<I", 0x80),  # bit 7 = GM1 Q.MENU hardware button!
+                0x70101252: b"\x01",
+                mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16),
+            },
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+        )
+        self.assertEqual(res_scan["stop"], "scanner_finished_qmenu")
+        self.assertEqual(struct.unpack("<4I", d_scan["mbox"]), (1, 10, 1, 10))
+
+    def test_full_gm1_dual_cpu_machine_all_buttons_cfg_and_stock_fallback(self) -> None:
+        """Exercises tools/cosim/gm1_cosim.py (`Gm1DualCpuMachine`) end-to-end:
+        - Standard (0): Q.MENU passes straight through to stock router (0 OSD pixels).
+        - Vivid (1) + Stage 4a STORM1.CFG reload -> Q.MENU -> DOWN -> SET (Editor) ->
+          RIGHT -> DIAL_CW -> DIAL_CCW -> Q.MENU (Back) -> DISP (Close), verifying every
+          physical button through Panasonic's unmodified GPIO scanner, live ISP bank updates,
+          zero idle visual snow, and clean stock resumption."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+        import make_storm1_cfg  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=2)
+        try:
+            # 1. Standard (0) must be 100% stock passthrough on Q.MENU
+            mach.photo_style = 0
+            mach.publish_osd_descriptor()
+            r0 = mach.press_gpio("qmenu")
+            self.assertEqual(r0["am33_stop"], "stock_passthrough")
+            self.assertEqual(r0["shell_active"], 0)
+
+            # 2. Switch to Vivid (1) and load a custom STORM1.CFG (Stage 4a)
+            mach.photo_style = 1
+            mach.publish_osd_descriptor()
+            cfg = make_storm1_cfg.encode_storm1_cfg(
+                [
+                    make_storm1_cfg.SlotSpec(lut_index=10, contrast=5),  # TriX400
+                    make_storm1_cfg.SlotSpec(lut_index=1),
+                    make_storm1_cfg.SlotSpec(lut_index=14),
+                    make_storm1_cfg.SlotSpec(lut_index=3),
+                    make_storm1_cfg.SlotSpec(lut_index=4),
+                ],
+                active_slot=0,
+            )
+            self.assertEqual(mach.load_storm1_cfg(cfg), 0)
+
+            # 3. Full interactive hardware button journey through Panasonic's real GPIO scanner
+            for btn in ("qmenu", "down", "up", "set", "right", "left", "dial_cw", "dial_ccw", "qmenu"):
+                step = mach.press_gpio(btn)
+                self.assertEqual(step["am33_stop"], "swallowed_by_gm_storm1", f"{btn} must swallow")
+                self.assertEqual(step["shell_active"], 1, f"shell must stay open on {btn}")
+                self.assertGreater(step["arm_drawn"], 10000, f"ARM must render UI on {btn}")
+                idle = mach.tick_vsync_idle()
+                self.assertTrue(idle["fb_unchanged"], f"Zero visual snow after {btn}")
+                self.assertEqual(idle["draw_stop"], "suppressed")
+                self.assertEqual(idle["swap_stop"], "suppressed")
+
+            # 4. Close via DISP -> shell_active=0, transparent OSD, stock draw & swap resume!
+            close_step = mach.press_gpio("disp")
+            self.assertEqual(close_step["shell_active"], 0)
+            self.assertEqual(close_step["arm_drawn"], 0)
+            idle_after = mach.tick_vsync_idle()
+            self.assertEqual(idle_after["draw_stop"], "stock_draw")
+            self.assertEqual(idle_after["swap_stop"], "stock_swap")
+
+            # 5. Strict Cortex-A9 L1 + UniPhier L2 cache-coherency assertion: ZERO violations!
+            self.assertGreater(mach.cache.inv_count, 0)
+            self.assertGreater(mach.cache.cln_count, 0)
+            self.assertEqual(
+                mach.cache.violations,
+                [],
+                f"Detected real L1/L2 cache coherency violations: {mach.cache.violations}",
+            )
+
+            # 6. Negative self-test: prove CacheCoherencyMonitor catches both missing inv & missing cln!
+            mon = gm1_cosim.CacheCoherencyMonitor()
+            mon.mark_mn103_write(0x331FECC0, 16)
+            mon.on_arm_mem_access(is_write=False, addr=0x331FECC0, size=4, pc=0x002D2100)
+            self.assertEqual(len(mon.violations), 1)
+            self.assertEqual(mon.violations[0]["kind"], "arm_read_stale")
+            mon.on_arm_mem_access(is_write=True, addr=0x34300000, size=4, pc=0x002D2200)
+            mon.check_dma_read("lcdif_osd_dma", 0x34300000, 64)
+            self.assertEqual(len(mon.violations), 2)
+            self.assertEqual(mon.violations[1]["kind"], "dma_read_dirty")
+        finally:
+            mach.close()
+
+    def test_double_buffered_osd_flip_release_and_debounced_bake_cosim(self) -> None:
+        """Models real GM1 silicon double-buffering (Buffer A 0x14300000 / Buffer B 0x14460000),
+        key-release non-clobbering (0x0002_xxxx), and 150 ms debounced ISP LUT bake."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            # 1. While closed, stock plane-6 flip moves display to Buffer B (0x14460000),
+            #    while sub-plane 20 must NOT overwrite OSD1.src_addr.
+            flip_b = mach.flip_stock_osd_buffer(plane=6)
+            self.assertEqual(flip_b["stop"], "flipped")
+            self.assertEqual(flip_b["active_fb_mn103"], "0x14460000")
+            self.assertEqual(flip_b["osd1_src_addr"], "0x14460000")
+
+            flip_sub = mach.flip_stock_osd_buffer(plane=20)
+            self.assertEqual(flip_sub["stop"], "flipped")
+            self.assertEqual(flip_sub["osd1_src_addr"], "0x14460000")
+
+            # 2. Press + release Q.MENU -> renders into Buffer B (0x34460000), release swallowed
+            #    without advancing key_seq, and subsequent stock flips are suppressed!
+            q = mach.press_and_release_gpio("qmenu")
+            self.assertEqual(q["shell_active"], 1)
+            self.assertEqual(q["release_stop"], "swallowed_by_gm_storm1")
+            self.assertEqual(q["key_seq_after_release"], q["key_seq"])
+            self.assertGreater(q["arm_drawn"], 10000)
+
+            fb_b = mach.read_osd_fb()
+            self.assertTrue(any(b != 0 for b in fb_b), "Buffer B must contain rendered Stage 6 UI")
+            fb_a = bytes(mach.mu.mem_read(0x34300000, mach.h * mach.stride))
+            self.assertEqual(fb_a, bytes(len(fb_a)), "Inactive Buffer A must remain untouched")
+
+            sup = mach.flip_stock_osd_buffer(plane=6)
+            self.assertEqual(sup["stop"], "suppressed")
+            self.assertEqual(sup["active_fb_mn103"], "0x14460000")
+
+            # 3. Spin rear dial CW (press + release) onto an uncached recipe, then advance 16 idle
+            #    ticks to prove the 150 ms debounced bake commits cleanly with 0 cache violations.
+            bank_before = mach.read_isp_bank(0)
+            for _ in range(3):
+                r = mach.press_and_release_gpio("dial_cw")
+                self.assertEqual(r["release_stop"], "swallowed_by_gm_storm1")
+                self.assertEqual(r["key_seq_after_release"], r["key_seq"])
+            mach.advance_idle_ticks(16)
+            self.assertNotEqual(mach.read_isp_bank(0), bank_before)
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -66,6 +66,18 @@ class TestPerfPlot(unittest.TestCase):
         self.assertTrue(i1 < i2 < i3)
         self.assertNotIn("&amp;amp;", svg)
 
+    def test_renders_valid_ui_latency_svg(self) -> None:
+        import plot_ui_latency  # type: ignore
+
+        entries = plot_perf_log.parse_perf_log(ROOT / "notes" / "PERF_LOG.md")
+        svg = plot_ui_latency.render_ui_latency_svg(entries)
+        root = ET.fromstring(svg)
+        self.assertTrue(root.tag.endswith("svg"))
+        self.assertIn("100 ms budget", svg)
+        self.assertIn("Open Quick Menu (Q.MENU)", svg)
+        self.assertIn("Rapid 4x rear-dial burst", svg)
+        self.assertNotIn("&amp;amp;", svg)
+
 
 if __name__ == "__main__":
     unittest.main()

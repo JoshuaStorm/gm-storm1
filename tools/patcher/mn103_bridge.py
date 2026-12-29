@@ -415,6 +415,7 @@ MN103_NATIVE_FILE_OPEN = 0x40246E3A      # a0=path, a1=mode, call [d2,d3]=0xC0, 
 MN103_NATIVE_FILE_CLOSE = 0x40246EAC     # a0=handle, call [d2]=0x80, 8 -> d0=status
 MN103_NATIVE_FILE_READ = 0x40246EC8      # a0=dst, a1=handle, d0=len, call [a2]=0x20, 20 -> d0=read
 MN103_NATIVE_FILE_SIZE = 0x40246F28      # a0=handle, call []=0x00, 8 -> d0=size
+MN103_NATIVE_FS_WRITE = 0x7BDB0618       # a0=handle, a1=src, d0=len, d1=0, (4,sp)=&written, (8,sp)=0, call [d2,a2],84
 
 IPC_CMD_RELOAD_STAGE3B_CONFIG = 8
 MN103_STAGE4A_CFG_BUF = 0xB31FEA00       # 512 B (disjoint from 0xB31FB000..E600 & 0xB31FF000)
@@ -431,6 +432,7 @@ def encode_mn103_jmp7_nop2(site_addr: int, target_addr: int) -> bytes:
 
 def encode_mn103_stage4a_sd_config_loader(
     base_addr: int = MN103_STAGE4A_LOADER_ADDR,
+    dump_osd_telemetry: bool = False,
 ) -> bytes:
     """Encode Stage 4a MN103 Task 9 Receive hook (``0x402458D0``): after stock Receive
     returns, retries loading 8.3 ``A:\\STORM1.CFG`` (512 B) into ``0xB31FEA00`` up to 16
@@ -574,11 +576,62 @@ def encode_mn103_stage4a_sd_config_loader(
     emit(b"\x95\x00")                                             # mov 0, a1 (non-blocking)
     emit(_call_rel32(pc(), MN103_IPC_SEND, 0xF0, 24))
     emit(b"\xa0\x00")                                             # cmp 0, d0
-    emit_br8(0xC0, "done")                                        # blt done (ipc_send < 0 -> stay at ckpt 4)
+    emit_skip_bra16(0xC2, "done")                                 # bge +5; bra16 done (if ipc_send < 0)
     emit_ckpt(5)                                                  # ckpt 5: ipc_send succeeded!
     emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4A_TRIES))    # mov 0xB31FF00C, a0
     emit(b"\x80\x01\x60")                                         # mov 1, d0; mov d0, (a0) (done!)
-    emit_br8(0xCA, "done")                                        # bra done
+    if dump_osd_telemetry:
+        # One-shot hardware telemetry dump to A:\STORM1.DMP (64 B header + 4,096 B live stock OSD pixels):
+        # 1. Copy 10 words (40 B) of OSD1 (0xB31FEC40..67) into sp + 64..103
+        emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4B_OSD_DESC))  # mov 0xB31FEC40, a0
+        emit(b"\x3d\x21\x40")                                     # mov sp, a1; add 64, a1
+        emit(b"\x85\x0a")                                         # mov 10, d1
+        label("dmp_copy_osd1")
+        emit(b"\x70\x61\x50\x51")                                 # mov (a0),d0; mov d0,(a1); inc4 a0; inc4 a1
+        emit(b"\x29\xff")                                         # add -1, d1
+        emit_br8(0xC9, "dmp_copy_osd1")                           # bne dmp_copy_osd1
+        # 2. Append live display globals: *(u16*)(0x7092ebec) [bpp], *(0x7092dc7c), *(0x7092dcb8),
+        #    and 3 words of Stage 6 mbox (0xB31FECC0..CB) into sp + 104..127 (total 64 B!)
+        emit(b"\xfc\xac" + struct.pack("<I", 0x7092EBEC))         # movhu (0x7092ebec), d0
+        emit(b"\x61\x51")                                         # mov d0, (a1); inc4 a1
+        emit(b"\xfc\xa4" + struct.pack("<I", 0x7092DC7C))         # mov (0x7092dc7c), d0
+        emit(b"\x61\x51")                                         # mov d0, (a1); inc4 a1
+        emit(b"\xfc\xa4" + struct.pack("<I", 0x7092DCB8))         # mov (0x7092dcb8), d0
+        emit(b"\x61\x51")                                         # mov d0, (a1); inc4 a1
+        emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))
+        emit(b"\x70\x61\x50\x51\x70\x61\x50\x51\x70\x61")         # copy 3 words of mbox
+        # 3. Open A:\STORM1.DMP ("wb") via native_file_open (0x40246E3A)
+        emit_mov_abs32_a(b"\xfc\xdc", "str_dmp_path")
+        emit_mov_abs32_a(b"\xfc\xdd", "str_wb")
+        emit(_call_rel32(pc(), MN103_NATIVE_FILE_OPEN, 0xC0, 32))
+        emit(b"\xf1\xd3")                                         # mov a0, d3 (handle)
+        emit(b"\xaf\x00")                                         # cmp 0, d3
+        emit_skip_bra16(0xC9, "done")                             # if handle == 0 -> done
+        # 4. Write 64 B header via GNU-verified FS_Write (0x7BDB0618)
+        emit(b"\x3c\xfa\xd0" + struct.pack("<h", 128))            # a0 = sp + 128 (&written)
+        emit(b"\x43\x04")                                         # mov a0, (4, sp)
+        emit(b"\x00\x42\x08")                                     # clr d0; mov d0, (8, sp)
+        emit(b"\xf1\xec")                                         # mov d3, a0 (handle)
+        emit(b"\x3d\x21\x40")                                     # mov sp, a1; add 64, a1 (src)
+        emit(b"\x80\x40\x04")                                     # mov 64, d0; clr d1
+        emit(_call_rel32(pc(), MN103_NATIVE_FS_WRITE, 0xA0, 84))
+        # 5. If OSD1.src_addr (0xB31FEC4C) != 0, write 4,096 B from row 440 (+0x13C800 = bottom
+        #    stock exposure bar!) so STORM1.DMP captures Panasonic's real opaque white/amber/grey pixels!
+        emit(b"\xfc\xa4" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 12))
+        emit(b"\xa0\x00")                                         # cmp 0, d0
+        emit_br8(0xC8, "dmp_close")                               # beq dmp_close
+        emit(b"\xfc\xc0" + struct.pack("<I", 440 * 2944))         # add 440*2944 (0x13C800), d0
+        emit(b"\xf1\xe1")                                         # mov d0, a1 (src_addr + row 440)
+        emit(b"\x3c\xfa\xd0" + struct.pack("<h", 128))            # a0 = sp + 128 (&written)
+        emit(b"\x43\x04")                                         # mov a0, (4, sp)
+        emit(b"\x00\x42\x08")                                     # clr d0; mov d0, (8, sp)
+        emit(b"\xf1\xec")                                         # mov d3, a0 (handle)
+        emit(b"\x2c\x00\x10\x04")                                 # mov 4096, d0; clr d1
+        emit(_call_rel32(pc(), MN103_NATIVE_FS_WRITE, 0xA0, 84))
+        label("dmp_close")
+        emit(b"\xf1\xec")                                         # mov d3, a0
+        emit(_call_rel32(pc(), MN103_NATIVE_FILE_CLOSE, 0x80, 8))
+    emit_bra16("done")                                            # bra16 done
 
     label("close_only")
     emit(b"\xf1\xec")                                             # mov d3, a0
@@ -597,6 +650,15 @@ def encode_mn103_stage4a_sd_config_loader(
         emit(b"\x00")
     label("str_rb")
     emit(b"rb\x00")
+    if dump_osd_telemetry:
+        while len(buf) & 3:
+            emit(b"\x00")
+        label("str_dmp_path")
+        emit(b"A:\\STORM1.DMP\x00")
+        while len(buf) & 3:
+            emit(b"\x00")
+        label("str_wb")
+        emit(b"wb\x00")
 
     for off, target_label in fixups_bra16:
         disp = labels[target_label] - off
@@ -618,15 +680,31 @@ def encode_mn103_stage4a_sd_config_loader(
     return bytes(buf)
 
 
-# Stage 4b: Live OSD Overlay hook (`AVIO_PLANE_SetGfxDisplaySource` `0x7bce16a7` callers)
+# Stage 4b: Live OSD Overlay hook (`AVIO_PLANE_SetGfxDisplaySource` `0x7bce16a7` +
+# `AVIO_PLANE_ChangeGfxDisplayAddress` `0x7bce19c2` callers)
 MN103_STAGE4B_OSD_ADDR = 0x40830800
 MN103_STAGE4B_OSD_ENTRY2_OFF = 0x40
+MN103_STAGE4B_OSD_FLIP1_OFF = 0xB0
+MN103_STAGE4B_OSD_FLIP2_OFF = 0xF0
+MN103_STAGE4B_OSD_DRAW_OFF = 0x140
+MN103_STAGE4B_OSD_SWAP_OFF = 0x180
 MN103_STAGE4B_OSD_MAX = 0x0400  # 1 KiB slot (0x40830800..0x40830C00)
 MN103_AVIO_SET_GFX_SOURCE = 0x7BCE16A7
 MN103_OSD_CALLER1_SITE = 0x7BD263D8  # stock: dd cf b2 fb ff f0 98
 MN103_OSD_CALLER1_RETURN = 0x7BD263DF
 MN103_OSD_CALLER2_SITE = 0x7BD26882  # stock: dd 25 ae fb ff f0 98
 MN103_OSD_CALLER2_RETURN = 0x7BD26889
+MN103_AVIO_CHANGE_GFX_ADDR = 0x7BCE19C2
+MN103_OSD_FLIP1_SITE = 0x7BD26E9F    # stock: dd 23 ab fb ff f0 18
+MN103_OSD_FLIP1_RETURN = 0x7BD26EA6
+MN103_OSD_FLIP2_SITE = 0x7BD26F21    # stock: dd a1 aa fb ff f0 18
+MN103_OSD_FLIP2_RETURN = 0x7BD26F28
+MN103_OSD_DRAW_TARGET = 0x7BD26058
+MN103_OSD_DRAW_SITE = 0x7BD25F9A     # stock: cd be 00 f0 24 (`call 0x7bd26058,[d2,d3,a2,a3],36`)
+MN103_OSD_DRAW_RETURN = 0x7BD25F9F
+MN103_OSD_SWAP_TARGET = 0x7BD26E17
+MN103_OSD_SWAP_SITE = 0x7BD25FB3     # stock: cd 64 0e f0 44 (`call 0x7bd26e17,[d2,d3,a2,a3],68`)
+MN103_OSD_SWAP_RETURN = 0x7BD25FB8
 MN103_STAGE4B_OSD_DESC = 0xB31FEC40  # 40 B: ["OSD1", output, plane, src, stride, x, y, w, h, style]
 MN103_SDRAM_CMD_MBOX = 0xB31FF024    # 16 B: [cmd, arg, reply_mn103, req_seq]
 MN103_SDRAM_CMD_REPLY = 0xB31FF010
@@ -666,35 +744,47 @@ def encode_mn103_stage4b_osd_hook(
         fixups_call.append((len(buf), target_label))
         emit(b"\xdd\x00\x00\x00\x00\x00\x00")
 
-    def emit_entry(return_addr: int) -> None:
+    def emit_entry(idx: int, return_addr: int) -> None:
+        skip_lbl = f"skip_avio_{idx}"
         emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
-        emit_call_local("osd_notify_helper")                       # call osd_notify_helper, [], 0
+        emit_call_local("osd_notify_helper")                       # call osd_notify_helper -> d0 (1=suppress)
+        emit(b"\xa0\x00")                                          # cmp 0, d0
+        emit_br8(0xC9, skip_lbl)                                   # bne skip_avio_i (Stage 6 shell owns LCD!)
         emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
         emit(_call_rel32(pc(), MN103_AVIO_SET_GFX_SOURCE, 0xF0, 0x98))
         emit(_jmp_rel32(pc(), return_addr))
+        label(skip_lbl)
+        emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+        emit(b"\x00")                                              # clr d0
+        emit(_jmp_rel32(pc(), return_addr))
 
     # Entry 1 at +0x00 (from 0x7bd263d8)
-    emit_entry(MN103_OSD_CALLER1_RETURN)
+    emit_entry(1, MN103_OSD_CALLER1_RETURN)
     if len(buf) > MN103_STAGE4B_OSD_ENTRY2_OFF:
         raise ValueError(f"Stage 4b entry 1 overflowed 0x40 bytes: {len(buf)}")
     while len(buf) < MN103_STAGE4B_OSD_ENTRY2_OFF:
         emit(b"\xcb")  # nop pad
 
     # Entry 2 at +0x40 (from 0x7bd26882)
-    emit_entry(MN103_OSD_CALLER2_RETURN)
+    emit_entry(2, MN103_OSD_CALLER2_RETURN)
 
-    # Shared helper: osd_notify_helper(a0 = desc_ptr)
+    # Shared helper: osd_notify_helper(a0 = desc_ptr) -> d0 (1 = suppress AVIO flip while Stage 6 shell open)
     label("osd_notify_helper")
-    # 1. Only record main LCD output 0 (`desc[0] == 0`); record even when Style == 0 at boot
-    #    so ARM Task 1 always has the live framebuffer pointer when Style switches to 1..6!
+    # 1. Only intercept main LCD output 0 (`desc[0] == 0`)
     emit(b"\x70")                                                  # mov (a0), d0
     emit(b"\xa0\x00")                                              # cmp 0, d0
-    emit_br8(0xC9, "done")                                         # bne done
-    # 2. Mirror current photo_style *(u8*)(0x70101252) into 0xB31FEC64
+    emit_br8(0xC9, "pass_through")                                 # bne pass_through
+    # 2. If Stage 6 shell is active (`*(0xB31FECC0) != 0`), suppress Panasonic's AVIO flip so
+    #    the LCD stays pinned to the front buffer owned by GM-STORM1 (zero flashing!).
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a1
+    emit(b"\x71")                                                  # mov (a1), d0
+    emit(b"\xa0\x00")                                              # cmp 0, d0
+    emit_br8(0xC9, "suppress")                                     # bne suppress
+    # 3. Mirror current photo_style *(u8*)(0x70101252) into 0xB31FEC64
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))              # movbu (0x70101252), d0
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
     emit(b"\x61")                                                  # mov d0, (a1)
-    # 3. Copy 8 words (32 B: output, plane, src, stride, x, y, w, h) from (a0) to 0xB31FEC44..60
+    # 4. Copy 8 words (32 B: output, plane, src, stride, x, y, w, h) from (a0) to 0xB31FEC44..60
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 4))  # mov 0xB31FEC44, a1
     emit(b"\x2d\x08\x00")                                          # mov 8, d1
     label("copy_loop")
@@ -702,12 +792,92 @@ def encode_mn103_stage4b_osd_hook(
     emit(b"\x20\x04\x21\x04")                                      # add 4, a0; add 4, a1
     emit(b"\x29\xff")                                              # add -1, d1
     emit_br8(0xC9, "copy_loop")                                    # bne copy_loop
-    # 4. Publish "OSD1" magic LAST at 0xB31FEC40 (release-order; disjoint cache line from 0xB31FF020!)
+    # 5. Publish "OSD1" magic LAST at 0xB31FEC40 (release-order; disjoint cache line from 0xB31FF020!)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC))  # mov 0xB31FEC40, a1
     emit(b"\xfc\xcc" + struct.pack("<I", STAGE4B_OSD_MAGIC))       # mov "OSD1", d0
     emit(b"\x61")                                                  # mov d0, (a1)
-    label("done")
+    label("pass_through")
+    emit(b"\x00")                                                  # clr d0 (pass-through)
     emit(b"\xdf\x00\x00")                                          # ret [], 0
+    label("suppress")
+    emit(b"\x80\x01")                                              # mov 1, d0 (suppress AVIO flip!)
+    emit(b"\xdf\x00\x00")                                          # ret [], 0
+
+    # Pad to +0xB0 for Entry 3 (from 0x7bd26e9f) and +0xF0 for Entry 4 (from 0x7bd26f21)
+    if len(buf) > MN103_STAGE4B_OSD_FLIP1_OFF:
+        raise ValueError(f"Stage 4b helper overflowed 0xB0 bytes: {len(buf)}")
+    while len(buf) < MN103_STAGE4B_OSD_FLIP1_OFF:
+        emit(b"\xcb")
+
+    def emit_flip_entry(idx: int, return_addr: int) -> None:
+        skip_lbl = f"skip_flip_{idx}"
+        emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
+        emit_call_local("osd_flip_helper")                         # call osd_flip_helper -> d0 (1=suppress)
+        emit(b"\xa0\x00")                                          # cmp 0, d0
+        emit_br8(0xC9, skip_lbl)                                   # bne skip_flip_i
+        emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+        emit(_call_rel32(pc(), MN103_AVIO_CHANGE_GFX_ADDR, 0xF0, 24))
+        emit(_jmp_rel32(pc(), return_addr))
+        label(skip_lbl)
+        emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+        emit(b"\x00")                                              # clr d0
+        emit(_jmp_rel32(pc(), return_addr))
+
+    emit_flip_entry(1, MN103_OSD_FLIP1_RETURN)
+    if len(buf) > MN103_STAGE4B_OSD_FLIP2_OFF:
+        raise ValueError(f"Stage 4b flip 1 overflowed 0xF0 bytes: {len(buf)}")
+    while len(buf) < MN103_STAGE4B_OSD_FLIP2_OFF:
+        emit(b"\xcb")
+
+    emit_flip_entry(2, MN103_OSD_FLIP2_RETURN)
+
+    # Shared helper: osd_flip_helper(d0 = output, d1 = plane, a1 = fb_addr) -> d0 (1 = suppress per-frame flip)
+    label("osd_flip_helper")
+    emit(b"\xa0\x00")                                              # cmp 0, d0 (main LCD only)
+    emit_br8(0xC9, "flip_pass")                                    # bne flip_pass
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX)) # mov 0xB31FECC0, a0
+    emit(b"\x70")                                                  # mov (a0), d0 (shell_active)
+    emit(b"\xa0\x00")                                              # cmp 0, d0
+    emit_br8(0xC9, "flip_suppress")                                # bne flip_suppress
+    # Shell closed: only update 0xB31FEC4C (OSD1.src_addr) for main OSD plane 6 (not sub-planes 18/19/20)!
+    emit(b"\xa5\x06")                                              # cmp 6, d1
+    emit_br8(0xC9, "flip_pass")                                    # bne flip_pass
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 12))  # mov 0xB31FEC4C, a0
+    emit(b"\xf1\xd4")                                              # mov a1, d0
+    emit(b"\x60")                                                  # mov d0, (a0)
+    label("flip_pass")
+    emit(b"\x00")                                                  # clr d0
+    emit(b"\xdf\x00\x00")                                          # ret [], 0
+    label("flip_suppress")
+    emit(b"\x80\x01")                                              # mov 1, d0
+    emit(b"\xdf\x00\x00")                                          # ret [], 0
+
+    # Pad to +0x140 for Entry 5 (0x7bd25f9a stock dirty-rect UI draw) & +0x180 for Entry 6 (0x7bd25fb3 swap+flip)
+    if len(buf) > MN103_STAGE4B_OSD_DRAW_OFF:
+        raise ValueError(f"Stage 4b flip helper overflowed 0x140 bytes: {len(buf)}")
+    while len(buf) < MN103_STAGE4B_OSD_DRAW_OFF:
+        emit(b"\xcb")
+
+    def emit_shell_gate(name: str, target_addr: int, regs_mask: int, frame_sz: int, return_addr: int) -> None:
+        skip_lbl = f"skip_{name}"
+        emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
+        emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
+        emit(b"\x70\xa0\x00")                                      # mov (a0), d0; cmp 0, d0
+        emit_br8(0xC9, skip_lbl)                                   # bne skip_name
+        emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+        emit(_call_rel32(pc(), target_addr, regs_mask, frame_sz))
+        emit(_jmp_rel32(pc(), return_addr))
+        label(skip_lbl)
+        emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+        emit(_jmp_rel32(pc(), return_addr))
+
+    emit_shell_gate("draw", MN103_OSD_DRAW_TARGET, 0xF0, 36, MN103_OSD_DRAW_RETURN)
+    if len(buf) > MN103_STAGE4B_OSD_SWAP_OFF:
+        raise ValueError(f"Stage 4b draw gate overflowed 0x180 bytes: {len(buf)}")
+    while len(buf) < MN103_STAGE4B_OSD_SWAP_OFF:
+        emit(b"\xcb")
+
+    emit_shell_gate("swap", MN103_OSD_SWAP_TARGET, 0xF0, 68, MN103_OSD_SWAP_RETURN)
 
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off
@@ -824,9 +994,9 @@ def encode_mn103_stage5_still_hook(
     emit(b"\x61")                                                  # mov d0, (a1)
     emit(b"\x21\x04\x00\x61")                                      # add 4, a1; clr d0; mov d0, (a1)
     # 3. Copy GNU-verified fields from a0 (80-byte 0xF8060091 job desc) to 0xB31FEC84..94:
-    #    +20=src_y, +28=y_stride, +52=width, +56=height, +16=format (verified from 0x7bd2f055!)
+    #    +36=src_y, +28=y_stride, +52=width, +56=height, +16=format (verified from 0x7bd2f055!)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 4))
-    for field_off in (20, 28, 52, 56, 16):
+    for field_off in (36, 28, 52, 56, 16):
         emit(bytes([0xF8, 0x00, field_off]))                       # mov (field_off, a0), d0
         emit(b"\x61\x21\x04")                                      # mov d0, (a1); add 4, a1
     # 4. Publish "YC51" magic LAST at 0xB31FEC80 (release-order!)
@@ -857,4 +1027,145 @@ def encode_mn103_stage5_still_hook(
 
     if len(buf) > MN103_STAGE5_STILL_MAX:
         raise ValueError(f"MN103 Stage 5 still hook exceeds envelope: {len(buf)} bytes")
+    return bytes(buf)
+
+
+# Stage 6: Physical Button & Rear-Dial Input Hook (`0x4014e707` / `0x4014e71a` -> `0x40830D00`)
+MN103_STAGE6_INPUT_ADDR = 0x40830D00
+MN103_STAGE6_ENTRY2_OFF = 0x40
+MN103_STAGE6_INPUT_MAX = 0x0300  # 768 B slot (0x40830D00..0x40831000)
+MN103_KEY_DISPATCH_TARGET = 0x400FA5CB
+MN103_KEY_SITE1 = 0x4014E707     # stock: dd c4 be fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`)
+MN103_KEY_SITE1_RETURN = 0x4014E70E
+MN103_KEY_SITE2 = 0x4014E71A     # stock: dd b1 be fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`)
+MN103_KEY_SITE2_RETURN = 0x4014E721
+MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ...]
+MN103_LUMIX_KEY_QMENU = 10            # GM1-verified Q.MENU / Fn2 / Back (0x40215897, bit 0x80)
+
+
+def encode_mn103_stage6_input_hook(
+    base_addr: int = MN103_STAGE6_INPUT_ADDR,
+) -> bytes:
+    """Encode Stage 6 MN103 physical button & rear-dial input hook at `0x40830D00`:
+    - Entry 1 (`+0x00`, jumped from `0x4014e707`) and Entry 2 (`+0x40`, jumped from `0x4014e71a`)
+      save all registers, call `stage6_key_filter(d1 = key_code)`, and:
+      - If `d0 == 0` (pass-through): restore all registers, replay `call 0x400fa5cb,[d2,d3,a2],20`,
+        and jump back to `0x4014e70e` / `0x4014e721`.
+      - If `d0 != 0` (swallow): restore all registers, `clr d0`, and jump directly to
+        `0x4014e70e` / `0x4014e721` so Panasonic's stock UI never sees the event!
+    - `stage6_key_filter`:
+      - When `shell_active != 0`: forwards every key/dial (`d1`) to `0xB31FECC4`, bumps
+        `key_seq` (`0xB31FECC8`), and returns `1` (swallow).
+      - When `shell_active == 0`: only opens the GM-STORM1 shell when Photo Style `1..6`
+        (`*(u8*)(0x70101252) != 0`) AND `d1 == 11` (`Q.MENU`); otherwise returns `0` (100% stock)."""
+    buf = bytearray()
+    fixups_br8: list[tuple[int, str]] = []
+    fixups_call: list[tuple[int, str]] = []
+    labels: dict[str, int] = {}
+
+    def emit(b: bytes) -> None:
+        buf.extend(b)
+
+    def pc() -> int:
+        return base_addr + len(buf)
+
+    def label(name: str) -> None:
+        labels[name] = len(buf)
+
+    def emit_br8(cond_op: int, target_label: str) -> None:
+        fixups_br8.append((len(buf), target_label))
+        emit(bytes([cond_op, 0]))
+
+    def emit_call_local(target_label: str) -> None:
+        fixups_call.append((len(buf), target_label))
+        emit(b"\xdd\x00\x00\x00\x00\x00\x00")
+
+    def emit_entry(idx: int, return_addr: int) -> None:
+        swallow_lbl = f"swallow_{idx}"
+        emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
+        emit_call_local("stage6_key_filter")                       # call stage6_key_filter, [], 0
+        emit(b"\xa0\x00")                                          # cmp 0, d0
+        emit_br8(0xC9, swallow_lbl)                                # bne swallow_i
+        emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+        emit(_call_rel32(pc(), MN103_KEY_DISPATCH_TARGET, 0xE0, 20))
+        emit(_jmp_rel32(pc(), return_addr))
+        label(swallow_lbl)
+        emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+        emit(b"\x00")                                              # clr d0
+        emit(_jmp_rel32(pc(), return_addr))
+
+    # Entry 1 (+0x00, from 0x4014e707)
+    emit_entry(1, MN103_KEY_SITE1_RETURN)
+    if len(buf) > MN103_STAGE6_ENTRY2_OFF:
+        raise ValueError(f"Stage 6 entry 1 overflowed 0x40 bytes: {len(buf)}")
+    while len(buf) < MN103_STAGE6_ENTRY2_OFF:
+        emit(b"\xcb")
+
+    # Entry 2 (+0x40, from 0x4014e71a)
+    emit_entry(2, MN103_KEY_SITE2_RETURN)
+
+    # Shared helper: stage6_key_filter(d1 = raw_key_code) -> d0 (1=swallow, 0=pass-through)
+    # Mailbox at 0xB31FECC0 (64 B cache line):
+    #   +0x00: shell_active (0/1)
+    #   +0x04: key_code (last non-release press)
+    #   +0x08: key_seq (monotonic press counter; incremented AFTER writing ring[seq & 7])
+    #   +0x0C..+0x2B: ring[8] (8 x u32 key press ring buffer — zero dropped clicks!)
+    label("stage6_key_filter")
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
+    emit(b"\x70")                                                   # mov (a0), d0 (shell_active)
+    emit(b"\xa0\x00")                                               # cmp 0, d0
+    emit_br8(0xC9, "shell_open")                                    # bne shell_open
+    # Shell closed: only open on Photo Style 1..6 AND initial Q.MENU press (d1 == 10)
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))               # movbu (0x70101252), d0
+    emit(b"\xa0\x00")                                               # cmp 0, d0
+    emit_br8(0xC8, "pass_through")                                  # beq pass_through
+    emit(bytes([0xA5, MN103_LUMIX_KEY_QMENU]))                      # cmp 10, d1
+    emit_br8(0xC9, "pass_through")                                  # bne pass_through
+    # Open GM-STORM1 shell: *(0xB31FECC0) = 1, then enqueue key 10
+    emit(b"\x80\x01\x60")                                           # mov 1, d0; mov d0, (a0)
+    emit_br8(0xCA, "enqueue_key")                                   # bra enqueue_key
+
+    label("shell_open")
+    # Ignore key-release events ((d1 >> 16) == 2, i.e. d1 >= 0x20000): still swallow (return 1)
+    # so stock UI never sees the release, but never clobber key_code or ring buffer!
+    emit(b"\x84")                                                   # mov d1, d0
+    emit(b"\xf8\xc4\x10")                                           # lsr 16, d0
+    emit(b"\xa0\x02")                                               # cmp 2, d0
+    emit_br8(0xC8, "swallow_only")                                  # beq swallow_only
+    # Hardware-guaranteed MN103-side instant escape on DISP (key 9): clear shell_active=0
+    # right here so the camera can NEVER get stuck in GM-STORM1 even if ARM is busy!
+    emit(b"\xa5\x09")                                               # cmp 9, d1
+    emit_br8(0xC9, "enqueue_key")                                   # bne enqueue_key
+    emit(b"\x00\x60")                                               # clr d0; mov d0, (a0) (shell_active=0)
+
+    label("enqueue_key")
+    emit(b"\xf8\x14\x04")                                           # mov d1, (4, a0)   [key_code]
+    emit(b"\xf8\x00\x08")                                           # mov (8, a0), d0   [key_seq]
+    emit(b"\x82")                                                   # mov d0, d2        (saved by movm)
+    emit(b"\xf8\xe2\x07")                                           # and 7, d2         [seq & 7]
+    emit(b"\xf8\xc2\x02")                                           # asl 2, d2         [(seq & 7) * 4]
+    emit(b"\x91\x21\x0c")                                           # mov a0, a1; add 12, a1 [&ring[0]]
+    emit(b"\xf1\x69\x65")                                           # add d2, a1; mov d1, (a1) [ring[seq & 7] = d1]
+    emit(b"\x28\x01")                                               # add 1, d0
+    emit(b"\xf8\x10\x08")                                           # mov d0, (8, a0)   [key_seq++ release]
+
+    label("swallow_only")
+    emit(b"\x80\x01")                                               # mov 1, d0 (swallow!)
+    emit(b"\xdf\x00\x00")                                           # ret [], 0
+    label("pass_through")
+    emit(b"\x00")                                                   # clr d0 (pass-through)
+    emit(b"\xdf\x00\x00")                                           # ret [], 0
+
+    for off, target_label in fixups_br8:
+        disp = labels[target_label] - off
+        if not (-128 <= disp <= 127):
+            raise ValueError(f"br8 out of range for {target_label}: {disp}")
+        struct.pack_into("<b", buf, off + 1, disp)
+
+    for off, target_label in fixups_call:
+        disp = labels[target_label] - off
+        struct.pack_into("<i", buf, off + 1, disp)
+
+    if len(buf) > MN103_STAGE6_INPUT_MAX:
+        raise ValueError(f"MN103 Stage 6 input hook exceeds envelope: {len(buf)} bytes")
     return bytes(buf)
