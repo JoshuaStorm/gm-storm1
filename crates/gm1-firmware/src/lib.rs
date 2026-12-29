@@ -637,18 +637,39 @@ impl DrawTarget for OsdArgb8888Target<'_> {
             return Ok(());
         }
         if let Some(live) = self.live {
-            let dx0 = (x0 as usize * live.w) / (OSD_WIDTH as usize);
-            let dx1 = ((x1 as usize * live.w) / (OSD_WIDTH as usize)).min(live.w);
-            let dy0 = (y0 as usize * live.h) / (OSD_HEIGHT as usize);
-            let dy1 = ((y1 as usize * live.h) / (OSD_HEIGHT as usize)).min(live.h);
+            let fast_1to1 = (live.w == OSD_WIDTH as usize || live.w == OSD_WIDTH as usize + 2)
+                && live.h == OSD_HEIGHT as usize;
+            let (dx0, dx1, dy0, dy1) = if fast_1to1 {
+                (
+                    x0 as usize,
+                    (x1 as usize).min(live.w),
+                    y0 as usize,
+                    (y1 as usize).min(live.h),
+                )
+            } else {
+                (
+                    (x0 as usize * live.w) / (OSD_WIDTH as usize),
+                    ((x1 as usize * live.w) / (OSD_WIDTH as usize)).min(live.w),
+                    (y0 as usize * live.h) / (OSD_HEIGHT as usize),
+                    ((y1 as usize * live.h) / (OSD_HEIGHT as usize)).min(live.h),
+                )
+            };
             if dx0 < dx1 && dy0 < dy1 {
                 if live.bpp == 4 {
                     let rgba = LivePlaneSpec::pack_rgba8888(color);
+                    let aligned = (live.fb_ptr as usize & 3) == 0 && (live.stride & 3) == 0;
                     for dy in dy0..dy1 {
                         let row = unsafe { live.fb_ptr.add(dy * live.stride) };
-                        for dx in dx0..dx1 {
-                            unsafe {
-                                core::ptr::write_unaligned(row.add(dx * 4).cast::<u32>(), rgba);
+                        if aligned {
+                            let slice = unsafe {
+                                core::slice::from_raw_parts_mut(row.cast::<u32>(), live.w)
+                            };
+                            slice[dx0..dx1].fill(rgba);
+                        } else {
+                            for dx in dx0..dx1 {
+                                unsafe {
+                                    core::ptr::write_unaligned(row.add(dx * 4).cast::<u32>(), rgba);
+                                }
                             }
                         }
                     }
@@ -2460,31 +2481,6 @@ unsafe fn read_live_osd_plane() -> Option<(u32, usize, usize, usize, usize, u32)
     Some((fb_arm, w, h, stride, bpp, photo_style))
 }
 
-/// Flushes only `[x_start..w)` across `[0..h)` of a live OSD framebuffer (`~50%` less L1+L2
-/// cache traffic than flushing the full `1.41 MB` plane, while leaving left-half Live View untouched).
-#[cfg(target_os = "none")]
-unsafe fn flush_live_osd_right_half(
-    fb_arm: u32,
-    split_x: usize,
-    w: usize,
-    h: usize,
-    stride: usize,
-    bpp: usize,
-) {
-    let x_off = (split_x * bpp) & !31;
-    let row_end = ((w * bpp) + 31) & !31;
-    let span = row_end
-        .saturating_sub(x_off)
-        .min(stride.saturating_sub(x_off));
-    if span == 0 {
-        return;
-    }
-    for y in 0..h {
-        let addr = fb_arm.wrapping_add((y * stride + x_off) as u32);
-        flush_l1_l2_sdram(addr, span as u32);
-    }
-}
-
 /// Bakes (or copies from the 15-recipe cache) the active `9×9×9` GM1 hardware ISP LUT into
 /// `STAGE3B_ISP_BANK_ARM_BASE + target_bank * 0x900` and flushes L1+L2.
 #[cfg(target_os = "none")]
@@ -2724,13 +2720,19 @@ unsafe fn stage6_poll_step() -> u32 {
                 drawn_pixels: 0,
                 dirty_rows: [0u32; 15],
             };
+            let aligned4 = (fb_ptr as usize & 3) == 0 && (stride & 3) == 0;
             for y in 0..h {
                 let row = fb_ptr.add(y * stride);
                 if bpp == 4 {
                     // Leave left half (x = 0..split_x) untouched so Panasonic's own Live View
                     // stays transparent; fill only right panel with VG_sRGBA_8888 deep violet.
-                    for x in split_x..w {
-                        core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x1E18_36F0);
+                    if aligned4 {
+                        core::slice::from_raw_parts_mut(row.cast::<u32>(), w)[split_x..w]
+                            .fill(0x1E18_36F0);
+                    } else {
+                        for x in split_x..w {
+                            core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x1E18_36F0);
+                        }
                     }
                 } else {
                     row.write_bytes(0, split_x * bpp);
@@ -2741,11 +2743,8 @@ unsafe fn stage6_poll_step() -> u32 {
             }
             let vm = rt.ui.view_model();
             let _ = MinimalHighContrastTheme.render(&vm, &mut target);
-            if bpp == 4 && rt.ui.active_screen == ActiveScreen::LutQuickMenu {
-                flush_live_osd_right_half(fb_arm, split_x, w, h, stride, bpp);
-            } else {
-                flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
-            }
+            // Single UniPhier L2 range flush (avoids 480x per-row L2 sync barriers on hardware!).
+            flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
             return target.drawn_pixels;
         }
     } else if rt.stage6_pending_bake_ticks > 0 {

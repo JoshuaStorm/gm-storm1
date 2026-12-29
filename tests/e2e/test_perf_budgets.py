@@ -112,18 +112,12 @@ class TestArmPerfBudgets(unittest.TestCase):
             "ui_stage6_close_apply_pending",
             "ui_stage6_close_disp",
         )
-        # Baseline exceptions >100 ms tracked for follow-up optimization (see docs/media/ui_latency.svg):
-        ui_baseline_overrides = {
-            "ui_stage6_open_glitch_rack": 140.0,   # measured 129.8 ms cons (target < 100 ms)
-            "ui_stage6_edit_glitch_layer": 140.0,  # measured 124.5 ms cons (target < 100 ms)
-        }
         for ui_name in ui_names:
             self.assertIn(ui_name, metrics, f"Missing UI perf benchmark: {ui_name}")
-            ceiling = ui_baseline_overrides.get(ui_name, 100.0)
             self.assertLess(
                 metrics[ui_name]["ms_cons"],
-                ceiling,
-                f"{ui_name} exceeded {ceiling:.0f} ms conservative budget: {metrics[ui_name]['value']}",
+                100.0,
+                f"{ui_name} exceeded 100 ms conservative budget: {metrics[ui_name]['value']}",
             )
         self.assertLess(metrics["ui_stage6_idle_poll"]["ms_cons"], 0.5)
 
