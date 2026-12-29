@@ -405,8 +405,8 @@ class TestMn103ArmCosim(unittest.TestCase):
         mid_row = bytes(mu.mem_read(0x34300000 + 240 * 720 * 4, 720 * 4))
         self.assertEqual(
             mid_row[: 350 * 4],
-            b"\x00" * (350 * 4),
-            "Left half must remain untouched so Panasonic's own Live View stays transparent",
+            struct.pack("<I", 0x00000080) * 350,
+            "Left half must be filled with silicon-verified 0x0000_0080 transparent Live View key",
         )
         self.assertTrue(any(b != 0 for b in mid_row[370 * 4 :]), "Right half must render UI")
 
@@ -721,6 +721,178 @@ class TestMn103ArmCosim(unittest.TestCase):
                 self.assertEqual(r["key_seq_after_release"], r["key_seq"])
             mach.advance_idle_ticks(16)
             self.assertNotEqual(mach.read_isp_bank(0), bank_before)
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_storm1_cfg_reload_preserves_osd1_and_flip_self_heals(self) -> None:
+        """Regression test for the Live-Shooting Q.MENU bug:
+        1. `STORM1.CFG` reload (`ipc_reload_stage3b_config`) must NEVER clobber `"OSD1"` at 0x331FEC40.
+        2. Even if 0x331FEC40 is zeroed at cold boot, a single stock plane-6 flip (`0x7bd26e9f`)
+           self-heals `"OSD1"` (722x480, stride=2944, src_addr) so Q.MENU opens immediately.
+        3. If Q.MENU is pressed while `OSD1` is still absent, ARM must NOT latch `stage6_was_open`
+           without rendering — it must render as soon as `OSD1` appears."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        sys.path.insert(0, str(ROOT / "tools" / "patcher"))
+        import gm1_cosim  # type: ignore
+        import make_storm1_cfg  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(width=722, height=480, bpp=4)
+        try:
+            # 1. Reload STORM1.CFG after OSD1 is published -> OSD1 must remain intact!
+            cfg = make_storm1_cfg.encode_storm1_cfg(
+                [make_storm1_cfg.SlotSpec(lut_index=i) for i in range(5)],
+                active_slot=0,
+            )
+            self.assertEqual(mach.load_storm1_cfg(cfg), 0)
+            osd1_after_cfg = struct.unpack("<9I", bytes(mach.mu.mem_read(0x331FEC40, 36)))
+            self.assertEqual(osd1_after_cfg[0], mn103_bridge.STAGE4B_OSD_MAGIC)
+
+            # 2. Zero OSD1 completely (simulating cold boot before SetGfxDisplaySource),
+            #    then run a single stock plane-6 flip -> osd_flip_helper must self-heal OSD1!
+            mach.mu.mem_write(0x331FEC40, bytes(40))
+            mach.cache.mark_mn103_write(0x331FEC40, 40)
+            flip = mach.flip_stock_osd_buffer(plane=6)
+            self.assertEqual(flip["stop"], "flipped")
+            healed = struct.unpack("<9I", bytes(mach.mu.mem_read(0x331FEC40, 36)))
+            self.assertEqual(healed[0], mn103_bridge.STAGE4B_OSD_MAGIC)
+            self.assertEqual(healed[1], 0)        # output = 0 (LCD)
+            self.assertEqual(healed[2], 6)        # plane = 6
+            self.assertEqual(healed[3], 0x14460000)
+            self.assertEqual(healed[4], 2944)     # stride
+            self.assertEqual(healed[7], 722)      # w
+            self.assertEqual(healed[8], 480)      # h
+
+            # 3. Press Q.MENU while OSD1 is temporarily absent -> ARM returns 0 (does not latch);
+            #    once OSD1 is restored, next ARM poll renders immediately without another keypress!
+            mach.mu.mem_write(0x331FEC40, bytes(40))
+            mach.cache.mark_mn103_write(0x331FEC40, 40)
+            q_no_osd = mach.press_gpio("qmenu")
+            self.assertEqual(q_no_osd["shell_active"], 1)
+            self.assertEqual(q_no_osd["arm_drawn"], 0)
+
+            mach.mu.mem_write(0x331FEC40, struct.pack("<9I", *healed))
+            mach.cache.mark_mn103_write(0x331FEC40, 36)
+            drawn_after = mach.call_arm(mach._ipc_dispatch_fn, 10, 0)
+            self.assertGreater(drawn_after, 10000, "ARM must render as soon as OSD1 appears")
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_qmenu_hold_repeat_and_close_release_never_leak_or_double_toggle(self) -> None:
+        """Verifies hold-repeat (`0x0001_000A`) never double-toggles/closes Q.MENU, and the
+        button release (`0x0002_000A`) after closing GM-STORM1 is swallowed cleanly (never
+        leaked to Panasonic's stock Q.MENU)."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(width=722, height=480, bpp=4)
+        try:
+            # 1. Open GM-STORM1 via Q.MENU press
+            q_open = mach.press_gpio("qmenu")
+            self.assertEqual(q_open["shell_active"], 1)
+            self.assertGreater(q_open["arm_drawn"], 10000)
+
+            # 2. Inject Q.MENU hold-repeat (0x0001_000A) while open -> must NOT close shell!
+            res_rep, d_rep = mach._run_am33(
+                {
+                    REG_D0: 0x0F000002,
+                    REG_D1: 0x0001000A,
+                    REG_A0: 0,
+                    REG_SP: 0x700F0000,
+                    REG_PC: mn103_bridge.MN103_KEY_SITE1,
+                },
+                {
+                    mn103_bridge.MN103_KEY_DISPATCH_TARGET: "stock_passthrough",
+                    mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed_by_gm_storm1",
+                },
+                dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 64)},
+            )
+            self.assertEqual(res_rep["stop"], "swallowed_by_gm_storm1")
+            mach.mu.mem_write(0x331FECC0, d_rep["mbox"])
+            mach.cache.mark_mn103_write(0x331FECC0, len(d_rep["mbox"]))
+            mach.call_arm(mach._ipc_dispatch_fn, 10, 0)
+            mbox_after_rep = struct.unpack("<I", bytes(mach.mu.mem_read(0x331FECC0, 4)))[0]
+            self.assertEqual(mbox_after_rep, 1, "Q.MENU hold-repeat must not close GM-STORM1!")
+
+            # 3. Close GM-STORM1 via Q.MENU press + release -> release must ALSO be swallowed!
+            q_close = mach.press_and_release_gpio("qmenu")
+            self.assertEqual(q_close["shell_active"], 0)
+            self.assertEqual(
+                q_close["release_stop"],
+                "swallowed_by_gm_storm1",
+                "Orphaned Q.MENU release after close must be swallowed, never leaked to stock UI!",
+            )
+
+            # 4. Non-Q.MENU key (DOWN=6) while closed still passes through cleanly to stock UI!
+            down_stock = mach.press_gpio("down")
+            self.assertEqual(down_stock["am33_stop"], "stock_passthrough")
+            self.assertEqual(down_stock["shell_active"], 0)
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_stage6_32bit_live_view_left_half_untouched_and_full_ux_journey(self) -> None:
+        """Full 32-bit `722x480` (`stride=2944`, `VG_sRGBA_8888`) end-to-end UX journey:
+        verifies left half (`x=0..361`) Live View is 100% untouched on every open frame,
+        right half updates on every navigation step, and closing clears cleanly to `0x0000_0080`."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(width=722, height=480, bpp=4)
+        try:
+            # Seed left half of Buffer B with a Live-View sentinel word (0x0000_0080)
+            mach.flip_stock_osd_buffer(plane=6)
+            sentinel = struct.pack("<I", 0x00000080) * (722 // 2)
+            for y in range(480):
+                mach.mu.mem_write(mach.active_fb_arm + y * mach.stride, sentinel)
+
+            def left_half_intact() -> bool:
+                fb = mach.read_osd_fb()
+                for y in range(0, 480, 16):
+                    row_off = y * mach.stride
+                    if fb[row_off : row_off + len(sentinel)] != sentinel:
+                        return False
+                return True
+
+            def right_half_hash() -> bytes:
+                fb = mach.read_osd_fb()
+                return b"".join(fb[y * mach.stride + len(sentinel) : y * mach.stride + 722 * 4] for y in range(0, 480, 8))
+
+            # Open -> dial_cw -> dial_cw (Quick Menu: left half MUST be transparent Live View 0x0000_0080!)
+            # -> set (Editor: full-screen) -> down -> right (Opacity)
+            # -> qmenu (back to Quick Menu: left half MUST be restored to 0x0000_0080 Live View!)
+            prev_hash = b""
+            for btn, expect_transparent_left in (
+                ("qmenu", True),
+                ("dial_cw", True),
+                ("dial_cw", True),
+                ("set", False),
+                ("down", False),
+                ("left", False),
+                ("qmenu", True),
+            ):
+                step = mach.press_and_release_gpio(btn)
+                self.assertEqual(step["shell_active"], 1, f"shell must stay open on {btn}")
+                self.assertGreater(step["arm_drawn"], 10000, f"ARM must render on {btn}")
+                if expect_transparent_left:
+                    self.assertTrue(left_half_intact(), f"Left-half Live View not 0x0000_0080 on {btn}!")
+                else:
+                    self.assertFalse(left_half_intact(), f"Full-screen Editor should draw left half on {btn}!")
+                cur_hash = right_half_hash()
+                self.assertNotEqual(cur_hash, prev_hash, f"Right-half UI did not update on {btn}!")
+                prev_hash = cur_hash
+
+            # Advance 16 ticks to commit debounced custom-opacity ISP LUT bake
+            mach.advance_idle_ticks(16)
+
+            # Close via Q.MENU -> entire plane cleared to silicon-verified 0x0000_0080
+            close_step = mach.press_and_release_gpio("qmenu")
+            self.assertEqual(close_step["shell_active"], 0)
+            self.assertEqual(close_step["release_stop"], "swallowed_by_gm_storm1")
+            fb_closed = mach.read_osd_fb()
+            self.assertEqual(struct.unpack_from("<I", fb_closed, 0)[0], 0x00000080)
+            self.assertEqual(struct.unpack_from("<I", fb_closed, 240 * mach.stride + 500 * 4)[0], 0x00000080)
             self.assertEqual(mach.cache.violations, [])
         finally:
             mach.close()

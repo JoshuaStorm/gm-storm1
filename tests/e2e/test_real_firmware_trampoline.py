@@ -716,7 +716,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(send_ipc12(8, 0xB31FEA00), 0)
         self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0x53545231))
         self.assertIn((0x331FEA00, 512), inv_calls, "Stage 4a must invalidate 512B STORM1_CFG.BIN")
-        self.assertIn((0x331FB000, 0x5000), cln_calls, "Stage 4a must clean+invalidate 6-recipe bank")
+        self.assertIn((0x331FB000, 6 * 0x900), cln_calls, "Stage 4a must clean+invalidate 6-recipe bank without touching OSD1")
         slot0_after = bytes(mu.mem_read(0x331FB000, 2284))
         slot2_after = bytes(mu.mem_read(0x331FB000 + 2 * 0x900, 2284))
         self.assertNotEqual(slot0_after, slot0_before, "Slot 0 (Photo Style 1) must update to TriX400")
@@ -913,7 +913,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF010, 8)), (0x53545231, 0x53545231))
         self.assertIn((0x331FF020, 32), inv_calls)
         self.assertIn((0x331FEA00, 512), inv_calls)
-        self.assertIn((0x331FB000, 0x5000), cln_calls)
+        self.assertIn((0x331FB000, 6 * 0x900), cln_calls)
         self.assertNotEqual(bytes(mu.mem_read(0x331FB000, 2284)), slot0_before, "Vivid bank must update to TriX400")
         self.assertNotEqual(bytes(mu.mem_read(0x331FB000 + 2 * 0x900, 2284)), slot2_before, "Monochrome bank must update to GameBoy1998")
 
