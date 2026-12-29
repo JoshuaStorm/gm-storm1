@@ -2023,6 +2023,12 @@ const GM1_STOCK_L1_L2_INV_THUMB: usize = 0x0003_0AC9;
 #[cfg(target_os = "none")]
 const GM1_STOCK_L1_L2_CLEAN_INV_THUMB: usize = 0x0003_0AF3;
 
+/// Panasonic UniPhier SSC outer L2 cache (`0x612c0000`) line size in bytes (`UNIPHIER_SSC_LINE_SIZE`).
+/// Hardware registers `0x612c024c` (start) and `0x612c0250` (size) mask off bits `[6:0]`, so a
+/// `< 128`-byte range like `len = 64` becomes a 0-byte no-op in L2 unless aligned to 128 B!
+#[cfg(target_os = "none")]
+const UNIPHIER_L2_LINE_BYTES: u32 = 128;
+
 /// Invalidates `[addr..addr+len)` in both Cortex-A9 L1 D-cache and Panasonic's UniPhier L2
 /// cache (`0x612c0000`) so ARM sees fresh writes made by MN103 or DMA in physical SDRAM.
 #[inline(never)]
@@ -2032,8 +2038,14 @@ unsafe fn invalidate_l1_l2_sdram(addr: u32, len: u32) {
     }
     #[cfg(target_os = "none")]
     {
+        let l2_start = addr & !(UNIPHIER_L2_LINE_BYTES - 1);
+        let l2_end = addr
+            .saturating_add(len)
+            .saturating_add(UNIPHIER_L2_LINE_BYTES - 1)
+            & !(UNIPHIER_L2_LINE_BYTES - 1);
+        let l2_len = l2_end.saturating_sub(l2_start);
         let f: unsafe extern "C" fn(u32, u32) = core::mem::transmute(GM1_STOCK_L1_L2_INV_THUMB);
-        f(addr, len);
+        f(l2_start, l2_len);
         // Stock 0x0003_0AC9 (0x0019_F364) invalidates L1 BEFORE UniPhier L2 — reversed from
         // ARMv7-A Cortex-A9 + outer L2 spec! Speculative prefetch between L1 inv and L2 inv
         // can pull stale L2 data (e.g. old key_seq/key_code at 0x331FECC0) back into L1.
@@ -2066,10 +2078,17 @@ unsafe fn flush_l1_l2_sdram(addr: u32, len: u32) {
     #[cfg(target_os = "none")]
     {
         // Stock 0x0003_0AF3 cleans+invalidates both Cortex-A9 L1 D-cache and UniPhier L2
-        // (`0x612c0000`) in one pass; avoid a redundant software L1 clean beforehand.
+        // (`0x612c0000`) in one pass; align to 128-byte UniPhier SSC L2 lines so sub-128 B
+        // mailboxes (e.g. 64 B Stage 6 / IPC descriptors) are never masked to 0 bytes by L2!
+        let l2_start = addr & !(UNIPHIER_L2_LINE_BYTES - 1);
+        let l2_end = addr
+            .saturating_add(len)
+            .saturating_add(UNIPHIER_L2_LINE_BYTES - 1)
+            & !(UNIPHIER_L2_LINE_BYTES - 1);
+        let l2_len = l2_end.saturating_sub(l2_start);
         let f: unsafe extern "C" fn(u32, u32) =
             core::mem::transmute(GM1_STOCK_L1_L2_CLEAN_INV_THUMB);
-        f(addr, len);
+        f(l2_start, l2_len);
     }
     #[cfg(not(target_os = "none"))]
     {

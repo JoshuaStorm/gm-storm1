@@ -258,6 +258,7 @@ class CacheCoherencyMonitor:
     """
 
     LINE = 32
+    L2_LINE = 128  # Panasonic UniPhier SSC outer L2 (`0x612c0000`) masks bits [6:0] of start & size!
     TRACKED_RANGES = (
         (0x331FB000, 0x33200000),  # 6-recipe ISP banks, STORM1.CFG, OSD1, YC51, Stage 6 mbox, IPC reply
         (0x34300000, 0x34700000),  # Double-buffered LCD OSD planes (Buffer A 0x34300000 + Buffer B 0x34460000)
@@ -289,12 +290,18 @@ class CacheCoherencyMonitor:
 
     def on_arm_invalidate(self, addr: int, size: int) -> None:
         self.inv_count += 1
-        for line in self._lines(addr, size):
+        # Model Panasonic UniPhier SSC L2 hardware: bits [6:0] of 0x612c024c/0250 are masked to 0,
+        # so any size < 128 B is a 0-byte no-op in outer L2!
+        l2_addr = addr & ~(self.L2_LINE - 1)
+        l2_size = size & ~(self.L2_LINE - 1)
+        for line in self._lines(l2_addr, l2_size):
             self.stale_for_arm.discard(line)
 
     def on_arm_clean_invalidate(self, addr: int, size: int) -> None:
         self.cln_count += 1
-        for line in self._lines(addr, size):
+        l2_addr = addr & ~(self.L2_LINE - 1)
+        l2_size = size & ~(self.L2_LINE - 1)
+        for line in self._lines(l2_addr, l2_size):
             self.dirty_for_dma.discard(line)
             self.stale_for_arm.discard(line)
 
