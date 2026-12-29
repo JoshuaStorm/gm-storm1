@@ -625,9 +625,17 @@ def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
     push_key(4)
     measure("ui_stage6_editor_slider_tick")
 
-    # 8b. Switch tab inside LUT Editor via MENU/SET (7)
+    # 8b. Cycle through all LUT Editor tabs via MENU/SET (7): Tone -> Grain -> Halation -> Glitch -> Date
     push_key(7)
     measure("ui_stage6_editor_tab_switch")
+    push_key(7)
+    measure("ui_stage6_editor_grain_tab")
+    push_key(7)
+    measure("ui_stage6_editor_halation_tab")
+    push_key(7)
+    measure("ui_stage6_editor_glitch_tab")
+    push_key(7)
+    measure("ui_stage6_editor_date_tab")
 
     # 9. Return from LUT Editor to Quick Menu via Q.MENU (10)
     push_key(10)

@@ -77,6 +77,7 @@ on formal methods and well-isolated modules to ensure correctness and maintainab
 - **Verification:** Six-layer `./tools/ci.sh` + GitHub Actions gate covering host color science and simulator E2E, ARMv7-A Unicorn emulation and stack audit, Miri, Lean 4 proofs, Z3/NEON ABI audit, and Anneal MIR verification across 52 kernels. See [VERIFICATION_COVERAGE.md](docs/VERIFICATION_COVERAGE.md).
 
 ![ARMv7-A performance history](docs/media/perf_history.svg)
+![UI interaction latency](docs/media/ui_latency.svg)
 ![Verification coverage](docs/media/verification_coverage.svg)
 ![CI runtime](docs/media/ci_runtime.svg)
 
