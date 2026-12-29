@@ -676,6 +676,55 @@ class TestMn103ArmCosim(unittest.TestCase):
         finally:
             mach.close()
 
+    def test_double_buffered_osd_flip_release_and_debounced_bake_cosim(self) -> None:
+        """Models real GM1 silicon double-buffering (Buffer A 0x14300000 / Buffer B 0x14460000),
+        key-release non-clobbering (0x0002_xxxx), and 150 ms debounced ISP LUT bake."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            # 1. While closed, stock plane-6 flip moves display to Buffer B (0x14460000),
+            #    while sub-plane 20 must NOT overwrite OSD1.src_addr.
+            flip_b = mach.flip_stock_osd_buffer(plane=6)
+            self.assertEqual(flip_b["stop"], "flipped")
+            self.assertEqual(flip_b["active_fb_mn103"], "0x14460000")
+            self.assertEqual(flip_b["osd1_src_addr"], "0x14460000")
+
+            flip_sub = mach.flip_stock_osd_buffer(plane=20)
+            self.assertEqual(flip_sub["stop"], "flipped")
+            self.assertEqual(flip_sub["osd1_src_addr"], "0x14460000")
+
+            # 2. Press + release Q.MENU -> renders into Buffer B (0x34460000), release swallowed
+            #    without advancing key_seq, and subsequent stock flips are suppressed!
+            q = mach.press_and_release_gpio("qmenu")
+            self.assertEqual(q["shell_active"], 1)
+            self.assertEqual(q["release_stop"], "swallowed_by_gm_storm1")
+            self.assertEqual(q["key_seq_after_release"], q["key_seq"])
+            self.assertGreater(q["arm_drawn"], 10000)
+
+            fb_b = mach.read_osd_fb()
+            self.assertTrue(any(b != 0 for b in fb_b), "Buffer B must contain rendered Stage 6 UI")
+            fb_a = bytes(mach.mu.mem_read(0x34300000, mach.h * mach.stride))
+            self.assertEqual(fb_a, bytes(len(fb_a)), "Inactive Buffer A must remain untouched")
+
+            sup = mach.flip_stock_osd_buffer(plane=6)
+            self.assertEqual(sup["stop"], "suppressed")
+            self.assertEqual(sup["active_fb_mn103"], "0x14460000")
+
+            # 3. Spin rear dial CW (press + release) onto an uncached recipe, then advance 16 idle
+            #    ticks to prove the 150 ms debounced bake commits cleanly with 0 cache violations.
+            bank_before = mach.read_isp_bank(0)
+            for _ in range(3):
+                r = mach.press_and_release_gpio("dial_cw")
+                self.assertEqual(r["release_stop"], "swallowed_by_gm_storm1")
+                self.assertEqual(r["key_seq_after_release"], r["key_seq"])
+            mach.advance_idle_ticks(16)
+            self.assertNotEqual(mach.read_isp_bank(0), bank_before)
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
 
 if __name__ == "__main__":
     unittest.main()

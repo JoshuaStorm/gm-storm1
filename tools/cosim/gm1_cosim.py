@@ -125,6 +125,38 @@ def unpack_gm1_isp_lut_9x9x9(table_bytes: bytes) -> list[list[list[tuple[int, in
     return cube
 
 
+def load_image_rgb(path: Path, width: int, height: int) -> bytes:
+    """Load any JPEG/PNG photo resized to (width, height) RGB24 using macOS `sips` (zero pip deps)."""
+    with tempfile.TemporaryDirectory(prefix="gm1-cosim-img-") as td:
+        bmp_path = Path(td) / "scene.bmp"
+        subprocess.run(
+            ["sips", "-z", str(height), str(width), "-s", "format", "bmp", str(path), "--out", str(bmp_path)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        raw = bmp_path.read_bytes()
+    px_off = struct.unpack_from("<I", raw, 10)[0]
+    w, h = struct.unpack_from("<ii", raw, 18)
+    bpp = struct.unpack_from("<H", raw, 28)[0]
+    if abs(w) != width or abs(h) != height or bpp not in (24, 32):
+        raise ValueError(f"Unexpected BMP geometry {w}x{h}@{bpp}bpp from {path}")
+    bytes_per_px = bpp // 8
+    row_stride = (width * bytes_per_px + 3) & ~3
+    top_down = h < 0
+    out = bytearray(width * height * 3)
+    for y in range(height):
+        src_y = y if top_down else (height - 1 - y)
+        row_off = px_off + src_y * row_stride
+        dst_row = y * width * 3
+        for x in range(width):
+            p = row_off + x * bytes_per_px
+            out[dst_row + x * 3] = raw[p + 2]
+            out[dst_row + x * 3 + 1] = raw[p + 1]
+            out[dst_row + x * 3 + 2] = raw[p]
+    return bytes(out)
+
+
 def make_synthetic_scene_rgb(width: int, height: int) -> bytes:
     """Generate a rich Macbeth-style live-view test scene (sky/foliage/skin/chart patches)."""
     buf = bytearray(width * height * 3)
@@ -228,7 +260,7 @@ class CacheCoherencyMonitor:
     LINE = 32
     TRACKED_RANGES = (
         (0x331FB000, 0x33200000),  # 6-recipe ISP banks, STORM1.CFG, OSD1, YC51, Stage 6 mbox, IPC reply
-        (0x34300000, 0x34500000),  # Live LCD OSD framebuffer scanned out by LCDIF DMA
+        (0x34300000, 0x34700000),  # Double-buffered LCD OSD planes (Buffer A 0x34300000 + Buffer B 0x34460000)
     )
 
     def __init__(self) -> None:
@@ -313,6 +345,10 @@ class Gm1DualCpuMachine:
         self.bpp = bpp
         self.stride = width * bpp
         self.photo_style = 1
+        self.fb_buffers_mn103 = (0x14300000, 0x14460000)
+        self.active_fb_idx = 0
+        self.active_fb_mn103 = self.fb_buffers_mn103[0]
+        self.active_fb_arm = self.active_fb_mn103 + 0x20000000
         self._tmp = tempfile.TemporaryDirectory(prefix="gm1-dualcpu-")
         tmp = Path(self._tmp.name)
 
@@ -346,7 +382,6 @@ class Gm1DualCpuMachine:
         prog[off_s6 : off_s6 + len(s6_stub)] = s6_stub
         for site, target in (
             (mn103_bridge.MN103_KEY_SITE1, mn103_bridge.MN103_STAGE6_INPUT_ADDR),
-            (mn103_bridge.MN103_KEY_SITE2, mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_ENTRY2_OFF),
         ):
             off = site - 0x40000000
             prog[off : off + 7] = mn103_bridge.encode_mn103_jmp5(site, target) + b"\xcb\xcb"
@@ -382,7 +417,7 @@ class Gm1DualCpuMachine:
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.mu.mem_map(0x00000000, 0x00400000)
         self.mu.mem_map(0x33100000, 0x00100000)
-        self.mu.mem_map(0x34300000, 0x00200000)
+        self.mu.mem_map(0x34300000, 0x00400000)
         self.mu.mem_map(0x00400000, 0x00020000)
         self.mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
         self.mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
@@ -541,9 +576,78 @@ class Gm1DualCpuMachine:
             "fb_unchanged": fb_after == fb_before,
         }
 
+    def flip_stock_osd_buffer(self, plane: int = 6) -> dict:
+        """Execute Panasonic's real `0x7bd26e9f` (`AVIO_PLANE_ChangeGfxDisplayAddress`) flip hook on AM33-2.
+
+        - When `shell_active == 0` and `plane == 6`: toggles between Buffer A (`0x14300000`) and
+          Buffer B (`0x14460000`), mirroring real GM1 double-buffering (`0x117C0000` / `0x11920000`).
+        - When `shell_active == 1`: must suppress the flip so the active front buffer stays pinned.
+        """
+        next_idx = 1 - self.active_fb_idx
+        next_mn103 = self.fb_buffers_mn103[next_idx]
+        res, d = self._run_am33(
+            {
+                REG_D0: 0,
+                REG_D1: plane,
+                REG_A1: next_mn103,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_OSD_FLIP1_SITE,
+            },
+            {
+                mn103_bridge.MN103_AVIO_CHANGE_GFX_ADDR: "flipped",
+                mn103_bridge.MN103_OSD_FLIP1_RETURN: "suppressed",
+            },
+            dumps={"osd1": (mn103_bridge.MN103_STAGE4B_OSD_DESC, 40)},
+        )
+        self.mu.mem_write(0x331FEC40, d["osd1"])
+        self.cache.mark_mn103_write(0x331FEC40, len(d["osd1"]))
+        if res["stop"] == "flipped" and plane == 6:
+            self.active_fb_idx = next_idx
+            self.active_fb_mn103 = next_mn103
+            self.active_fb_arm = next_mn103 + 0x20000000
+        osd_src = struct.unpack_from("<I", d["osd1"], 12)[0]
+        return {
+            "stop": res["stop"],
+            "plane": plane,
+            "active_fb_mn103": f"0x{self.active_fb_mn103:08x}",
+            "osd1_src_addr": f"0x{osd_src:08x}",
+        }
+
+    def press_and_release_gpio(self, button: str) -> dict:
+        """Press (`state=0`) AND release (`state=2`, `0x0002_xxxx`) a physical button on AM33-2,
+        proving release events are swallowed without clobbering `key_code` or advancing `key_seq`."""
+        info = self.press_gpio(button)
+        expected_key = info["expected_key"]
+        res_rel, d_rel = self._run_am33(
+            {
+                REG_D0: 0x0F000002,
+                REG_D1: (2 << 16) | expected_key,
+                REG_A0: 0,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_KEY_SITE1,
+            },
+            {
+                mn103_bridge.MN103_KEY_DISPATCH_TARGET: "stock_passthrough",
+                mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed_by_gm_storm1",
+            },
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 64)},
+        )
+        self.mu.mem_write(0x331FECC0, d_rel["mbox"])
+        self.cache.mark_mn103_write(0x331FECC0, len(d_rel["mbox"]))
+        self.call_arm(self._ipc_dispatch_fn, 10, 0)
+        mbox_after = struct.unpack("<4I", bytes(self.mu.mem_read(0x331FECC0, 16)))
+        info["release_stop"] = res_rel["stop"]
+        info["key_seq_after_release"] = mbox_after[2]
+        return info
+
+    def advance_idle_ticks(self, ticks: int = 16) -> None:
+        """Advance ARM's 100 Hz Stage 6 poll loop by `ticks` idle frames (drives 150 ms debounced bake)."""
+        for _ in range(ticks):
+            self.call_arm(self._ipc_dispatch_fn, 10, 0)
+
     def read_osd_fb(self) -> bytes:
-        self.cache.check_dma_read("lcdif_osd_dma", 0x34300000, self.h * self.stride)
-        return bytes(self.mu.mem_read(0x34300000, self.h * self.stride))
+        self.cache.check_dma_read("lcdif_osd_dma", self.active_fb_arm, self.h * self.stride)
+        return bytes(self.mu.mem_read(self.active_fb_arm, self.h * self.stride))
 
     def read_isp_bank(self, slot_idx: int) -> bytes:
         addr = 0x331FB000 + slot_idx * 0x900
@@ -564,7 +668,13 @@ class Gm1DualCpuMachine:
 def main() -> int:
     parser = argparse.ArgumentParser(description="1:1 GM1 Dual-CPU Hardware Co-Simulator")
     parser.add_argument("--style", type=int, default=1, choices=range(0, 7))
-    parser.add_argument("--bpp", type=int, default=2, choices=(2, 4))
+    parser.add_argument("--bpp", type=int, default=4, choices=(2, 4))
+    parser.add_argument(
+        "--image",
+        type=Path,
+        default=None,
+        help="Optional real JPEG/PNG photo (e.g. tests/testImage.jpeg) to unify with gm1-sim visual previews",
+    )
     parser.add_argument(
         "--journey",
         type=str,
@@ -578,7 +688,11 @@ def main() -> int:
     try:
         mach.photo_style = args.style
         mach.publish_osd_descriptor()
-        scene = make_synthetic_scene_rgb(mach.w, mach.h)
+        scene = (
+            load_image_rgb(args.image, mach.w, mach.h)
+            if args.image is not None and args.image.is_file()
+            else make_synthetic_scene_rgb(mach.w, mach.h)
+        )
         args.out.mkdir(parents=True, exist_ok=True)
 
         steps_log: list[dict] = []

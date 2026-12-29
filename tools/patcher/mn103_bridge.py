@@ -994,9 +994,9 @@ def encode_mn103_stage5_still_hook(
     emit(b"\x61")                                                  # mov d0, (a1)
     emit(b"\x21\x04\x00\x61")                                      # add 4, a1; clr d0; mov d0, (a1)
     # 3. Copy GNU-verified fields from a0 (80-byte 0xF8060091 job desc) to 0xB31FEC84..94:
-    #    +20=src_y, +28=y_stride, +52=width, +56=height, +16=format (verified from 0x7bd2f055!)
+    #    +36=src_y, +28=y_stride, +52=width, +56=height, +16=format (verified from 0x7bd2f055!)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 4))
-    for field_off in (20, 28, 52, 56, 16):
+    for field_off in (36, 28, 52, 56, 16):
         emit(bytes([0xF8, 0x00, field_off]))                       # mov (field_off, a0), d0
         emit(b"\x61\x21\x04")                                      # mov d0, (a1); add 4, a1
     # 4. Publish "YC51" magic LAST at 0xB31FEC80 (release-order!)

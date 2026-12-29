@@ -622,7 +622,7 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "call\t0x7bd2f055,[d2,d3,a2,a3],20",
                 "jmp\t0x7bd2ebbc",
                 "movbu\t(0x70101252),d0",
-                "mov\t(20,a0),d0",
+                "mov\t(36,a0),d0",
                 "mov\t(28,a0),d0",
                 "mov\t(52,a0),d0",
                 "mov\t(56,a0),d0",
