@@ -637,18 +637,39 @@ impl DrawTarget for OsdArgb8888Target<'_> {
             return Ok(());
         }
         if let Some(live) = self.live {
-            let dx0 = (x0 as usize * live.w) / (OSD_WIDTH as usize);
-            let dx1 = ((x1 as usize * live.w) / (OSD_WIDTH as usize)).min(live.w);
-            let dy0 = (y0 as usize * live.h) / (OSD_HEIGHT as usize);
-            let dy1 = ((y1 as usize * live.h) / (OSD_HEIGHT as usize)).min(live.h);
+            let fast_1to1 = (live.w == OSD_WIDTH as usize || live.w == OSD_WIDTH as usize + 2)
+                && live.h == OSD_HEIGHT as usize;
+            let (dx0, dx1, dy0, dy1) = if fast_1to1 {
+                (
+                    x0 as usize,
+                    (x1 as usize).min(live.w),
+                    y0 as usize,
+                    (y1 as usize).min(live.h),
+                )
+            } else {
+                (
+                    (x0 as usize * live.w) / (OSD_WIDTH as usize),
+                    ((x1 as usize * live.w) / (OSD_WIDTH as usize)).min(live.w),
+                    (y0 as usize * live.h) / (OSD_HEIGHT as usize),
+                    ((y1 as usize * live.h) / (OSD_HEIGHT as usize)).min(live.h),
+                )
+            };
             if dx0 < dx1 && dy0 < dy1 {
                 if live.bpp == 4 {
                     let rgba = LivePlaneSpec::pack_rgba8888(color);
+                    let aligned = (live.fb_ptr as usize & 3) == 0 && (live.stride & 3) == 0;
                     for dy in dy0..dy1 {
                         let row = unsafe { live.fb_ptr.add(dy * live.stride) };
-                        for dx in dx0..dx1 {
-                            unsafe {
-                                core::ptr::write_unaligned(row.add(dx * 4).cast::<u32>(), rgba);
+                        if aligned {
+                            let slice = unsafe {
+                                core::slice::from_raw_parts_mut(row.cast::<u32>(), live.w)
+                            };
+                            slice[dx0..dx1].fill(rgba);
+                        } else {
+                            for dx in dx0..dx1 {
+                                unsafe {
+                                    core::ptr::write_unaligned(row.add(dx * 4).cast::<u32>(), rgba);
+                                }
                             }
                         }
                     }
@@ -2027,12 +2048,17 @@ unsafe fn flush_l1_l2_sdram(addr: u32, len: u32) {
     if len == 0 {
         return;
     }
-    Armv7CacheControl.clean_dcache_range(addr as usize as *const u8, len as usize);
     #[cfg(target_os = "none")]
     {
+        // Stock 0x0003_0AF3 cleans+invalidates both Cortex-A9 L1 D-cache and UniPhier L2
+        // (`0x612c0000`) in one pass; avoid a redundant software L1 clean beforehand.
         let f: unsafe extern "C" fn(u32, u32) =
             core::mem::transmute(GM1_STOCK_L1_L2_CLEAN_INV_THUMB);
         f(addr, len);
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        Armv7CacheControl.clean_dcache_range(addr as usize as *const u8, len as usize);
     }
 }
 
@@ -2120,7 +2146,10 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
         reply.write_volatile(0);
         reply.add(1).write_volatile(DISPATCH_MAGIC);
-        flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 0x5000);
+        // Flush ONLY the 6 ISP LUT banks (0x331F_B000..0x331F_E600) and the 64 B IPC reply
+        // mailbox (0x331F_F000) — NEVER flush across 0x331F_EC40 (OSD1), which MN103 populates!
+        flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 6 * STAGE3B_ISP_BANK_STRIDE);
+        flush_l1_l2_sdram(IPC_MAILBOX_ARM_BASE, 64);
     }
     res
 }
@@ -2240,7 +2269,7 @@ unsafe fn ipc_reload_stage3b_config(arm_addr: u32) -> u32 {
     rt.slot_baked = false;
     rt.cached_17 = false;
     #[cfg(target_os = "none")]
-    flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 0x5000);
+    flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 6 * STAGE3B_ISP_BANK_STRIDE);
     0
 }
 
@@ -2460,31 +2489,6 @@ unsafe fn read_live_osd_plane() -> Option<(u32, usize, usize, usize, usize, u32)
     Some((fb_arm, w, h, stride, bpp, photo_style))
 }
 
-/// Flushes only `[x_start..w)` across `[0..h)` of a live OSD framebuffer (`~50%` less L1+L2
-/// cache traffic than flushing the full `1.41 MB` plane, while leaving left-half Live View untouched).
-#[cfg(target_os = "none")]
-unsafe fn flush_live_osd_right_half(
-    fb_arm: u32,
-    split_x: usize,
-    w: usize,
-    h: usize,
-    stride: usize,
-    bpp: usize,
-) {
-    let x_off = (split_x * bpp) & !31;
-    let row_end = ((w * bpp) + 31) & !31;
-    let span = row_end
-        .saturating_sub(x_off)
-        .min(stride.saturating_sub(x_off));
-    if span == 0 {
-        return;
-    }
-    for y in 0..h {
-        let addr = fb_arm.wrapping_add((y * stride + x_off) as u32);
-        flush_l1_l2_sdram(addr, span as u32);
-    }
-}
-
 /// Bakes (or copies from the 15-recipe cache) the active `9×9×9` GM1 hardware ISP LUT into
 /// `STAGE3B_ISP_BANK_ARM_BASE + target_bank * 0x900` and flushes L1+L2.
 #[cfg(target_os = "none")]
@@ -2550,6 +2554,50 @@ unsafe fn stage6_poll_step() -> u32 {
     let rt = runtime_mut();
 
     if shell_active == 0 {
+        // Pass-through hardware key-code probe (`--key-probe` writes "PROB" at mbox[11]):
+        // renders a non-blocking 28px top-left diagnostic strip with live key seq, latest key,
+        // last 4 key codes, and live OSD buffer address (`fb_arm >> 16`).
+        if core::ptr::read_volatile(mbox.add(11)) == 0x5052_4F42 {
+            if let Some((fb_arm, w, h, stride, bpp, _)) = read_live_osd_plane() {
+                let hex = b"0123456789ABCDEF";
+                let mut line = *b"S:00 K:0000 [00 00 00 00] B:0000";
+                line[2] = hex[((key_seq >> 4) & 0xF) as usize];
+                line[3] = hex[(key_seq & 0xF) as usize];
+                let k16 = key_code & 0xFFFF;
+                line[7] = hex[((k16 >> 12) & 0xF) as usize];
+                line[8] = hex[((k16 >> 8) & 0xF) as usize];
+                line[9] = hex[((k16 >> 4) & 0xF) as usize];
+                line[10] = hex[(k16 & 0xF) as usize];
+                for i in 0..4usize {
+                    let s = key_seq.wrapping_sub(4 - i as u32);
+                    let v = if key_seq as usize + i >= 4 {
+                        core::ptr::read_volatile(mbox.add(3 + (s as usize & 7))) & 0xFF
+                    } else {
+                        0
+                    };
+                    let p = 13 + i * 3;
+                    line[p] = hex[((v >> 4) & 0xF) as usize];
+                    line[p + 1] = hex[(v & 0xF) as usize];
+                }
+                let b16 = (fb_arm >> 16) & 0xFFFF;
+                line[28] = hex[((b16 >> 12) & 0xF) as usize];
+                line[29] = hex[((b16 >> 8) & 0xF) as usize];
+                line[30] = hex[((b16 >> 4) & 0xF) as usize];
+                line[31] = hex[(b16 & 0xF) as usize];
+                let text = core::str::from_utf8_unchecked(&line);
+                gm1_ui_theme::render_key_probe_strip(
+                    fb_arm as usize as *mut u8,
+                    w,
+                    h,
+                    stride,
+                    bpp,
+                    text,
+                );
+                flush_l1_l2_sdram(fb_arm, (28 * stride) as u32);
+                return 1;
+            }
+            return 0;
+        }
         if rt.stage6_pending_bake_ticks > 0 {
             rt.stage6_pending_bake_ticks = 0;
             stage6_commit_isp_bank(
@@ -2575,8 +2623,9 @@ unsafe fn stage6_poll_step() -> u32 {
         return 0;
     }
 
-    let osd = read_live_osd_plane();
-    let photo_style = osd.map(|x| x.5).unwrap_or(0);
+    let Some((fb_arm, w, h, stride, bpp, photo_style)) = read_live_osd_plane() else {
+        return 0;
+    };
     let mut need_render = false;
 
     if !rt.stage6_was_open {
@@ -2599,13 +2648,20 @@ unsafe fn stage6_poll_step() -> u32 {
             let ring_val = core::ptr::read_volatile(mbox.add(3 + (slot_seq as usize & 7)));
             let raw_code = if ring_val != 0 { ring_val } else { key_code };
             // Upper 16 bits of GM1 key_code: 0 = press, 1 = hold-repeat, 2 = release (0x40214c94).
-            if (raw_code >> 16) == 2 {
+            let key_state = raw_code >> 16;
+            if key_state == 2 {
                 continue;
             }
             let key = raw_code & 0xFFFF;
-            let close_shell = key == 9
+            // Ignore hold-repeat on action/toggle buttons so a slightly long press never
+            // double-toggles MENU/SET or immediately closes Q.MENU/DISP!
+            if key_state == 1 && matches!(key, 7..=10 | 0x25) {
+                continue;
+            }
+            // Silicon-verified DMC-GM1 codes: DISP=0x0A (0x4014e707), Q.MENU=0x25 (0x4014e8f8).
+            let close_shell = key == 0x0A
                 || key == 8
-                || (key == 10 && rt.ui.active_screen == ActiveScreen::LutQuickMenu);
+                || (key == 0x25 && rt.ui.active_screen == ActiveScreen::LutQuickMenu);
             if close_shell {
                 if rt.stage6_pending_bake_ticks > 0 {
                     rt.stage6_pending_bake_ticks = 0;
@@ -2619,19 +2675,17 @@ unsafe fn stage6_poll_step() -> u32 {
                 flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
                 rt.stage6_was_open = false;
                 rt.ui.active_screen = ActiveScreen::LiveViewHud;
-                if let Some((fb_arm, w, h, stride, bpp, _)) = osd {
-                    gm1_ui_theme::clear_live_plane_transparent(
-                        fb_arm as usize as *mut u8,
-                        w,
-                        h,
-                        stride,
-                        bpp,
-                    );
-                    flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
-                }
+                gm1_ui_theme::clear_live_plane_transparent(
+                    fb_arm as usize as *mut u8,
+                    w,
+                    h,
+                    stride,
+                    bpp,
+                );
+                flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
                 return 0;
             }
-            if key == 10 {
+            if key == 0x25 {
                 rt.ui.active_screen = ActiveScreen::LutQuickMenu;
                 need_render = true;
             } else {
@@ -2659,16 +2713,14 @@ unsafe fn stage6_poll_step() -> u32 {
                         core::ptr::write_volatile(mbox, 0);
                         flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
                         rt.stage6_was_open = false;
-                        if let Some((fb_arm, w, h, stride, bpp, _)) = osd {
-                            gm1_ui_theme::clear_live_plane_transparent(
-                                fb_arm as usize as *mut u8,
-                                w,
-                                h,
-                                stride,
-                                bpp,
-                            );
-                            flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
-                        }
+                        gm1_ui_theme::clear_live_plane_transparent(
+                            fb_arm as usize as *mut u8,
+                            w,
+                            h,
+                            stride,
+                            bpp,
+                        );
+                        flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
                         return 0;
                     }
                     if matches!(
@@ -2709,45 +2761,52 @@ unsafe fn stage6_poll_step() -> u32 {
     rt.stage6_redraw_tick = rt.stage6_redraw_tick.wrapping_add(1);
 
     if need_render {
-        if let Some((fb_arm, w, h, stride, bpp, _)) = osd {
-            let fb_ptr = fb_arm as usize as *mut u8;
-            let split_x = w / 2;
-            let mut target = OsdArgb8888Target {
-                fb: &mut [],
-                live: Some(LivePlaneSpec {
-                    fb_ptr,
-                    w,
-                    h,
-                    stride,
-                    bpp,
-                }),
-                drawn_pixels: 0,
-                dirty_rows: [0u32; 15],
-            };
-            for y in 0..h {
-                let row = fb_ptr.add(y * stride);
-                if bpp == 4 {
-                    // Leave left half (x = 0..split_x) untouched so Panasonic's own Live View
-                    // stays transparent; fill only right panel with VG_sRGBA_8888 deep violet.
+        let fb_ptr = fb_arm as usize as *mut u8;
+        let split_x = w / 2;
+        let mut target = OsdArgb8888Target {
+            fb: &mut [],
+            live: Some(LivePlaneSpec {
+                fb_ptr,
+                w,
+                h,
+                stride,
+                bpp,
+            }),
+            drawn_pixels: 0,
+            dirty_rows: [0u32; 15],
+        };
+        let aligned4 = (fb_ptr as usize & 3) == 0 && (stride & 3) == 0;
+        for y in 0..h {
+            let row = fb_ptr.add(y * stride);
+            if bpp == 4 {
+                // Fill left half (x = 0..split_x) with silicon-verified 0x0000_0080 video-through
+                // transparent key so Live View ALWAYS shines through on Quick Menu (even after
+                // returning from full-screen Editor or opening over a stock menu!), and fill right
+                // panel with VG_sRGBA_8888 deep violet.
+                if aligned4 {
+                    let pixels = core::slice::from_raw_parts_mut(row.cast::<u32>(), w);
+                    pixels[..split_x].fill(0x0000_0080);
+                    pixels[split_x..w].fill(0x1E18_36F0);
+                } else {
+                    for x in 0..split_x {
+                        core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0080);
+                    }
                     for x in split_x..w {
                         core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x1E18_36F0);
                     }
-                } else {
-                    row.write_bytes(0, split_x * bpp);
-                    for x in split_x..w {
-                        core::ptr::write_unaligned(row.add(x * 2).cast::<u16>(), 0xE8E0);
-                    }
+                }
+            } else {
+                row.write_bytes(0, split_x * bpp);
+                for x in split_x..w {
+                    core::ptr::write_unaligned(row.add(x * 2).cast::<u16>(), 0xE8E0);
                 }
             }
-            let vm = rt.ui.view_model();
-            let _ = MinimalHighContrastTheme.render(&vm, &mut target);
-            if bpp == 4 && rt.ui.active_screen == ActiveScreen::LutQuickMenu {
-                flush_live_osd_right_half(fb_arm, split_x, w, h, stride, bpp);
-            } else {
-                flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
-            }
-            return target.drawn_pixels;
         }
+        let vm = rt.ui.view_model();
+        let _ = MinimalHighContrastTheme.render(&vm, &mut target);
+        // Single UniPhier L2 range flush (avoids 480x per-row L2 sync barriers on hardware!).
+        flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
+        return target.drawn_pixels;
     } else if rt.stage6_pending_bake_ticks > 0 {
         rt.stage6_pending_bake_ticks -= 1;
         if rt.stage6_pending_bake_ticks == 0 {

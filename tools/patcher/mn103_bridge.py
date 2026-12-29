@@ -686,8 +686,8 @@ MN103_STAGE4B_OSD_ADDR = 0x40830800
 MN103_STAGE4B_OSD_ENTRY2_OFF = 0x40
 MN103_STAGE4B_OSD_FLIP1_OFF = 0xB0
 MN103_STAGE4B_OSD_FLIP2_OFF = 0xF0
-MN103_STAGE4B_OSD_DRAW_OFF = 0x140
-MN103_STAGE4B_OSD_SWAP_OFF = 0x180
+MN103_STAGE4B_OSD_DRAW_OFF = 0x180
+MN103_STAGE4B_OSD_SWAP_OFF = 0x1C0
 MN103_STAGE4B_OSD_MAX = 0x0400  # 1 KiB slot (0x40830800..0x40830C00)
 MN103_AVIO_SET_GFX_SOURCE = 0x7BCE16A7
 MN103_OSD_CALLER1_SITE = 0x7BD263D8  # stock: dd cf b2 fb ff f0 98
@@ -840,11 +840,23 @@ def encode_mn103_stage4b_osd_hook(
     emit(b"\xa0\x00")                                              # cmp 0, d0
     emit_br8(0xC9, "flip_suppress")                                # bne flip_suppress
     # Shell closed: only update 0xB31FEC4C (OSD1.src_addr) for main OSD plane 6 (not sub-planes 18/19/20)!
+    # Also self-heal OSD1 defaults (722x480, stride=2944, magic="OSD1") if SetGfxDisplaySource hasn't
+    # fired since ARM cold boot, so Q.MENU works immediately in Live Shooting!
     emit(b"\xa5\x06")                                              # cmp 6, d1
     emit_br8(0xC9, "flip_pass")                                    # bne flip_pass
-    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 12))  # mov 0xB31FEC4C, a0
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4B_OSD_DESC))  # mov 0xB31FEC40, a0
     emit(b"\xf1\xd4")                                              # mov a1, d0
-    emit(b"\x60")                                                  # mov d0, (a0)
+    emit(b"\xf8\x10\x0c")                                          # mov d0, (12, a0) [src_addr]
+    emit(b"\x70")                                                  # mov (a0), d0 [magic]
+    emit(b"\xfc\xc8" + struct.pack("<I", STAGE4B_OSD_MAGIC))       # cmp "OSD1", d0
+    emit_br8(0xC8, "flip_pass")                                    # beq flip_pass
+    emit(b"\x00\xf8\x10\x04")                                      # clr d0; mov d0, (4, a0) [output=0]
+    emit(b"\x80\x06\xf8\x10\x08")                                  # mov 6, d0; mov d0, (8, a0) [plane=6]
+    emit(b"\x2c\x80\x0b\xf8\x10\x10")                              # mov 2944, d0; mov d0, (16, a0) [stride]
+    emit(b"\x2c\xd2\x02\xf8\x10\x1c")                              # mov 722, d0; mov d0, (28, a0) [w]
+    emit(b"\x2c\xe0\x01\xf8\x10\x20")                              # mov 480, d0; mov d0, (32, a0) [h]
+    emit(b"\xfc\xcc" + struct.pack("<I", STAGE4B_OSD_MAGIC))       # mov "OSD1", d0
+    emit(b"\x60")                                                  # mov d0, (a0) [magic LAST!]
     label("flip_pass")
     emit(b"\x00")                                                  # clr d0
     emit(b"\xdf\x00\x00")                                          # ret [], 0
@@ -1030,21 +1042,26 @@ def encode_mn103_stage5_still_hook(
     return bytes(buf)
 
 
-# Stage 6: Physical Button & Rear-Dial Input Hook (`0x4014e707` / `0x4014e71a` -> `0x40830D00`)
+# Stage 6: Physical Button & Rear-Dial Input Hook (`0x4014e707` keys + `0x4014e8f8` Q.MENU cmd -> `0x40830D00`)
 MN103_STAGE6_INPUT_ADDR = 0x40830D00
 MN103_STAGE6_ENTRY2_OFF = 0x40
 MN103_STAGE6_INPUT_MAX = 0x0300  # 768 B slot (0x40830D00..0x40831000)
 MN103_KEY_DISPATCH_TARGET = 0x400FA5CB
-MN103_KEY_SITE1 = 0x4014E707     # stock: dd c4 be fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`)
+MN103_KEY_SITE1 = 0x4014E707         # stock: dd c4 be fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`, d0=0x0F000002 keys)
 MN103_KEY_SITE1_RETURN = 0x4014E70E
-MN103_KEY_SITE2 = 0x4014E71A     # stock: dd b1 be fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`)
+MN103_QMENU_CMD_SITE = 0x4014E8F8    # stock: dd d3 bc fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`, d0=0x0F000003 cmds)
+MN103_QMENU_CMD_RETURN = 0x4014E8FF
+MN103_KEY_SITE2 = 0x4014E71A         # stock switches/sensors (left unhooked)
 MN103_KEY_SITE2_RETURN = 0x4014E721
-MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ...]
-MN103_LUMIX_KEY_QMENU = 10            # GM1-verified Q.MENU / Fn2 / Back (0x40215897, bit 0x80)
+MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ring[8], probe_magic]
+MN103_LUMIX_KEY_DISP = 0x0A           # Silicon-verified GM1 DISP. button at 0x4014e707 (`K:000A`)
+MN103_LUMIX_CMD_QMENU = 0x25          # Silicon-verified GM1 Q.MENU button at 0x4014e8f8 (`K:0325`)
+MN103_LUMIX_KEY_QMENU = MN103_LUMIX_CMD_QMENU
 
 
 def encode_mn103_stage6_input_hook(
     base_addr: int = MN103_STAGE6_INPUT_ADDR,
+    key_probe: bool = False,
 ) -> bytes:
     """Encode Stage 6 MN103 physical button & rear-dial input hook at `0x40830D00`:
     - Entry 1 (`+0x00`, jumped from `0x4014e707`) and Entry 2 (`+0x40`, jumped from `0x4014e71a`)
@@ -1080,10 +1097,10 @@ def encode_mn103_stage6_input_hook(
         fixups_call.append((len(buf), target_label))
         emit(b"\xdd\x00\x00\x00\x00\x00\x00")
 
-    def emit_entry(idx: int, return_addr: int) -> None:
+    def emit_entry(idx: int, return_addr: int, helper_lbl: str) -> None:
         swallow_lbl = f"swallow_{idx}"
         emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
-        emit_call_local("stage6_key_filter")                       # call stage6_key_filter, [], 0
+        emit_call_local(helper_lbl)                                # call helper_lbl, [], 0
         emit(b"\xa0\x00")                                          # cmp 0, d0
         emit_br8(0xC9, swallow_lbl)                                # bne swallow_i
         emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
@@ -1094,60 +1111,80 @@ def encode_mn103_stage6_input_hook(
         emit(b"\x00")                                              # clr d0
         emit(_jmp_rel32(pc(), return_addr))
 
-    # Entry 1 (+0x00, from 0x4014e707)
-    emit_entry(1, MN103_KEY_SITE1_RETURN)
+    # Entry 1 (+0x00, from 0x4014e707: 0x0F000002 physical keys: D-pad, Dial, MENU/SET=07, DISP=0A)
+    emit_entry(1, MN103_KEY_SITE1_RETURN, "stage6_key_filter")
     if len(buf) > MN103_STAGE6_ENTRY2_OFF:
         raise ValueError(f"Stage 6 entry 1 overflowed 0x40 bytes: {len(buf)}")
     while len(buf) < MN103_STAGE6_ENTRY2_OFF:
         emit(b"\xcb")
 
-    # Entry 2 (+0x40, from 0x4014e71a)
-    emit_entry(2, MN103_KEY_SITE2_RETURN)
+    # Entry 2 (+0x40, from 0x4014e8f8: 0x0F000003 logical UI commands: Q.MENU=0x25)
+    emit_entry(2, MN103_QMENU_CMD_RETURN, "stage6_cmd_filter" if not key_probe else "stage6_key_filter")
 
-    # Shared helper: stage6_key_filter(d1 = raw_key_code) -> d0 (1=swallow, 0=pass-through)
-    # Mailbox at 0xB31FECC0 (64 B cache line):
-    #   +0x00: shell_active (0/1)
-    #   +0x04: key_code (last non-release press)
-    #   +0x08: key_seq (monotonic press counter; incremented AFTER writing ring[seq & 7])
-    #   +0x0C..+0x2B: ring[8] (8 x u32 key press ring buffer — zero dropped clicks!)
+    # Shared helper 1: stage6_key_filter(d1 = raw_key_code from 0x4014e707) -> d0 (1=swallow, 0=pass)
     label("stage6_key_filter")
     emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
-    emit(b"\x70")                                                   # mov (a0), d0 (shell_active)
-    emit(b"\xa0\x00")                                               # cmp 0, d0
-    emit_br8(0xC9, "shell_open")                                    # bne shell_open
-    # Shell closed: only open on Photo Style 1..6 AND initial Q.MENU press (d1 == 10)
-    emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))               # movbu (0x70101252), d0
-    emit(b"\xa0\x00")                                               # cmp 0, d0
-    emit_br8(0xC8, "pass_through")                                  # beq pass_through
-    emit(bytes([0xA5, MN103_LUMIX_KEY_QMENU]))                      # cmp 10, d1
-    emit_br8(0xC9, "pass_through")                                  # bne pass_through
-    # Open GM-STORM1 shell: *(0xB31FECC0) = 1, then enqueue key 10
-    emit(b"\x80\x01\x60")                                           # mov 1, d0; mov d0, (a0)
-    emit_br8(0xCA, "enqueue_key")                                   # bra enqueue_key
+    if key_probe:
+        # 100% pass-through hardware key-code probe: NEVER sets shell_active=1 and NEVER swallows!
+        emit(b"\xfc\xcc" + struct.pack("<I", 0x50524F42))           # mov "PROB", d0
+        emit(b"\xf8\x10\x2c")                                       # mov d0, (44, a0) [probe_magic]
+        emit(b"\x84")                                               # mov d1, d0
+        emit(b"\xf8\xc4\x10")                                       # lsr 16, d0
+        emit(b"\xa0\x02")                                           # cmp 2, d0 (release?)
+        emit_br8(0xC8, "pass_through")                              # beq pass_through
+        emit(b"\xf8\x14\x04")                                       # mov d1, (4, a0) [key_code]
+        emit(b"\xf8\x00\x08")                                       # mov (8, a0), d0 [key_seq]
+        emit(b"\x82")                                               # mov d0, d2
+        emit(b"\xf8\xe2\x07")                                       # and 7, d2
+        emit(b"\xf8\xc2\x02")                                       # asl 2, d2
+        emit(b"\x91\x21\x0c")                                       # mov a0, a1; add 12, a1
+        emit(b"\xf1\x69\x65")                                       # add d2, a1; mov d1, (a1)
+        emit(b"\x28\x01")                                           # add 1, d0
+        emit(b"\xf8\x10\x08")                                       # mov d0, (8, a0) [key_seq++]
+        emit_br8(0xCA, "pass_through")                              # bra pass_through
+    else:
+        emit(b"\x70")                                               # mov (a0), d0 (shell_active)
+        emit(b"\xa0\x00")                                           # cmp 0, d0
+        emit_br8(0xC8, "pass_through")                              # beq pass_through (closed -> 100% stock!)
+        # Shell open: swallow release events ((d1 >> 16) == 2) without clobbering ring buffer
+        emit(b"\x84")                                               # mov d1, d0
+        emit(b"\xf8\xc4\x10")                                       # lsr 16, d0
+        emit(b"\xa0\x02")                                           # cmp 2, d0
+        emit_br8(0xC8, "swallow_only")                              # beq swallow_only
+        # Silicon-verified instant MN103-side escape on DISP (0x0A): clear shell_active=0 immediately!
+        emit(bytes([0xA5, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d1
+        emit_br8(0xC9, "enqueue_key")                               # bne enqueue_key
+        emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
+        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key
 
-    label("shell_open")
-    # Ignore key-release events ((d1 >> 16) == 2, i.e. d1 >= 0x20000): still swallow (return 1)
-    # so stock UI never sees the release, but never clobber key_code or ring buffer!
-    emit(b"\x84")                                                   # mov d1, d0
-    emit(b"\xf8\xc4\x10")                                           # lsr 16, d0
-    emit(b"\xa0\x02")                                               # cmp 2, d0
-    emit_br8(0xC8, "swallow_only")                                  # beq swallow_only
-    # Hardware-guaranteed MN103-side instant escape on DISP (key 9): clear shell_active=0
-    # right here so the camera can NEVER get stuck in GM-STORM1 even if ARM is busy!
-    emit(b"\xa5\x09")                                               # cmp 9, d1
-    emit_br8(0xC9, "enqueue_key")                                   # bne enqueue_key
-    emit(b"\x00\x60")                                               # clr d0; mov d0, (a0) (shell_active=0)
+        # Shared helper 2: stage6_cmd_filter(d1 = cmd from 0x4014e8f8, d0=0x0F000003) -> d0 (1=swallow, 0=pass)
+        # Silicon-verified: physical Q.MENU sends d0=0x0F000003, d1=0x25 (`K:0325`) directly from Live View!
+        label("stage6_cmd_filter")
+        emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
+        emit(b"\x70")                                               # mov (a0), d0 (shell_active)
+        emit(b"\xa0\x00")                                           # cmp 0, d0
+        emit_br8(0xC9, "cmd_shell_open")                            # bne cmd_shell_open
+        # Shell closed: open GM-STORM1 directly from Live Shooting on Q.MENU (d1 == 0x25)!
+        emit(bytes([0xA5, MN103_LUMIX_CMD_QMENU]))                  # cmp 0x25, d1
+        emit_br8(0xC9, "pass_through")                              # bne pass_through
+        emit(b"\x80\x01\x60")                                       # mov 1, d0; mov d0, (a0) (shell_active=1)
+        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key
 
-    label("enqueue_key")
-    emit(b"\xf8\x14\x04")                                           # mov d1, (4, a0)   [key_code]
-    emit(b"\xf8\x00\x08")                                           # mov (8, a0), d0   [key_seq]
-    emit(b"\x82")                                                   # mov d0, d2        (saved by movm)
-    emit(b"\xf8\xe2\x07")                                           # and 7, d2         [seq & 7]
-    emit(b"\xf8\xc2\x02")                                           # asl 2, d2         [(seq & 7) * 4]
-    emit(b"\x91\x21\x0c")                                           # mov a0, a1; add 12, a1 [&ring[0]]
-    emit(b"\xf1\x69\x65")                                           # add d2, a1; mov d1, (a1) [ring[seq & 7] = d1]
-    emit(b"\x28\x01")                                               # add 1, d0
-    emit(b"\xf8\x10\x08")                                           # mov d0, (8, a0)   [key_seq++ release]
+        label("cmd_shell_open")
+        # Shell open: forward Q.MENU (0x25) to ARM (back to Quick Menu / close) and swallow all other cmds
+        emit(bytes([0xA5, MN103_LUMIX_CMD_QMENU]))                  # cmp 0x25, d1
+        emit_br8(0xC9, "swallow_only")                              # bne swallow_only
+
+        label("enqueue_key")
+        emit(b"\xf8\x14\x04")                                       # mov d1, (4, a0)   [key_code]
+        emit(b"\xf8\x00\x08")                                       # mov (8, a0), d0   [key_seq]
+        emit(b"\x82")                                               # mov d0, d2        (saved by movm)
+        emit(b"\xf8\xe2\x07")                                       # and 7, d2         [seq & 7]
+        emit(b"\xf8\xc2\x02")                                       # asl 2, d2         [(seq & 7) * 4]
+        emit(b"\x91\x21\x0c")                                       # mov a0, a1; add 12, a1 [&ring[0]]
+        emit(b"\xf1\x69\x65")                                       # add d2, a1; mov d1, (a1) [ring[seq & 7] = d1]
+        emit(b"\x28\x01")                                           # add 1, d0
+        emit(b"\xf8\x10\x08")                                       # mov d0, (8, a0)   [key_seq++ release]
 
     label("swallow_only")
     emit(b"\x80\x01")                                               # mov 1, d0 (swallow!)
@@ -1168,4 +1205,68 @@ def encode_mn103_stage6_input_hook(
 
     if len(buf) > MN103_STAGE6_INPUT_MAX:
         raise ValueError(f"MN103 Stage 6 input hook exceeds envelope: {len(buf)} bytes")
+    return bytes(buf)
+
+
+def encode_mn103_router_probe(
+    base_addr: int = MN103_STAGE6_INPUT_ADDR,
+) -> bytes:
+    """Encode a 100% pass-through central UI router probe at `0x40830D00` hooked from
+    `0x400fa5cb` (`92 46 04 83 08`: `mov a0,a2; mov d1,(4,sp); mov d0,d3; clr d2`).
+    Logs every `0x0F000000..0x0F00001F` event (excluding sensor keys >= 100) as
+    `K = ((d0 & 0xFF) << 8) | (d1 & 0xFF)` into `0xB31FECC0` without swallowing anything."""
+    buf = bytearray()
+    fixups_br8: list[tuple[int, str]] = []
+    labels: dict[str, int] = {}
+
+    def emit(b: bytes) -> None:
+        buf.extend(b)
+
+    def pc() -> int:
+        return base_addr + len(buf)
+
+    def label(name: str) -> None:
+        labels[name] = len(buf)
+
+    def emit_br8(cond_op: int, target_label: str) -> None:
+        fixups_br8.append((len(buf), target_label))
+        emit(bytes([cond_op, 0]))
+
+    emit(b"\xcf\xf8")                                              # movm [d2,d3,a2,a3,other], (sp)
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX)) # mov 0xB31FECC0, a0
+    emit(b"\xfc\xce" + struct.pack("<I", 0x50524F42))              # mov "PROB", d2
+    emit(b"\xf8\x18\x2c")                                          # mov d2, (44, a0) [probe_magic]
+    # Check (d0 & 0xFFFFFFE0) == 0x0F000000
+    emit(b"\x82")                                                  # mov d0, d2
+    emit(b"\xfc\xe2" + struct.pack("<I", 0xFFFFFFE0))              # and 0xFFFFFFE0, d2
+    emit(b"\xfc\xca" + struct.pack("<I", 0x0F000000))              # cmp 0x0F000000, d2
+    emit_br8(0xC9, "done")                                         # bne done
+    # If d0 == 0x0F000002 and (d1 & 0xFFFF) >= 100, skip sensor spam (e.g. d1=106)
+    emit(b"\xfc\xc8" + struct.pack("<I", 0x0F000002))              # cmp 0x0F000002, d0
+    emit_br8(0xC9, "record")                                       # bne record
+    emit(b"\x87")                                                  # mov d1, d3
+    emit(b"\x1f")                                                  # exthu d3
+    emit(b"\xaf\x64")                                              # cmp 100, d3
+    emit_br8(0xC6, "done")                                         # bcc done (unsigned >= 100)
+    label("record")
+    # Pack d3 = ((d0 & 0xFF) << 8) | (d1 & 0xFF)
+    emit(b"\x83\x17\xf8\xc3\x08")                                  # mov d0, d3; extbu d3; asl 8, d3
+    emit(b"\x86\x16\xf2\x1b")                                      # mov d1, d2; extbu d2; or d2, d3
+    emit(b"\xf8\x1c\x04")                                          # mov d3, (4, a0) [key_code]
+    emit(b"\xf8\x00\x08")                                          # mov (8, a0), d0 [key_seq]
+    emit(b"\x82\xf8\xe2\x07\xf8\xc2\x02")                          # mov d0,d2; and 7,d2; asl 2,d2
+    emit(b"\x91\x21\x0c\xf1\x69\x6d")                              # mov a0,a1; add 12,a1; add d2,a1; mov d3,(a1)
+    emit(b"\x28\x01\xf8\x10\x08")                                  # add 1, d0; mov d0, (8, a0)
+    label("done")
+    emit(b"\xce\xf8")                                              # movm (sp), [d2,d3,a2,a3,other]
+    emit(bytes.fromhex("9246048308"))                              # replay 0x400fa5cb..0x400fa5d0
+    emit(_jmp_rel32(pc(), MN103_KEY_DISPATCH_TARGET + 5))          # jmp 0x400fa5d0
+
+    for off, target_label in fixups_br8:
+        disp = labels[target_label] - off
+        if not (-128 <= disp <= 127):
+            raise ValueError(f"br8 out of range for {target_label}: {disp}")
+        struct.pack_into("<b", buf, off + 1, disp)
+    if len(buf) > MN103_STAGE6_INPUT_MAX:
+        raise ValueError(f"MN103 router probe exceeds envelope: {len(buf)} bytes")
     return bytes(buf)

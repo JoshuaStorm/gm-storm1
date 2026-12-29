@@ -2405,10 +2405,15 @@ pub unsafe fn clear_live_plane_transparent(
     if bpp == 4 {
         // Silicon-verified on physical DMC-GM1 (2-for-2 confirmed): 0x0000_0080 is the 32-bit
         // LCDIF video-through transparent key (0x0000_0000 renders opaque black over Live View).
+        let aligned4 = (fb_ptr as usize & 3) == 0 && (stride & 3) == 0;
         for y in 0..h {
             let row = fb_ptr.add(y * stride);
-            for x in 0..w {
-                core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0080);
+            if aligned4 {
+                core::slice::from_raw_parts_mut(row.cast::<u32>(), w).fill(0x0000_0080);
+            } else {
+                for x in 0..w {
+                    core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0080);
+                }
             }
         }
     } else {
@@ -2417,6 +2422,87 @@ pub unsafe fn clear_live_plane_transparent(
             fb_ptr.add(y * stride).write_bytes(0, row_bytes);
         }
     }
+}
+
+/// Renders a compact 28px-tall top-left `VG_sRGBA_8888` hardware key-code diagnostic strip
+/// (`0x0000_0000`..`440×28`) for pass-through button/dial probing on physical DMC-GM1 silicon.
+///
+/// # Safety
+/// `fb_ptr` must point to at least `28 * stride` writable bytes with `stride >= w * bpp`.
+#[inline(never)]
+pub unsafe fn render_key_probe_strip(
+    fb_ptr: *mut u8,
+    w: usize,
+    h: usize,
+    stride: usize,
+    bpp: usize,
+    text: &str,
+) -> u32 {
+    if fb_ptr.is_null() || w < 160 || h < 28 || (bpp != 2 && bpp != 4) || stride < w * bpp {
+        return 0;
+    }
+    const FONT_9X18_RAW: &[u8; 1944] = include_bytes!("font_9x18_bold.raw");
+    const GLYPH_W: usize = 9;
+    const GLYPH_H: usize = 18;
+    const CHARS_PER_ROW: usize = 16;
+    const STRIDE_BYTES: usize = (CHARS_PER_ROW * GLYPH_W) / 8;
+    let strip_w = w.min(460);
+    let strip_h = 28usize;
+    let aligned4 = (fb_ptr as usize & 3) == 0 && (stride & 3) == 0;
+    for y in 0..strip_h {
+        let row = fb_ptr.add(y * stride);
+        let is_accent = y + 2 >= strip_h;
+        if bpp == 4 {
+            let rgba = if is_accent { 0xFFB0_00FF } else { 0x1E18_36F0 };
+            if aligned4 {
+                core::slice::from_raw_parts_mut(row.cast::<u32>(), w)[..strip_w].fill(rgba);
+            } else {
+                for x in 0..strip_w {
+                    core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), rgba);
+                }
+            }
+        } else {
+            let px16 = if is_accent { 0xFFB0u16 } else { 0xE8E0u16 };
+            for x in 0..strip_w {
+                core::ptr::write_unaligned(row.add(x * 2).cast::<u16>(), px16);
+            }
+        }
+    }
+    let mut cx = 8usize;
+    let top_y = 4usize;
+    for b in text.bytes() {
+        if cx + GLYPH_W > strip_w {
+            break;
+        }
+        let idx = if (0x20..=0x7E).contains(&b) {
+            (b - 0x20) as usize
+        } else {
+            (b'?' - 0x20) as usize
+        };
+        let gx_px = (idx & (CHARS_PER_ROW - 1)) * GLYPH_W;
+        let gy_px = (idx / CHARS_PER_ROW) * GLYPH_H;
+        let byte_x = gx_px >> 3;
+        let bit_shift = (gx_px & 7) as u32;
+        for row in 0..GLYPH_H {
+            let py = top_y + row;
+            let off = (gy_px + row) * STRIDE_BYTES + byte_x;
+            let mut bits = (u16::from_be_bytes([FONT_9X18_RAW[off], FONT_9X18_RAW[off + 1]])
+                << bit_shift)
+                & 0xFF80;
+            while bits != 0 {
+                let col = bits.leading_zeros() as usize;
+                bits &= !(0x8000u16 >> col);
+                let px_ptr = fb_ptr.add(py * stride + (cx + col) * bpp);
+                if bpp == 4 {
+                    core::ptr::write_unaligned(px_ptr.cast::<u32>(), 0xFFFF_FFFF);
+                } else {
+                    core::ptr::write_unaligned(px_ptr.cast::<u16>(), 0xFFFF);
+                }
+            }
+        }
+        cx += GLYPH_W;
+    }
+    (strip_w * strip_h) as u32
 }
 
 pub mod scopes;

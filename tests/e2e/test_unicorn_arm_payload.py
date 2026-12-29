@@ -1508,22 +1508,25 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.mem_write(pkt_addr, struct.pack("<III", 5, 2, reply_mn103))
         self.assertEqual(self._call(ipc_native_cb, pkt_addr, 12), 2)
         self.assertEqual(struct.unpack("<II", self.mu.mem_read(reply_arm, 8)), (2, 0x53545231))
-        # Hook DCCMVAC only on the fast SET_FALLBACK calls (~50 insns, avoids slow Python hook on 33^3 rebake)
-        dccmvac_hits = [0]
+        # Hook stock L1+L2 clean+invalidate (0x00030AF2) / DCCMVAC on fast SET_FALLBACK calls
+        flush_hits = [0]
 
         def on_code(uc, address, size, _ud):
-            if size == 4:
+            if address == 0x00030AF2:
+                flush_hits[0] += 1
+            elif size == 4:
                 w_op = struct.unpack("<I", uc.mem_read(address, 4))[0]
                 if (w_op & 0xFFFF0FFF) == 0xEE070F3A:
-                    dccmvac_hits[0] += 1
+                    flush_hits[0] += 1
 
         h_code = self.mu.hook_add(UC_HOOK_CODE, on_code)
         self.mu.ctl_remove_cache(CODE_BASE, CODE_BASE + CODE_SIZE)
+        self.mu.ctl_remove_cache(0x00030000, 0x00031000)
         # SET_FALLBACK(1) -> StockFallbackMode, then SET_FALLBACK(0) -> CustomShellActive
         self.mu.mem_write(pkt_addr, struct.pack("<III", 6, 1, reply_mn103))
         self.assertEqual(self._call(ipc_native_cb, pkt_addr, 12), 1)
         self.assertEqual(struct.unpack("<II", self.mu.mem_read(reply_arm, 8)), (1, 0x53545231))
-        self.assertGreaterEqual(dccmvac_hits[0], 1)
+        self.assertGreaterEqual(flush_hits[0], 1)
         self.mu.mem_write(pkt_addr, struct.pack("<III", 6, 0, reply_mn103))
         self.assertEqual(self._call(ipc_native_cb, pkt_addr, 12), 0)
         self.assertEqual(self._call(ipc_dispatch, 5, 15), 0xFFFFFFFF)
