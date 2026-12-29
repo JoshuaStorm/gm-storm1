@@ -1470,6 +1470,11 @@ class TestUnicornArmPayload(unittest.TestCase):
 
         # 2. COLD_START (cmd=1) initializes LUT_ARENA and returns STR1.
         self.assertEqual(self._call(ipc_dispatch, 1, 0), 0x53545231)
+        # Remaining IPC commands validate null/missing command arguments cleanly.
+        self.assertEqual(self._call(ipc_dispatch, 7, 0), 0xFFFFFFFF)
+        self.assertEqual(self._call(ipc_dispatch, 8, 0), 0xFFFFFFFF)
+        self.assertEqual(self._call(ipc_dispatch, 9, 0), 0xFFFFFFFF)
+        self.assertEqual(self._call(ipc_dispatch, 9, 0xB31FEC40), 0xFFFFFFFF)
 
         # 3. CAPTURE_FRAME (cmd=3) & PREVIEW_FRAME (cmd=4) translate MN103 0x14000000 -> ARM 0x34000000.
         arm_base = 0x34000000
@@ -1485,6 +1490,9 @@ class TestUnicornArmPayload(unittest.TestCase):
         )
         self.assertNotEqual(self._call(ipc_dispatch, 4, desc_mn103), 0xFFFFFFFF)
         self.assertNotEqual(self._call(ipc_dispatch, 3, desc_mn103), 0xFFFFFFFF)
+        # RELOAD_STAGE3B_CONFIG accepts the translated Stage 4a config buffer and rejects invalid magic.
+        self.mu.mem_write(0x331FEA00, bytes(512))
+        self.assertEqual(self._call(ipc_dispatch, 8, 0xB31FEA00), 1)
 
         # 4. LIVE_FRAME (cmd=2) with invalid/null pointer returns INVALID without faulting.
         self.assertEqual(self._call(ipc_dispatch, 2, 0), 0xFFFFFFFF)
