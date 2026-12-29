@@ -405,8 +405,8 @@ class TestMn103ArmCosim(unittest.TestCase):
         mid_row = bytes(mu.mem_read(0x34300000 + 240 * 720 * 4, 720 * 4))
         self.assertEqual(
             mid_row[: 350 * 4],
-            struct.pack("<I", 0x00000080) * 350,
-            "Left half must use silicon-verified GM1 32-bit video-through key 0x00000080",
+            b"\x00" * (350 * 4),
+            "Left half must remain untouched so Panasonic's own Live View stays transparent",
         )
         self.assertTrue(any(b != 0 for b in mid_row[370 * 4 :]), "Right half must render UI")
 

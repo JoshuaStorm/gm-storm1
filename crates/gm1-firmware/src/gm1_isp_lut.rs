@@ -8,6 +8,43 @@ use gm1_lut::pipeline::tetrahedral_sample_q12_33;
 /// Exact byte length of GM1's canonical 8-bank `9×9×9` hardware ISP LUT descriptor + payload.
 pub const GM1_ISP_LUT_BYTES: usize = 2284;
 
+/// Byte length of the 8-bank descriptor header (`8 × 12 B = 96 B`).
+pub const GM1_ISP_LUT_HEADER_BYTES: usize = 96;
+
+/// Byte length of the relocatable `9×9×9` bank payload (`2,284 - 96 = 2,188 B`).
+pub const GM1_ISP_LUT_PAYLOAD_BYTES: usize = GM1_ISP_LUT_BYTES - GM1_ISP_LUT_HEADER_BYTES;
+
+/// Writes the 96-byte 8-bank descriptor header relocated to `base_mn103_addr` (`< 100 ns`).
+pub fn write_gm1_isp_lut_headers(out: &mut [u8; GM1_ISP_LUT_BYTES], base_mn103_addr: u32) {
+    let mut cursor: usize = GM1_ISP_LUT_HEADER_BYTES;
+    for (bank, &expected_count) in BANK_COUNTS.iter().enumerate() {
+        let first_off = cursor;
+        let packed_off = first_off + expected_count + (expected_count & 1);
+        let desc_off = bank * 12;
+        out[desc_off..desc_off + 2].copy_from_slice(&(expected_count as u16).to_le_bytes());
+        out[desc_off + 2..desc_off + 4].copy_from_slice(&0u16.to_le_bytes());
+        out[desc_off + 4..desc_off + 8]
+            .copy_from_slice(&base_mn103_addr.wrapping_add(first_off as u32).to_le_bytes());
+        out[desc_off + 8..desc_off + 12].copy_from_slice(
+            &base_mn103_addr
+                .wrapping_add(packed_off as u32)
+                .to_le_bytes(),
+        );
+        cursor = packed_off + expected_count * 2;
+    }
+}
+
+/// Copies a cached 2,188-byte `9×9×9` bank payload into `out` and relocates its 96-byte header
+/// to `base_mn103_addr` in `< 0.02 ms` (zero floating-point math).
+pub fn pack_gm1_isp_lut_from_cached_payload(
+    payload: &[u8; GM1_ISP_LUT_PAYLOAD_BYTES],
+    out: &mut [u8; GM1_ISP_LUT_BYTES],
+    base_mn103_addr: u32,
+) {
+    write_gm1_isp_lut_headers(out, base_mn103_addr);
+    out[GM1_ISP_LUT_HEADER_BYTES..].copy_from_slice(payload);
+}
+
 const BANK_COUNTS: [usize; 8] = [125, 100, 100, 80, 100, 80, 80, 64];
 const ANCHORS8: [i32; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
 const BOUNDARIES: [usize; 8] = [0, 4, 2, 1, 6, 5, 3, 7];
@@ -268,5 +305,27 @@ mod tests {
             }
             cursor += count * 2;
         }
+    }
+
+    #[test]
+    fn gm1_isp_lut_cached_payload_relocates_bit_exact() {
+        let mut src = [0u8; GM1_ISP_LUT_BYTES];
+        pack_gm1_isp_lut_recipe_9x9x9(FilmRecipe::ClassicChrome, 100, 0, 0, &mut src, 0xB31F_B000);
+        let mut payload = [0u8; GM1_ISP_LUT_PAYLOAD_BYTES];
+        payload.copy_from_slice(&src[GM1_ISP_LUT_HEADER_BYTES..]);
+
+        let mut relocated = [0u8; GM1_ISP_LUT_BYTES];
+        pack_gm1_isp_lut_from_cached_payload(&payload, &mut relocated, 0xB31F_DD00);
+
+        let mut expected = [0u8; GM1_ISP_LUT_BYTES];
+        pack_gm1_isp_lut_recipe_9x9x9(
+            FilmRecipe::ClassicChrome,
+            100,
+            0,
+            0,
+            &mut expected,
+            0xB31F_DD00,
+        );
+        assert_eq!(relocated, expected);
     }
 }

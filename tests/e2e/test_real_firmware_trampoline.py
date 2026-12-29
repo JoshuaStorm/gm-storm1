@@ -788,11 +788,16 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertEqual(row_mid[: 350 * 2], bytes(350 * 2), "Left half must stay transparent for Live View")
         self.assertTrue(any(b != 0 for b in row_mid[370 * 2 :]), "Right half must contain crisp ARGB4444 UI")
 
-        # Simulate DOWN (6) press (seq=2) -> selects next recipe and live-rebakes ISP bank 0!
+        # Simulate DOWN (6) press (seq=2) -> selects next recipe and live-rebakes ISP bank 0
+        # (instant on cached default recipes, or after the 15-tick debounce for custom params).
         bank0_before = bytes(mu.mem_read(0x331FB000, 2284))
         mu.mem_write(0x331FECC0, struct.pack("<IIII", 1, 6, 2, 0))
         drawn_s6_down = send_ipc12(10, 0)
         self.assertGreater(drawn_s6_down, 10000)
+        for _ in range(15):
+            if bytes(mu.mem_read(0x331FB000, 2284)) != bank0_before:
+                break
+            send_ipc12(10, 0)
         bank0_after = bytes(mu.mem_read(0x331FB000, 2284))
         self.assertNotEqual(bank0_after, bank0_before, "Stage 6 DOWN must live-rebake active ISP bank 0")
 

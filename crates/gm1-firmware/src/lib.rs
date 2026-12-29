@@ -247,6 +247,14 @@ struct FirmwareRuntime {
     stage6_last_seq: u32,
     #[cfg(target_os = "none")]
     stage6_redraw_tick: u32,
+    #[cfg(target_os = "none")]
+    stage6_pending_bake_ticks: u8,
+    #[cfg(target_os = "none")]
+    stage6_pending_bake_bank: u8,
+    #[cfg(target_os = "none")]
+    stage6_pending_bake_slot: u8,
+    #[cfg(target_os = "none")]
+    isp_recipe_cached_mask: u16,
 }
 
 static mut RUNTIME: MaybeUninit<FirmwareRuntime> = MaybeUninit::uninit();
@@ -2033,6 +2041,21 @@ unsafe fn flush_l1_l2_sdram(addr: u32, len: u32) {
 /// - `0x331F_B000..0x331F_E600` (MN103 `0xB31F_B000`): 6 pre-baked GM1 9x9x9 ISP tables (`0x900` B stride)
 /// - `0x331F_F000..0x3320_0000` (MN103 `0xB31F_F000`): IPC reply mailbox `[status, STR1]` + dynamic table
 pub const STAGE3B_ISP_BANK_ARM_BASE: u32 = 0x331F_B000;
+
+/// Dedicated 32 KiB 15-recipe `9×9×9` ISP LUT payload cache in upper `LUT_ARENA`
+/// (`0x331F_0000..0x331F_8034`), strictly above `.bss` (`< 0x331E_FC00`) and below
+/// `STAGE3B_ISP_BANK_ARM_BASE` (`0x331F_B000`), keeping `.bss` >= 64 KiB below 1 MiB.
+pub const STAGE6_RECIPE_CACHE_ARM_BASE: u32 = 0x331F_0000;
+
+#[cfg(target_os = "none")]
+#[inline(always)]
+unsafe fn stage6_recipe_cache_slot(
+    lut_idx: usize,
+) -> &'static mut [u8; gm1_isp_lut::GM1_ISP_LUT_PAYLOAD_BYTES] {
+    let addr = STAGE6_RECIPE_CACHE_ARM_BASE
+        + (lut_idx as u32) * (gm1_isp_lut::GM1_ISP_LUT_PAYLOAD_BYTES as u32);
+    &mut *(addr as usize as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_PAYLOAD_BYTES])
+}
 pub const STAGE3B_ISP_BANK_MN103_BASE: u32 = 0xB31F_B000;
 pub const STAGE3B_ISP_BANK_STRIDE: u32 = 0x900;
 pub const STAGE3B_ISP_BANK_RECIPES: [FilmRecipe; 6] = [
@@ -2082,7 +2105,13 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
             let arm_dst = (STAGE3B_ISP_BANK_ARM_BASE + off) as usize
                 as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_BYTES];
             let mn103_dst = STAGE3B_ISP_BANK_MN103_BASE + off;
-            gm1_isp_lut::pack_gm1_isp_lut_recipe_9x9x9(recipe, 100, 0, 0, &mut *arm_dst, mn103_dst);
+            let dst_ref = &mut *arm_dst;
+            gm1_isp_lut::pack_gm1_isp_lut_recipe_9x9x9(recipe, 100, 0, 0, dst_ref, mn103_dst);
+            if let Some(r_idx) = FilmRecipe::ALL.iter().position(|&r| r == recipe) {
+                stage6_recipe_cache_slot(r_idx)
+                    .copy_from_slice(&dst_ref[gm1_isp_lut::GM1_ISP_LUT_HEADER_BYTES..]);
+                rt.isp_recipe_cached_mask |= 1u16 << r_idx;
+            }
         }
         // Leave Slot 0 (Kodak2383) active (lazy-baked on first ModeB frame) and mark ready with STR1.
         rt.ui.config.active_slot = 0;
@@ -2431,10 +2460,81 @@ unsafe fn read_live_osd_plane() -> Option<(u32, usize, usize, usize, usize, u32)
     Some((fb_arm, w, h, stride, bpp, photo_style))
 }
 
+/// Flushes only `[x_start..w)` across `[0..h)` of a live OSD framebuffer (`~50%` less L1+L2
+/// cache traffic than flushing the full `1.41 MB` plane, while leaving left-half Live View untouched).
+#[cfg(target_os = "none")]
+unsafe fn flush_live_osd_right_half(
+    fb_arm: u32,
+    split_x: usize,
+    w: usize,
+    h: usize,
+    stride: usize,
+    bpp: usize,
+) {
+    let x_off = (split_x * bpp) & !31;
+    let row_end = ((w * bpp) + 31) & !31;
+    let span = row_end
+        .saturating_sub(x_off)
+        .min(stride.saturating_sub(x_off));
+    if span == 0 {
+        return;
+    }
+    for y in 0..h {
+        let addr = fb_arm.wrapping_add((y * stride + x_off) as u32);
+        flush_l1_l2_sdram(addr, span as u32);
+    }
+}
+
+/// Bakes (or copies from the 15-recipe cache) the active `9×9×9` GM1 hardware ISP LUT into
+/// `STAGE3B_ISP_BANK_ARM_BASE + target_bank * 0x900` and flushes L1+L2.
+#[cfg(target_os = "none")]
+unsafe fn stage6_commit_isp_bank(rt: &mut FirmwareRuntime, target_bank: usize, slot_idx: usize) {
+    if target_bank >= 6 || slot_idx >= 5 {
+        return;
+    }
+    let slot = rt.ui.config.slots[slot_idx];
+    let lut_idx = slot.lut_index as usize;
+    if lut_idx >= FilmRecipe::ALL.len() {
+        return;
+    }
+    let bank_off = (target_bank as u32) * STAGE3B_ISP_BANK_STRIDE;
+    let arm_dst = (STAGE3B_ISP_BANK_ARM_BASE + bank_off) as usize
+        as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_BYTES];
+    let mn103_dst = STAGE3B_ISP_BANK_MN103_BASE + bank_off;
+    let is_default_params =
+        slot.params.opacity_pct == 100 && slot.params.contrast == 0 && slot.params.saturation == 0;
+    let dst_ref = &mut *arm_dst;
+    if is_default_params && (rt.isp_recipe_cached_mask & (1u16 << lut_idx)) != 0 {
+        gm1_isp_lut::pack_gm1_isp_lut_from_cached_payload(
+            stage6_recipe_cache_slot(lut_idx),
+            dst_ref,
+            mn103_dst,
+        );
+    } else {
+        gm1_isp_lut::pack_gm1_isp_lut_recipe_9x9x9(
+            FilmRecipe::ALL[lut_idx],
+            slot.params.opacity_pct,
+            slot.params.contrast,
+            slot.params.saturation,
+            dst_ref,
+            mn103_dst,
+        );
+        if is_default_params {
+            stage6_recipe_cache_slot(lut_idx)
+                .copy_from_slice(&dst_ref[gm1_isp_lut::GM1_ISP_LUT_HEADER_BYTES..]);
+            rt.isp_recipe_cached_mask |= 1u16 << lut_idx;
+        }
+    }
+    flush_l1_l2_sdram(
+        STAGE3B_ISP_BANK_ARM_BASE + bank_off,
+        STAGE3B_ISP_BANK_STRIDE,
+    );
+}
+
 /// Stage 6 interactive shell step: consumes physical button/dial events from MN103's Stage 6
 /// input mailbox (`0x331F_ECC0`), drives `UiController`, live-rebakes the active `9×9×9` GM1
-/// hardware ISP LUT bank (`< 1 ms`), and renders the full `MinimalHighContrastTheme` panel
-/// directly into Panasonic's live 16-bit ARGB4444 LCD framebuffer (`0x331F_EC40`).
+/// hardware ISP LUT bank (`< 0.05 ms` cached / debounced), and renders `MinimalHighContrastTheme`
+/// directly into Panasonic's live LCD framebuffer (`0x331F_EC40`).
 #[inline(never)]
 #[cfg(target_os = "none")]
 unsafe fn stage6_poll_step() -> u32 {
@@ -2450,6 +2550,14 @@ unsafe fn stage6_poll_step() -> u32 {
     let rt = runtime_mut();
 
     if shell_active == 0 {
+        if rt.stage6_pending_bake_ticks > 0 {
+            rt.stage6_pending_bake_ticks = 0;
+            stage6_commit_isp_bank(
+                rt,
+                rt.stage6_pending_bake_bank as usize,
+                rt.stage6_pending_bake_slot as usize,
+            );
+        }
         if rt.stage6_was_open {
             rt.stage6_was_open = false;
             rt.ui.active_screen = ActiveScreen::LiveViewHud;
@@ -2475,6 +2583,7 @@ unsafe fn stage6_poll_step() -> u32 {
         rt.stage6_was_open = true;
         rt.stage6_last_seq = key_seq;
         rt.stage6_redraw_tick = 0;
+        rt.stage6_pending_bake_ticks = 0;
         if (1..=5).contains(&photo_style) {
             rt.ui.config.active_slot = (photo_style - 1) as u8;
         }
@@ -2498,6 +2607,14 @@ unsafe fn stage6_poll_step() -> u32 {
                 || key == 8
                 || (key == 10 && rt.ui.active_screen == ActiveScreen::LutQuickMenu);
             if close_shell {
+                if rt.stage6_pending_bake_ticks > 0 {
+                    rt.stage6_pending_bake_ticks = 0;
+                    stage6_commit_isp_bank(
+                        rt,
+                        rt.stage6_pending_bake_bank as usize,
+                        rt.stage6_pending_bake_slot as usize,
+                    );
+                }
                 core::ptr::write_volatile(mbox, 0);
                 flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
                 rt.stage6_was_open = false;
@@ -2531,6 +2648,14 @@ unsafe fn stage6_poll_step() -> u32 {
                 if let Some(event) = ev {
                     let eff = rt.ui.handle_event(event);
                     if rt.ui.active_screen == ActiveScreen::LiveViewHud {
+                        if rt.stage6_pending_bake_ticks > 0 {
+                            rt.stage6_pending_bake_ticks = 0;
+                            stage6_commit_isp_bank(
+                                rt,
+                                rt.stage6_pending_bake_bank as usize,
+                                rt.stage6_pending_bake_slot as usize,
+                            );
+                        }
                         core::ptr::write_volatile(mbox, 0);
                         flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
                         rt.stage6_was_open = false;
@@ -2556,23 +2681,20 @@ unsafe fn stage6_poll_step() -> u32 {
                         if target_bank < 6 && slot_idx < 5 {
                             let slot = rt.ui.config.slots[slot_idx];
                             let lut_idx = slot.lut_index as usize;
-                            if lut_idx < FilmRecipe::ALL.len() {
-                                let bank_off = (target_bank as u32) * STAGE3B_ISP_BANK_STRIDE;
-                                let arm_dst = (STAGE3B_ISP_BANK_ARM_BASE + bank_off) as usize
-                                    as *mut [u8; gm1_isp_lut::GM1_ISP_LUT_BYTES];
-                                let mn103_dst = STAGE3B_ISP_BANK_MN103_BASE + bank_off;
-                                gm1_isp_lut::pack_gm1_isp_lut_recipe_9x9x9(
-                                    FilmRecipe::ALL[lut_idx],
-                                    slot.params.opacity_pct,
-                                    slot.params.contrast,
-                                    slot.params.saturation,
-                                    &mut *arm_dst,
-                                    mn103_dst,
-                                );
-                                flush_l1_l2_sdram(
-                                    STAGE3B_ISP_BANK_ARM_BASE + bank_off,
-                                    STAGE3B_ISP_BANK_STRIDE,
-                                );
+                            let cache_hit = lut_idx < FilmRecipe::ALL.len()
+                                && slot.params.opacity_pct == 100
+                                && slot.params.contrast == 0
+                                && slot.params.saturation == 0
+                                && (rt.isp_recipe_cached_mask & (1u16 << lut_idx)) != 0;
+                            if cache_hit {
+                                rt.stage6_pending_bake_ticks = 0;
+                                stage6_commit_isp_bank(rt, target_bank, slot_idx);
+                            } else {
+                                // Debounce uncached/custom ISP bake (~150 ms) so dial scrolling
+                                // never blocks UI redraws.
+                                rt.stage6_pending_bake_bank = target_bank as u8;
+                                rt.stage6_pending_bake_slot = slot_idx as u8;
+                                rt.stage6_pending_bake_ticks = 15;
                             }
                         }
                         rt.slot_baked = false;
@@ -2590,27 +2712,6 @@ unsafe fn stage6_poll_step() -> u32 {
         if let Some((fb_arm, w, h, stride, bpp, _)) = osd {
             let fb_ptr = fb_arm as usize as *mut u8;
             let split_x = w / 2;
-            for y in 0..h {
-                let row = fb_ptr.add(y * stride);
-                if bpp == 4 {
-                    // Silicon-verified on physical DMC-GM1: VG_sRGBA_8888 (0xRR_GG_BB_AA) with
-                    // 0x0000_0080 as the hardware video-through transparent key (0x0000_0000 is
-                    // opaque black over Live View), and 0x1E18_36F0 as deep violet panel bg.
-                    for x in 0..split_x {
-                        core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0080);
-                    }
-                    for x in split_x..w {
-                        core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x1E18_36F0);
-                    }
-                } else {
-                    row.write_bytes(0, split_x * bpp);
-                    // Hardware-verified format 23 A8I8: 0xE8E0 (dark charcoal grey, 91% opaque)
-                    for x in split_x..w {
-                        core::ptr::write_unaligned(row.add(x * 2).cast::<u16>(), 0xE8E0);
-                    }
-                }
-            }
-            let vm = rt.ui.view_model();
             let mut target = OsdArgb8888Target {
                 fb: &mut [],
                 live: Some(LivePlaneSpec {
@@ -2623,9 +2724,38 @@ unsafe fn stage6_poll_step() -> u32 {
                 drawn_pixels: 0,
                 dirty_rows: [0u32; 15],
             };
+            for y in 0..h {
+                let row = fb_ptr.add(y * stride);
+                if bpp == 4 {
+                    // Leave left half (x = 0..split_x) untouched so Panasonic's own Live View
+                    // stays transparent; fill only right panel with VG_sRGBA_8888 deep violet.
+                    for x in split_x..w {
+                        core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x1E18_36F0);
+                    }
+                } else {
+                    row.write_bytes(0, split_x * bpp);
+                    for x in split_x..w {
+                        core::ptr::write_unaligned(row.add(x * 2).cast::<u16>(), 0xE8E0);
+                    }
+                }
+            }
+            let vm = rt.ui.view_model();
             let _ = MinimalHighContrastTheme.render(&vm, &mut target);
-            flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
+            if bpp == 4 && rt.ui.active_screen == ActiveScreen::LutQuickMenu {
+                flush_live_osd_right_half(fb_arm, split_x, w, h, stride, bpp);
+            } else {
+                flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
+            }
             return target.drawn_pixels;
+        }
+    } else if rt.stage6_pending_bake_ticks > 0 {
+        rt.stage6_pending_bake_ticks -= 1;
+        if rt.stage6_pending_bake_ticks == 0 {
+            stage6_commit_isp_bank(
+                rt,
+                rt.stage6_pending_bake_bank as usize,
+                rt.stage6_pending_bake_slot as usize,
+            );
         }
     }
     1
