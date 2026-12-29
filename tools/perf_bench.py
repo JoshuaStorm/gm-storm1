@@ -613,41 +613,92 @@ def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
     push_key(4)
     measure("ui_stage6_slot_cycle_lr")
 
-    # 7. Open full-screen LUT Editor via MENU/SET (7)
+    # 7. Open full-screen LUT Editor via MENU/SET (7) (starts on GRADE_TAB[0] = BaseLut)
     push_key(7)
     measure("ui_stage6_open_lut_editor")
 
-    # 7b. Move cursor between rows inside LUT Editor via D-pad Down (6)
-    push_key(6)
+    # 7b. Edit BaseLut (idx 0) via Rear Dial CW (15), step down to Opacity (idx 1) & edit,
+    #     step down to Contrast (idx 2) & edit
+    push_key(15)
+    measure("ui_stage6_edit_base_lut")
+    push_key(6)  # Down -> Opacity (1)
     measure("ui_stage6_editor_row_nav")
+    push_key(3)  # Left -> Opacity 95%
+    measure("ui_stage6_edit_opacity")
+    push_key(6)  # Down -> Contrast (2)
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(4)  # Right -> Contrast +1
+    measure("ui_stage6_edit_contrast")
 
-    # 8. Adjust slider in LUT Editor via D-pad Right (4)
-    push_key(4)
-    measure("ui_stage6_editor_slider_tick")
+    # 8. Step down to SaveCustomSlot (idx 12) and hit MENU/SET (7) = Apply/Save Custom Slot
+    for _ in range(10):  # 2 -> 12
+        push_key(6)
+        prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(7)
+    measure("ui_stage6_apply_save_slot")
 
-    # 8b. Cycle through all LUT Editor tabs via MENU/SET (7): Tone -> Grain -> Halation -> Glitch -> Date
-    push_key(7)
-    measure("ui_stage6_editor_tab_switch")
-    push_key(7)
-    measure("ui_stage6_editor_grain_tab")
-    push_key(7)
-    measure("ui_stage6_editor_halation_tab")
-    push_key(7)
-    measure("ui_stage6_editor_glitch_tab")
-    push_key(7)
-    measure("ui_stage6_editor_date_tab")
+    # 8b. Cross Grade -> FX tab (12 -> 13 = GrainAlgo) and edit concrete FX fields:
+    #     GrainAlgo (13), Halation (16), LightLeak (17), DateStamp (18), GlitchRack (19), UiPalette (25)
+    push_key(6)  # 12 -> 13 (GrainAlgo, switches to FX tab!)
+    measure("ui_stage6_tab_grade_to_fx")
+    push_key(4)  # Right -> edit GrainAlgo
+    measure("ui_stage6_edit_grain_algo")
+    for _ in range(3):  # 13 -> 16 (Halation)
+        push_key(6)
+        prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(4)  # Right -> edit Halation
+    measure("ui_stage6_edit_halation")
+    push_key(6)  # 16 -> 17 (LightLeak)
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(4)  # Right -> edit LightLeak
+    measure("ui_stage6_edit_light_leak")
+    push_key(6)  # 17 -> 18 (DateStamp)
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(4)  # Right -> edit DateStamp
+    measure("ui_stage6_edit_date_stamp")
+
+    # 8c. Step to GlitchRack (19), open GlitchRackScreen (MENU/SET), edit layer, return
+    push_key(6)  # 18 -> 19 (GlitchRack)
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(7)  # MENU/SET -> open GlitchRackScreen
+    measure("ui_stage6_open_glitch_rack")
+    push_key(4)  # Right -> adjust glitch layer
+    measure("ui_stage6_edit_glitch_layer")
+    push_key(10)  # Q.MENU -> back to Quick Menu
+    measure("ui_stage6_glitch_back_to_quick")
+
+    # 8d. Re-enter Editor -> step up (wrap 0 -> 25 = UiPalette) & edit palette live
+    push_key(7)  # Open Editor
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(5)  # Up -> wrap to idx 25 (UiPalette)
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(4)  # Right -> cycle UiPalette
+    measure("ui_stage6_edit_ui_palette")
 
     # 9. Return from LUT Editor to Quick Menu via Q.MENU (10)
     push_key(10)
     measure("ui_stage6_editor_back_to_quick")
 
-    # 9b. Close shell cleanly via Q.MENU toggle on Quick Menu, then reopen for DISP close test
+    # 9b. Close shell cleanly via Q.MENU toggle on Quick Menu
     push_key(10)
     measure("ui_stage6_close_qmenu_toggle")
+
+    # 9c. Reopen, tweak Contrast so a custom ISP bake is pending, then immediately DISP-close
+    #     (measures worst-case synchronous Apply/ISP-commit + full OSD clear on exit!)
     push_key(10, shell_active=1)
     prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(7)  # Open Editor
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(6)  # Opacity
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(4)  # Edit Opacity -> queues debounced ISP bake!
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(9, shell_active=0)
+    measure("ui_stage6_close_apply_pending")
 
-    # 10. Close shell via DISP (9) and clear OSD plane
+    # 10. Clean close via DISP (9) with no pending bake
+    push_key(10, shell_active=1)
+    prof.profile_call(ipc_dispatch_fn, 10, 0)
     push_key(9, shell_active=0)
     measure("ui_stage6_close_disp")
 

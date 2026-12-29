@@ -6525,3 +6525,65 @@ Latency band: optimistic `320 MIPS` (~400 MHz @ 0.8 IPC) to conservative `150 MI
 - `ui_stage6_close_qmenu_toggle`: 5,671,070 insns (44,162 L1/L2 lines) | est 18.61-39.57 ms
 - `ui_stage6_close_disp`: 5,670,987 insns (44,160 L1/L2 lines) | est 18.61-39.57 ms
 
+## 2026-12-28 23:14 — `9e2bbaa` (pre-commit)
+- `payload_size_bytes`: 403072 B (89.46% of 440 KiB cave)
+- `workflow_boot_init`: 1,564,276 insns | est 4.89-10.43 ms
+- `workflow_1btn_iso_dial_tick`: 374 insns | est 0.0012-0.0025 ms
+- `workflow_hud_render_720x480`: 646,098 insns (203,529 px, 20,070 DCCMVAC) | est 2.42-5.11 ms
+- `workflow_isp_lut_upload_10x10x10`: 8,369 insns (236 DCCMVAC) | est 0.031-0.065 ms
+- `workflow_slider_preview_10_fast`: 58,369 insns | est 0.187-0.399 ms
+- `workflow_slider_rebake_33_and_solve`: 564,149 insns | est 1.77-3.77 ms
+- `workflow_mode_b_yuyv_720x480_est`: 88.3 insns/px (30,499,537 insns) | est 95.7-204.2 ms
+- `workflow_mode_b_still_16mp_est`: 88.3 insns/px (1,397,296,774 insns) | est 4386-9355 ms
+- `grain_fast_hash_small`: 4.3 insns/px | 720x480: 5.0-10.7 ms | 16MP: 231-491 ms
+- `grain_fast_hash_large`: 4.3 insns/px | 720x480: 5.0-10.7 ms | 16MP: 231-491 ms
+- `grain_organic_halide_small`: 4.3 insns/px | 720x480: 5.0-10.7 ms | 16MP: 231-491 ms
+- `grain_organic_halide_large`: 4.3 insns/px | 720x480: 5.0-10.7 ms | 16MP: 231-491 ms
+- `grain_blue_noise_small`: 4.3 insns/px | 720x480: 5.0-10.7 ms | 16MP: 231-491 ms
+- `grain_blue_noise_large`: 4.3 insns/px | 720x480: 5.0-10.7 ms | 16MP: 231-491 ms
+- `grain_halide_coprime_small`: 4.8 insns/px | 720x480: 5.6-11.8 ms | 16MP: 255-542 ms
+- `grain_halide_coprime_large`: 4.8 insns/px | 720x480: 5.6-11.8 ms | 16MP: 255-542 ms
+- `grain_color_dye_cloud_small`: 9.8 insns/px | 720x480: 11.1-23.5 ms | 16MP: 506-1078 ms
+- `grain_color_dye_cloud_large`: 9.8 insns/px | 720x480: 11.1-23.5 ms | 16MP: 506-1078 ms
+- `grain_tabular_tgrain_large`: 4.3 insns/px | 720x480: 5.0-10.7 ms | 16MP: 231-491 ms
+- `grain_print_scan_grain_large`: 4.3 insns/px | 720x480: 5.0-10.7 ms | 16MP: 231-491 ms
+- `grain_fuji_xtrans_small`: 6.9 insns/px | 720x480: 7.9-16.7 ms | 16MP: 360-766 ms
+- `grain_fuji_xtrans_large`: 6.9 insns/px | 720x480: 7.9-16.7 ms | 16MP: 360-766 ms
+- `grain_poisson_boolean_large`: 4.8 insns/px | 720x480: 5.6-11.8 ms | 16MP: 255-542 ms
+- `grain_aniso_gabor_large`: 4.3 insns/px | 720x480: 5.0-10.7 ms | 16MP: 231-491 ms
+- `grain_tripack_cmy_large`: 9.8 insns/px | 720x480: 11.1-23.5 ms | 16MP: 506-1078 ms
+- `workflow_mode_b17_l1_est`: 144.9 insns/px | 720x480: 156.9-334.7 ms | 16MP: 7190-15335 ms
+- `fx_halation_cine800t`: 9.4 insns/px | 720x480: 10.6-22.6 ms
+- `fx_light_leak_dual`: 34.4 insns/px | 720x480: 37.6-80.2 ms
+- `fx_glitch_bent_cmos`: 6.0 insns/px | 720x480: 6.9-14.7 ms
+- `lab_tape_sensor_echo_64x32`: 2,452,882 insns for warm 64x32 preview
+- `live_hud_720x480`: 1,096,417 insns (43,200 DCCMVAC) | est 4.29-9.04 ms
+- `live_peaking_720x480`: 2,874,257 insns (43,200 DCCMVAC) | est 9.85-20.89 ms
+- `ui_stage6_open_qmenu`: 11,163,301 insns (22,080 L1/L2 lines) | est 35.33-75.31 ms
+- `ui_stage6_idle_poll`: 205 insns (0 L1/L2 lines) | est 0.00-0.00 ms
+- `ui_stage6_quick_scroll_cached`: 11,168,869 insns (22,152 L1/L2 lines) | est 35.35-75.35 ms
+- `ui_stage6_quick_scroll_uncached`: 11,163,793 insns (22,080 L1/L2 lines) | est 35.33-75.31 ms
+- `ui_stage6_debounced_isp_bake`: 2,740,924 insns (72 L1/L2 lines) | est 8.57-18.28 ms
+- `ui_stage6_quick_scroll_page_wrap`: 11,169,073 insns (22,080 L1/L2 lines) | est 35.34-75.34 ms
+- `ui_stage6_rapid_dial_burst_4x`: 11,151,908 insns (22,080 L1/L2 lines) | est 35.29-75.23 ms
+- `ui_stage6_slot_cycle_lr`: 11,168,769 insns (22,152 L1/L2 lines) | est 35.35-75.34 ms
+- `ui_stage6_open_lut_editor`: 10,099,101 insns (44,160 L1/L2 lines) | est 32.44-69.09 ms
+- `ui_stage6_edit_base_lut`: 10,141,497 insns (44,232 L1/L2 lines) | est 32.58-69.38 ms
+- `ui_stage6_editor_row_nav`: 10,128,507 insns (44,160 L1/L2 lines) | est 32.53-69.29 ms
+- `ui_stage6_edit_opacity`: 10,121,270 insns (44,160 L1/L2 lines) | est 32.51-69.24 ms
+- `ui_stage6_edit_contrast`: 10,120,925 insns (44,160 L1/L2 lines) | est 32.51-69.24 ms
+- `ui_stage6_apply_save_slot`: 10,124,608 insns (44,160 L1/L2 lines) | est 32.52-69.26 ms
+- `ui_stage6_tab_grade_to_fx`: 10,075,061 insns (44,160 L1/L2 lines) | est 32.37-68.93 ms
+- `ui_stage6_edit_grain_algo`: 10,164,499 insns (44,160 L1/L2 lines) | est 32.65-69.53 ms
+- `ui_stage6_edit_halation`: 10,142,342 insns (44,160 L1/L2 lines) | est 32.58-69.38 ms
+- `ui_stage6_edit_light_leak`: 10,169,300 insns (44,160 L1/L2 lines) | est 32.66-69.56 ms
+- `ui_stage6_edit_date_stamp`: 10,208,344 insns (44,160 L1/L2 lines) | est 32.78-69.82 ms
+- `ui_stage6_open_glitch_rack`: 19,211,621 insns (44,160 L1/L2 lines) | est 60.92-129.84 ms
+- `ui_stage6_edit_glitch_layer`: 18,402,679 insns (44,160 L1/L2 lines) | est 58.39-124.45 ms
+- `ui_stage6_glitch_back_to_quick`: 11,155,257 insns (22,080 L1/L2 lines) | est 35.30-75.25 ms
+- `ui_stage6_edit_ui_palette`: 10,199,896 insns (44,160 L1/L2 lines) | est 32.76-69.77 ms
+- `ui_stage6_editor_back_to_quick`: 11,155,257 insns (22,080 L1/L2 lines) | est 35.30-75.25 ms
+- `ui_stage6_close_qmenu_toggle`: 9,329,665 insns (44,234 L1/L2 lines) | est 30.04-63.97 ms
+- `ui_stage6_close_apply_pending`: 5,670,987 insns (44,160 L1/L2 lines) | est 18.61-39.57 ms
+- `ui_stage6_close_disp`: 5,670,987 insns (44,160 L1/L2 lines) | est 18.61-39.57 ms
+
