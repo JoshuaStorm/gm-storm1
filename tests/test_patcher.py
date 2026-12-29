@@ -659,7 +659,6 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "call\t0x400fa5cb,[d2,d3,a2],20",
                 "jmp\t0x4014e70e",
                 "jmp\t0x4014e721",
-                "movbu\t(0x70101252),d0",
                 "cmp\t10,d1",
                 "lsr\t16,d0",
                 "mov\td1,(4,a0)",

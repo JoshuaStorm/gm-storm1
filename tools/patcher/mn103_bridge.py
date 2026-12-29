@@ -1115,10 +1115,8 @@ def encode_mn103_stage6_input_hook(
     emit(b"\x70")                                                   # mov (a0), d0 (shell_active)
     emit(b"\xa0\x00")                                               # cmp 0, d0
     emit_br8(0xC9, "shell_open")                                    # bne shell_open
-    # Shell closed: only open on Photo Style 1..6 AND initial Q.MENU press (d1 == 10)
-    emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))               # movbu (0x70101252), d0
-    emit(b"\xa0\x00")                                               # cmp 0, d0
-    emit_br8(0xC8, "pass_through")                                  # beq pass_through
+    # Shell closed: open GM-STORM1 directly from Live Shooting on initial Q.MENU press (d1 == 10)
+    # regardless of Photo Style (0x70101252 is only nonzero inside stock Photo Style dialog / styles 1..6).
     emit(bytes([0xA5, MN103_LUMIX_KEY_QMENU]))                      # cmp 10, d1
     emit_br8(0xC9, "pass_through")                                  # bne pass_through
     # Open GM-STORM1 shell: *(0xB31FECC0) = 1, then enqueue key 10

@@ -166,27 +166,27 @@ class TestMn103ArmCosim(unittest.TestCase):
             mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed_to_ret",
         }
 
-        # 1. Style 0 -> must pass through to stock 0x400fa5cb with intact d0/d1/a0!
+        # 1. Shell closed + non-Q.MENU key (DOWN=6) -> must pass through to stock 0x400fa5cb!
         res0, d0 = run_am33_scenario(
             self.prog_path,
             self.prog2_path,
-            base_regs,
+            {**base_regs, REG_D1: 6},
             stops,
             mem_writes={0x70101252: b"\x00", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
             dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
         )
         self.assertEqual(res0["stop"], "reached_stock_router")
         self.assertEqual(int(res0["registers"][REG_D0], 16), 0x0F000002)
-        self.assertEqual(int(res0["registers"][REG_D1], 16), 10)
+        self.assertEqual(int(res0["registers"][REG_D1], 16), 6)
         self.assertEqual(struct.unpack("<4I", d0["mbox"]), (0, 0, 0, 0))
 
-        # 2. Style 1 + Q.MENU (10) -> must swallow and open GM-STORM1 shell!
+        # 2. Shell closed + Q.MENU (10), even with 0x70101252 == 0 (Live Shooting!) -> must open shell!
         res1, d1 = run_am33_scenario(
             self.prog_path,
             self.prog2_path,
             base_regs,
             stops,
-            mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
+            mem_writes={0x70101252: b"\x00", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
             dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
         )
         self.assertEqual(res1["stop"], "swallowed_to_ret")
@@ -613,10 +613,10 @@ class TestMn103ArmCosim(unittest.TestCase):
 
         mach = gm1_cosim.Gm1DualCpuMachine(bpp=2)
         try:
-            # 1. Standard (0) must be 100% stock passthrough on Q.MENU
+            # 1. Shell closed + non-Q.MENU key (DOWN) must be 100% stock passthrough
             mach.photo_style = 0
             mach.publish_osd_descriptor()
-            r0 = mach.press_gpio("qmenu")
+            r0 = mach.press_gpio("down")
             self.assertEqual(r0["am33_stop"], "stock_passthrough")
             self.assertEqual(r0["shell_active"], 0)
 
