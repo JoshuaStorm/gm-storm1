@@ -911,9 +911,16 @@ impl ThemeColors {
                     "DIAL:LUT L/R:SLOT SET:EDIT",
                 )?;
 
-                let visible = vm.catalog_count.min(8);
-                for i in 0..visible {
-                    let y = 76 + (i as i32) * 42;
+                let total = vm.catalog_count;
+                let visible = total.min(8);
+                let scroll = if vm.active_lut_index >= visible {
+                    (vm.active_lut_index + 1 - visible).min(total.saturating_sub(visible))
+                } else {
+                    0
+                };
+                for row in 0..visible {
+                    let i = scroll + row;
+                    let y = 76 + (row as i32) * 42;
                     let selected = i == vm.active_lut_index;
                     if selected {
                         self.draw_row_highlight(target, 396, y, 308, 36)?;
@@ -2376,6 +2383,40 @@ pub unsafe fn render_live_hud_banner(
     let x3 = draw_str(x2, text_y, ": ", 0xFFB0_B0B8, 0xFCCC);
     draw_str(x3, text_y, recipe_label, 0xFFFF_FFFF, 0xFFFF);
     (w * bar_h) as u32
+}
+
+/// Clears Panasonic's live LCD OSD framebuffer to fully transparent
+/// (`0x0000_0080` silicon-verified 32-bit transparent word, or `0x0000` in 16-bit)
+/// when exiting the GM-STORM1 interactive shell so Live View returns cleanly.
+///
+/// # Safety
+/// `fb_ptr` must point to at least `h * stride` writable bytes with `stride >= w * bpp`.
+#[inline(never)]
+pub unsafe fn clear_live_plane_transparent(
+    fb_ptr: *mut u8,
+    w: usize,
+    h: usize,
+    stride: usize,
+    bpp: usize,
+) {
+    if fb_ptr.is_null() || w == 0 || h == 0 || (bpp != 2 && bpp != 4) || stride < w * bpp {
+        return;
+    }
+    if bpp == 4 {
+        // Silicon-verified on physical DMC-GM1 (2-for-2 confirmed): 0x0000_0080 is the 32-bit
+        // LCDIF video-through transparent key (0x0000_0000 renders opaque black over Live View).
+        for y in 0..h {
+            let row = fb_ptr.add(y * stride);
+            for x in 0..w {
+                core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0080);
+            }
+        }
+    } else {
+        let row_bytes = w * bpp;
+        for y in 0..h {
+            fb_ptr.add(y * stride).write_bytes(0, row_bytes);
+        }
+    }
 }
 
 pub mod scopes;

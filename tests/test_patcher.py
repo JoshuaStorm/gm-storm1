@@ -105,7 +105,10 @@ class TestSyntheticCave(unittest.TestCase):
         )
 
     def test_stage_presets_cover_phase_c_progression(self) -> None:
-        self.assertEqual(tuple(build_fw.STAGE_PRESETS.keys()), ("0a", "0b", "1", "2", "3a", "3b", "4a", "4b", "5"))
+        self.assertEqual(
+            tuple(build_fw.STAGE_PRESETS.keys()),
+            ("0a", "0b", "1", "2", "3a", "3b", "4a", "4b", "5", "6"),
+        )
         self.assertTrue(build_fw.STAGE_PRESETS["0a"]["arm_only"])
         self.assertEqual(build_fw.STAGE_PRESETS["0a"]["hook_names"], [])
         self.assertTrue(build_fw.STAGE_PRESETS["0b"]["arm_only"])
@@ -461,11 +464,11 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "ret\t[],0",
             ):
                 self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
-            for forbidden in (".byte", "unknown", "clr\t", "inc\t"):
+            for forbidden in (".byte", "unknown", "inc\t"):
                 self.assertNotIn(forbidden, dis_out, f"Unexpected `{forbidden}` in GNU AM33-2:\n{dis_out}")
 
         # 2. Simulate Entry 1 (+0x00) and Entry 2 (+0x40) with GNU-verified AM33-2 semantics.
-        def sim(entry_off: int, style: int, desc_words: list[int], init_seq: int = 0):
+        def sim(entry_off: int, style: int, desc_words: list[int], init_seq: int = 0, shell_active: int = 0):
             mem: dict[int, int] = {0x70101252: style}
 
             def w32(a: int, v: int) -> None:
@@ -479,6 +482,7 @@ class TestFirmwarePatcher(unittest.TestCase):
             for idx, w in enumerate(desc_words):
                 w32(desc_addr + idx * 4, w)
             w32(mn103_bridge.MN103_SDRAM_CMD_MBOX + 12, init_seq)
+            w32(mn103_bridge.MN103_STAGE6_INPUT_MBOX, shell_active)
             regs = {"d0": 0x11111111, "d1": 0x22222222, "a0": desc_addr, "a1": 0x7BCE1EB1, "sp": 0x700F0000}
             saved_stack: list[dict[str, int]] = []
             z_flag = False
@@ -547,6 +551,10 @@ class TestFirmwarePatcher(unittest.TestCase):
                 elif op == 0x61:  # mov d0, (a1)
                     w32(regs["a1"], regs["d0"])
                     pc += 1
+                elif op == 0x00:  # clr d0
+                    regs["d0"] = 0
+                    z_flag = True
+                    pc += 1
                 elif op == 0x80:  # mov imm8, d0
                     regs["d0"] = struct.unpack_from("<b", code, off + 1)[0] & 0xFFFFFFFF
                     pc += 2
@@ -585,6 +593,10 @@ class TestFirmwarePatcher(unittest.TestCase):
         # Non-LCD output=1 does not overwrite "OSD1"
         ret3, calls3, r32_3 = sim(0, 1, [1, *desc[1:]], init_seq=3)
         self.assertEqual(r32_3(mn103_bridge.MN103_STAGE4B_OSD_DESC), 0)
+        # Stage 6 shell_active=1 suppresses Panasonic's AVIO flip (zero flickering!)
+        ret4, calls4, r32_4 = sim(0, 1, desc, init_seq=3, shell_active=1)
+        self.assertEqual(ret4, mn103_bridge.MN103_OSD_CALLER1_RETURN)
+        self.assertEqual(len(calls4), 0, "Stage 6 shell_active=1 must suppress stock AVIO flip")
 
     def test_stage5_mn103_still_hook_gnu_disasm(self) -> None:
         import subprocess
@@ -616,6 +628,42 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "mov\t(56,a0),d0",
                 "mov\t(16,a0),d0",
                 "cmp\t1398034993,d0",
+                "ret\t[],0",
+            ):
+                self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
+            for forbidden in (".byte", "unknown", "inc\t"):
+                self.assertNotIn(forbidden, dis_out, f"Unexpected `{forbidden}` in GNU AM33-2:\n{dis_out}")
+
+    def test_stage6_mn103_input_hook_gnu_disasm(self) -> None:
+        import subprocess
+        import mn103_bridge  # type: ignore
+
+        code = mn103_bridge.encode_mn103_stage6_input_hook()
+        base = mn103_bridge.MN103_STAGE6_INPUT_ADDR
+        self.assertLessEqual(len(code), mn103_bridge.MN103_STAGE6_INPUT_MAX)
+        self.assertIn("6", build_fw.STAGE_PRESETS)
+        self.assertTrue(build_fw.STAGE_PRESETS["6"]["mn103_stage6_input_hook"])
+
+        mn103_dis = ROOT / "build" / "toolchain" / "mn10300" / "mn103-dis"
+        if mn103_dis.is_file():
+            with tempfile.NamedTemporaryFile(suffix=".bin") as tf:
+                tf.write(code)
+                tf.flush()
+                dis_out = subprocess.check_output(
+                    [str(mn103_dis), tf.name, hex(base), hex(base), hex(base + len(code)), "am33-2"],
+                    text=True,
+                )
+            for required in (
+                "movm\t[d2,d3,a2,a3,other],(sp)",
+                "movm\t(sp),[d2,d3,a2,a3,other]",
+                "call\t0x400fa5cb,[d2,d3,a2],20",
+                "jmp\t0x4014e70e",
+                "jmp\t0x4014e721",
+                "movbu\t(0x70101252),d0",
+                "cmp\t10,d1",
+                "lsr\t16,d0",
+                "mov\td1,(4,a0)",
+                "mov\td1,(a1)",
                 "ret\t[],0",
             ):
                 self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
