@@ -1937,6 +1937,9 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         let mbox = IPC_MAILBOX_ARM_BASE as *mut u8;
         mbox.write_bytes(0, 64);
         flush_l1_l2_sdram(IPC_MAILBOX_ARM_BASE, 64);
+        let s5_buf = STAGE5_STILL_DESC_ARM_BASE as *mut u8;
+        s5_buf.write_bytes(0, 64);
+        flush_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
     }
     let res = gm1_storm1_entry();
     #[cfg(target_os = "none")]
@@ -2131,6 +2134,7 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
     let finish = |status: u32| {
         core::ptr::write_volatile(d, 0);
         core::ptr::write_volatile(d.add(7), DISPATCH_MAGIC);
+        core::ptr::write_volatile(d.add(11), status); // 0x331FECAC: live diagnostic status
         flush_l1_l2_sdram(desc_arm, 64);
         status
     };
@@ -2141,75 +2145,50 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
         || y_stride > 8192
         || !(1..=6).contains(&photo_style)
     {
-        return finish(IPC_INVALID);
+        return finish(1);
     }
     let Some(y_arm) = translate_osd_fb_addr(src_y) else {
-        return finish(IPC_INVALID);
+        return finish(2);
     };
     let Some(total_bytes) = height.checked_mul(y_stride) else {
-        return finish(IPC_INVALID);
+        return finish(3);
     };
     if (y_arm as u64) + (total_bytes as u64) > 0x4000_0000 {
-        return finish(IPC_INVALID);
+        return finish(3);
     }
 
     let Some(_lease) = RuntimeLease::acquire() else {
-        return finish(BUSY);
+        return finish(4);
     };
     let rt = runtime_mut();
     rt.shot_counter = rt.shot_counter.wrapping_add(1);
     let seed = rt.shot_counter.wrapping_mul(0x9E37_79B9) ^ (photo_style << 16);
 
-    // 1. Midtone-weighted 35mm organic luma grain in 64-row cache-coherent strips.
     let y_base = y_arm as usize as *mut u8;
-    let mut strip_y = 0usize;
-    while strip_y < height {
-        let rows = (height - strip_y).min(64);
-        let strip_off = strip_y * y_stride;
-        let strip_bytes = (rows * y_stride) as u32;
-        invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
-        for dy in 0..rows {
-            let py = strip_y + dy;
-            let row_ptr = y_base.add(py * y_stride);
-            let row_h = (py as u32).wrapping_mul(0x85EB_CA6B) ^ seed;
-            // Process 2 pixels per hash step for ~2x throughput on Cortex-A9 (~120 ms @ 16 MP).
-            let mut px = 0usize;
-            while px + 1 < width {
-                let mut h = row_h ^ (px as u32).wrapping_mul(0xC2B2_AE35);
-                h ^= h >> 15;
-                h = h.wrapping_mul(0x2C1B_3C6D);
-                h ^= h >> 12;
-                let n0 = ((h & 0x1F) as i32) - 16; // [-16, +15]
-                let n1 = (((h >> 8) & 0x1F) as i32) - 16;
-                let p0 = row_ptr.add(px);
-                let y0 = *p0 as i32;
-                // Midtone envelope: full grain in midtones, tapered near pure black/white.
-                let w0 = (y0.min(255 - y0) + 16).min(96);
-                *p0 = (y0 + ((n0 * w0) >> 6)).clamp(0, 255) as u8;
-                let p1 = row_ptr.add(px + 1);
-                let y1 = *p1 as i32;
-                let w1 = (y1.min(255 - y1) + 16).min(96);
-                *p1 = (y1 + ((n1 * w1) >> 6)).clamp(0, 255) as u8;
-                px += 2;
-            }
-        }
-        flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
-        strip_y += rows;
-    }
 
-    // 2. Classic 35mm Film Date Stamp (`'26 12 28`) in the bottom-right corner on the Y plane.
-    //    Uses compact 5x7 7-segment-style digits scaled proportionally to still height.
+    // 1. Classic 35mm Film Date Stamp (`'26 12 28`) FIRST (< 1 ms!) in the bottom-right corner
+    //    on the Y plane with a dark backing box so it is crisp on both bright and dark scenes.
     const STAMP: &[u8] = b"'26 12 28";
-    let scale = (height / 240).clamp(1, 12);
+    let scale = (height / 180).clamp(1, 16);
     let char_w = 6 * scale;
     let stamp_w = STAMP.len() * char_w;
     let stamp_h = 7 * scale;
+    let pad = 2 * scale;
     if width > stamp_w + 16 * scale && height > stamp_h + 12 * scale {
         let sx0 = width - stamp_w - 8 * scale;
         let sy0 = height - stamp_h - 6 * scale;
-        let strip_off = sy0 * y_stride;
-        let strip_bytes = (stamp_h * y_stride) as u32;
+        let box_y0 = sy0 - pad;
+        let box_h = stamp_h + 2 * pad;
+        let strip_off = box_y0 * y_stride;
+        let strip_bytes = (box_h * y_stride) as u32;
         invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        for by in box_y0..(box_y0 + box_h) {
+            let row_ptr = y_base.add(by * y_stride + (sx0 - pad));
+            for bx in 0..(stamp_w + 2 * pad) {
+                let p = row_ptr.add(bx);
+                *p = (*p >> 2).min(48);
+            }
+        }
         for (ci, &ch) in STAMP.iter().enumerate() {
             let bits: [u8; 7] = match ch {
                 b'\'' => [
@@ -2245,6 +2224,44 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
             }
         }
         flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+    }
+
+    // 2. Fast 4-pixel-per-step organic 35mm luma grain in 64-row cache-coherent strips
+    //    (~120 ms @ 16 MP on Cortex-A9), skipping the bottom-right stamp box.
+    let mut strip_y = 0usize;
+    let mut rng = seed | 1;
+    while strip_y < height {
+        let rows = (height - strip_y).min(64);
+        let strip_off = strip_y * y_stride;
+        let strip_bytes = (rows * y_stride) as u32;
+        invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        for dy in 0..rows {
+            let py = strip_y + dy;
+            let row_ptr = y_base.add(py * y_stride);
+            rng ^= (py as u32).wrapping_mul(0x85EB_CA6B);
+            let mut px = 0usize;
+            while px + 3 < width {
+                // Fast xorshift32 produces 4 signed [-16, +15] luma grain deltas at once.
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let w = core::ptr::read_unaligned(row_ptr.add(px).cast::<u32>());
+                let b0 = ((w & 0xFF) as i32 + (((rng & 0x1F) as i32) - 16)).clamp(0, 255) as u32;
+                let b1 = (((w >> 8) & 0xFF) as i32 + ((((rng >> 8) & 0x1F) as i32) - 16))
+                    .clamp(0, 255) as u32;
+                let b2 = (((w >> 16) & 0xFF) as i32 + ((((rng >> 16) & 0x1F) as i32) - 16))
+                    .clamp(0, 255) as u32;
+                let b3 = (((w >> 24) & 0xFF) as i32 + ((((rng >> 24) & 0x1F) as i32) - 16))
+                    .clamp(0, 255) as u32;
+                core::ptr::write_unaligned(
+                    row_ptr.add(px).cast::<u32>(),
+                    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24),
+                );
+                px += 4;
+            }
+        }
+        flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        strip_y += rows;
     }
 
     finish(0)
@@ -2307,6 +2324,61 @@ unsafe fn ipc_render_osd_buffer(arm_addr: u32) -> u32 {
             _ => return 0,
         };
         let bar_bytes = (h.min(gm1_ui_theme::LIVE_HUD_BANNER_HEIGHT) * stride) as u32;
+        // Stage 5 live diagnostic telemetry on the crisp top HUD banner (zero heap):
+        // shows hit counts for Task 27 jobs 0xF8060090 (90), 0x00021090 (21), 0xF8060091 (91),
+        // plus last src_y hex, width, and status from 0x331FEC80..0x331FECAF.
+        let mut diag_buf = [0u8; 48];
+        let diag_label: &str = {
+            invalidate_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
+            let s5 = STAGE5_STILL_DESC_ARM_BASE as *const u32;
+            let c90 = core::ptr::read_volatile(s5.add(8)) & 0xF;
+            let c21 = core::ptr::read_volatile(s5.add(9)) & 0xF;
+            let c91 = core::ptr::read_volatile(s5.add(10)) & 0xF;
+            let st = core::ptr::read_volatile(s5.add(11)) & 0xF;
+            let sy = core::ptr::read_volatile(s5.add(1));
+            let sw = core::ptr::read_volatile(s5.add(3));
+            if c90 != 0 || c21 != 0 || c91 != 0 {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                let mut pos = 0usize;
+                let mut push = |b: u8| {
+                    if pos < diag_buf.len() {
+                        diag_buf[pos] = b;
+                        pos += 1;
+                    }
+                };
+                for &b in b"90:" {
+                    push(b);
+                }
+                push(HEX[c90 as usize]);
+                for &b in b" 21:" {
+                    push(b);
+                }
+                push(HEX[c21 as usize]);
+                for &b in b" 91:" {
+                    push(b);
+                }
+                push(HEX[c91 as usize]);
+                for &b in b" Y:" {
+                    push(b);
+                }
+                for shift in (0..8).rev() {
+                    push(HEX[((sy >> (shift * 4)) & 0xF) as usize]);
+                }
+                for &b in b" W:" {
+                    push(b);
+                }
+                for shift in (0..4).rev() {
+                    push(HEX[((sw >> (shift * 4)) & 0xF) as usize]);
+                }
+                for &b in b" S:" {
+                    push(b);
+                }
+                push(HEX[st as usize]);
+                core::str::from_utf8(&diag_buf[..pos]).unwrap_or(recipe_label)
+            } else {
+                recipe_label
+            }
+        };
         let drawn = gm1_ui_theme::render_live_hud_banner(
             fb_arm as usize as *mut u8,
             w,
@@ -2314,7 +2386,7 @@ unsafe fn ipc_render_osd_buffer(arm_addr: u32) -> u32 {
             stride,
             bpp,
             style_label,
-            recipe_label,
+            diag_label,
         );
         if drawn > 0 {
             flush_l1_l2_sdram(fb_arm, bar_bytes);

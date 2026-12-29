@@ -452,23 +452,34 @@ def build_firmware(
                         raise ValueError("MN103 Stage 5 still envelope 0x40830C00 is not erased 0xFF")
                     s5_stub = mn103_bridge.encode_mn103_stage5_still_hook()
                     prog_mut[s5_off : s5_off + len(s5_stub)] = s5_stub
-                    j_off = mn103_bridge.MN103_STILL_JPEG_CALL_SITE - 0x7BC00000
-                    expected_j = bytes.fromhex("dd7f96fdfff024")
-                    if bytes(p2_mut[j_off : j_off + 7]) != expected_j:
-                        raise ValueError(
-                            f"Unexpected bytes at 0x7bd554ca: {bytes(p2_mut[j_off : j_off + 7]).hex()}"
-                        )
-                    jmp7_j = mn103_bridge.encode_mn103_jmp7_nop2(
-                        mn103_bridge.MN103_STILL_JPEG_CALL_SITE,
-                        mn103_bridge.MN103_STAGE5_STILL_ADDR,
-                    )
-                    p2_mut[j_off : j_off + 7] = jmp7_j
+                    s5_sites = [
+                        (
+                            mn103_bridge.MN103_STILL_JPEG_CALL_SITE,
+                            bytes.fromhex("cdf503f018"),
+                            mn103_bridge.MN103_STAGE5_STILL_ADDR,
+                        ),
+                        (
+                            mn103_bridge.MN103_STILL_21090_CALL_SITE,
+                            bytes.fromhex("cd2602f038"),
+                            mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_B_OFF,
+                        ),
+                        (
+                            mn103_bridge.MN103_STILL_1SLOT_CALL_SITE,
+                            bytes.fromhex("cd9e04f014"),
+                            mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_C_OFF,
+                        ),
+                    ]
+                    for site_addr, expected_5, target_addr in s5_sites:
+                        off_5 = site_addr - 0x7BC00000
+                        if bytes(p2_mut[off_5 : off_5 + 5]) != expected_5:
+                            raise ValueError(
+                                f"Unexpected bytes at 0x{site_addr:08x}: {bytes(p2_mut[off_5 : off_5 + 5]).hex()}"
+                            )
+                        p2_mut[off_5 : off_5 + 5] = mn103_bridge.encode_mn103_jmp5(site_addr, target_addr)
                     mn103_bridge_info["stage5_still_hook"] = {
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
                         "stub_bytes": len(s5_stub),
-                        "jpeg_hook_site": f"0x{mn103_bridge.MN103_STILL_JPEG_CALL_SITE:08x}",
-                        "prev_bytes": expected_j.hex(),
-                        "patch_bytes": jmp7_j.hex(),
+                        "sites": [f"0x{s[0]:08x}" for s in s5_sites],
                     }
                 program_prefix = bytes(prog_mut)
                 program2_plain = bytes(p2_mut)
@@ -643,9 +654,9 @@ STAGE_PRESETS: dict[str, dict] = {
         "mn103_isp_lut_bridge": True,
         "mn103_slot": -1,
         "mn103_stage4a_sd_loader": True,
-        "mn103_stage4b_osd_hook": False,
+        "mn103_stage4b_osd_hook": True,
         "mn103_stage5_still_hook": True,
-        "description": "Stage 5: Stage 4a + pre-JPEG full-res still grading (0x7bd554ca -> 0x40830c00 -> ARM Task 1 35mm grain + date stamp)",
+        "description": "Stage 5: Stage 4a + 4b live HUD telemetry + 3-path Task 27 pre-JPEG still grading (0x7bd2eaeb/e9ef/ebb7 -> 0x40830c00)",
     },
 }
 

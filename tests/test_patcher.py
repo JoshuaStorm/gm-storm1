@@ -607,8 +607,8 @@ class TestFirmwarePatcher(unittest.TestCase):
             for required in (
                 "movm\t[d2,d3,a2,a3,other],(sp)",
                 "movm\t(sp),[d2,d3,a2,a3,other]",
-                "call\t0x7bd2eb49,[d2,d3,a2,a3],36",
-                "jmp\t0x7bd554d1",
+                "call\t0x7bd2f055,[d2,d3,a2,a3],20",
+                "jmp\t0x7bd2ebbc",
                 "movbu\t(0x70101252),d0",
                 "mov\t(20,a0),d0",
                 "mov\t(28,a0),d0",

@@ -724,28 +724,39 @@ def encode_mn103_stage4b_osd_hook(
     return bytes(buf)
 
 
-# Stage 5: Pre-JPEG Full-Res Still Grading hook (`0x7bd554ca` -> `0x7bd2eb49`)
+# Stage 5: Pre-JPEG Full-Res Still Grading + 3-path Task 27 live telemetry hook
 MN103_STAGE5_STILL_ADDR = 0x40830C00
+MN103_STAGE5_ENTRY_B_OFF = 0x30            # 0x7bd2e9ef (`0x00021090` 200-byte capture/JPEG)
+MN103_STAGE5_ENTRY_C_OFF = 0x60            # 0x7bd2ebb7 (`0xF8060091` 1-slot JPEG)
 MN103_STAGE5_STILL_MAX = 0x0400  # 1 KiB slot (0x40830C00..0x40831000)
-MN103_NATIVE_JPEG_ENC_SUBMIT = 0x7BD2EB49
-MN103_STILL_JPEG_CALL_SITE = 0x7BD554CA    # stock: dd 7f 96 fd ff f0 24 (`call 0x7bd2eb49, [d2,d3,a2,a3], 36`)
-MN103_STILL_JPEG_CALL_RETURN = 0x7BD554D1
+MN103_NATIVE_JPEG_UNPACK_4SLOT = 0x7BD2EEE0
+MN103_STILL_JPEG_CALL_SITE = 0x7BD2EAEB    # stock: cd f5 03 f0 18 (`call 0x7bd2eee0, [d2,d3,a2,a3], 24`)
+MN103_STILL_JPEG_CALL_RETURN = 0x7BD2EAF0
+MN103_NATIVE_JPEG_UNPACK_21090 = 0x7BD2EC15
+MN103_STILL_21090_CALL_SITE = 0x7BD2E9EF   # stock: cd 26 02 f0 38 (`call 0x7bd2ec15, [d2,d3,a2,a3], 56`)
+MN103_STILL_21090_CALL_RETURN = 0x7BD2E9F4
+MN103_NATIVE_JPEG_UNPACK_1SLOT = 0x7BD2F055
+MN103_STILL_1SLOT_CALL_SITE = 0x7BD2EBB7   # stock: cd 9e 04 f0 14 (`call 0x7bd2f055, [d2,d3,a2,a3], 20`)
+MN103_STILL_1SLOT_CALL_RETURN = 0x7BD2EBBC
 MN103_STAGE5_STILL_DESC = 0xB31FEC80       # 32 B: ["YC51", src_y, y_stride, w, h, fmt, style, done_magic]
+MN103_STAGE5_CNT_90 = 0xB31FECA0           # u32 hit counter for 0xF8060090 (`0x7bd2eaeb`)
+MN103_STAGE5_CNT_21090 = 0xB31FECA4        # u32 hit counter for 0x00021090 (`0x7bd2e9ef`)
+MN103_STAGE5_CNT_91 = 0xB31FECA8           # u32 hit counter for 0xF8060091 (`0x7bd2ebb7`)
 STAGE5_STILL_MAGIC = 0x59433531            # "YC51"
 STAGE5_DONE_MAGIC = 0x53545231             # "STR1"
-STAGE5_WAIT_ITERS = 0x00800000             # bounded safety timeout (~2 s on MN103, never hangs)
+STAGE5_WAIT_ITERS = 0x02000000             # bounded safety timeout (~5 s on MN103, never hangs)
 
 
 def encode_mn103_stage5_still_hook(
     base_addr: int = MN103_STAGE5_STILL_ADDR,
 ) -> bytes:
-    """Encode Stage 5 MN103 pre-JPEG full-res still hook at `0x40830C00`:
-    Jumped from `0x7bd554ca` (stock `call 0x7bd2eb49, [d2,d3,a2,a3], 36`):
-    - On `Standard (0)`: 100% zero-overhead bypass straight to stock `0x7bd2eb49`.
-    - On Photo Styles `1..6`: publishes `["YC51", src_y, y_stride, w, h, fmt, style, 0]` to
-      `0xB31FEC80` (disjoint cache line from Stage 4a/4b), waits up to ~2 s for ARM Task 1
-      to apply in-place 35mm film grain + date stamp and write `STR1` to `0xB31FEC9C`,
-      restores all registers via `movm`, and replays stock `call 0x7bd2eb49`."""
+    """Encode Stage 5 MN103 pre-JPEG still + 3-path Task 27 telemetry hook at `0x40830C00`:
+    - Entry A (`+0x00`, `0x7bd2eaeb`): increments `cnt_90` (`0xB31FECA0`), runs Stage 5 still
+      grading on Photo Styles `1..6`, and replays `call 0x7bd2eee0,[d2,d3,a2,a3],24`.
+    - Entry B (`+0x30`, `0x7bd2e9ef`): increments `cnt_21090` (`0xB31FECA4`) and replays
+      `call 0x7bd2ec15,[d2,d3,a2,a3],56`.
+    - Entry C (`+0x60`, `0x7bd2ebb7`): increments `cnt_91` (`0xB31FECA8`) and replays
+      `call 0x7bd2f055,[d2,d3,a2,a3],20`."""
     buf = bytearray()
     fixups_br8: list[tuple[int, str]] = []
     fixups_call: list[tuple[int, str]] = []
@@ -768,15 +779,43 @@ def encode_mn103_stage5_still_hook(
         fixups_call.append((len(buf), target_label))
         emit(b"\xdd\x00\x00\x00\x00\x00\x00")
 
-    # Entry jumped from 0x7bd554ca: save ALL registers, invoke helper, restore, replay stock call
+    def emit_inc_counter(addr: int) -> None:
+        emit(b"\xfc\xdd" + struct.pack("<I", addr))                # mov addr, a1
+        emit(b"\x71\x28\x01\x61")                                  # mov (a1), d0; add 1, d0; mov d0, (a1)
+
+    # Entry A (+0x00): jumped from 0x7bd2eaeb (0xF8060090 4-slot JPEG — count only)
     emit(b"\xcf\xf8")                                              # movm [d2,d3,a2,a3,other], (sp)
-    emit_call_local("stage5_grade_helper")                         # call stage5_grade_helper, [], 0
+    emit_inc_counter(MN103_STAGE5_CNT_90)
     emit(b"\xce\xf8")                                              # movm (sp), [d2,d3,a2,a3,other]
-    emit(_call_rel32(pc(), MN103_NATIVE_JPEG_ENC_SUBMIT, 0xF0, 36))
+    emit(_call_rel32(pc(), MN103_NATIVE_JPEG_UNPACK_4SLOT, 0xF0, 24))
     emit(_jmp_rel32(pc(), MN103_STILL_JPEG_CALL_RETURN))
+    if len(buf) > MN103_STAGE5_ENTRY_B_OFF:
+        raise ValueError(f"Stage 5 Entry A overflowed 0x30: {len(buf)}")
+    while len(buf) < MN103_STAGE5_ENTRY_B_OFF:
+        emit(b"\xcb")
+
+    # Entry B (+0x30): jumped from 0x7bd2e9ef (0x00021090 200-byte capture/JPEG — count only)
+    emit(b"\xcf\xf8")
+    emit_inc_counter(MN103_STAGE5_CNT_21090)
+    emit(b"\xce\xf8")
+    emit(_call_rel32(pc(), MN103_NATIVE_JPEG_UNPACK_21090, 0xF0, 56))
+    emit(_jmp_rel32(pc(), MN103_STILL_21090_CALL_RETURN))
+    if len(buf) > MN103_STAGE5_ENTRY_C_OFF:
+        raise ValueError(f"Stage 5 Entry B overflowed 0x60: {len(buf)}")
+    while len(buf) < MN103_STAGE5_ENTRY_C_OFF:
+        emit(b"\xcb")
+
+    # Entry C (+0x60): jumped from 0x7bd2ebb7 (0xF8060091 — HW-CONFIRMED 4x/shot JPEG encoder!)
+    emit(b"\xcf\xf8")
+    emit_call_local("stage5_grade_helper")
+    emit(b"\xce\xf8")
+    emit(_call_rel32(pc(), MN103_NATIVE_JPEG_UNPACK_1SLOT, 0xF0, 20))
+    emit(_jmp_rel32(pc(), MN103_STILL_1SLOT_CALL_RETURN))
 
     label("stage5_grade_helper")
-    # 1. Bypass on Standard (0) = 100% untouched stock JPEG
+    # 0. Always count Entry C hits in cnt_91 (0xB31FECA8)
+    emit_inc_counter(MN103_STAGE5_CNT_91)
+    # 1. Bypass grading on Standard (0) = 100% untouched stock JPEG
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))              # movbu (0x70101252), d0
     emit(b"\xa0\x00")                                              # cmp 0, d0
     emit_br8(0xC8, "done")                                         # beq done
@@ -784,8 +823,8 @@ def encode_mn103_stage5_still_hook(
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 24))
     emit(b"\x61")                                                  # mov d0, (a1)
     emit(b"\x21\x04\x00\x61")                                      # add 4, a1; clr d0; mov d0, (a1)
-    # 3. Copy verified fields from a0 (80-byte JPEG job desc) to 0xB31FEC84..94:
-    #    +20=src_y, +28=y_stride, +52=width, +56=height, +16=format
+    # 3. Copy GNU-verified fields from a0 (80-byte 0xF8060091 job desc) to 0xB31FEC84..94:
+    #    +20=src_y, +28=y_stride, +52=width, +56=height, +16=format (verified from 0x7bd2f055!)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 4))
     for field_off in (20, 28, 52, 56, 16):
         emit(bytes([0xF8, 0x00, field_off]))                       # mov (field_off, a0), d0
