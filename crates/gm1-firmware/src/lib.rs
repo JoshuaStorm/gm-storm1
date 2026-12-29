@@ -420,7 +420,7 @@ impl LivePlaneSpec {
 
     #[inline(always)]
     unsafe fn put_pixel(&self, x: u32, y: u32, c: Rgb888) {
-        let dx = if self.w == OSD_WIDTH as usize {
+        let dx = if self.w == OSD_WIDTH as usize || self.w == (OSD_WIDTH as usize + 2) {
             x as usize
         } else {
             (x as usize * self.w) / (OSD_WIDTH as usize)

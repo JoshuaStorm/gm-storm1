@@ -81,6 +81,29 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertLess(metrics["fx_light_leak_dual"]["insns"], 14_000_000)
         self.assertLess(metrics["fx_glitch_bent_cmos"]["insns"], 2_400_000)
 
+        # Stage 6 physical-silicon UI interaction latency budgets (722x480 32-bit VG_sRGBA_8888):
+        # Target: NO user-facing UI interaction may exceed 250 ms (conservative 150 MIPS + L1/L2).
+        ui_names = (
+            "ui_stage6_open_qmenu",
+            "ui_stage6_idle_poll",
+            "ui_stage6_quick_scroll_cached",
+            "ui_stage6_quick_scroll_uncached",
+            "ui_stage6_debounced_isp_bake",
+            "ui_stage6_slot_cycle_lr",
+            "ui_stage6_open_lut_editor",
+            "ui_stage6_editor_slider_tick",
+            "ui_stage6_editor_back_to_quick",
+            "ui_stage6_close_disp",
+        )
+        for ui_name in ui_names:
+            self.assertIn(ui_name, metrics, f"Missing UI perf benchmark: {ui_name}")
+            self.assertLess(
+                metrics[ui_name]["ms_cons"],
+                250.0,
+                f"{ui_name} exceeded 250 ms conservative budget: {metrics[ui_name]['value']}",
+            )
+        self.assertLess(metrics["ui_stage6_idle_poll"]["ms_cons"], 0.5)
+
     def test_all_grain_algorithms_have_perf_benchmarks(self) -> None:
         """Guard: every non-Off GrainAlgorithm discriminant must be benchmarked in perf_bench.py."""
         grain_rs = (ROOT / "crates" / "gm1-lut" / "src" / "grain.rs").read_text(encoding="utf-8")

@@ -513,7 +513,111 @@ def run_all_benchmarks(payload_path: Path = PAYLOAD_BIN) -> list[dict]:
     metrics.append(dict(name="lab_tape_sensor_echo_64x32", insns=total, ms_cons=slow, ms_opt=fast,
                         value=f"{total:,} insns for warm 64x32 preview"))
     metrics.extend(live_preview_benchmarks(payload_path))
+    metrics.extend(stage6_ui_benchmarks(payload_path))
     return metrics
+
+
+def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
+    """Profile every Stage 6 interactive GM-STORM1 UI transition on real 722x480 32-bit
+    VG_sRGBA_8888 OSD geometry (stride=2944, matching physical DMC-GM1 silicon).
+
+    Target: every user-facing UI interaction strictly under 250 ms (conservative 150 MIPS + L1/L2)."""
+    prof = ArmProfiler(payload_path, native_counter=native_counter())
+    cold_start_fn = struct.unpack_from("<I", prof.payload, 30 * 4)[0]
+    ipc_dispatch_fn = struct.unpack_from("<I", prof.payload, 44 * 4)[0]
+    prof.mu.mem_map(0x34300000, 0x00200000)
+    # Stub stock L1+UniPhier L2 inv (0x00030AC8) & clean-inv (0x00030AF2) with Thumb `bx lr`
+    prof.mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+    prof.mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
+
+    flush_lines = 0
+
+    def _on_flush(uc: Uc, _addr: int, _sz: int, _ud: object) -> None:
+        nonlocal flush_lines
+        nbytes = uc.reg_read(UC_ARM_REG_R1)
+        flush_lines += (nbytes + 31) // 32
+
+    prof.mu.hook_add(UC_HOOK_CODE, _on_flush, begin=0x00030AF2, end=0x00030AF2)
+    prof.mu.ctl_remove_cache(0x00030AC0, 0x00030B00)
+
+    assert prof.profile_call(cold_start_fn)[0] == prof.magic
+    # Publish real physical GM1 32-bit OSD1 descriptor (722x480, stride=2944, Photo Style 1)
+    osd1 = struct.pack("<10I", 0x4F534431, 0, 6, 0x14300000, 2944, 0, 0, 722, 480, 1)
+    prof.mu.mem_write(0x331FEC40, osd1)
+
+    seq = 0
+    ring = [0] * 8
+    results: list[dict] = []
+
+    def push_key(key: int, shell_active: int = 1) -> None:
+        nonlocal seq
+        ring[seq & 7] = key
+        seq += 1
+        mbox = struct.pack("<3I8I", shell_active, key, seq, *ring)
+        prof.mu.mem_write(0x331FECC0, mbox)
+
+    def measure(name: str) -> dict:
+        nonlocal flush_lines
+        flush_lines = 0
+        rc, insns, _ = prof.profile_call(ipc_dispatch_fn, 10, 0)
+        mc, mo = estimate_ms(insns, flush_lines)
+        entry = {
+            "name": name,
+            "insns": insns,
+            "cleans": flush_lines,
+            "ms_cons": mc,
+            "ms_opt": mo,
+            "value": f"{insns:,} insns ({flush_lines:,} L1/L2 lines) | est {mo:.2f}-{mc:.2f} ms",
+            "rc": rc,
+        }
+        results.append(entry)
+        return entry
+
+    # 1. Open Quick Menu via Q.MENU (10)
+    push_key(10)
+    measure("ui_stage6_open_qmenu")
+
+    # 2. Steady-state idle poll while shell open
+    measure("ui_stage6_idle_poll")
+
+    # 3. Scroll to cached recipe (ClassicChrome, index 1 — pre-cached at boot!)
+    push_key(15)  # Rear Dial CW
+    measure("ui_stage6_quick_scroll_cached")
+
+    # 4. Scroll to uncached recipe (ClassicNeg, index 5 — triggers 150 ms debounced bake!)
+    #    Step from index 1 -> 2 (Portra400, cached) -> 3 (Acros, cached) -> 4 (CineStill, cached) -> 5 (uncached)
+    for _ in range(3):
+        push_key(15)
+        prof.profile_call(ipc_dispatch_fn, 10, 0)
+    push_key(15)
+    measure("ui_stage6_quick_scroll_uncached")
+
+    # 5. Deferred 15th idle tick that executes the background 9x9x9 ISP bake
+    for _ in range(14):
+        prof.profile_call(ipc_dispatch_fn, 10, 0)
+    measure("ui_stage6_debounced_isp_bake")
+
+    # 6. Cycle custom slot via D-pad Right (4)
+    push_key(4)
+    measure("ui_stage6_slot_cycle_lr")
+
+    # 7. Open full-screen LUT Editor via MENU/SET (7)
+    push_key(7)
+    measure("ui_stage6_open_lut_editor")
+
+    # 8. Adjust slider in LUT Editor via D-pad Right (4)
+    push_key(4)
+    measure("ui_stage6_editor_slider_tick")
+
+    # 9. Return from LUT Editor to Quick Menu via Q.MENU (10)
+    push_key(10)
+    measure("ui_stage6_editor_back_to_quick")
+
+    # 10. Close shell via DISP (9) and clear OSD plane
+    push_key(9, shell_active=0)
+    measure("ui_stage6_close_disp")
+
+    return results
 
 
 def git_short_rev() -> str:
