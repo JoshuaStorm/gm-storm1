@@ -554,12 +554,6 @@ def build_firmware(
                                 bytes.fromhex("ddc4befaffe014"),
                                 mn103_bridge.MN103_STAGE6_INPUT_ADDR,
                             ),
-                            (
-                                mn103_bridge.MN103_QMENU_CMD_SITE,
-                                bytes.fromhex("ddd3bcfaffe014"),
-                                mn103_bridge.MN103_STAGE6_INPUT_ADDR
-                                + mn103_bridge.MN103_STAGE6_ENTRY2_OFF,
-                            ),
                         ]
                         for site_addr, expected_7, target_addr in s6_sites:
                             off_7 = site_addr - 0x40000000

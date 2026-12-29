@@ -1042,21 +1042,19 @@ def encode_mn103_stage5_still_hook(
     return bytes(buf)
 
 
-# Stage 6: Physical Button & Rear-Dial Input Hook (`0x4014e707` keys + `0x4014e8f8` Q.MENU cmd -> `0x40830D00`)
+# Stage 6: Physical Button & Rear-Dial Input Hook (`0x4014e707` raw keys only -> `0x40830D00`)
 MN103_STAGE6_INPUT_ADDR = 0x40830D00
 MN103_STAGE6_ENTRY2_OFF = 0x40
 MN103_STAGE6_INPUT_MAX = 0x0300  # 768 B slot (0x40830D00..0x40831000)
 MN103_KEY_DISPATCH_TARGET = 0x400FA5CB
-MN103_KEY_SITE1 = 0x4014E707         # stock: dd c4 be fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`, d0=0x0F000002 keys)
+MN103_KEY_SITE1 = 0x4014E707         # stock: dd c4 be fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`, d0=0x0F000002 raw keys)
 MN103_KEY_SITE1_RETURN = 0x4014E70E
-MN103_QMENU_CMD_SITE = 0x4014E8F8    # stock: dd d3 bc fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`, d0=0x0F000003 cmds)
-MN103_QMENU_CMD_RETURN = 0x4014E8FF
 MN103_KEY_SITE2 = 0x4014E71A         # stock switches/sensors (left unhooked)
 MN103_KEY_SITE2_RETURN = 0x4014E721
 MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ring[8], probe_magic]
 MN103_LUMIX_KEY_DISP = 0x0A           # Silicon-verified GM1 DISP. button at 0x4014e707 (`K:000A`)
-MN103_LUMIX_CMD_QMENU = 0x25          # Silicon-verified GM1 Q.MENU button at 0x4014e8f8 (`K:0325`)
-MN103_LUMIX_KEY_QMENU = MN103_LUMIX_CMD_QMENU
+MN103_LUMIX_KEY_PLAY = 0x08           # Hardware-guaranteed MN103-side instant escape (Playback)
+MN103_LUMIX_KEY_QMENU = MN103_LUMIX_KEY_DISP
 
 
 def encode_mn103_stage6_input_hook(
@@ -1111,17 +1109,20 @@ def encode_mn103_stage6_input_hook(
         emit(b"\x00")                                              # clr d0
         emit(_jmp_rel32(pc(), return_addr))
 
-    # Entry 1 (+0x00, from 0x4014e707: 0x0F000002 physical keys: D-pad, Dial, MENU/SET=07, DISP=0A)
+    # Entry 1 (+0x00, from 0x4014e707: 0x0F000002 raw physical keys ONLY — zero UI transition hooks!)
     emit_entry(1, MN103_KEY_SITE1_RETURN, "stage6_key_filter")
     if len(buf) > MN103_STAGE6_ENTRY2_OFF:
         raise ValueError(f"Stage 6 entry 1 overflowed 0x40 bytes: {len(buf)}")
     while len(buf) < MN103_STAGE6_ENTRY2_OFF:
         emit(b"\xcb")
 
-    # Entry 2 (+0x40, from 0x4014e8f8: 0x0F000003 logical UI commands: Q.MENU=0x25)
-    emit_entry(2, MN103_QMENU_CMD_RETURN, "stage6_cmd_filter" if not key_probe else "stage6_key_filter")
+    # Entry 2 (+0x40, unused on target; kept for backward-compat layout)
+    emit_entry(2, MN103_KEY_SITE2_RETURN, "stage6_key_filter")
 
-    # Shared helper 1: stage6_key_filter(d1 = raw_key_code from 0x4014e707) -> d0 (1=swallow, 0=pass)
+    # Shared helper: stage6_key_filter(d1 = raw_key_code from 0x4014e707) -> d0 (1=swallow, 0=pass)
+    # Silicon-verified DMC-GM1 raw physical key codes:
+    #   LEFT=0x03, RIGHT=0x04, UP=0x05, DOWN=0x06, MENU/SET=0x07, PLAY=0x08, DISP=0x0A,
+    #   REAR DIAL CCW=0x0E, REAR DIAL CW=0x0F.
     label("stage6_key_filter")
     emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
     if key_probe:
@@ -1145,35 +1146,33 @@ def encode_mn103_stage6_input_hook(
     else:
         emit(b"\x70")                                               # mov (a0), d0 (shell_active)
         emit(b"\xa0\x00")                                           # cmp 0, d0
-        emit_br8(0xC8, "pass_through")                              # beq pass_through (closed -> 100% stock!)
+        emit_br8(0xC9, "shell_open")                                # bne shell_open
+        # Shell closed: open GM-STORM1 directly from Live Shooting on silicon-verified DISP. (0x0A)!
+        emit(bytes([0xA5, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d1
+        emit_br8(0xC8, "open_shell")                                # beq open_shell
+        # Also swallow orphaned DISP. repeat/release (low16 == 0x0A) after closing GM-STORM1!
+        emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
+        emit(bytes([0xA0, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d0
+        emit_br8(0xC8, "swallow_only")                              # beq swallow_only
+        emit_br8(0xCA, "pass_through")                              # bra pass_through
+        label("open_shell")
+        emit(b"\x80\x01\x60")                                       # mov 1, d0; mov d0, (a0) (shell_active=1)
+        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key
+
+        label("shell_open")
+        # Always pass through Shutter Half (0) and Shutter Full (1) so photographer can ALWAYS take shots!
+        emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
+        emit(b"\xa0\x02")                                           # cmp 2, d0 (key < 2 -> 0 or 1)
+        emit_br8(0xC4, "pass_through")                              # bcs pass_through (unsigned < 2)
         # Shell open: swallow release events ((d1 >> 16) == 2) without clobbering ring buffer
         emit(b"\x84")                                               # mov d1, d0
         emit(b"\xf8\xc4\x10")                                       # lsr 16, d0
         emit(b"\xa0\x02")                                           # cmp 2, d0
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
-        # Silicon-verified instant MN103-side escape on DISP (0x0A): clear shell_active=0 immediately!
-        emit(bytes([0xA5, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d1
+        # Hardware-guaranteed MN103-side instant escape on Playback (0x08): clear shell_active=0 immediately!
+        emit(bytes([0xA5, MN103_LUMIX_KEY_PLAY]))                   # cmp 0x08, d1
         emit_br8(0xC9, "enqueue_key")                               # bne enqueue_key
         emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
-        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key
-
-        # Shared helper 2: stage6_cmd_filter(d1 = cmd from 0x4014e8f8, d0=0x0F000003) -> d0 (1=swallow, 0=pass)
-        # Silicon-verified: physical Q.MENU sends d0=0x0F000003, d1=0x25 (`K:0325`) directly from Live View!
-        label("stage6_cmd_filter")
-        emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
-        emit(b"\x70")                                               # mov (a0), d0 (shell_active)
-        emit(b"\xa0\x00")                                           # cmp 0, d0
-        emit_br8(0xC9, "cmd_shell_open")                            # bne cmd_shell_open
-        # Shell closed: open GM-STORM1 directly from Live Shooting on Q.MENU (d1 == 0x25)!
-        emit(bytes([0xA5, MN103_LUMIX_CMD_QMENU]))                  # cmp 0x25, d1
-        emit_br8(0xC9, "pass_through")                              # bne pass_through
-        emit(b"\x80\x01\x60")                                       # mov 1, d0; mov d0, (a0) (shell_active=1)
-        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key
-
-        label("cmd_shell_open")
-        # Shell open: forward Q.MENU (0x25) to ARM (back to Quick Menu / close) and swallow all other cmds
-        emit(bytes([0xA5, MN103_LUMIX_CMD_QMENU]))                  # cmp 0x25, d1
-        emit_br8(0xC9, "swallow_only")                              # bne swallow_only
 
         label("enqueue_key")
         emit(b"\xf8\x14\x04")                                       # mov d1, (4, a0)   [key_code]

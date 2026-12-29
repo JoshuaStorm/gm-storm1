@@ -2034,6 +2034,21 @@ unsafe fn invalidate_l1_l2_sdram(addr: u32, len: u32) {
     {
         let f: unsafe extern "C" fn(u32, u32) = core::mem::transmute(GM1_STOCK_L1_L2_INV_THUMB);
         f(addr, len);
+        // Stock 0x0003_0AC9 (0x0019_F364) invalidates L1 BEFORE UniPhier L2 — reversed from
+        // ARMv7-A Cortex-A9 + outer L2 spec! Speculative prefetch between L1 inv and L2 inv
+        // can pull stale L2 data (e.g. old key_seq/key_code at 0x331FECC0) back into L1.
+        // Issue post-L2 L1 DCIMVAC + DSB + ISB so ARM always reads fresh SDRAM.
+        let mut cur = (addr as usize) & !(DCACHE_LINE_BYTES - 1);
+        let end = (addr as usize).saturating_add(len as usize);
+        while cur < end {
+            core::arch::asm!(
+                "mcr p15, 0, {0}, c7, c6, 1",
+                in(reg) cur,
+                options(nostack, preserves_flags)
+            );
+            cur = cur.saturating_add(DCACHE_LINE_BYTES);
+        }
+        core::arch::asm!("dsb", "isb", options(nostack, preserves_flags));
     }
     #[cfg(not(target_os = "none"))]
     {
@@ -2654,14 +2669,16 @@ unsafe fn stage6_poll_step() -> u32 {
             }
             let key = raw_code & 0xFFFF;
             // Ignore hold-repeat on action/toggle buttons so a slightly long press never
-            // double-toggles MENU/SET or immediately closes Q.MENU/DISP!
-            if key_state == 1 && matches!(key, 7..=10 | 0x25) {
+            // double-toggles MENU/SET or immediately closes DISP.!
+            if key_state == 1 && matches!(key, 7..=10) {
                 continue;
             }
-            // Silicon-verified DMC-GM1 codes: DISP=0x0A (0x4014e707), Q.MENU=0x25 (0x4014e8f8).
-            let close_shell = key == 0x0A
-                || key == 8
-                || (key == 0x25 && rt.ui.active_screen == ActiveScreen::LutQuickMenu);
+            // Silicon-verified DMC-GM1 raw physical keys at 0x4014e707:
+            // DISP.=0x0A toggles GM-STORM1 (Back to Quick Menu from Editor, Close from Quick Menu);
+            // Playback=0x08 (and key 9) are always instant close/escape.
+            let close_shell = key == 8
+                || key == 9
+                || (key == 0x0A && rt.ui.active_screen == ActiveScreen::LutQuickMenu);
             if close_shell {
                 if rt.stage6_pending_bake_ticks > 0 {
                     rt.stage6_pending_bake_ticks = 0;
@@ -2685,7 +2702,7 @@ unsafe fn stage6_poll_step() -> u32 {
                 flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
                 return 0;
             }
-            if key == 0x25 {
+            if key == 0x0A {
                 rt.ui.active_screen = ActiveScreen::LutQuickMenu;
                 need_render = true;
             } else {
@@ -2760,6 +2777,37 @@ unsafe fn stage6_poll_step() -> u32 {
 
     rt.stage6_redraw_tick = rt.stage6_redraw_tick.wrapping_add(1);
 
+    let draw_heartbeat = |fb_arm: u32,
+                          w: usize,
+                          h: usize,
+                          stride: usize,
+                          bpp: usize,
+                          tick: u32,
+                          seq: u32,
+                          kcode: u32| {
+        if h >= 28 && w >= 360 {
+            let split_x = w / 2;
+            let hex = b"0123456789ABCDEF";
+            let mut line = *b"T:0000 S:00 K:00 B:0000";
+            line[2] = hex[((tick >> 12) & 0xF) as usize];
+            line[3] = hex[((tick >> 8) & 0xF) as usize];
+            line[4] = hex[((tick >> 4) & 0xF) as usize];
+            line[5] = hex[(tick & 0xF) as usize];
+            line[9] = hex[((seq >> 4) & 0xF) as usize];
+            line[10] = hex[(seq & 0xF) as usize];
+            line[14] = hex[((kcode >> 4) & 0xF) as usize];
+            line[15] = hex[(kcode & 0xF) as usize];
+            let b16 = (fb_arm >> 16) & 0xFFFF;
+            line[19] = hex[((b16 >> 12) & 0xF) as usize];
+            line[20] = hex[((b16 >> 8) & 0xF) as usize];
+            line[21] = hex[((b16 >> 4) & 0xF) as usize];
+            line[22] = hex[(b16 & 0xF) as usize];
+            let text = core::str::from_utf8_unchecked(&line);
+            let strip_ptr = (fb_arm as usize as *mut u8).add((h - 28) * stride + split_x * bpp);
+            gm1_ui_theme::render_key_probe_strip(strip_ptr, w - split_x, 28, stride, bpp, text);
+        }
+    };
+
     if need_render {
         let fb_ptr = fb_arm as usize as *mut u8;
         let split_x = w / 2;
@@ -2804,6 +2852,16 @@ unsafe fn stage6_poll_step() -> u32 {
         }
         let vm = rt.ui.view_model();
         let _ = MinimalHighContrastTheme.render(&vm, &mut target);
+        draw_heartbeat(
+            fb_arm,
+            w,
+            h,
+            stride,
+            bpp,
+            rt.stage6_redraw_tick,
+            key_seq,
+            key_code,
+        );
         // Single UniPhier L2 range flush (avoids 480x per-row L2 sync barriers on hardware!).
         flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
         return target.drawn_pixels;
@@ -2816,6 +2874,20 @@ unsafe fn stage6_poll_step() -> u32 {
                 rt.stage6_pending_bake_slot as usize,
             );
         }
+    } else if (rt.stage6_redraw_tick & 0x0F) == 0 && h >= 28 {
+        // Lightweight 28-row bottom-right heartbeat (~0.1 ms, zero left-half touch) every 160 ms
+        // so physical-camera debugging immediately shows ARM liveness (T:) + MN103 input (S:/K:).
+        draw_heartbeat(
+            fb_arm,
+            w,
+            h,
+            stride,
+            bpp,
+            rt.stage6_redraw_tick,
+            key_seq,
+            key_code,
+        );
+        flush_l1_l2_sdram(fb_arm + ((h - 28) * stride) as u32, (28 * stride) as u32);
     }
     1
 }
