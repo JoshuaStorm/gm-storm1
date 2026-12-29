@@ -686,8 +686,8 @@ MN103_STAGE4B_OSD_ADDR = 0x40830800
 MN103_STAGE4B_OSD_ENTRY2_OFF = 0x40
 MN103_STAGE4B_OSD_FLIP1_OFF = 0xB0
 MN103_STAGE4B_OSD_FLIP2_OFF = 0xF0
-MN103_STAGE4B_OSD_DRAW_OFF = 0x140
-MN103_STAGE4B_OSD_SWAP_OFF = 0x180
+MN103_STAGE4B_OSD_DRAW_OFF = 0x180
+MN103_STAGE4B_OSD_SWAP_OFF = 0x1C0
 MN103_STAGE4B_OSD_MAX = 0x0400  # 1 KiB slot (0x40830800..0x40830C00)
 MN103_AVIO_SET_GFX_SOURCE = 0x7BCE16A7
 MN103_OSD_CALLER1_SITE = 0x7BD263D8  # stock: dd cf b2 fb ff f0 98
@@ -840,11 +840,23 @@ def encode_mn103_stage4b_osd_hook(
     emit(b"\xa0\x00")                                              # cmp 0, d0
     emit_br8(0xC9, "flip_suppress")                                # bne flip_suppress
     # Shell closed: only update 0xB31FEC4C (OSD1.src_addr) for main OSD plane 6 (not sub-planes 18/19/20)!
+    # Also self-heal OSD1 defaults (722x480, stride=2944, magic="OSD1") if SetGfxDisplaySource hasn't
+    # fired since ARM cold boot, so Q.MENU works immediately in Live Shooting!
     emit(b"\xa5\x06")                                              # cmp 6, d1
     emit_br8(0xC9, "flip_pass")                                    # bne flip_pass
-    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 12))  # mov 0xB31FEC4C, a0
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE4B_OSD_DESC))  # mov 0xB31FEC40, a0
     emit(b"\xf1\xd4")                                              # mov a1, d0
-    emit(b"\x60")                                                  # mov d0, (a0)
+    emit(b"\xf8\x10\x0c")                                          # mov d0, (12, a0) [src_addr]
+    emit(b"\x70")                                                  # mov (a0), d0 [magic]
+    emit(b"\xfc\xc8" + struct.pack("<I", STAGE4B_OSD_MAGIC))       # cmp "OSD1", d0
+    emit_br8(0xC8, "flip_pass")                                    # beq flip_pass
+    emit(b"\x00\xf8\x10\x04")                                      # clr d0; mov d0, (4, a0) [output=0]
+    emit(b"\x80\x06\xf8\x10\x08")                                  # mov 6, d0; mov d0, (8, a0) [plane=6]
+    emit(b"\x2c\x80\x0b\xf8\x10\x10")                              # mov 2944, d0; mov d0, (16, a0) [stride]
+    emit(b"\x2c\xd2\x02\xf8\x10\x1c")                              # mov 722, d0; mov d0, (28, a0) [w]
+    emit(b"\x2c\xe0\x01\xf8\x10\x20")                              # mov 480, d0; mov d0, (32, a0) [h]
+    emit(b"\xfc\xcc" + struct.pack("<I", STAGE4B_OSD_MAGIC))       # mov "OSD1", d0
+    emit(b"\x60")                                                  # mov d0, (a0) [magic LAST!]
     label("flip_pass")
     emit(b"\x00")                                                  # clr d0
     emit(b"\xdf\x00\x00")                                          # ret [], 0

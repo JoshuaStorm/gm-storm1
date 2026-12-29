@@ -2048,12 +2048,17 @@ unsafe fn flush_l1_l2_sdram(addr: u32, len: u32) {
     if len == 0 {
         return;
     }
-    Armv7CacheControl.clean_dcache_range(addr as usize as *const u8, len as usize);
     #[cfg(target_os = "none")]
     {
+        // Stock 0x0003_0AF3 cleans+invalidates both Cortex-A9 L1 D-cache and UniPhier L2
+        // (`0x612c0000`) in one pass; avoid a redundant software L1 clean beforehand.
         let f: unsafe extern "C" fn(u32, u32) =
             core::mem::transmute(GM1_STOCK_L1_L2_CLEAN_INV_THUMB);
         f(addr, len);
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        Armv7CacheControl.clean_dcache_range(addr as usize as *const u8, len as usize);
     }
 }
 
@@ -2141,7 +2146,10 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
         reply.write_volatile(0);
         reply.add(1).write_volatile(DISPATCH_MAGIC);
-        flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 0x5000);
+        // Flush ONLY the 6 ISP LUT banks (0x331F_B000..0x331F_E600) and the 64 B IPC reply
+        // mailbox (0x331F_F000) — NEVER flush across 0x331F_EC40 (OSD1), which MN103 populates!
+        flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 6 * STAGE3B_ISP_BANK_STRIDE);
+        flush_l1_l2_sdram(IPC_MAILBOX_ARM_BASE, 64);
     }
     res
 }
@@ -2261,7 +2269,7 @@ unsafe fn ipc_reload_stage3b_config(arm_addr: u32) -> u32 {
     rt.slot_baked = false;
     rt.cached_17 = false;
     #[cfg(target_os = "none")]
-    flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 0x5000);
+    flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 6 * STAGE3B_ISP_BANK_STRIDE);
     0
 }
 
