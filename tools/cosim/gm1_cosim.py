@@ -392,6 +392,14 @@ class Gm1DualCpuMachine:
         ):
             off = site - 0x40000000
             prog[off : off + 7] = mn103_bridge.encode_mn103_jmp5(site, target) + b"\xcb\xcb"
+        # Entry 3: Live View shooting button dispatcher (0x40212957 -> 0x40830D80), as in build_fw.py
+        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+        if bytes(prog[lv_off : lv_off + 5]) != bytes.fromhex("cd5e0bf02c"):
+            raise ValueError(f"Unexpected stock bytes at 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
+        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_LIVE_KEYS_SITE,
+            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        )
 
         self.prog_path = tmp / "00_program_stage6.bin"
         self.prog2_path = tmp / "02_program2_stage6.bin"
@@ -565,6 +573,36 @@ class Gm1DualCpuMachine:
             "shell_active": mbox_after[0],
             "key_seq": mbox_after[2],
             "active_bank_sha256": hashlib.sha256(self.read_isp_bank(max(0, self.photo_style - 1))).hexdigest()[:12],
+        }
+
+    def press_live_edge(self, edge_mask: int) -> dict:
+        """Deliver one Live View button edge through stock `0x40212957` (Entry 3, `0x40830D80`).
+
+        `edge_mask` is Panasonic's 32-bit edge bitmask at `*(a0 + 4)`: `0x01..0x08` D-pad,
+        `0x10` MENU/SET, `0x40` DISP., `0x80` Q.MENU, `0x04000000`/`0x08000000` Rear Dial.
+        Stops at the stock Live View dispatcher (`stock_live_dispatch`), the menu decoder
+        (`menu_decoder`) or the return site (`swallowed_by_gm_storm1`), then runs one ARM poll."""
+        btn_struct = 0x700F3000
+        res, d = self._run_am33(
+            {REG_A0: btn_struct, REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_LIVE_KEYS_SITE},
+            {
+                mn103_bridge.MN103_LIVE_KEYS_TARGET: "stock_live_dispatch",
+                mn103_bridge.MN103_MENU_KEYS_TARGET: "menu_decoder",
+                mn103_bridge.MN103_LIVE_KEYS_RETURN: "swallowed_by_gm_storm1",
+            },
+            extra_mem={btn_struct: struct.pack("<II", 0, edge_mask)},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 64)},
+        )
+        self.mu.mem_write(0x331FECC0, d["mbox"])
+        self.cache.mark_mn103_write(0x331FECC0, len(d["mbox"]))
+        arm_ret = self.call_arm(self._ipc_dispatch_fn, 10, 0)
+        mbox_after = struct.unpack("<4I", bytes(self.mu.mem_read(0x331FECC0, 16)))
+        return {
+            "edge_mask": edge_mask,
+            "am33_stop": res["stop"],
+            "arm_drawn": arm_ret,
+            "shell_active": mbox_after[0],
+            "key_seq": mbox_after[2],
         }
 
     def tick_vsync_idle(self) -> dict:

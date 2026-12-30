@@ -1066,9 +1066,17 @@ MN103_MENU_KEYS_TARGET = 0x4021566C  # stock Menu button dispatcher (feeds 0x401
 MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ring[8], probe_magic]
 MN103_LUMIX_KEY_DISP = 0x0A           # Silicon-verified GM1 Q.MENU/Return key at 0x4014e707 (`bit 0x80`)
 MN103_LUMIX_KEY_QMENU_PHYS = 0x25     # Silicon-verified GM1 physical Q.MENU key at 0x40215a0c (`bit 0x02000000`)
-MN103_LUMIX_KEY_DISP_HUD = 0x09       # Silicon-verified GM1 DISP. button at 0x4014e707 (`bit 0x40`, Live View HUD toggle)
+MN103_LUMIX_KEY_DISP_HUD = 0x09       # Silicon-verified GM1 DISP. button at 0x4014e707 (`bit 0x40`, Live View HUD)
 MN103_LUMIX_KEY_PLAY = 0x08           # Hardware-guaranteed MN103-side instant escape (Playback)
 MN103_LUMIX_KEY_QMENU = MN103_LUMIX_KEY_DISP
+
+# Stock-firmware yield policy while Live View HUD (`shell_active == 2`) is active.
+# Set `MN103_HUD_YIELD_TO_STOCK = False` (paired with `stage6_hud::DISP_EXITS_TO_STOCK = false`)
+# once GM-STORM1 replaces stock menus/pickers outright.
+MN103_HUD_YIELD_TO_STOCK = True
+MN103_HUD_YIELD_EDGE_MASK = 0x1F      # Entry 3 (`0x40212957`): D-pad (0x01..0x08) | MENU/SET (0x10)
+MN103_HUD_YIELD_KEY_MIN = 0x03        # Entry 1 (`0x4014e707`): LEFT(3)..DOWN(6), MENU/SET(7), PLAY(8)
+MN103_HUD_YIELD_KEY_MAX = 0x08        # inclusive upper bound (`bhi` skips `> 8`)
 
 
 def encode_mn103_stage6_input_hook(
@@ -1076,17 +1084,25 @@ def encode_mn103_stage6_input_hook(
     key_probe: bool = False,
 ) -> bytes:
     """Encode Stage 6 MN103 physical button & rear-dial input hook at `0x40830D00`:
-    - Entry 1 (`+0x00`, jumped from `0x4014e707`) and Entry 2 (`+0x40`, jumped from `0x4014e71a`)
+    - Entry 1 (`+0x00`, jumped from `0x4014e707`) and Entry 2 (`+0x40`, reserved)
       save all registers, call `stage6_key_filter(d1 = key_code)`, and:
       - If `d0 == 0` (pass-through): restore all registers, replay `call 0x400fa5cb,[d2,d3,a2],20`,
         and jump back to `0x4014e70e` / `0x4014e721`.
       - If `d0 != 0` (swallow): restore all registers, `clr d0`, and jump directly to
-        `0x4014e70e` / `0x4014e721` so Panasonic's stock UI never sees the event!
+        `0x4014e70e` / `0x4014e721` so Panasonic's stock UI never sees the event.
+    - Entry 3 (`+0x80`, jumped from `0x40212957`, Live View shooting button dispatcher):
+      - When `shell_active == 1`: routes edges to `0x4021566c` (Menu decoder -> Entry 1).
+      - When `shell_active != 1`: intercepts Q.MENU (`0x80`) and DISP. (`0x40`) on Press #1;
+        when `shell_active == 2` and `MN103_HUD_YIELD_TO_STOCK`, clears `shell_active = 0` on
+        D-pad/MENU/SET (`0x1F`) before passing through to stock `0x402134b5` so stock menus are visible.
     - `stage6_key_filter`:
-      - When `shell_active != 0`: forwards every key/dial (`d1`) to `0xB31FECC4`, bumps
-        `key_seq` (`0xB31FECC8`), and returns `1` (swallow).
-      - When `shell_active == 0`: only opens the GM-STORM1 shell when Photo Style `1..6`
-        (`*(u8*)(0x70101252) != 0`) AND `d1 == 11` (`Q.MENU`); otherwise returns `0` (100% stock)."""
+      - `shell_active == 0` (Stock): `DISP.` (`0x09`) opens Live View HUD (`shell_active = 2`);
+        `Q.MENU` (`0x0A`/`0x25`) opens Quick Menu (`shell_active = 1`).
+      - `shell_active == 1` (Quick Menu): swallows navigation keys into the ring buffer, passes
+        Shutter Half/Full (`0`/`1`), and instantly escapes on Playback (`0x08`).
+      - `shell_active == 2` (Live View HUD): forwards `DISP.` (`0x09`) to ARM (cycles density ->
+        Stock), opens Quick Menu on `Q.MENU`, yields `shell_active = 0` on D-pad/MENU/SET/Playback
+        (`3..8`) when `MN103_HUD_YIELD_TO_STOCK`, and passes Rear Dial/Shutter to stock."""
     buf = bytearray()
     fixups_br8: list[tuple[int, str]] = []
     fixups_call: list[tuple[int, str]] = []
@@ -1142,8 +1158,10 @@ def encode_mn103_stage6_input_hook(
     # (`0x80` = Q.MENU/Return, `0x40` = DISP., `0x01..0x10` = D-pad/SET, `0x04000000/0x08000000` = Dial).
     # - When `shell_active == 1` and `*(a0 + 4) != 0`: route to `0x4021566c` (Menu key decoder -> 0x4014e707)!
     # - When `shell_active != 1` and `*(a0 + 4) & 0x80`: open GM-STORM1 Quick Menu on Press #1 (skip stock Q.MENU!)
-    # - When `shell_active != 1` and `*(a0 + 4) & 0x40`: toggle GM-STORM1 Live View HUD on Press #1!
-    # - Otherwise (including Shutter Half/Full where `*(a0 + 4) == 0`): replay stock `0x402134b5`!
+    # - When `shell_active != 1` and `*(a0 + 4) & 0x40`: enter/cycle GM-STORM1 Live View HUD on Press #1!
+    # - When `shell_active == 2` and `*(a0 + 4) & 0x1F` (`MN103_HUD_YIELD_TO_STOCK`): yield `shell_active = 0`
+    #   before passing to stock `0x402134b5` so stock MENU/D-pad pickers are visible!
+    # - Otherwise (including Shutter Half/Full and Rear Dial): replay stock `0x402134b5`!
     emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
     emit(b"\xf8\x00\x04")                                      # mov (4, a0), d0   [edge bitmask]
     emit(b"\xa0\x00")                                          # cmp 0, d0
@@ -1153,8 +1171,7 @@ def encode_mn103_stage6_input_hook(
     emit(b"\xa5\x01")                                          # cmp 1, d1
     emit_br8(0xC8, "live_route_menu")                          # beq live_route_menu
     # Shell closed (0), HUD (2), or Boot Splash (3): check Q.MENU (bit 0x80) and DISP. (bit 0x40).
-    # All other shooting controls (Shutter, Rear Dial, D-pad) pass through to stock 0x402134b5
-    # so turning the Rear Dial / EV comp changes REAL hardware Aperture/Shutter/ISO/EV!
+    # Rear Dial & Shutter pass through to stock 0x402134b5 so exposure edits affect real captures.
     emit(b"\xf8\xec\x80")                                      # btst 0x80, d0
     emit_br8(0xC8, "live_chk_disp")                            # beq live_chk_disp
     emit(bytes([0x85, MN103_LUMIX_KEY_QMENU]))                 # mov 0x0A, d1
@@ -1162,10 +1179,21 @@ def encode_mn103_stage6_input_hook(
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
     label("live_chk_disp")
     emit(b"\xf8\xec\x40")                                      # btst 0x40, d0
-    emit_br8(0xC8, "live_pass")                                # beq live_pass
+    if MN103_HUD_YIELD_TO_STOCK:
+        emit_br8(0xC8, "live_chk_hud_yield")                   # beq live_chk_hud_yield
+    else:
+        emit_br8(0xC8, "live_pass")                            # beq live_pass
     emit(bytes([0x85, MN103_LUMIX_KEY_DISP_HUD]))              # mov 0x09, d1
     emit_call_local("stage6_key_filter")                       # enter/cycle GM-STORM1 Live View HUD!
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    if MN103_HUD_YIELD_TO_STOCK:
+        label("live_chk_hud_yield")
+        emit(b"\xa5\x02")                                      # cmp 2, d1         [shell_active == 2?]
+        emit_br8(0xC9, "live_pass")                            # bne live_pass
+        emit(bytes([0xF8, 0xEC, MN103_HUD_YIELD_EDGE_MASK]))   # btst 0x1F, d0     [D-pad | MENU/SET?]
+        emit_br8(0xC8, "live_pass")                            # beq live_pass     (Rear Dial stays in HUD!)
+        emit(b"\x00\x61")                                      # clr d0; mov d0, (a1) [shell_active = 0]
+        emit_br8(0xCA, "live_pass")                            # bra live_pass     (stock opens visible menu)
     label("live_swallow")
     emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
     emit(_jmp_rel32(pc(), MN103_LIVE_KEYS_RETURN))
@@ -1180,8 +1208,8 @@ def encode_mn103_stage6_input_hook(
 
     # Shared helper: stage6_key_filter(d1 = raw_key_code from 0x4014e707) -> d0 (1=swallow, 0=pass)
     # Silicon-verified DMC-GM1 raw physical key codes:
-    #   LEFT=0x03, RIGHT=0x04, UP=0x05, DOWN=0x06, MENU/SET=0x07, PLAY=0x08, DISP=0x0A,
-    #   REAR DIAL CCW=0x0E, REAR DIAL CW=0x0F.
+    #   LEFT=0x03, RIGHT=0x04, UP=0x05, DOWN=0x06, MENU/SET=0x07, PLAY=0x08, DISP=0x09,
+    #   Q.MENU/RETURN=0x0A, REAR DIAL CCW=0x0E, REAR DIAL CW=0x0F, Q.MENU_PHYS=0x25.
     label("stage6_key_filter")
     emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
     if key_probe:
@@ -1232,9 +1260,9 @@ def encode_mn103_stage6_input_hook(
         emit_br8(0xCA, "swallow_only")                              # bra swallow_only
 
         label("hud_mode")
-        # Live View HUD active (shell_active == 2, native DISP. UI disabled!):
+        # Live View HUD active (shell_active == 2):
         # - DISP. (0x09) -> stay in shell_active=2 and enqueue 0x09 so ARM cycles GM-STORM1 HUD
-        #   density (Full -> Minimal -> Clean -> Full) instead of showing stock Panasonic DISP.!
+        #   density (Full -> Minimal -> Clean -> Stock, controlled by `stage6_hud::DISP_EXITS_TO_STOCK`).
         emit(bytes([0xA5, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d1
         emit_br8(0xC8, "enqueue_key")                               # beq enqueue_key
         # - Q.MENU (0x25, 0x0A) -> open GM-STORM1 Quick Menu (shell_active = 1)
@@ -1242,16 +1270,26 @@ def encode_mn103_stage6_input_hook(
         emit_br8(0xC8, "open_shell")                                # beq open_shell
         emit(bytes([0xA5, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d1
         emit_br8(0xC8, "open_shell")                                # beq open_shell
-        # - Playback (0x08) -> clear HUD and pass through so Playback opens immediately
-        emit(bytes([0xA5, MN103_LUMIX_KEY_PLAY]))                   # cmp 0x08, d1
-        emit_br8(0xC9, "hud_chk_rel")                               # bne hud_chk_rel
-        emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
-        emit_br8(0xCA, "pass_through")                              # bra pass_through
+        if MN103_HUD_YIELD_TO_STOCK:
+            # - D-pad (3..6), MENU/SET (7), Playback (8) -> yield shell_active=0 and pass through
+            #   so stock Panasonic menus/pickers/Playback open visibly (P4 guardrail).
+            emit(bytes([0xA5, MN103_HUD_YIELD_KEY_MIN]))            # cmp 3, d1
+            emit_br8(0xC4, "hud_chk_rel")                           # bcs hud_chk_rel (unsigned < 3)
+            emit(bytes([0xA5, MN103_HUD_YIELD_KEY_MAX]))            # cmp 8, d1
+            emit_br8(0xC5, "hud_chk_rel")                           # bhi hud_chk_rel (unsigned > 8)
+            emit(b"\x00\x60")                                       # clr d0; mov d0, (a0) (shell_active=0)
+            emit_br8(0xCA, "pass_through")                          # bra pass_through
+        else:
+            # - Playback (0x08) -> clear HUD and pass through so Playback opens immediately
+            emit(bytes([0xA5, MN103_LUMIX_KEY_PLAY]))               # cmp 0x08, d1
+            emit_br8(0xC9, "hud_chk_rel")                           # bne hud_chk_rel
+            emit(b"\x00\x60")                                       # clr d0; mov d0, (a0) (shell_active=0)
+            emit_br8(0xCA, "pass_through")                          # bra pass_through
         label("hud_chk_rel")
         emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
         emit(bytes([0xA0, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d0 (swallow DISP. release)
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
-        emit_br8(0xCA, "pass_through")                              # ALL shooting keys (Shutter/Dial/EV) pass through!
+        emit_br8(0xCA, "pass_through")                              # Shutter & Rear Dial pass through!
 
         label("open_shell")
         emit(b"\x80\x01\x60")                                       # mov 1, d0; mov d0, (a0) (shell_active=1)

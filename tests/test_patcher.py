@@ -681,7 +681,9 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "cmp\t10,d1",
                 "lsr\t16,d0",
                 "mov\td1,(4,a0)",
+                "mov\td0,(a1)",
                 "mov\td1,(a1)",
+                "bhi\t",
                 "ret\t[],0",
             ):
                 self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
@@ -691,6 +693,16 @@ class TestFirmwarePatcher(unittest.TestCase):
     def test_stage6_eshutter_sound_patch(self) -> None:
         import wave
         import mn103_bridge  # type: ignore
+
+        # Tracked repo asset must exist and resample cleanly (build_fw hard-expects it).
+        self.assertTrue(
+            build_fw.ESHUTTER_WAV.is_file(),
+            f"Missing tracked e-shutter WAV asset: {build_fw.ESHUTTER_WAV}",
+        )
+        asset_pcm = mn103_bridge.resample_wav_to_gm1_pcm(str(build_fw.ESHUTTER_WAV))
+        self.assertGreater(len(asset_pcm), 0)
+        self.assertEqual(len(asset_pcm) % 64, 0)
+        self.assertLessEqual(len(asset_pcm), 3840)
 
         with tempfile.TemporaryDirectory() as tmp:
             wav_path = Path(tmp) / "hit.wav"

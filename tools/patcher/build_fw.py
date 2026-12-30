@@ -30,6 +30,7 @@ OFFICIAL_FW = ROOT / "firmware" / "official-gm1-v11" / "GM1__V11.bin"
 DECODED_DIR = ROOT / "build" / "gm1-v11-decoded"
 SYMBOLS_JSON = ROOT / "build" / "gm1_v11_symbols.json"
 AES5_BIN = ROOT / "build" / "panasonic-aes5"
+ESHUTTER_WAV = ROOT / "assets" / "audio" / "codHitmarker.wav"
 DEFAULT_OUT_DIR = ROOT / "build" / "dist"
 
 OFFICIAL_SHA256 = "3e8b4aab23f79db160cd016af0e466011f047add07bb7441c642f6b70df30d90"
@@ -578,11 +579,11 @@ def build_firmware(
                                 mn103_bridge.MN103_STAGE6_INPUT_ADDR
                                 + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
                             )
-                            hitmarker_wav = Path(__file__).resolve().parents[2] / "codHitmarker.wav"
-                            if hitmarker_wav.is_file():
-                                mn103_bridge_info["stage6_eshutter_sound"] = (
-                                    mn103_bridge.patch_eshutter_sound(prog_mut, str(hitmarker_wav))
-                                )
+                            if not ESHUTTER_WAV.is_file():
+                                raise FileNotFoundError(f"Missing required e-shutter WAV: {ESHUTTER_WAV}")
+                            mn103_bridge_info["stage6_eshutter_sound"] = (
+                                mn103_bridge.patch_eshutter_sound(prog_mut, str(ESHUTTER_WAV))
+                            )
                             s6_sites_str.append(f"0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
                     mn103_bridge_info["stage6_input_hook"] = {
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE6_INPUT_ADDR:08x}",

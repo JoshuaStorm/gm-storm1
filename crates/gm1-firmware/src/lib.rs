@@ -13,6 +13,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 mod camera;
 pub mod gm1_isp_lut;
 mod peaking;
+pub mod stage6_hud;
 pub use camera::*;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -2661,6 +2662,7 @@ unsafe fn stage6_poll_step() -> u32 {
             rt.stage6_was_open = false;
             rt.stage6_hud_mode = false;
             rt.stage6_hud_drawn = false;
+            rt.ui.hud_density = gm1_ui_core::HudDensity::Full;
             rt.ui.active_screen = ActiveScreen::LiveViewHud;
             if let Some((fb_arm, w, h, stride, bpp, _)) = read_live_osd_plane() {
                 gm1_ui_theme::clear_live_plane_transparent(
@@ -2680,10 +2682,12 @@ unsafe fn stage6_poll_step() -> u32 {
         return 0;
     };
 
-    // shell_active == 2: GM-STORM1 Live View HUD (`DISP.` toggle) — renders transparent-center
-    // Live View HUD (top film-recipe/slot/battery bar + bottom exposure triangle) while syncing
-    // live MN103 AE telemetry (`0x70267f84` TV, `0x70267f86` AV, `0x70267f88` SV) and supporting
-    // direct D-pad + Rear Dial editing of Shutter/Aperture/ISO/EV!
+    // shell_active == 2: GM-STORM1 Live View HUD (`DISP.` from stock Live View) — renders a
+    // transparent-center HUD (top film-recipe/slot/battery bar + bottom exposure triangle) that
+    // mirrors live MN103 AE telemetry (`0x70267f84` TV, `0x70267f86` AV, `0x70267f88` SV).
+    // Rear Dial/shutter go straight to stock (real exposure changes); MENU/SET and the D-pad are
+    // yielded to stock by the MN103 hook. Only `DISP.` (0x09) reaches this ring: it cycles density
+    // and, past `Clean`, hands Live View back to stock (see `stage6_hud::DISP_EXITS_TO_STOCK`).
     if shell_active == 2 {
         let ae_ptr = (STAGE4B_OSD_DESC_ARM_BASE + 40) as usize as *const u32;
         let ae_tv_av = core::ptr::read_volatile(ae_ptr);
@@ -2697,8 +2701,13 @@ unsafe fn stage6_poll_step() -> u32 {
         let mut full_clear =
             !rt.stage6_hud_drawn || rt.stage6_was_open || rt.stage6_hud_last_style != photo_style;
         let mut hud_key_handled = false;
+        let mut exit_to_stock = false;
         if full_clear {
             rt.stage6_last_seq = key_seq;
+            if !rt.stage6_hud_drawn {
+                // Fresh HUD entry: the HUD has no exposure cursor, so never inherit one.
+                rt.ui.direct_focus = gm1_ui_core::DirectControlFocus::None;
+            }
         } else if key_seq != rt.stage6_last_seq {
             let pending = key_seq.wrapping_sub(rt.stage6_last_seq).min(8);
             let start_seq = key_seq.wrapping_sub(pending);
@@ -2709,21 +2718,37 @@ unsafe fn stage6_poll_step() -> u32 {
                 let slot_seq = start_seq.wrapping_add(step);
                 let ring_val = core::ptr::read_volatile(mbox.add(3 + (slot_seq as usize & 7)));
                 let raw_code = if ring_val != 0 { ring_val } else { key_code };
-                if (raw_code >> 16) == 2 {
+                if (raw_code >> 16) == 2 || (raw_code & 0xFFFF) != 9 {
                     continue;
                 }
-                if (raw_code & 0xFFFF) == 9 {
-                    // DISP. cycles GM-STORM1 HUD density (Full -> Minimal -> Clean -> Full)
-                    // with native Panasonic DISP. overlays disabled!
-                    rt.ui.hud_density = match rt.ui.hud_density {
-                        gm1_ui_core::HudDensity::Full => gm1_ui_core::HudDensity::Minimal,
-                        gm1_ui_core::HudDensity::Minimal => gm1_ui_core::HudDensity::Clean,
-                        gm1_ui_core::HudDensity::Clean => gm1_ui_core::HudDensity::Full,
-                    };
-                    hud_key_handled = true;
-                    full_clear = true;
+                match stage6_hud::disp_next_density(rt.ui.hud_density) {
+                    Some(next) => {
+                        rt.ui.hud_density = next;
+                        hud_key_handled = true;
+                        full_clear = true;
+                    }
+                    None => {
+                        exit_to_stock = true;
+                        break;
+                    }
                 }
             }
+        }
+        if exit_to_stock {
+            core::ptr::write_volatile(mbox, 0);
+            flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
+            rt.stage6_hud_mode = false;
+            rt.stage6_hud_drawn = false;
+            rt.ui.hud_density = gm1_ui_core::HudDensity::Full;
+            gm1_ui_theme::clear_live_plane_transparent(
+                fb_arm as usize as *mut u8,
+                w,
+                h,
+                stride,
+                bpp,
+            );
+            flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
+            return 0;
         }
         let hud_needs_draw = full_clear || ae_changed || hud_key_handled;
         rt.stage6_hud_mode = true;
@@ -2736,20 +2761,6 @@ unsafe fn stage6_poll_step() -> u32 {
                 rt.ui.config.active_slot = (photo_style - 1) as u8;
             }
             if !hud_key_handled && rt.ui.direct_focus == gm1_ui_core::DirectControlFocus::None {
-                // Decode Panasonic 1/256-stop APEX TV/AV/SV using exact 02_program2 lookup tables.
-                const SS_TABLE: [u16; 43] = [
-                    1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 13, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125,
-                    160, 200, 250, 320, 400, 500, 640, 800, 1000, 1300, 1600, 2000, 2500, 3200,
-                    4000, 5000, 6400, 8000, 10000, 13000, 16000, 16000,
-                ];
-                const AP_TABLE: [u16; 28] = [
-                    10, 11, 12, 14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56, 63, 71, 80, 90,
-                    100, 110, 130, 140, 160, 180, 200, 220,
-                ];
-                const ISO_TABLE: [u16; 25] = [
-                    100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500,
-                    3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600,
-                ];
                 let tv_raw = (ae_tv_av & 0xFFFF) as i16 as i32;
                 let av_raw = ((ae_tv_av >> 16) & 0xFFFF) as i16 as i32;
                 let av_use = if av_raw > 0 {
@@ -2758,20 +2769,14 @@ unsafe fn stage6_poll_step() -> u32 {
                     (ae_lens_av & 0xFFFF) as i16 as i32
                 };
                 let sv_raw = (ae_sv & 0xFFFF) as i16 as i32;
-                if tv_raw > 0 && tv_raw < 4096 {
-                    let idx = ((tv_raw + 42) / 85).clamp(0, (SS_TABLE.len() - 1) as i32) as usize;
-                    rt.ui.exposure.shutter_denom = SS_TABLE[idx];
+                if let Some(ss) = stage6_hud::shutter_denom(tv_raw) {
+                    rt.ui.exposure.shutter_denom = ss;
                 }
-                if av_use > 0 && av_use < 3072 {
-                    let idx = ((av_use + 42) / 85).clamp(0, (AP_TABLE.len() - 1) as i32) as usize;
-                    rt.ui.exposure.aperture_tenths = AP_TABLE[idx];
+                if let Some(ap) = stage6_hud::aperture_tenths(av_use) {
+                    rt.ui.exposure.aperture_tenths = ap;
                 }
-                if sv_raw > 0 && sv_raw < 4096 {
-                    let idx = ((sv_raw + 42) / 85)
-                        .saturating_sub(10)
-                        .clamp(0, (ISO_TABLE.len() - 1) as i32)
-                        as usize;
-                    rt.ui.exposure.iso = ISO_TABLE[idx];
+                if let Some(iso) = stage6_hud::iso(sv_raw) {
+                    rt.ui.exposure.iso = iso;
                 }
             }
             rt.ui.shell_mode = ShellMode::CustomShellActive;
