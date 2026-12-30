@@ -722,6 +722,36 @@ IPC_CMD_RENDER_OSD_BUFFER = 9
 STAGE4B_OSD_MAGIC = 0x4F534431       # "OSD1"
 
 
+def _emit_mirror_hud_telemetry(emit) -> None:
+    """Emit the leaf MN103 -> shared SDRAM HUD telemetry copy (clobbers only d0 and a1).
+
+    Copies live APEX TV/AV/SV, lens AV, EV thirds, ISO index, shooting mode, manual TV/AV,
+    and the electronic level roll/pitch + ready flag into `0xB31FEC68..0xB31FEC7F`.
+    """
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
+    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))               # mov (0x70267f84), d0 [live TV|AV]
+    emit(b"\xf8\x11\x04")                                           # mov d0, (4, a1)  [0xB31FEC68]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))               # movhu (0x70267f88), d0 [live SV]
+    emit(b"\xf8\x11\x08")                                           # mov d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))               # movhu (0x70264f00), d0 [lens AV]
+    emit(b"\xf8\x11\x0c")                                           # mov d0, (12, a1) [0xB31FEC70]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))               # movbu (0x70102afa), d0 [EV 0..30]
+    emit(b"\x28\x01")                                               # add 1, d0        [1..31, 16=0.0EV]
+    emit(b"\xf8\x51\x10")                                           # movbu d0, (16, a1) [0xB31FEC74]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102B1C))               # movbu (0x70102b1c), d0 [ISO idx]
+    emit(b"\xf8\x51\x11")                                           # movbu d0, (17, a1) [0xB31FEC75]
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
+    emit(b"\xf8\x51\x12")                                           # movbu d0, (18, a1) [0xB31FEC76]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x7092DAC8))               # movbu (0x7092dac8), d0 [level ready]
+    emit(b"\xf8\x51\x13")                                           # movbu d0, (19, a1) [0xB31FEC77]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE2))               # movhu (0x70102ce2), d0 [manual TV]
+    emit(b"\xf8\x71\x14")                                           # movhu d0, (20, a1) [0xB31FEC78]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE0))               # movhu (0x70102ce0), d0 [manual AV]
+    emit(b"\xf8\x71\x16")                                           # movhu d0, (22, a1) [0xB31FEC7A]
+    emit(b"\xfc\xa4" + struct.pack("<I", 0x7092DAA0))               # mov (0x7092daa0), d0 [roll_i16|pitch_i16]
+    emit(b"\xf8\x11\x18")                                           # mov d0, (24, a1) [0xB31FEC7C]
+
+
 def encode_mn103_stage4b_osd_hook(
     base_addr: int = MN103_STAGE4B_OSD_ADDR,
 ) -> bytes:
@@ -880,11 +910,29 @@ def encode_mn103_stage4b_osd_hook(
     while len(buf) < MN103_STAGE4B_OSD_DRAW_OFF:
         emit(b"\xcb")
 
-    def emit_shell_gate(name: str, target_addr: int, regs_mask: int, frame_sz: int, return_addr: int) -> None:
+    def emit_shell_gate(
+        name: str,
+        target_addr: int,
+        regs_mask: int,
+        frame_sz: int,
+        return_addr: int,
+        mirror_telemetry: bool = False,
+    ) -> None:
         skip_lbl = f"skip_{name}"
         emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
         emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
-        emit(b"\x70\xa0\x00")                                      # mov (a0), d0; cmp 0, d0
+        if mirror_telemetry:
+            no_mirror_lbl = f"no_mirror_{name}"
+            emit(b"\x70")                                         # mov (a0), d0 [shell_active]
+            emit(b"\xa0\x02")                                     # cmp 2, d0 (Live View HUD?)
+            emit_br8(0xC9, no_mirror_lbl)                          # bne no_mirror
+            emit_call_local("mirror_hud_telemetry")                # refresh AE + level continuously
+            emit_br8(0xCA, skip_lbl)                               # HUD owns LCD -> skip stock swap
+            label(no_mirror_lbl)
+            emit(b"\x70")                                         # mov (a0), d0 [shell_active]
+        else:
+            emit(b"\x70")                                         # mov (a0), d0 [shell_active]
+        emit(b"\xa0\x00")                                         # cmp 0, d0
         emit_br8(0xC9, skip_lbl)                                   # bne skip_name
         emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
         emit(_call_rel32(pc(), target_addr, regs_mask, frame_sz))
@@ -899,7 +947,15 @@ def encode_mn103_stage4b_osd_hook(
     while len(buf) < MN103_STAGE4B_OSD_SWAP_OFF:
         emit(b"\xcb")
 
-    emit_shell_gate("swap", MN103_OSD_SWAP_TARGET, 0xF0, 68, MN103_OSD_SWAP_RETURN)
+    emit_shell_gate(
+        "swap", MN103_OSD_SWAP_TARGET, 0xF0, 68, MN103_OSD_SWAP_RETURN, mirror_telemetry=True
+    )
+
+    # Shared leaf helper: mirror live AE/EV/mode/level telemetry into OSD1+0x28..0x3F every
+    # Live View frame so the ARM HUD updates continuously without waiting for a key event.
+    label("mirror_hud_telemetry")
+    _emit_mirror_hud_telemetry(emit)
+    emit(b"\xdf\x00\x00")                                       # ret [], 0
 
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off
@@ -1420,28 +1476,7 @@ def encode_mn103_stage6_input_hook(
     # to 0xB31FEC68..0xB31FEC7F (inside OSD1 64B line!).
     # Clobbers ONLY d0 and a1 (preserves a0, d1, d2, d3, a2, a3).
     label("mirror_hud_ae")
-    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
-    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))               # mov (0x70267f84), d0 [live TV|AV]
-    emit(b"\xf8\x11\x04")                                           # mov d0, (4, a1)  [0xB31FEC68]
-    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))               # movhu (0x70267f88), d0 [live SV]
-    emit(b"\xf8\x11\x08")                                           # mov d0, (8, a1)  [0xB31FEC6C]
-    emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))               # movhu (0x70264f00), d0 [lens AV]
-    emit(b"\xf8\x11\x0c")                                           # mov d0, (12, a1) [0xB31FEC70]
-    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))               # movbu (0x70102afa), d0 [EV 0..30]
-    emit(b"\x28\x01")                                               # add 1, d0        [1..31, 16=0.0EV]
-    emit(b"\xf8\x51\x10")                                           # movbu d0, (16, a1) [0xB31FEC74]
-    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102B1C))               # movbu (0x70102b1c), d0 [ISO idx]
-    emit(b"\xf8\x51\x11")                                           # movbu d0, (17, a1) [0xB31FEC75]
-    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
-    emit(b"\xf8\x51\x12")                                           # movbu d0, (18, a1) [0xB31FEC76]
-    emit(b"\xfc\xa8" + struct.pack("<I", 0x7092DAC8))               # movbu (0x7092dac8), d0 [level ready]
-    emit(b"\xf8\x51\x13")                                           # movbu d0, (19, a1) [0xB31FEC77]
-    emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE2))               # movhu (0x70102ce2), d0 [manual TV]
-    emit(b"\xf8\x71\x14")                                           # movhu d0, (20, a1) [0xB31FEC78]
-    emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE0))               # movhu (0x70102ce0), d0 [manual AV]
-    emit(b"\xf8\x71\x16")                                           # movhu d0, (22, a1) [0xB31FEC7A]
-    emit(b"\xfc\xa4" + struct.pack("<I", 0x7092DAA0))               # mov (0x7092daa0), d0 [roll_i16|pitch_i16]
-    emit(b"\xf8\x11\x18")                                           # mov d0, (24, a1) [0xB31FEC7C]
+    _emit_mirror_hud_telemetry(emit)
     emit(b"\xdf\x00\x00")                                           # ret [], 0
 
     for off, target_label in fixups_br8:

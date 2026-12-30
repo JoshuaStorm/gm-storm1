@@ -1662,6 +1662,43 @@ class TestMn103ArmCosim(unittest.TestCase):
                 # 5. Portrait +90.0 deg normalizes to the same level gauge.
                 port_fb = step_level("level_90", 1, 900, 0)
                 self.assertEqual(port_fb, level_fb, "portrait +90.0 deg must match 0.0 deg gauge")
+
+                # 6. Continuous level updates: a per-frame OSD swap tick alone (no key event / Entry 3)
+                #    must mirror `0x7092DAA0`/`DAC8` into shared SDRAM and visibly redraw the ARM HUD.
+                current = bytes(mach.mu.mem_read(0x331FEC40, 64))
+                tick_ae = tmp / "level_vsync_ae.bin"
+                tick_lines = [
+                    "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
+                    "MAP 0x7BC00000 0x00360000", f"LOAD 0x7BC00000 {self.prog2_path}",
+                    "MAP 0x70000000 0x01000000",
+                    "MAP 0xB31F0000 0x00010000",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
+                    f"BYTES 0xB31FEC40 {current.hex()}",
+                    f"BYTES 0x7092DAC8 {bytes([1]).hex()}",
+                    f"BYTES 0x7092DAA0 {struct.pack('<hh', 180, -40).hex()}",
+                    "REG 8 0x700f0000",
+                    f"REG {REG_PC} 0x{mn103_bridge.MN103_OSD_SWAP_SITE:08x}",
+                    f"STOP 0x{mn103_bridge.MN103_OSD_SWAP_RETURN:08x} ok",
+                    "MODE fast", "BUDGET 5000", "RUN",
+                    f"DUMP 0xB31FEC40 0x40 {tick_ae}",
+                ]
+                tick_proto = tmp / "level_vsync.txt"
+                tick_proto.write_text("\n".join(tick_lines) + "\n")
+                tick_out = subprocess.check_output([str(SIM_BIN), str(tick_proto)], text=True)
+                tick_res = json.loads(tick_out.strip().splitlines()[-1])
+                self.assertEqual(tick_res["stop"], "ok", f"vsync tick: {tick_res}")
+                vsync_bytes = tick_ae.read_bytes()
+                self.assertEqual(vsync_bytes[0x37], 1, "swap tick must mirror level-ready flag")
+                self.assertEqual(struct.unpack_from("<h", vsync_bytes, 0x3C)[0], 180)
+                mach.mu.mem_write(0x331FEC40, vsync_bytes)
+                mach.cache.mark_mn103_write(0x331FEC40, len(vsync_bytes))
+                self.assertGreater(mach.call_arm(mach._ipc_dispatch_fn, 10, 0), 0)
+                vsync_fb = bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+                self.assertNotEqual(
+                    vsync_fb,
+                    port_fb,
+                    "level change on a per-frame OSD tick must redraw HUD continuously (no key press)",
+                )
             self.assertEqual(mach.cache.violations, [])
         finally:
             mach.close()
