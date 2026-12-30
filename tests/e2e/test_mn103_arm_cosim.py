@@ -1245,6 +1245,67 @@ class TestMn103ArmCosim(unittest.TestCase):
         finally:
             mach.close()
 
+    def test_stage6_hud_adjust_hw_non_leaf_return_and_stack_balance_am33(self) -> None:
+        """Regression guard for silicon freeze `CRC32=0x896eebb4`:
+        `stage6_hud_adjust_hw` is a NON-LEAF AM33-2 function (calls 0x4022ff95 / ISO steppers).
+        Calling it with `frame=0` failed to save MDR on stack, causing `ret [], 0` to spin forever!
+        Verifies all 4 focus modes (Shutter/Aperture/ISO+/-/EV) return cleanly to `0x4021295c`
+        with exact stack pointer balance (`sp == 0x700f0000`) when stock callees return."""
+        prog = bytearray(self.prog_path.read_bytes())
+        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_LIVE_KEYS_SITE,
+            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        )
+        # Stub stock callees with their exact AM33-2 `ret` opcodes so full return path executes.
+        for addr, ret_op in (
+            (mn103_bridge.MN103_HW_DIAL_DISPATCH, b"\xdf\xf0\x14"),  # ret [d2,d3,a2,a3], 20
+            (mn103_bridge.MN103_HW_ISO_NEXT, b"\xdf\xf0\x14"),       # ret [d2,d3,a2,a3], 20
+            (mn103_bridge.MN103_HW_ISO_PREV, b"\xdf\xe0\x10"),       # ret [d2,d3,a2], 16
+            (mn103_bridge.MN103_HW_ISO_COMMIT, b"\xdf\x80\x08"),     # ret [d2], 8
+            (mn103_bridge.MN103_HW_AE_FLUSH, b"\xdf\x80\x08"),       # ret [d2], 8
+        ):
+            off = addr - 0x40000000
+            prog[off : off + 3] = ret_op
+
+        with tempfile.TemporaryDirectory(prefix="gm1-am33-nonleaf-") as td:
+            stub_prog = Path(td) / "prog_stub.bin"
+            stub_prog.write_bytes(prog)
+            btn = 0x700F3000
+            for focus, edge in (
+                (0, 0x08000000),  # Shutter +1
+                (1, 0x00000004),  # Aperture +1
+                (2, 0x08000000),  # ISO +1
+                (2, 0x04000000),  # ISO -1
+                (3, 0x00000008),  # EV -1
+            ):
+                res, _ = run_am33_scenario(
+                    stub_prog,
+                    self.prog2_path,
+                    {
+                        REG_A0: btn,
+                        REG_SP: 0x700F0000,
+                        REG_PC: mn103_bridge.MN103_LIVE_KEYS_SITE,
+                    },
+                    {mn103_bridge.MN103_LIVE_KEYS_RETURN: "returned_cleanly"},
+                    mem_writes={
+                        btn: struct.pack("<II", 0, edge),
+                        mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", 2),
+                        mn103_bridge.MN103_STAGE6_HUD_FOCUS_ADDR: struct.pack("<I", focus),
+                    },
+                    budget=5000,
+                )
+                self.assertEqual(
+                    res["stop"],
+                    "returned_cleanly",
+                    f"Non-leaf return failed (possible MDR infinite loop!) for focus={focus} edge={edge:#x}",
+                )
+                self.assertEqual(
+                    int(res["registers"][REG_SP], 16),
+                    0x700F0000,
+                    f"Stack imbalance on return for focus={focus} edge={edge:#x}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

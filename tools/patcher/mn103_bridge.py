@@ -750,9 +750,9 @@ def encode_mn103_stage4b_osd_hook(
         fixups_br8.append((len(buf), target_label))
         emit(bytes([cond_op, 0]))
 
-    def emit_call_local(target_label: str) -> None:
+    def emit_call_local(target_label: str, frame_sz: int = 0) -> None:
         fixups_call.append((len(buf), target_label))
-        emit(b"\xdd\x00\x00\x00\x00\x00\x00")
+        emit(bytes([0xDD, 0, 0, 0, 0, 0, frame_sz]))
 
     def emit_entry(idx: int, return_addr: int) -> None:
         skip_lbl = f"skip_avio_{idx}"
@@ -967,9 +967,9 @@ def encode_mn103_stage5_still_hook(
         fixups_br8.append((len(buf), target_label))
         emit(bytes([cond_op, 0]))
 
-    def emit_call_local(target_label: str) -> None:
+    def emit_call_local(target_label: str, frame_sz: int = 0) -> None:
         fixups_call.append((len(buf), target_label))
-        emit(b"\xdd\x00\x00\x00\x00\x00\x00")
+        emit(bytes([0xDD, 0, 0, 0, 0, 0, frame_sz]))
 
     def emit_inc_counter(addr: int) -> None:
         emit(b"\xfc\xdd" + struct.pack("<I", addr))                # mov addr, a1
@@ -1137,9 +1137,9 @@ def encode_mn103_stage6_input_hook(
         fixups_br8.append((len(buf), target_label))
         emit(bytes([cond_op, 0]))
 
-    def emit_call_local(target_label: str) -> None:
+    def emit_call_local(target_label: str, frame_sz: int = 0) -> None:
         fixups_call.append((len(buf), target_label))
-        emit(b"\xdd\x00\x00\x00\x00\x00\x00")
+        emit(bytes([0xDD, 0, 0, 0, 0, 0, frame_sz]))
 
     def emit_entry(idx: int, return_addr: int, helper_lbl: str) -> None:
         swallow_lbl = f"swallow_{idx}"
@@ -1210,14 +1210,14 @@ def encode_mn103_stage6_input_hook(
     emit(b"\xfc\xec" + struct.pack("<I", 0x08000004))          # btst 0x08000004, d0
     emit_br8(0xC8, "live_chk_hud_dec")                         # beq live_chk_hud_dec
     emit(b"\x80\x01")                                          # mov 1, d0         [delta = +1]
-    emit_call_local("stage6_hud_adjust_hw")
+    emit_call_local("stage6_hud_adjust_hw", frame_sz=4)        # non-leaf: frame=4 saves return PC!
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
     label("live_chk_hud_dec")
     # - D-pad Down (0x08) or Rear Dial CCW (0x04000000): step selected hardware exposure parameter -1
     emit(b"\xfc\xec" + struct.pack("<I", 0x04000008))          # btst 0x04000008, d0
     emit_br8(0xC8, "live_chk_hud_menu")                        # beq live_chk_hud_menu
     emit(b"\x80\xff")                                          # mov -1, d0        [delta = -1]
-    emit_call_local("stage6_hud_adjust_hw")
+    emit_call_local("stage6_hud_adjust_hw", frame_sz=4)        # non-leaf: frame=4 saves return PC!
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
     label("live_chk_hud_menu")
     if MN103_HUD_YIELD_TO_STOCK:
@@ -1392,7 +1392,7 @@ def encode_mn103_stage6_input_hook(
     emit(b"\xfc\xa9" + struct.pack("<I", MN103_HW_SUBMODE_ADDR))    # movbu (0x70101225), d1 [submode]
     emit(b"\xf1\xe9")                                               # mov d2, a1 [delta]
     emit(_call_rel32(pc(), MN103_HW_DIAL_DISPATCH, 0xF0, 20))       # call 0x4022ff95,[d2,d3,a2,a3],20
-    emit(b"\xdf\x00\x00")                                           # ret [], 0
+    emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
     label("hw_adj_iso")
     emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_ISO_IDX_ADDR))    # movbu (0x70102b1c), d0 [cur iso idx]
     emit(b"\xfc\xdc" + struct.pack("<I", MN103_HW_ISO_LIST_ADDR))   # mov 0x708f3a68, a0 [iso option list]
@@ -1407,7 +1407,7 @@ def encode_mn103_stage6_input_hook(
     emit(b"\xfc\x82" + struct.pack("<I", MN103_HW_ISO_IDX_ADDR))    # movbu d0, (0x70102b1c)
     emit(_call_rel32(pc(), MN103_HW_ISO_COMMIT, 0x80, 8))           # call 0x4020e36e,[d2],8
     emit(_call_rel32(pc(), MN103_HW_AE_FLUSH, 0x80, 8))             # call 0x4020ac23,[d2],8
-    emit(b"\xdf\x00\x00")                                           # ret [], 0
+    emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
 
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off
