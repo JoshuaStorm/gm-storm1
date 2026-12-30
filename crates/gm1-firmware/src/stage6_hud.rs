@@ -148,6 +148,44 @@ pub fn resolve_hud_exposure(
     )
 }
 
+/// Decodes MN103 electronic level sensor telemetry (`0xB31FEC77` ready flag in top byte of
+/// `ae_meta`, `0xB31FEC7C` = `roll_i16 | (pitch_i16 << 16)` from `0x7092DAA0` in tenths of a
+/// degree, `-1800..=+1800`).
+///
+/// Normalizes roll modulo 90° into `[-450, +450]` so both landscape (`0°`) and portrait (`±90°`)
+/// shooting show a live horizon bar centered at `0°`. Returns `None` if the sensor is not ready
+/// (`ready == 0`) or out of range.
+pub fn decode_level_roll_tenths(ae_meta: u32, level_word: u32) -> Option<i16> {
+    if ((ae_meta >> 24) & 0xFF) == 0 {
+        return None;
+    }
+    let raw = (level_word & 0xFFFF) as i16;
+    if !(-1800..=1800).contains(&raw) {
+        return None;
+    }
+    let norm = if raw > 1350 {
+        raw - 1800
+    } else if raw > 450 {
+        raw - 900
+    } else if raw < -1350 {
+        raw + 1800
+    } else if raw < -450 {
+        raw + 900
+    } else {
+        raw
+    };
+    Some(norm)
+}
+
+/// Returns `true` when the level angle changed enough to warrant redrawing the horizon bar
+/// (`>= 0.5°` delta or crossing the `±1.0°` green/amber snap threshold).
+pub const fn level_redraw_needed(prev_tenths: i16, next_tenths: i16) -> bool {
+    let delta = (next_tenths as i32 - prev_tenths as i32).abs();
+    let prev_level = prev_tenths.abs() <= 10;
+    let next_level = next_tenths.abs() <= 10;
+    delta >= 5 || prev_level != next_level
+}
+
 /// Encodes GM-STORM1's active HUD focus for MN103 (`mbox[12]` at `0xB31FECF0`):
 /// `0` = Shutter (TV), `1` = Aperture (AV), `2` = ISO (SV), `3` = EV Comp.
 pub const fn focus_to_mbox(focus: DirectControlFocus) -> u32 {
@@ -247,6 +285,41 @@ mod tests {
             (ss_p, ap_p, iso_p, ev_p),
             (Some(60), Some(28), Some(200), Some(1))
         );
+    }
+
+    #[test]
+    fn electronic_level_decoding_and_hysteresis() {
+        let ready = 1u32 << 24;
+        // Not ready -> None even for 0.0 deg
+        assert_eq!(decode_level_roll_tenths(0, 0), None);
+        // Out of range sentinel -> None
+        assert_eq!(decode_level_roll_tenths(ready, 0x7FFF), None);
+        // Landscape angles
+        assert_eq!(decode_level_roll_tenths(ready, 0), Some(0));
+        assert_eq!(decode_level_roll_tenths(ready, 150), Some(150));
+        assert_eq!(
+            decode_level_roll_tenths(ready, (-225i16 as u16) as u32),
+            Some(-225)
+        );
+        // Portrait (+90° = 900, -90° = -900) normalizes to 0° horizon
+        assert_eq!(decode_level_roll_tenths(ready, 900), Some(0));
+        assert_eq!(decode_level_roll_tenths(ready, 885), Some(-15));
+        assert_eq!(
+            decode_level_roll_tenths(ready, (-900i16 as u16) as u32),
+            Some(0)
+        );
+        // Upside-down (+180° = 1800, -180° = -1800) normalizes to 0°
+        assert_eq!(decode_level_roll_tenths(ready, 1800), Some(0));
+        assert_eq!(
+            decode_level_roll_tenths(ready, (-1780i16 as u16) as u32),
+            Some(20)
+        );
+        // Hysteresis: <0.5° inside same level band does not trigger redraw
+        assert!(!level_redraw_needed(0, 4));
+        assert!(level_redraw_needed(0, 5));
+        // Crossing ±1.0° green/amber snap threshold always triggers redraw
+        assert!(level_redraw_needed(9, 11));
+        assert!(level_redraw_needed(-11, -10));
     }
 
     #[test]

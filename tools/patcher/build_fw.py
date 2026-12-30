@@ -318,6 +318,7 @@ def build_firmware(
     mn103_stage6_key_probe: bool = False,
     mn103_stage6_router_probe: bool = False,
     stage: str | None = None,
+    eshutter_wav: Path | None = None,
 ) -> dict:
     if not OFFICIAL_FW.is_file():
         raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
@@ -591,12 +592,13 @@ def build_firmware(
                                 mn103_bridge.MN103_STAGE6_INPUT_ADDR
                                 + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
                             )
-                            if not ESHUTTER_WAV.is_file():
-                                raise FileNotFoundError(f"Missing required e-shutter WAV: {ESHUTTER_WAV}")
+                            wav_path = Path(eshutter_wav) if eshutter_wav is not None else ESHUTTER_WAV
+                            if not wav_path.is_file():
+                                raise FileNotFoundError(f"Missing required e-shutter WAV: {wav_path}")
                             eshutter_info = mn103_bridge.patch_eshutter_sound(
-                                prog_mut, str(ESHUTTER_WAV)
+                                prog_mut, str(wav_path)
                             )
-                            eshutter_info["wav"] = _rel_path(ESHUTTER_WAV)
+                            eshutter_info["wav"] = _rel_path(wav_path)
                             mn103_bridge_info["stage6_eshutter_sound"] = eshutter_info
                             s6_sites_str.append(f"0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
                     mn103_bridge_info["stage6_input_hook"] = {
@@ -861,6 +863,12 @@ def main() -> int:
         action="store_true",
         help="Stage 6 diagnostic: 100%% pass-through central 0x400fa5cb UI router probe (logs all 0x0F0000xx events)",
     )
+    parser.add_argument(
+        "--eshutter-wav",
+        type=Path,
+        default=None,
+        help="Optional override WAV path for the Stage 6 custom electronic shutter sound (defaults to assets/audio/codHitmarker.wav)",
+    )
     args = parser.parse_args()
     if args.stage is not None:
         preset = STAGE_PRESETS[args.stage]
@@ -898,6 +906,7 @@ def main() -> int:
         mn103_stage6_key_probe=args.key_probe,
         mn103_stage6_router_probe=args.router_probe,
         stage=args.stage,
+        eshutter_wav=args.eshutter_wav,
     )
     return 0
 

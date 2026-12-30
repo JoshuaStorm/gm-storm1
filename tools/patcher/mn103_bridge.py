@@ -1415,8 +1415,9 @@ def encode_mn103_stage6_input_hook(
     emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
     emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
 
-    # Leaf helper: mirror_hud_ae() — copies live AE (TV/AV/SV/lens_AV) + user settings
-    # (EV, ISO idx, mode dial, manual TV/AV) to 0xB31FEC68..0xB31FEC7B (inside OSD1 64B line!).
+    # Leaf helper: mirror_hud_ae() — copies live AE (TV/AV/SV/lens_AV), user settings
+    # (EV, ISO idx, mode dial, manual TV/AV), and electronic level sensor (roll/pitch/ready)
+    # to 0xB31FEC68..0xB31FEC7F (inside OSD1 64B line!).
     # Clobbers ONLY d0 and a1 (preserves a0, d1, d2, d3, a2, a3).
     label("mirror_hud_ae")
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
@@ -1433,11 +1434,14 @@ def encode_mn103_stage6_input_hook(
     emit(b"\xf8\x51\x11")                                           # movbu d0, (17, a1) [0xB31FEC75]
     emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
     emit(b"\xf8\x51\x12")                                           # movbu d0, (18, a1) [0xB31FEC76]
-    emit(b"\x00\xf8\x51\x13")                                       # clr d0; movbu d0, (19, a1) [0xB31FEC77]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x7092DAC8))               # movbu (0x7092dac8), d0 [level ready]
+    emit(b"\xf8\x51\x13")                                           # movbu d0, (19, a1) [0xB31FEC77]
     emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE2))               # movhu (0x70102ce2), d0 [manual TV]
     emit(b"\xf8\x71\x14")                                           # movhu d0, (20, a1) [0xB31FEC78]
     emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE0))               # movhu (0x70102ce0), d0 [manual AV]
     emit(b"\xf8\x71\x16")                                           # movhu d0, (22, a1) [0xB31FEC7A]
+    emit(b"\xfc\xa4" + struct.pack("<I", 0x7092DAA0))               # mov (0x7092daa0), d0 [roll_i16|pitch_i16]
+    emit(b"\xf8\x11\x18")                                           # mov d0, (24, a1) [0xB31FEC7C]
     emit(b"\xdf\x00\x00")                                           # ret [], 0
 
     for off, target_label in fixups_br8:

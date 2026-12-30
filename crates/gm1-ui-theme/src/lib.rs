@@ -1437,12 +1437,12 @@ impl ThemeColors {
         Self::draw_box(target, cx + 58, cy - 1, 14, 2, self.text_muted, None)?;
 
         // Tilted center bar rendered in 8px segments (low pixel count for fast ARM OSD budget)
-        // slope ≈ tan(deg) ≈ roll_tenths * 0.001745 ≈ (roll_tenths * 18) >> 10
-        let slope_q10 = clamped * 18;
+        // slope ≈ tan(deg) ≈ roll_tenths * (pi / 1800) ≈ (roll_tenths * 29) >> 14
+        let slope_q14 = clamped * 29;
         let mut dx = -48i32;
         while dx < 48 {
             let mid = dx + 4;
-            let dy = (mid * slope_q10) >> 10;
+            let dy = (mid * slope_q14) >> 14;
             Self::draw_box(target, cx + dx, cy + dy - 1, 8, 2, bar_c, None)?;
             dx += 8;
         }

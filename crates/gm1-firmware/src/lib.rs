@@ -253,6 +253,8 @@ struct FirmwareRuntime {
     #[cfg(target_os = "none")]
     stage6_hud_last_ae: [u32; 5],
     #[cfg(target_os = "none")]
+    stage6_level_auto_enabled: bool,
+    #[cfg(target_os = "none")]
     stage6_last_seq: u32,
     #[cfg(target_os = "none")]
     stage6_redraw_tick: u32,
@@ -2699,9 +2701,25 @@ unsafe fn stage6_poll_step() -> u32 {
         let ae_lens_av = core::ptr::read_volatile(ae_ptr.add(2));
         let ae_meta = core::ptr::read_volatile(ae_ptr.add(3));
         let ae_manual_tv_av = core::ptr::read_volatile(ae_ptr.add(4));
+        let ae_level = core::ptr::read_volatile(ae_ptr.add(5));
         let ae_now = [ae_tv_av, ae_sv, ae_lens_av, ae_meta, ae_manual_tv_av];
         let user_setting_changed =
             ae_meta != rt.stage6_hud_last_ae[3] || ae_manual_tv_av != rt.stage6_hud_last_ae[4];
+        let mut level_changed = false;
+        let mut level_roll_next = rt.ui.roll_tenths_deg;
+        if let Some(roll) = stage6_hud::decode_level_roll_tenths(ae_meta, ae_level) {
+            if !rt.stage6_level_auto_enabled {
+                rt.stage6_level_auto_enabled = true;
+                rt.ui.level_enabled = true;
+                level_roll_next = roll;
+                level_changed = true;
+            } else if rt.ui.level_enabled
+                && stage6_hud::level_redraw_needed(rt.ui.roll_tenths_deg, roll)
+            {
+                level_roll_next = roll;
+                level_changed = true;
+            }
+        }
         let ae_changed = ae_now != rt.stage6_hud_last_ae
             && (ae_tv_av != 0
                 || ae_sv != 0
@@ -2797,13 +2815,16 @@ unsafe fn stage6_poll_step() -> u32 {
             flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
             return 0;
         }
-        let hud_needs_draw = full_clear || ae_changed || hud_key_handled;
+        let hud_needs_draw = full_clear || ae_changed || level_changed || hud_key_handled;
         rt.stage6_hud_mode = true;
         rt.stage6_was_open = false;
         if hud_needs_draw {
             rt.stage6_hud_drawn = true;
             rt.stage6_hud_last_style = photo_style;
             rt.stage6_hud_last_ae = ae_now;
+            if level_changed || full_clear {
+                rt.ui.roll_tenths_deg = level_roll_next;
+            }
             if (1..=5).contains(&photo_style) {
                 rt.ui.config.active_slot = (photo_style - 1) as u8;
             }
@@ -2833,6 +2854,13 @@ unsafe fn stage6_poll_step() -> u32 {
             let fb_ptr = fb_arm as usize as *mut u8;
             if full_clear {
                 gm1_ui_theme::clear_live_plane_transparent(fb_ptr, w, h, stride, bpp);
+            } else if level_changed && w >= 436 && h >= 286 {
+                // Clear only the center horizon gauge bounding box (286..434, 196..284) to
+                // transparent so tilted bar segments never leave ghost trails on in-place redraws.
+                for row in 196..286usize {
+                    let row_ptr = fb_ptr.add(row * stride + 286 * bpp);
+                    core::ptr::write_bytes(row_ptr, 0, (434 - 286) * bpp);
+                }
             }
             let mut target = OsdArgb8888Target {
                 fb: &mut [],

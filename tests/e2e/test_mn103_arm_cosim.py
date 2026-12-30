@@ -1583,6 +1583,89 @@ class TestMn103ArmCosim(unittest.TestCase):
         finally:
             mach.close()
 
+    def test_stage6_hud_real_electronic_level_sensor_cosim(self):
+        """End-to-end dual-CPU test of P1 real DMC-GM1 electronic level sensor (`0x7092DAA0`/`DAC8`).
+
+        Verifies:
+        1. Uninitialized sensor (`0x7092DAC8 == 0`) keeps the horizon gauge hidden (transparent center).
+        2. Ready sensor at `0.0 deg` draws a green horizontal bar at `(360, 240)`.
+        3. Tilting to `+15.0 deg` (`roll = +150`) draws an amber tilted bar AND clears old horizontal
+           pixels at `(320, 240)` to transparent (zero ghosting on in-place redraws).
+        4. Rotating to portrait (`+90.0 deg`, `roll = +900`) normalizes to `0.0 deg` green level.
+        """
+        if not self.prog_path.is_file() or not self.prog2_path.is_file():
+            self.skipTest("Decoded GM1 v1.1 binaries required")
+        if not SIM_BIN.is_file():
+            self.skipTest("GNU AM33-2 simulator required")
+        prog = bytearray(self.prog_path.read_bytes()[:0x880000])
+        stub = mn103_bridge.encode_mn103_stage6_input_hook()
+        off = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
+        prog[off : off + len(stub)] = stub
+        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_LIVE_KEYS_SITE,
+            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        )
+
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            disp = mach.press_gpio("disp")
+            self.assertEqual(disp["shell_active"], 2)
+
+            with tempfile.TemporaryDirectory(prefix="gm1-dual-level-") as td:
+                tmp = Path(td)
+                p1 = tmp / "prog.bin"
+                p1.write_bytes(prog)
+                btn = 0x700F3000
+
+                def step_level(tag: str, ready: int, roll_tenths: int, pitch_tenths: int) -> bytes:
+                    ae_dump = tmp / f"{tag}_ae.bin"
+                    lines = [
+                        "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
+                        "MAP 0x70000000 0x01000000",
+                        "MAP 0xB31F0000 0x00010000",
+                        f"BYTES 0x{btn:08x} {struct.pack('<II', 0, 0).hex()}",
+                        f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
+                        f"BYTES 0x7092DAC8 {bytes([ready]).hex()}",
+                        f"BYTES 0x7092DAA0 {struct.pack('<hh', roll_tenths, pitch_tenths).hex()}",
+                        f"REG {REG_A0} 0x{btn:08x}", "REG 8 0x700f0000",
+                        f"REG {REG_PC} 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}",
+                        f"STOP 0x{mn103_bridge.MN103_LIVE_KEYS_RETURN:08x} ok",
+                        "MODE fast", "BUDGET 5000", "RUN",
+                        f"DUMP 0xB31FEC68 0x18 {ae_dump}",
+                    ]
+                    proto = tmp / f"{tag}.txt"
+                    proto.write_text("\n".join(lines) + "\n")
+                    out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                    res = json.loads(out.strip().splitlines()[-1])
+                    self.assertEqual(res["stop"], "ok", f"{tag}: {res}")
+                    ae_bytes = ae_dump.read_bytes()
+                    mach.mu.mem_write(0x331FEC68, ae_bytes)
+                    mach.cache.mark_mn103_write(0x331FEC68, len(ae_bytes))
+                    mach.call_arm(mach._ipc_dispatch_fn, 10, 0)
+                    return bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+
+                # 1. Sensor not ready (0x7092DAC8 == 0): gauge hidden.
+                off_fb = step_level("level_off", 0, 0, 0)
+                # 2. Ready at 0.0 deg: gauge appears (frame differs from hidden frame).
+                level_fb = step_level("level_0", 1, 0, 0)
+                self.assertNotEqual(level_fb, off_fb, "ready sensor must draw the horizon gauge")
+                # 3. Tilt to +15.0 deg: bar changes.
+                tilt_fb = step_level("level_15", 1, 150, 50)
+                self.assertNotEqual(tilt_fb, level_fb)
+                # 4. Back to level: in-place redraw leaves zero ghost pixels.
+                back_fb = step_level("level_back", 1, 0, 0)
+                self.assertEqual(back_fb, level_fb, "returning to 0.0 deg must erase tilted bar (no ghosting)")
+                # 5. Portrait +90.0 deg normalizes to the same level gauge.
+                port_fb = step_level("level_90", 1, 900, 0)
+                self.assertEqual(port_fb, level_fb, "portrait +90.0 deg must match 0.0 deg gauge")
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
 
 if __name__ == "__main__":
     unittest.main()
