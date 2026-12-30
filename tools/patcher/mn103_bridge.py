@@ -1540,7 +1540,7 @@ MN103_ESHUTTER_PCM_MAX_BYTES = 28672  # full 0x709386d0..0x7093f6d0 bank
 # Stock sound table max is 6,700 B (`sound_id=22`); cap at 6,656 B (64-byte aligned, 208.0 ms @ 16 kHz mono)
 # so the GM1 audio DMA buffer never rejects oversized clips (9,024 B fell back to stock on silicon).
 MN103_ESHUTTER_DMA_MAX_BYTES = 6656
-MN103_ESHUTTER_SAMPLE_RATE = 48000    # 48 kHz mono (96,000 B/s — matches 0x40165abc (32,sp)=2 -> 48000 Hz in 0x40352bdb!)
+MN103_ESHUTTER_SAMPLE_RATE = 32000    # 32 kHz mono: silicon bracketed (24 kHz too fast ~1.33x, 48 kHz too low ~0.67x)
 MN103_ESHUTTER_CHANNELS = 1           # mono (0x40166565 a0=1)
 MN103_ESHUTTER_PREROLL_FRAMES = 0     # stock eshut20..22 have 0 ms pre-roll (40 ms pre-roll cut off clip on silicon)
 

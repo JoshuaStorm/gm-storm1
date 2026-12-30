@@ -1231,6 +1231,93 @@ class TestUnicornArmPayload(unittest.TestCase):
             "1410da1cb4f82fe03daa181d7e42d63aceb8ca1f1d669b0b84a0bccb364ac039",
         )
 
+    def test_stage6_hud_live_level_sensor_and_disp_density_cycle(self) -> None:
+        ipc_dispatch = struct.unpack_from("<I", self.payload, 44 * 4)[0]
+        cold = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        self.assertEqual(self._call(cold), self.magic)
+
+        # Publish a live 720x480 ARGB8888 plane descriptor + Stage 6 HUD state.
+        fb_arm = 0x34000000
+        w, h, stride = 720, 480, 720 * 4
+        self.mu.mem_map(fb_arm, 0x200000)
+
+        # Descriptor ("OSD1", output, plane, src_addr, stride, x, y, w, h, photo_style) + AE block.
+        desc = 0x331FEC40
+        mbox = 0x331FECC0
+
+        def write_state(
+            *,
+            shell_active: int,
+            ae_meta: int,
+            level_tenths: int,
+            key_seq: int = 0,
+            key_code: int = 0,
+        ) -> None:
+            fields = [
+                0x4F534431,  # "OSD1"
+                0,
+                6,
+                0x14000000,  # translates -> ARM cached 0x34000000
+                stride,
+                0,
+                0,
+                w,
+                h,
+                1,  # photo_style Vivid
+                0x0600 | (0x0300 << 16),  # TV | AV
+                0x0600,  # SV
+                0,
+                ae_meta,
+                0,
+                (level_tenths & 0xFFFF) | (0x0032 << 16),  # roll | pitch
+            ]
+            self.mu.mem_write(desc, struct.pack(f"<{len(fields)}I", *fields))
+            # Stage6 input mailbox: [shell_active, key_code, key_seq, ring...]
+            self.mu.mem_write(mbox, struct.pack("<16I", shell_active, key_code, key_seq, *([0] * 13)))
+
+        def poll() -> int:
+            return self._call(ipc_dispatch, 10, 0)
+
+        def framebuffer() -> bytes:
+            return bytes(self.mu.mem_read(fb_arm, h * stride))
+
+        # 1. Sensor not ready: HUD renders with horizon gauge hidden.
+        write_state(shell_active=2, ae_meta=0, level_tenths=0)
+        self.assertGreater(poll(), 0)
+        no_level_fb = framebuffer()
+
+        # 2. Ready at 0.0 deg: gauge appears and differs from hidden-gauge frame.
+        write_state(shell_active=2, ae_meta=1 << 24, level_tenths=0)
+        self.assertGreater(poll(), 0)
+        level_fb = framebuffer()
+        self.assertNotEqual(level_fb, no_level_fb)
+
+        # 3. < 0.5 deg delta stays within hysteresis and does not redraw.
+        write_state(shell_active=2, ae_meta=1 << 24, level_tenths=4)
+        self.assertEqual(poll(), 1)
+        self.assertEqual(framebuffer(), level_fb)
+
+        # 4. +15.0 deg tilt redraws the bar and clears the old horizontal segment.
+        write_state(shell_active=2, ae_meta=1 << 24, level_tenths=150)
+        self.assertGreater(poll(), 0)
+        tilt_fb = framebuffer()
+        self.assertNotEqual(tilt_fb, level_fb)
+
+        # 5. Returning to 0.0 deg erases tilted pixels (no ghosting).
+        write_state(shell_active=2, ae_meta=1 << 24, level_tenths=0)
+        self.assertGreater(poll(), 0)
+        self.assertEqual(framebuffer(), level_fb)
+
+        # 6. DISP key cycles HUD density in-place (Full -> Minimal).
+        write_state(shell_active=2, ae_meta=1 << 24, level_tenths=0, key_seq=1, key_code=9)
+        self.assertGreater(poll(), 0)
+        self.assertNotEqual(framebuffer(), level_fb)
+
+        # 7. Leaving HUD (shell_active == 0) clears the live plane back to transparent.
+        write_state(shell_active=0, ae_meta=0, level_tenths=0)
+        self.assertEqual(poll(), 0)
+        self.assertTrue(all(b == 0 for b in framebuffer()[:stride * 4]))
+
     def test_new_fx_hooks_mode_b17_halation_light_leak_and_glitch_rack(self) -> None:
         from unicorn.arm_const import UC_ARM_REG_R3  # noqa: F401 (imported at top)
 

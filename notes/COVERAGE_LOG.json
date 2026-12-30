@@ -734,5 +734,37 @@
       "asm_total": 32,
       "no_std_fns": 871
     }
+  },
+  {
+    "timestamp": "2026-12-30 22:04",
+    "sha": "f49299b",
+    "layer1_crates": {
+      "gm1-firmware": 74.8,
+      "gm1-hal": 100.0,
+      "gm1-lut": 93.4,
+      "gm1-sim": 64.2,
+      "gm1-ui-core": 91.1,
+      "gm1-ui-theme": 87.8
+    },
+    "layer2_hook_groups": {
+      "FX & Grain Hooks": 95.2,
+      "Capture & LUT Hooks": 89.9,
+      "UI & Live-View Hooks": 88.3,
+      "Boot & Storage Hooks": 92.6
+    },
+    "layer2_overall_insn_pct": 70.9,
+    "layer3_formal_pct": {
+      "gm1-lut NEON asm! Lean %": 100.0,
+      "All Firmware asm! Lean %": 94.6,
+      "Lean Proofs / no_std fn %": 14.5,
+      "Anneal MIR / no_std fn %": 5.7
+    },
+    "layer3_counts": {
+      "lean_thms": 133,
+      "anneal_total": 52,
+      "asm_lean": 35,
+      "asm_total": 37,
+      "no_std_fns": 920
+    }
   }
 ]
