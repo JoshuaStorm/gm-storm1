@@ -578,6 +578,11 @@ def build_firmware(
                                 mn103_bridge.MN103_STAGE6_INPUT_ADDR
                                 + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
                             )
+                            hitmarker_wav = Path(__file__).resolve().parents[2] / "codHitmarker.wav"
+                            if hitmarker_wav.is_file():
+                                mn103_bridge_info["stage6_eshutter_sound"] = (
+                                    mn103_bridge.patch_eshutter_sound(prog_mut, str(hitmarker_wav))
+                                )
                             s6_sites_str.append(f"0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
                     mn103_bridge_info["stage6_input_hook"] = {
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE6_INPUT_ADDR:08x}",

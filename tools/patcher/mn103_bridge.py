@@ -1152,7 +1152,9 @@ def encode_mn103_stage6_input_hook(
     emit(b"\x75")                                              # mov (a1), d1      [shell_active]
     emit(b"\xa5\x01")                                          # cmp 1, d1
     emit_br8(0xC8, "live_route_menu")                          # beq live_route_menu
-    # Shell closed (0) or HUD (2): check Q.MENU (bit 0x80) and DISP. (bit 0x40)
+    # Shell closed (0), HUD (2), or Boot Splash (3): check Q.MENU (bit 0x80) and DISP. (bit 0x40).
+    # All other shooting controls (Shutter, Rear Dial, D-pad) pass through to stock 0x402134b5
+    # so turning the Rear Dial / EV comp changes REAL hardware Aperture/Shutter/ISO/EV!
     emit(b"\xf8\xec\x80")                                      # btst 0x80, d0
     emit_br8(0xC8, "live_chk_disp")                            # beq live_chk_disp
     emit(bytes([0x85, MN103_LUMIX_KEY_QMENU]))                 # mov 0x0A, d1
@@ -1160,19 +1162,10 @@ def encode_mn103_stage6_input_hook(
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
     label("live_chk_disp")
     emit(b"\xf8\xec\x40")                                      # btst 0x40, d0
-    emit_br8(0xC8, "live_chk_hud_nav")                         # beq live_chk_hud_nav
+    emit_br8(0xC8, "live_pass")                                # beq live_pass
     emit(bytes([0x85, MN103_LUMIX_KEY_DISP_HUD]))              # mov 0x09, d1
-    emit_call_local("stage6_key_filter")                       # toggle GM-STORM1 Live View HUD!
+    emit_call_local("stage6_key_filter")                       # enter/cycle GM-STORM1 Live View HUD!
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
-    label("live_chk_hud_nav")
-    # When Live View HUD is active (shell_active == 2), route D-pad (0x01..0x08), SET (0x10),
-    # and Rear Dial (0x04000000 | 0x08000000) to menu decoder -> stage6_key_filter so the user
-    # can directly edit Shutter/Aperture/ISO/EV with D-pad + Dial!
-    emit(b"\xa5\x02")                                          # cmp 2, d1 (shell_active == 2?)
-    emit_br8(0xC9, "live_pass")                                # bne live_pass
-    emit(b"\xfc\xec" + struct.pack("<I", 0x0C00001F))          # btst (Dpad|SET|Dial), d0
-    emit_br8(0xC9, "live_route_menu")                          # bne live_route_menu
-    emit_br8(0xCA, "live_pass")                                # bra live_pass (Shutter/Play/etc. -> stock!)
     label("live_swallow")
     emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
     emit(_jmp_rel32(pc(), MN103_LIVE_KEYS_RETURN))
@@ -1239,11 +1232,12 @@ def encode_mn103_stage6_input_hook(
         emit_br8(0xCA, "swallow_only")                              # bra swallow_only
 
         label("hud_mode")
-        # Live View HUD active (shell_active == 2):
-        # - DISP. (0x09) -> return to Stock Live View (shell_active = 0)
+        # Live View HUD active (shell_active == 2, native DISP. UI disabled!):
+        # - DISP. (0x09) -> stay in shell_active=2 and enqueue 0x09 so ARM cycles GM-STORM1 HUD
+        #   density (Full -> Minimal -> Clean -> Full) instead of showing stock Panasonic DISP.!
         emit(bytes([0xA5, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d1
-        emit_br8(0xC8, "close_hud")                                 # beq close_hud
-        # - Q.MENU (0x25, 0x0A, or Entry 3) -> open GM-STORM1 Quick Menu (shell_active = 1)
+        emit_br8(0xC8, "enqueue_key")                               # beq enqueue_key
+        # - Q.MENU (0x25, 0x0A) -> open GM-STORM1 Quick Menu (shell_active = 1)
         emit(bytes([0xA5, MN103_LUMIX_KEY_QMENU_PHYS]))             # cmp 0x25, d1
         emit_br8(0xC8, "open_shell")                                # beq open_shell
         emit(bytes([0xA5, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d1
@@ -1254,28 +1248,10 @@ def encode_mn103_stage6_input_hook(
         emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
         emit_br8(0xCA, "pass_through")                              # bra pass_through
         label("hud_chk_rel")
-        # In Live View HUD (shell_active == 2), forward D-pad (3..6), SET (7), and Rear Dial (14..15)
-        # to ARM for direct exposure-triangle editing, swallowing stock D-pad menus.
         emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
         emit(bytes([0xA0, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d0 (swallow DISP. release)
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
-        emit(b"\xa0\x03")                                           # cmp 3, d0 (< 3 -> Shutter 0/1 -> pass!)
-        emit_br8(0xC4, "pass_through")                              # bcs pass_through
-        emit(b"\xa0\x08")                                           # cmp 8, d0 (3..7 = Dpad/SET)
-        emit_br8(0xC4, "hud_enqueue")                               # bcs hud_enqueue
-        emit(b"\xa0\x0e")                                           # cmp 14, d0
-        emit_br8(0xC8, "hud_enqueue")                               # beq hud_enqueue (Dial CCW)
-        emit(b"\xa0\x0f")                                           # cmp 15, d0
-        emit_br8(0xC8, "hud_enqueue")                               # beq hud_enqueue (Dial CW)
-        emit_br8(0xCA, "pass_through")                              # ALL other keys pass through 100% stock!
-        label("hud_enqueue")
-        emit(b"\x84\xf8\xc4\x10\xa0\x02")                           # mov d1,d0; lsr 16,d0; cmp 2,d0 (release?)
-        emit_br8(0xC8, "swallow_only")                              # beq swallow_only
-        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key
-
-        label("close_hud")
-        emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
-        emit_br8(0xCA, "swallow_only")                              # bra swallow_only
+        emit_br8(0xCA, "pass_through")                              # ALL shooting keys (Shutter/Dial/EV) pass through!
 
         label("open_shell")
         emit(b"\x80\x01\x60")                                       # mov 1, d0; mov d0, (a0) (shell_active=1)
@@ -1391,3 +1367,126 @@ def encode_mn103_router_probe(
     if len(buf) > MN103_STAGE6_INPUT_MAX:
         raise ValueError(f"MN103 router probe exceeds envelope: {len(buf)} bytes")
     return bytes(buf)
+
+
+# Stage 6 Electronic Shutter custom sound replacement (16 kHz 16-bit signed LE mono PCM)
+# Stock boot `.data` copy (`0x400030ce`) copies `0x405f2e1c..0x406019fc` -> `0x70930af0..0x7093f6d0`.
+# All 9 electronic shutter sound IDs (`14..22`) live contiguously at `0x709386d0..0x7093f6d0` (28,672 B).
+MN103_AUDIO_BANK_ROM_BASE = 0x5F2E1C
+MN103_AUDIO_BANK_RAM_BASE = 0x70930AF0
+MN103_ESHUTTER_PCM_RAM_ADDR = 0x709386D0
+MN103_ESHUTTER_PCM_ROM_OFF = MN103_AUDIO_BANK_ROM_BASE + (
+    MN103_ESHUTTER_PCM_RAM_ADDR - MN103_AUDIO_BANK_RAM_BASE
+)  # 0x5FA9FC
+MN103_ESHUTTER_PCM_MAX_BYTES = 28672  # full 0x709386d0..0x7093f6d0 bank
+MN103_ESHUTTER_SAMPLE_RATE = 16000    # 32,000 B/s (16 kHz mono / 8 kHz stereo DMA)
+
+# (sound_id, len_imm16_vma, stock_len_u16, ptr_imm32_vma, stock_ptr_u32)
+MN103_ESHUTTER_TABLE_PATCHES: tuple[tuple[int, int, int, int, int], ...] = (
+    (20, 0x40355383, 3840, 0x4035538B, 0x709386D0),
+    (21, 0x4035539B, 3838, 0x403553A3, 0x709395D0),
+    (22, 0x403553B4, 6700, 0x403553BC, 0x7093A4CE),
+    (14, 0x403553CD, 1280, 0x403553D5, 0x7093BEFA),
+    (15, 0x403553E6, 1522, 0x403553EE, 0x7093C3FA),
+    (16, 0x403553FF, 2880, 0x40355407, 0x7093C9EC),
+    (17, 0x40355418, 2358, 0x40355420, 0x7093D52C),
+    (18, 0x40355431, 2342, 0x40355439, 0x7093DE62),
+    (19, 0x4035544A, 3912, 0x40355452, 0x7093E788),
+)
+
+
+def resample_wav_to_gm1_pcm(
+    wav_path: str | bytes,
+    target_rate: int = MN103_ESHUTTER_SAMPLE_RATE,
+    max_bytes: int = 3840,
+) -> bytes:
+    """Load a 16-bit PCM WAV file, downmix to mono, trim leading silence, and linearly
+    resample to `target_rate` Hz 16-bit signed little-endian mono PCM (64-byte aligned)."""
+    import wave
+
+    with wave.open(str(wav_path), "rb") as wf:
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        sr = wf.getframerate()
+        nf = wf.getnframes()
+        if sw != 2:
+            raise ValueError(f"Expected 16-bit PCM WAV, got {sw * 8}-bit")
+        raw = wf.readframes(nf)
+
+    interleaved = struct.unpack(f"<{nf * ch}h", raw)
+    if ch == 1:
+        mono = list(interleaved)
+    else:
+        mono = [sum(interleaved[i * ch : (i + 1) * ch]) // ch for i in range(nf)]
+
+    # Trim leading silence (keep 16 samples ~0.36ms pre-roll for crisp transient attack)
+    first_nz = next((i for i, x in enumerate(mono) if abs(x) > 500), 0)
+    start = max(0, first_nz - 16)
+    mono = mono[start:]
+    if not mono:
+        raise ValueError("WAV file contains no audio samples")
+
+    # Linear resample to target_rate (e.g. 16 kHz)
+    ratio = sr / float(target_rate)
+    max_samples = min(max_bytes, MN103_ESHUTTER_PCM_MAX_BYTES) // 2
+    out_n = min(int(len(mono) / ratio), max_samples)
+    # Round down to multiple of 32 samples (64 bytes) for clean DMA cache alignment
+    out_n = max(32, (out_n // 32) * 32)
+
+    out = bytearray(out_n * 2)
+    last_idx = len(mono) - 1
+    for i in range(out_n):
+        pos = i * ratio
+        idx = int(pos)
+        frac = pos - idx
+        if idx >= last_idx:
+            s = mono[last_idx]
+        else:
+            s = int(round(mono[idx] * (1.0 - frac) + mono[idx + 1] * frac))
+        if s > 32767:
+            s = 32767
+        elif s < -32768:
+            s = -32768
+        struct.pack_into("<h", out, i * 2, s)
+    return bytes(out)
+
+
+def patch_eshutter_sound(prog_mut: bytearray, wav_path: str) -> dict[str, object]:
+    """Replace all 9 stock electronic shutter sound entries (`sound_id = 14..22`) in
+    `00_program.decoded.bin` with resampled 16 kHz 16-bit LE mono PCM from `wav_path`."""
+    pcm = resample_wav_to_gm1_pcm(wav_path)
+    pcm_len = len(pcm)
+    if pcm_len > 32767 or pcm_len > MN103_ESHUTTER_PCM_MAX_BYTES:
+        raise ValueError(f"Resampled e-shutter PCM too large: {pcm_len} bytes")
+
+    # Write PCM into ROM .data bank (copied to 0x709386d0 at boot by 0x400030ce)
+    rom_off = MN103_ESHUTTER_PCM_ROM_OFF
+    prog_mut[rom_off : rom_off + pcm_len] = pcm
+
+    # Patch all 9 electronic shutter descriptor builders in 0x4035537b..0x40355458
+    for snd_id, len_vma, stock_len, ptr_vma, stock_ptr in MN103_ESHUTTER_TABLE_PATCHES:
+        len_off = len_vma - 0x40000000
+        expected_len_op = b"\x2d" + struct.pack("<H", stock_len)
+        if bytes(prog_mut[len_off : len_off + 3]) != expected_len_op:
+            raise ValueError(
+                f"Unexpected e-shutter len opcode for sound_id={snd_id} at 0x{len_vma:08x}: "
+                f"{bytes(prog_mut[len_off : len_off + 3]).hex()}"
+            )
+        ptr_off = ptr_vma - 0x40000000
+        expected_ptr_op = b"\xfc\xcd" + struct.pack("<I", stock_ptr)
+        if bytes(prog_mut[ptr_off : ptr_off + 6]) != expected_ptr_op:
+            raise ValueError(
+                f"Unexpected e-shutter ptr opcode for sound_id={snd_id} at 0x{ptr_vma:08x}: "
+                f"{bytes(prog_mut[ptr_off : ptr_off + 6]).hex()}"
+            )
+        prog_mut[len_off : len_off + 3] = b"\x2d" + struct.pack("<H", pcm_len)
+        prog_mut[ptr_off : ptr_off + 6] = b"\xfc\xcd" + struct.pack("<I", MN103_ESHUTTER_PCM_RAM_ADDR)
+
+    return {
+        "wav": str(wav_path),
+        "ram_addr": f"0x{MN103_ESHUTTER_PCM_RAM_ADDR:08x}",
+        "rom_off": f"0x{rom_off:06x}",
+        "pcm_bytes": pcm_len,
+        "duration_ms": round(pcm_len / (MN103_ESHUTTER_SAMPLE_RATE * 2) * 1000.0, 1),
+        "sound_ids": [e[0] for e in MN103_ESHUTTER_TABLE_PATCHES],
+    }

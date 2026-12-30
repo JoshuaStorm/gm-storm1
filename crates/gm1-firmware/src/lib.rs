@@ -2190,6 +2190,8 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         }
         // Leave Slot 0 (Kodak2383) active (lazy-baked on first ModeB frame) and mark ready with STR1.
         rt.ui.config.active_slot = 0;
+        rt.ui.level_enabled = false;
+        rt.ui.focus_point.visible = false;
         rt.slot_baked = false;
         rt.cached_17 = false;
         let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
@@ -2690,9 +2692,9 @@ unsafe fn stage6_poll_step() -> u32 {
         let ae_now = [ae_tv_av, ae_sv, ae_lens_av];
         let ae_changed = ae_now != rt.stage6_hud_last_ae
             && (ae_tv_av != 0 || ae_sv != 0 || ae_lens_av != 0)
-            && (rt.stage6_redraw_tick & 0x0F) == 0;
+            && (rt.stage6_redraw_tick & 0x07) == 0;
         rt.stage6_redraw_tick = rt.stage6_redraw_tick.wrapping_add(1);
-        let full_clear =
+        let mut full_clear =
             !rt.stage6_hud_drawn || rt.stage6_was_open || rt.stage6_hud_last_style != photo_style;
         let mut hud_key_handled = false;
         if full_clear {
@@ -2710,19 +2712,16 @@ unsafe fn stage6_poll_step() -> u32 {
                 if (raw_code >> 16) == 2 {
                     continue;
                 }
-                let ev = match raw_code & 0xFFFF {
-                    3 => Some(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft)),
-                    4 => Some(HardwareEvent::ButtonPress(PhysicalButton::DpadRight)),
-                    5 => Some(HardwareEvent::ButtonPress(PhysicalButton::DpadUp)),
-                    6 => Some(HardwareEvent::ButtonPress(PhysicalButton::DpadDown)),
-                    7 => Some(HardwareEvent::ButtonPress(PhysicalButton::MenuSet)),
-                    14 => Some(HardwareEvent::RearDial(-1)),
-                    15 => Some(HardwareEvent::RearDial(1)),
-                    _ => None,
-                };
-                if let Some(event) = ev {
-                    let _ = rt.ui.handle_event(event);
+                if (raw_code & 0xFFFF) == 9 {
+                    // DISP. cycles GM-STORM1 HUD density (Full -> Minimal -> Clean -> Full)
+                    // with native Panasonic DISP. overlays disabled!
+                    rt.ui.hud_density = match rt.ui.hud_density {
+                        gm1_ui_core::HudDensity::Full => gm1_ui_core::HudDensity::Minimal,
+                        gm1_ui_core::HudDensity::Minimal => gm1_ui_core::HudDensity::Clean,
+                        gm1_ui_core::HudDensity::Clean => gm1_ui_core::HudDensity::Full,
+                    };
                     hud_key_handled = true;
+                    full_clear = true;
                 }
             }
         }

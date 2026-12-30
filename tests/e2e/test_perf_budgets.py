@@ -37,8 +37,8 @@ class TestArmPerfBudgets(unittest.TestCase):
         # Full callbacks, including erase, telemetry, histogram and cache publication.
         hud = metrics["live_hud_720x480"]
         peak = metrics["live_peaking_720x480"]
-        self.assertEqual(hud["sha256"], "22a604b6492b405927be26a9e5ff4f60da14b3759883613043004a2116b257d6")
-        self.assertEqual(peak["sha256"], "40c8417d3c437287ea4f8ebba16096784da225f705e3bd4dbdeac46f75881420")
+        self.assertEqual(hud["sha256"], "8462e51f6e1ad615ffd5704748de105a8edecae6435e26d583939ade3d6a61c8")
+        self.assertEqual(peak["sha256"], "f0b8ba0096ccd5d4c97fe7485570b0f0d5300e5dc0f9435aada6a10ecd761896")
         for frame in (hud, peak):
             self.assertEqual(frame["cleans"], 720 * 480 * 4 // 32)
         self.assertLess(hud["insns"], 1_250_000)

@@ -520,13 +520,21 @@ class TestFirmwarePatcher(unittest.TestCase):
                     regs["sp"] += 4
                 elif op == 0xDC:
                     pc = (pc + struct.unpack_from("<i", code, off + 1)[0]) & 0xFFFFFFFF
-                elif op == 0xFC and code[off + 1] in (0xA8, 0xCC, 0xDD):
+                elif op == 0xFC and code[off + 1] in (0xA4, 0xA8, 0xAC, 0xC8, 0xCC, 0xDC, 0xDD):
                     sub = code[off + 1]
                     val = struct.unpack_from("<I", code, off + 2)[0]
-                    if sub == 0xA8:
+                    if sub == 0xA4:
+                        regs["d0"] = r32(val)
+                    elif sub == 0xA8:
                         regs["d0"] = mem.get(val, 0)
+                    elif sub == 0xAC:
+                        regs["d0"] = r32(val) & 0xFFFF
+                    elif sub == 0xC8:
+                        z_flag = regs["d0"] == val
                     elif sub == 0xCC:
                         regs["d0"] = val
+                    elif sub == 0xDC:
+                        regs["a0"] = val
                     elif sub == 0xDD:
                         regs["a1"] = val
                     pc += 6
@@ -566,6 +574,17 @@ class TestFirmwarePatcher(unittest.TestCase):
                     regs[rname] = (regs[rname] + struct.unpack_from("<b", code, off + 1)[0]) & 0xFFFFFFFF
                     z_flag = regs[rname] == 0
                     pc += 2
+                elif op == 0xF8:
+                    sub = code[off + 1]
+                    disp = struct.unpack_from("<b", code, off + 2)[0]
+                    if sub == 0x01:  # mov (d8, a1), d0
+                        regs["d0"] = r32((regs["a1"] + disp) & 0xFFFFFFFF)
+                        pc += 3
+                    elif sub == 0x11:  # mov d0, (d8, a1)
+                        w32((regs["a1"] + disp) & 0xFFFFFFFF, regs["d0"])
+                        pc += 3
+                    else:
+                        self.fail(f"Unexpected AM33 0xf8 sub-opcode 0x{sub:02x} at 0x{pc:08x}")
                 else:
                     self.fail(f"Unexpected AM33 opcode 0x{op:02x} at 0x{pc:08x}")
             return ret_pc, avio_calls, r32
@@ -668,6 +687,45 @@ class TestFirmwarePatcher(unittest.TestCase):
                 self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
             for forbidden in (".byte", "unknown", "inc\t"):
                 self.assertNotIn(forbidden, dis_out, f"Unexpected `{forbidden}` in GNU AM33-2:\n{dis_out}")
+
+    def test_stage6_eshutter_sound_patch(self) -> None:
+        import wave
+        import mn103_bridge  # type: ignore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = Path(tmp) / "hit.wav"
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(44100)
+                # 100 ms stereo 1 kHz impulse
+                frames = bytearray()
+                for i in range(4410):
+                    val = 20000 if (i % 44) < 22 else -20000
+                    frames += struct.pack("<hh", val, val)
+                wf.writeframes(bytes(frames))
+
+            # Build synthetic 00_program image containing the 9 stock e-shutter opcodes + ROM bank
+            prog_mut = bytearray(mn103_bridge.MN103_ESHUTTER_PCM_ROM_OFF + 4096)
+            for _snd_id, len_vma, stock_len, ptr_vma, stock_ptr in mn103_bridge.MN103_ESHUTTER_TABLE_PATCHES:
+                len_off = len_vma - 0x40000000
+                ptr_off = ptr_vma - 0x40000000
+                prog_mut[len_off : len_off + 3] = b"\x2d" + struct.pack("<H", stock_len)
+                prog_mut[ptr_off : ptr_off + 6] = b"\xfc\xcd" + struct.pack("<I", stock_ptr)
+
+            info = mn103_bridge.patch_eshutter_sound(prog_mut, str(wav_path))
+            pcm_bytes = int(info["pcm_bytes"])
+            self.assertGreater(pcm_bytes, 0)
+            self.assertEqual(pcm_bytes % 64, 0)
+            self.assertLessEqual(pcm_bytes, 3840)
+            for _snd_id, len_vma, _stock_len, ptr_vma, _stock_ptr in mn103_bridge.MN103_ESHUTTER_TABLE_PATCHES:
+                len_off = len_vma - 0x40000000
+                ptr_off = ptr_vma - 0x40000000
+                self.assertEqual(prog_mut[len_off : len_off + 3], b"\x2d" + struct.pack("<H", pcm_bytes))
+                self.assertEqual(
+                    prog_mut[ptr_off : ptr_off + 6],
+                    b"\xfc\xcd" + struct.pack("<I", mn103_bridge.MN103_ESHUTTER_PCM_RAM_ADDR),
+                )
 
 
 if __name__ == "__main__":
