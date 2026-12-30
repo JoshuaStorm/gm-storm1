@@ -339,10 +339,17 @@ def encode_mn103_stage3b_photo_style_bridge(
     label("parent_valid")
     # 3. Read global GM1 Photo Style byte *(u8*)(0x70101252) (verified from 0x4020F4EB &
     #    gm1_lut_fixed_style.S: 0=Standard -> stock, 1..6 -> ARM-baked GM-STORM1 recipes!)
-    #    Also mirror photo_style to 0xB31FEC64 so ARM Task 1's Stage 4b HUD banner stays in sync.
-    emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))  # movbu (0x70101252), d0
+    #    Mirror photo_style to 0xB31FEC64 and live AE triangle (TV=0x70267f84, AV=0x70267f86,
+    #    SV=0x70267f88, lens_AV=0x70264f00) to 0xB31FEC68..0xB31FEC74 (same 128B L2 line!).
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
-    emit(b"\x61")                                      # mov d0, (a1)
+    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))                   # mov (0x70267f84), d0 [TV|AV]
+    emit(b"\xf8\x11\x04")                                               # mov d0, (4, a1)  [0xB31FEC68]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))                   # movhu (0x70267f88), d0 [SV]
+    emit(b"\xf8\x11\x08")                                               # mov d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))                   # movhu (0x70264f00), d0 [lens AV]
+    emit(b"\xf8\x11\x0c")                                               # mov d0, (12, a1) [0xB31FEC70]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))                   # movbu (0x70101252), d0
+    emit(b"\x61")                                                       # mov d0, (a1)     [0xB31FEC64]
     for style_idx in range(1, 6):
         next_lbl = f"chk_{style_idx + 1}"
         emit(bytes([0xA0, style_idx]))  # cmp style_idx, d0
@@ -1042,15 +1049,20 @@ def encode_mn103_stage5_still_hook(
     return bytes(buf)
 
 
-# Stage 6: Physical Button & Rear-Dial Input Hook (`0x4014e707` raw keys only -> `0x40830D00`)
+# Stage 6: Physical Button & Rear-Dial Input Hook (`0x4014e707` menu keys + `0x40212957` Live View keys -> `0x40830D00`)
 MN103_STAGE6_INPUT_ADDR = 0x40830D00
 MN103_STAGE6_ENTRY2_OFF = 0x40
+MN103_STAGE6_LIVE_KEYS_OFF = 0x80
 MN103_STAGE6_INPUT_MAX = 0x0300  # 768 B slot (0x40830D00..0x40831000)
 MN103_KEY_DISPATCH_TARGET = 0x400FA5CB
 MN103_KEY_SITE1 = 0x4014E707         # stock: dd c4 be fa ff e0 14 (`call 0x400fa5cb,[d2,d3,a2],20`, d0=0x0F000002 raw keys)
 MN103_KEY_SITE1_RETURN = 0x4014E70E
 MN103_KEY_SITE2 = 0x4014E71A         # stock switches/sensors (left unhooked)
 MN103_KEY_SITE2_RETURN = 0x4014E721
+MN103_LIVE_KEYS_SITE = 0x40212957    # stock: cd 5e 0b f0 2c (`call 0x402134b5,[d2,d3,a2,a3],44`, a0 = button struct)
+MN103_LIVE_KEYS_RETURN = 0x4021295C
+MN103_LIVE_KEYS_TARGET = 0x402134B5  # stock Live View shooting button dispatcher
+MN103_MENU_KEYS_TARGET = 0x4021566C  # stock Menu button dispatcher (feeds 0x4014e707)
 MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ring[8], probe_magic]
 MN103_LUMIX_KEY_DISP = 0x0A           # Silicon-verified GM1 Q.MENU/Return key at 0x4014e707 (`bit 0x80`)
 MN103_LUMIX_KEY_QMENU_PHYS = 0x25     # Silicon-verified GM1 physical Q.MENU key at 0x40215a0c (`bit 0x02000000`)
@@ -1120,6 +1132,48 @@ def encode_mn103_stage6_input_hook(
 
     # Entry 2 (+0x40, unused on target; kept for backward-compat layout)
     emit_entry(2, MN103_KEY_SITE2_RETURN, "stage6_key_filter")
+    if len(buf) > MN103_STAGE6_LIVE_KEYS_OFF:
+        raise ValueError(f"Stage 6 entry 2 overflowed 0x80 bytes: {len(buf)}")
+    while len(buf) < MN103_STAGE6_LIVE_KEYS_OFF:
+        emit(b"\xcb")
+
+    # Entry 3 (+0x80, jumped from 0x40212957: Live View shooting button dispatcher!):
+    # `a0` points to Panasonic's button struct where `*(a0 + 4)` is the 32-bit edge bitmask
+    # (`0x80` = Q.MENU/Return, `0x40` = DISP., `0x01..0x10` = D-pad/SET, `0x04000000/0x08000000` = Dial).
+    # - When `shell_active == 1` and `*(a0 + 4) != 0`: route to `0x4021566c` (Menu key decoder -> 0x4014e707)!
+    # - When `shell_active != 1` and `*(a0 + 4) & 0x80`: open GM-STORM1 Quick Menu on Press #1 (skip stock Q.MENU!)
+    # - When `shell_active != 1` and `*(a0 + 4) & 0x40`: toggle GM-STORM1 Live View HUD on Press #1!
+    # - Otherwise (including Shutter Half/Full where `*(a0 + 4) == 0`): replay stock `0x402134b5`!
+    emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
+    emit(b"\xf8\x00\x04")                                      # mov (4, a0), d0   [edge bitmask]
+    emit(b"\xa0\x00")                                          # cmp 0, d0
+    emit_br8(0xC8, "live_pass")                                # beq live_pass     (shutter/empty -> stock!)
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a1
+    emit(b"\x75")                                              # mov (a1), d1      [shell_active]
+    emit(b"\xa5\x01")                                          # cmp 1, d1
+    emit_br8(0xC8, "live_route_menu")                          # beq live_route_menu
+    # Shell closed (0) or HUD (2): check Q.MENU (bit 0x80) and DISP. (bit 0x40)
+    emit(b"\xf8\xec\x80")                                      # btst 0x80, d0
+    emit_br8(0xC8, "live_chk_disp")                            # beq live_chk_disp
+    emit(bytes([0x85, MN103_LUMIX_KEY_QMENU]))                 # mov 0x0A, d1
+    emit_call_local("stage6_key_filter")                       # open GM-STORM1 Quick Menu!
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_chk_disp")
+    emit(b"\xf8\xec\x40")                                      # btst 0x40, d0
+    emit_br8(0xC8, "live_pass")                                # beq live_pass
+    emit(bytes([0x85, MN103_LUMIX_KEY_DISP_HUD]))              # mov 0x09, d1
+    emit_call_local("stage6_key_filter")                       # toggle GM-STORM1 Live View HUD!
+    label("live_swallow")
+    emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+    emit(_jmp_rel32(pc(), MN103_LIVE_KEYS_RETURN))
+    label("live_route_menu")
+    emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+    emit(_call_rel32(pc(), MN103_MENU_KEYS_TARGET, 0xF0, 28))  # call 0x4021566c,[d2,d3,a2,a3],28
+    emit(_jmp_rel32(pc(), MN103_LIVE_KEYS_RETURN))
+    label("live_pass")
+    emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
+    emit(_call_rel32(pc(), MN103_LIVE_KEYS_TARGET, 0xF0, 44))  # call 0x402134b5,[d2,d3,a2,a3],44
+    emit(_jmp_rel32(pc(), MN103_LIVE_KEYS_RETURN))
 
     # Shared helper: stage6_key_filter(d1 = raw_key_code from 0x4014e707) -> d0 (1=swallow, 0=pass)
     # Silicon-verified DMC-GM1 raw physical key codes:
