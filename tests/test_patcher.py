@@ -700,9 +700,9 @@ class TestFirmwarePatcher(unittest.TestCase):
             f"Missing tracked e-shutter WAV asset: {build_fw.ESHUTTER_WAV}",
         )
         asset_pcm = mn103_bridge.resample_wav_to_gm1_pcm(str(build_fw.ESHUTTER_WAV))
-        self.assertGreater(len(asset_pcm), 0)
+        self.assertGreater(len(asset_pcm), 3840, "32 kHz hitmarker should exceed old 16 kHz 3840 B cap")
         self.assertEqual(len(asset_pcm) % 64, 0)
-        self.assertLessEqual(len(asset_pcm), 3840)
+        self.assertLessEqual(len(asset_pcm), mn103_bridge.MN103_ESHUTTER_PCM_MAX_BYTES)
 
         with tempfile.TemporaryDirectory() as tmp:
             wav_path = Path(tmp) / "hit.wav"
@@ -718,7 +718,9 @@ class TestFirmwarePatcher(unittest.TestCase):
                 wf.writeframes(bytes(frames))
 
             # Build synthetic 00_program image containing the 9 stock e-shutter opcodes + ROM bank
-            prog_mut = bytearray(mn103_bridge.MN103_ESHUTTER_PCM_ROM_OFF + 4096)
+            prog_mut = bytearray(
+                mn103_bridge.MN103_ESHUTTER_PCM_ROM_OFF + mn103_bridge.MN103_ESHUTTER_PCM_MAX_BYTES
+            )
             for _snd_id, len_vma, stock_len, ptr_vma, stock_ptr in mn103_bridge.MN103_ESHUTTER_TABLE_PATCHES:
                 len_off = len_vma - 0x40000000
                 ptr_off = ptr_vma - 0x40000000
@@ -729,7 +731,7 @@ class TestFirmwarePatcher(unittest.TestCase):
             pcm_bytes = int(info["pcm_bytes"])
             self.assertGreater(pcm_bytes, 0)
             self.assertEqual(pcm_bytes % 64, 0)
-            self.assertLessEqual(pcm_bytes, 3840)
+            self.assertLessEqual(pcm_bytes, mn103_bridge.MN103_ESHUTTER_PCM_MAX_BYTES)
             for _snd_id, len_vma, _stock_len, ptr_vma, _stock_ptr in mn103_bridge.MN103_ESHUTTER_TABLE_PATCHES:
                 len_off = len_vma - 0x40000000
                 ptr_off = ptr_vma - 0x40000000

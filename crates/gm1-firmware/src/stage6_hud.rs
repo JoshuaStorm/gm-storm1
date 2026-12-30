@@ -6,10 +6,9 @@ use gm1_ui_core::HudDensity;
 
 /// Whether `DISP.` past `Clean` hands Live View back to Panasonic's stock overlays.
 ///
-/// This is the only ARM-side switch for the stock escape hatch. When GM-STORM1 fully replaces
-/// stock Live View, flip this to `false` (the cycle then wraps `Clean -> Full`) and drop the
-/// matching MN103 yield keys (`MN103_HUD_STOCK_YIELD_*` in `tools/patcher/mn103_bridge.py`).
-pub const DISP_EXITS_TO_STOCK: bool = true;
+/// Disabled (`false`): `DISP.` cycles `Full -> Minimal -> Clean -> Full` entirely inside
+/// GM-STORM1 (Playback and MENU/SET still yield to stock when needed).
+pub const DISP_EXITS_TO_STOCK: bool = false;
 
 /// Next HUD density for one `DISP.` press, or `None` to return to stock Live View.
 pub fn disp_next_density(density: HudDensity) -> Option<HudDensity> {
@@ -72,7 +71,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disp_cycle_visits_every_density_then_returns_to_stock() {
+    fn disp_cycle_visits_every_density_and_wraps_to_full() {
         let mut d = HudDensity::Full;
         let mut seen = [d; 3];
         for slot in seen.iter_mut().skip(1) {
@@ -83,7 +82,7 @@ mod tests {
             seen,
             [HudDensity::Full, HudDensity::Minimal, HudDensity::Clean]
         );
-        assert_eq!(disp_next_density(HudDensity::Clean), None);
+        assert_eq!(disp_next_density(HudDensity::Clean), Some(HudDensity::Full));
     }
 
     #[test]

@@ -1071,11 +1071,13 @@ MN103_LUMIX_KEY_PLAY = 0x08           # Hardware-guaranteed MN103-side instant e
 MN103_LUMIX_KEY_QMENU = MN103_LUMIX_KEY_DISP
 
 # Stock-firmware yield policy while Live View HUD (`shell_active == 2`) is active.
-# Set `MN103_HUD_YIELD_TO_STOCK = False` (paired with `stage6_hud::DISP_EXITS_TO_STOCK = false`)
-# once GM-STORM1 replaces stock menus/pickers outright.
+# D-pad (`0x01..0x08`, keys `3..6`) stays inside GM-STORM1's HUD exposure cursor (never opening
+# stock WB/AF/Drive pickers); only `MENU/SET` (`0x10` / `0x07`) and `Playback` (`0x08`) yield to
+# stock when `MN103_HUD_YIELD_TO_STOCK` is True.
 MN103_HUD_YIELD_TO_STOCK = True
-MN103_HUD_YIELD_EDGE_MASK = 0x1F      # Entry 3 (`0x40212957`): D-pad (0x01..0x08) | MENU/SET (0x10)
-MN103_HUD_YIELD_KEY_MIN = 0x03        # Entry 1 (`0x4014e707`): LEFT(3)..DOWN(6), MENU/SET(7), PLAY(8)
+MN103_HUD_DPAD_EDGE_MASK = 0x0F       # Entry 3 (`0x40212957`): D-pad -> GM-STORM1 HUD cursor
+MN103_HUD_YIELD_EDGE_MASK = 0x10      # Entry 3 (`0x40212957`): MENU/SET -> yield to stock menu
+MN103_HUD_YIELD_KEY_MIN = 0x07        # Entry 1 (`0x4014e707`): MENU/SET(7), PLAY(8)
 MN103_HUD_YIELD_KEY_MAX = 0x08        # inclusive upper bound (`bhi` skips `> 8`)
 
 
@@ -1179,21 +1181,22 @@ def encode_mn103_stage6_input_hook(
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
     label("live_chk_disp")
     emit(b"\xf8\xec\x40")                                      # btst 0x40, d0
-    if MN103_HUD_YIELD_TO_STOCK:
-        emit_br8(0xC8, "live_chk_hud_yield")                   # beq live_chk_hud_yield
-    else:
-        emit_br8(0xC8, "live_pass")                            # beq live_pass
+    emit_br8(0xC8, "live_chk_hud_keys")                        # beq live_chk_hud_keys
     emit(bytes([0x85, MN103_LUMIX_KEY_DISP_HUD]))              # mov 0x09, d1
     emit_call_local("stage6_key_filter")                       # enter/cycle GM-STORM1 Live View HUD!
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_chk_hud_keys")
+    emit(b"\xa5\x02")                                          # cmp 2, d1         [shell_active == 2?]
+    emit_br8(0xC9, "live_pass")                                # bne live_pass
+    # In Live View HUD, D-pad (0x01..0x08) routes to GM-STORM1 (never stock WB/AF/Drive!).
+    emit(bytes([0xF8, 0xEC, MN103_HUD_DPAD_EDGE_MASK]))        # btst 0x0F, d0
+    emit_br8(0xC9, "live_route_menu")                          # bne live_route_menu
     if MN103_HUD_YIELD_TO_STOCK:
-        label("live_chk_hud_yield")
-        emit(b"\xa5\x02")                                      # cmp 2, d1         [shell_active == 2?]
-        emit_br8(0xC9, "live_pass")                            # bne live_pass
-        emit(bytes([0xF8, 0xEC, MN103_HUD_YIELD_EDGE_MASK]))   # btst 0x1F, d0     [D-pad | MENU/SET?]
+        # MENU/SET (0x10) yields shell_active=0 so stock Settings menu opens visibly.
+        emit(bytes([0xF8, 0xEC, MN103_HUD_YIELD_EDGE_MASK]))   # btst 0x10, d0
         emit_br8(0xC8, "live_pass")                            # beq live_pass     (Rear Dial stays in HUD!)
         emit(b"\x00\x61")                                      # clr d0; mov d0, (a1) [shell_active = 0]
-        emit_br8(0xCA, "live_pass")                            # bra live_pass     (stock opens visible menu)
+    emit_br8(0xCA, "live_pass")                                # bra live_pass
     label("live_swallow")
     emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
     emit(_jmp_rel32(pc(), MN103_LIVE_KEYS_RETURN))
@@ -1271,25 +1274,32 @@ def encode_mn103_stage6_input_hook(
         emit(bytes([0xA5, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d1
         emit_br8(0xC8, "open_shell")                                # beq open_shell
         if MN103_HUD_YIELD_TO_STOCK:
-            # - D-pad (3..6), MENU/SET (7), Playback (8) -> yield shell_active=0 and pass through
-            #   so stock Panasonic menus/pickers/Playback open visibly (P4 guardrail).
-            emit(bytes([0xA5, MN103_HUD_YIELD_KEY_MIN]))            # cmp 3, d1
-            emit_br8(0xC4, "hud_chk_rel")                           # bcs hud_chk_rel (unsigned < 3)
+            # - MENU/SET (7), Playback (8) -> yield shell_active=0 and pass through so stock
+            #   Settings menu & Playback/updater open visibly.
+            emit(bytes([0xA5, MN103_HUD_YIELD_KEY_MIN]))            # cmp 7, d1
+            emit_br8(0xC4, "hud_chk_dpad")                          # bcs hud_chk_dpad (unsigned < 7)
             emit(bytes([0xA5, MN103_HUD_YIELD_KEY_MAX]))            # cmp 8, d1
-            emit_br8(0xC5, "hud_chk_rel")                           # bhi hud_chk_rel (unsigned > 8)
+            emit_br8(0xC5, "hud_chk_dpad")                          # bhi hud_chk_dpad (unsigned > 8)
             emit(b"\x00\x60")                                       # clr d0; mov d0, (a0) (shell_active=0)
             emit_br8(0xCA, "pass_through")                          # bra pass_through
         else:
             # - Playback (0x08) -> clear HUD and pass through so Playback opens immediately
             emit(bytes([0xA5, MN103_LUMIX_KEY_PLAY]))               # cmp 0x08, d1
-            emit_br8(0xC9, "hud_chk_rel")                           # bne hud_chk_rel
+            emit_br8(0xC9, "hud_chk_dpad")                          # bne hud_chk_dpad
             emit(b"\x00\x60")                                       # clr d0; mov d0, (a0) (shell_active=0)
             emit_br8(0xCA, "pass_through")                          # bra pass_through
-        label("hud_chk_rel")
+        label("hud_chk_dpad")
+        # - D-pad (3..6): swallow & forward to ARM HUD exposure cursor (never stock WB/AF/Drive!).
         emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
         emit(bytes([0xA0, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d0 (swallow DISP. release)
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
-        emit_br8(0xCA, "pass_through")                              # Shutter & Rear Dial pass through!
+        emit(b"\xa0\x03")                                           # cmp 3, d0
+        emit_br8(0xC4, "pass_through")                              # bcs pass_through (< 3 -> Shutter!)
+        emit(b"\xa0\x06")                                           # cmp 6, d0
+        emit_br8(0xC5, "pass_through")                              # bhi pass_through (> 6 -> Rear Dial!)
+        emit(b"\x84\xf8\xc4\x10\xa0\x02")                           # mov d1,d0; lsr 16,d0; cmp 2,d0 (release?)
+        emit_br8(0xC8, "swallow_only")                              # beq swallow_only
+        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key (D-pad -> ARM HUD!)
 
         label("open_shell")
         emit(b"\x80\x01\x60")                                       # mov 1, d0; mov d0, (a0) (shell_active=1)
@@ -1407,7 +1417,8 @@ def encode_mn103_router_probe(
     return bytes(buf)
 
 
-# Stage 6 Electronic Shutter custom sound replacement (16 kHz 16-bit signed LE mono PCM)
+# Stage 6 Electronic Shutter custom sound replacement (32 kHz 16-bit signed LE mono PCM)
+# Silicon-verified 2026-12-29: 16 kHz PCM played at 2x speed on physical GM1 -> DAC clock is 32 kHz mono.
 # Stock boot `.data` copy (`0x400030ce`) copies `0x405f2e1c..0x406019fc` -> `0x70930af0..0x7093f6d0`.
 # All 9 electronic shutter sound IDs (`14..22`) live contiguously at `0x709386d0..0x7093f6d0` (28,672 B).
 MN103_AUDIO_BANK_ROM_BASE = 0x5F2E1C
@@ -1417,7 +1428,7 @@ MN103_ESHUTTER_PCM_ROM_OFF = MN103_AUDIO_BANK_ROM_BASE + (
     MN103_ESHUTTER_PCM_RAM_ADDR - MN103_AUDIO_BANK_RAM_BASE
 )  # 0x5FA9FC
 MN103_ESHUTTER_PCM_MAX_BYTES = 28672  # full 0x709386d0..0x7093f6d0 bank
-MN103_ESHUTTER_SAMPLE_RATE = 16000    # 32,000 B/s (16 kHz mono / 8 kHz stereo DMA)
+MN103_ESHUTTER_SAMPLE_RATE = 32000    # 64,000 B/s (32 kHz 16-bit mono PCM — silicon-verified!)
 
 # (sound_id, len_imm16_vma, stock_len_u16, ptr_imm32_vma, stock_ptr_u32)
 MN103_ESHUTTER_TABLE_PATCHES: tuple[tuple[int, int, int, int, int], ...] = (
@@ -1436,7 +1447,7 @@ MN103_ESHUTTER_TABLE_PATCHES: tuple[tuple[int, int, int, int, int], ...] = (
 def resample_wav_to_gm1_pcm(
     wav_path: str | bytes,
     target_rate: int = MN103_ESHUTTER_SAMPLE_RATE,
-    max_bytes: int = 3840,
+    max_bytes: int = MN103_ESHUTTER_PCM_MAX_BYTES,
 ) -> bytes:
     """Load a 16-bit PCM WAV file, downmix to mono, trim leading silence, and linearly
     resample to `target_rate` Hz 16-bit signed little-endian mono PCM (64-byte aligned)."""

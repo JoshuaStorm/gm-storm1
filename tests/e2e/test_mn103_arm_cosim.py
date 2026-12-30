@@ -1010,14 +1010,11 @@ class TestMn103ArmCosim(unittest.TestCase):
             mach.close()
 
     def test_live_hud_disp_cycle_stock_yield_and_dial_passthrough(self) -> None:
-        """`DISP.` Live View HUD (`shell_active == 2`) key routing on both MN103 entry paths.
-
-        Hardware lesson (`CRC32=0xa13f0f3a`): stock draw/swap stay gated while `shell_active != 0`,
-        so any key that opens a stock screen (MENU/SET, D-pad pickers) must first yield to stock,
-        and `DISP.` must always be able to reach stock Live View again.
-        - `DISP.` cycles Full -> Minimal -> Clean -> Stock (ARM writes `shell_active = 0`).
-        - Rear Dial passes through to stock (real exposure change) while the HUD stays up.
-        - MENU/SET and D-pad yield to stock (`shell_active = 0`) so stock menus are visible.
+        """`DISP.` Live View HUD (`shell_active == 2`) key routing on both MN103 entry paths:
+        - `DISP.` cycles Full -> Minimal -> Clean -> Full inside GM-STORM1 (stock removed from cycle).
+        - D-pad (both paths) stays inside GM-STORM1 HUD exposure cursor (never opens stock WB/AF!).
+        - Rear Dial (both paths) passes through to stock (real exposure change) while HUD stays up.
+        - MENU/SET yields to stock (`shell_active = 0`) so stock Settings menu opens visibly.
         - Legacy: Q.MENU shell (`shell_active == 1`) still swallows the D-pad."""
         payload_bin = ROOT / "build" / "gm1-payload.bin"
         if not payload_bin.is_file():
@@ -1055,46 +1052,45 @@ class TestMn103ArmCosim(unittest.TestCase):
                 self.assertEqual(step["am33_stop"], "stock_live_dispatch", hex(edge))
                 self.assertEqual(step["shell_active"], 2, hex(edge))
 
-            # 3. DISP. cycles Full -> Minimal -> Clean -> Stock.
+            # 3. DISP. cycles Full -> Minimal -> Clean -> Full (no stock in cycle).
             minimal = mach.press_gpio("disp")
             self.assertEqual(minimal["shell_active"], 2)
             self.assertGreater(minimal["arm_drawn"], 0, "Minimal HUD must draw")
             clean = mach.press_gpio("disp")
             self.assertEqual(clean["shell_active"], 2)
             self.assertTrue(fb_is_transparent(), "Clean HUD draws zero OSD pixels")
-            stock = mach.press_gpio("disp")
-            self.assertEqual(stock["am33_stop"], "swallowed_by_gm_storm1")
-            self.assertEqual(stock["shell_active"], 0, "4th DISP. must return to stock Live View")
-            self.assertTrue(fb_is_transparent())
-            idle = mach.tick_vsync_idle()
-            self.assertEqual(idle["draw_stop"], "stock_draw")
-            self.assertEqual(idle["swap_stop"], "stock_swap")
+            wrapped_full = mach.press_gpio("disp")
+            self.assertEqual(wrapped_full["am33_stop"], "swallowed_by_gm_storm1")
+            self.assertEqual(wrapped_full["shell_active"], 2, "4th DISP. wraps cleanly back to Full HUD")
+            self.assertGreater(wrapped_full["arm_drawn"], 10000, "Wrapped Full HUD must render")
 
-            # 4. Re-entry starts at Full density again; Entry 3 DISP. edge cycles too.
-            open_hud()
-            step = mach.press_live_edge(0x40)
-            self.assertEqual(step["am33_stop"], "swallowed_by_gm_storm1")
-            self.assertEqual(step["shell_active"], 2)
-
-            # 5. MENU/SET and D-pad yield to stock on the raw-key path (0x4014e707).
-            for i, btn in enumerate(("set", "down", "left")):
-                if i > 0:
-                    open_hud()  # step 4 left the HUD open for the first key
+            # 4. D-pad stays inside GM-STORM1 HUD (never opens stock WB/AF/Drive!).
+            fb_before_dpad = mach.read_osd_fb()
+            for btn in ("right", "up", "left", "down"):
                 step = mach.press_gpio(btn)
-                self.assertEqual(step["am33_stop"], "stock_passthrough", btn)
-                self.assertEqual(step["shell_active"], 0, f"{btn} must yield HUD to stock")
-                self.assertTrue(fb_is_transparent(), f"{btn}: HUD plane cleared on yield")
-                idle = mach.tick_vsync_idle()
-                self.assertEqual(idle["draw_stop"], "stock_draw", f"{btn}: stock menu must be visible")
-
-            # 6. MENU/SET and D-pad yield on the Live View edge path (0x40212957).
-            for edge in (0x10, 0x01, 0x02, 0x04, 0x08):
-                open_hud()
+                self.assertEqual(step["am33_stop"], "swallowed_by_gm_storm1", btn)
+                self.assertEqual(step["shell_active"], 2, f"{btn} must keep HUD active")
+                self.assertGreater(step["arm_drawn"], 0, f"{btn} must redraw HUD highlight")
+            self.assertNotEqual(mach.read_osd_fb(), fb_before_dpad, "D-pad must visibly update HUD")
+            for edge in (0x01, 0x02, 0x04, 0x08):
                 step = mach.press_live_edge(edge)
-                self.assertEqual(step["am33_stop"], "stock_live_dispatch", hex(edge))
-                self.assertEqual(step["shell_active"], 0, f"edge {edge:#x} must yield HUD to stock")
+                self.assertEqual(step["am33_stop"], "menu_decoder", hex(edge))
+                self.assertEqual(step["shell_active"], 2, f"D-pad edge {edge:#x} must stay in HUD")
 
-            # 7. Legacy: Q.MENU shell still owns the D-pad (swallowed, shell stays open).
+            # 5. MENU/SET yields to stock on both raw-key (0x4014e707) and live-edge (0x40212957) paths.
+            step_set = mach.press_gpio("set")
+            self.assertEqual(step_set["am33_stop"], "stock_passthrough")
+            self.assertEqual(step_set["shell_active"], 0, "MENU/SET must yield HUD to stock")
+            self.assertTrue(fb_is_transparent(), "HUD plane cleared on MENU/SET yield")
+            idle = mach.tick_vsync_idle()
+            self.assertEqual(idle["draw_stop"], "stock_draw", "Stock menu must be visible")
+
+            open_hud()
+            step_edge_set = mach.press_live_edge(0x10)
+            self.assertEqual(step_edge_set["am33_stop"], "stock_live_dispatch")
+            self.assertEqual(step_edge_set["shell_active"], 0, "edge 0x10 (MENU/SET) must yield HUD to stock")
+
+            # 6. Legacy: Q.MENU shell still owns the D-pad (swallowed, shell stays open).
             q = mach.press_gpio("qmenu")
             self.assertEqual(q["shell_active"], 1)
             step = mach.press_gpio("down")

@@ -2718,19 +2718,46 @@ unsafe fn stage6_poll_step() -> u32 {
                 let slot_seq = start_seq.wrapping_add(step);
                 let ring_val = core::ptr::read_volatile(mbox.add(3 + (slot_seq as usize & 7)));
                 let raw_code = if ring_val != 0 { ring_val } else { key_code };
-                if (raw_code >> 16) == 2 || (raw_code & 0xFFFF) != 9 {
+                if (raw_code >> 16) == 2 {
                     continue;
                 }
-                match stage6_hud::disp_next_density(rt.ui.hud_density) {
-                    Some(next) => {
-                        rt.ui.hud_density = next;
+                match raw_code & 0xFFFF {
+                    9 => match stage6_hud::disp_next_density(rt.ui.hud_density) {
+                        Some(next) => {
+                            rt.ui.hud_density = next;
+                            hud_key_handled = true;
+                            full_clear = true;
+                        }
+                        None => {
+                            exit_to_stock = true;
+                            break;
+                        }
+                    },
+                    3 => {
+                        let _ = rt
+                            .ui
+                            .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
                         hud_key_handled = true;
-                        full_clear = true;
                     }
-                    None => {
-                        exit_to_stock = true;
-                        break;
+                    4 => {
+                        let _ = rt
+                            .ui
+                            .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
+                        hud_key_handled = true;
                     }
+                    5 => {
+                        let _ = rt
+                            .ui
+                            .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
+                        hud_key_handled = true;
+                    }
+                    6 => {
+                        let _ = rt
+                            .ui
+                            .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown));
+                        hud_key_handled = true;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -2760,7 +2787,7 @@ unsafe fn stage6_poll_step() -> u32 {
             if (1..=5).contains(&photo_style) {
                 rt.ui.config.active_slot = (photo_style - 1) as u8;
             }
-            if !hud_key_handled && rt.ui.direct_focus == gm1_ui_core::DirectControlFocus::None {
+            if !hud_key_handled {
                 let tv_raw = (ae_tv_av & 0xFFFF) as i16 as i32;
                 let av_raw = ((ae_tv_av >> 16) & 0xFFFF) as i16 as i32;
                 let av_use = if av_raw > 0 {
