@@ -713,15 +713,11 @@ class TestFirmwarePatcher(unittest.TestCase):
             all(samples[i] == samples[i + 1] for i in range(0, len(samples), 2)),
             "GM1 e-shutter PCM must be dual-mono stereo (L == R)",
         )
-        # 40.0 ms (640 stereo frames = 2,560 B) amp wake-up pre-roll, matching stock beepA/beepB
-        preroll_samples = mn103_bridge.MN103_ESHUTTER_PREROLL_FRAMES * 2
-        self.assertTrue(
-            all(x == 0 for x in samples[:preroll_samples]),
-            "First 40 ms (640 stereo frames) must be zero pre-roll for GM1 speaker amp unmute",
-        )
-        # Transient energy lands cleanly in 40..80 ms (after amp unmute, before DMA cap)
-        active_peak = max(abs(x) for x in samples[preroll_samples : preroll_samples + 640 * 2])
-        self.assertGreater(active_peak, 20000, f"Expected strong hitmarker transient after pre-roll, got {active_peak}")
+        # Stock eshut20..22 have 0 ms pre-roll (40 ms pre-roll cut off clip on silicon)
+        self.assertEqual(mn103_bridge.MN103_ESHUTTER_PREROLL_FRAMES, 0)
+        # Peak hitmarker transient lands cleanly in the first 40 ms with strong full-scale punch
+        active_peak = max(abs(x) for x in samples[: 640 * 2])
+        self.assertGreater(active_peak, 25000, f"Expected punchy hitmarker transient in 0..40 ms, got {active_peak}")
 
         with tempfile.TemporaryDirectory() as tmp:
             wav_path = Path(tmp) / "hit.wav"

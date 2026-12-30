@@ -1388,11 +1388,20 @@ def encode_mn103_stage6_input_hook(
     emit_br8(0xCA, "hw_adj_dial")                                   # bra hw_adj_dial
     label("hw_adj_ev")
     emit(b"\x90\x04")                                               # mov 4, a0  (EV Comp)
+    emit_br8(0xCA, "hw_adj_dial_go")                                # bra hw_adj_dial_go
     label("hw_adj_dial")
     emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
+    emit(b"\xa0\x0b")                                               # cmp 11, d0 (P mode?)
+    emit_br8(0xC9, "hw_adj_dial_go_d0")                             # bne hw_adj_dial_go_d0
+    emit(b"\x90\x0f")                                               # mov 15, a0 (Program Shift in P mode!)
+    emit_br8(0xCA, "hw_adj_dial_go_d0")                             # bra hw_adj_dial_go_d0
+    label("hw_adj_dial_go")
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
+    label("hw_adj_dial_go_d0")
     emit(b"\xfc\xa9" + struct.pack("<I", MN103_HW_SUBMODE_ADDR))    # movbu (0x70101225), d1 [submode]
     emit(b"\xf1\xe9")                                               # mov d2, a1 [delta]
     emit(_call_rel32(pc(), MN103_HW_DIAL_DISPATCH, 0xF0, 20))       # call 0x4022ff95,[d2,d3,a2,a3],20
+    emit(_call_rel32(pc(), MN103_HW_AE_FLUSH, 0x80, 8))             # call 0x4020ac23,[d2],8
     emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
     emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
     label("hw_adj_iso")
@@ -1516,7 +1525,7 @@ MN103_ESHUTTER_PCM_MAX_BYTES = 28672  # full 0x709386d0..0x7093f6d0 bank
 MN103_ESHUTTER_DMA_MAX_BYTES = 6656
 MN103_ESHUTTER_SAMPLE_RATE = 16000    # 16 kHz stereo (4 B/frame = 64,000 B/s — verified from stock beepB!)
 MN103_ESHUTTER_CHANNELS = 2           # dual-mono interleaved (L == R) for zero speaker cancellation
-MN103_ESHUTTER_PREROLL_FRAMES = 640   # 40.0 ms (2,560 B) amp wake-up silence matching stock beepA/beepB
+MN103_ESHUTTER_PREROLL_FRAMES = 0     # stock eshut20..22 have 0 ms pre-roll (40 ms pre-roll cut off clip on silicon)
 
 # (sound_id, len_imm16_vma, stock_len_u16, ptr_imm32_vma, stock_ptr_u32)
 MN103_ESHUTTER_TABLE_PATCHES: tuple[tuple[int, int, int, int, int], ...] = (
@@ -1566,15 +1575,11 @@ def resample_wav_to_gm1_pcm(
     if not mono:
         raise ValueError("WAV file contains no audio samples")
 
-    # 3-tap [0.25, 0.5, 0.25] low-pass pre-filter when downsampling to prevent high-freq aliasing
-    if sr > target_rate and len(mono) >= 3:
-        filtered = [mono[0]]
-        for i in range(1, len(mono) - 1):
-            filtered.append((mono[i - 1] + 2 * mono[i] + mono[i + 1]) >> 2)
-        filtered.append(mono[-1])
-        mono = filtered
+    # Normalize peak to 31,500 (~96% full scale) for crisp playback on the GM1 body speaker
+    peak = max(abs(x) for x in mono)
+    gain = (31500.0 / peak) if peak > 0 else 1.0
 
-    # Linear resample to target_rate (16 kHz stereo, 4 bytes/frame = 64,000 B/s)
+    # Linear resample to target_rate (16 kHz stereo, 4 bytes/frame = 64,000 B/s, no low-pass muffling)
     ratio = sr / float(target_rate)
     max_frames = min(max_bytes, MN103_ESHUTTER_PCM_MAX_BYTES) // 4
     preroll = min(max(0, preroll_frames), max(0, max_frames - 16))
@@ -1592,9 +1597,9 @@ def resample_wav_to_gm1_pcm(
         idx = int(pos)
         frac = pos - idx
         if idx >= last_idx:
-            s = mono[last_idx]
+            s = int(round(mono[last_idx] * gain))
         else:
-            s = int(round(mono[idx] * (1.0 - frac) + mono[idx + 1] * frac))
+            s = int(round((mono[idx] * (1.0 - frac) + mono[idx + 1] * frac) * gain))
         if s > 32767:
             s = 32767
         elif s < -32768:
