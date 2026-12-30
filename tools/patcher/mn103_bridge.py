@@ -1052,7 +1052,9 @@ MN103_KEY_SITE1_RETURN = 0x4014E70E
 MN103_KEY_SITE2 = 0x4014E71A         # stock switches/sensors (left unhooked)
 MN103_KEY_SITE2_RETURN = 0x4014E721
 MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ring[8], probe_magic]
-MN103_LUMIX_KEY_DISP = 0x0A           # Silicon-verified GM1 DISP. button at 0x4014e707 (`K:000A`)
+MN103_LUMIX_KEY_DISP = 0x0A           # Silicon-verified GM1 Q.MENU/Return key at 0x4014e707 (`bit 0x80`)
+MN103_LUMIX_KEY_QMENU_PHYS = 0x25     # Silicon-verified GM1 physical Q.MENU key at 0x40215a0c (`bit 0x02000000`)
+MN103_LUMIX_KEY_DISP_HUD = 0x09       # Silicon-verified GM1 DISP. button at 0x4014e707 (`bit 0x40`, Live View HUD toggle)
 MN103_LUMIX_KEY_PLAY = 0x08           # Hardware-guaranteed MN103-side instant escape (Playback)
 MN103_LUMIX_KEY_QMENU = MN103_LUMIX_KEY_DISP
 
@@ -1144,17 +1146,59 @@ def encode_mn103_stage6_input_hook(
         emit(b"\xf8\x10\x08")                                       # mov d0, (8, a0) [key_seq++]
         emit_br8(0xCA, "pass_through")                              # bra pass_through
     else:
-        emit(b"\x70")                                               # mov (a0), d0 (shell_active)
-        emit(b"\xa0\x00")                                           # cmp 0, d0
-        emit_br8(0xC9, "shell_open")                                # bne shell_open
-        # Shell closed: open GM-STORM1 directly from Live Shooting on silicon-verified DISP. (0x0A)!
+        emit(b"\x70")                                               # mov (a0), d0 (shell_active: 0=stock, 1=menu, 2=hud)
+        emit(b"\xa0\x01")                                           # cmp 1, d0
+        emit_br8(0xC8, "shell_open")                                # beq shell_open
+        emit(b"\xa0\x02")                                           # cmp 2, d0
+        emit_br8(0xC8, "hud_mode")                                  # beq hud_mode
+        # Stock Live View (shell_active == 0):
+        # - DISP. (0x09) -> toggle GM-STORM1 Live View HUD (shell_active = 2)
+        emit(bytes([0xA5, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d1
+        emit_br8(0xC8, "open_hud")                                  # beq open_hud
+        # - Q.MENU physical (0x25) or Q.MENU/Return (0x0A) -> open GM-STORM1 Quick Menu (shell_active = 1)
+        emit(bytes([0xA5, MN103_LUMIX_KEY_QMENU_PHYS]))             # cmp 0x25, d1
+        emit_br8(0xC8, "open_shell")                                # beq open_shell
         emit(bytes([0xA5, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d1
         emit_br8(0xC8, "open_shell")                                # beq open_shell
-        # Also swallow orphaned DISP. repeat/release (low16 == 0x0A) after closing GM-STORM1!
+        # Swallow orphaned Q.MENU/DISP. release/repeat (low16 == 0x25, 0x0A, or 0x09) after closing
         emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
+        emit(bytes([0xA0, MN103_LUMIX_KEY_QMENU_PHYS]))             # cmp 0x25, d0
+        emit_br8(0xC8, "swallow_only")                              # beq swallow_only
         emit(bytes([0xA0, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d0
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
+        emit(bytes([0xA0, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d0
+        emit_br8(0xC8, "swallow_only")                              # beq swallow_only
         emit_br8(0xCA, "pass_through")                              # bra pass_through
+
+        label("open_hud")
+        emit(b"\x80\x02\x60")                                       # mov 2, d0; mov d0, (a0) (shell_active=2)
+        emit_br8(0xCA, "swallow_only")                              # bra swallow_only
+
+        label("hud_mode")
+        # Live View HUD active (shell_active == 2):
+        # - DISP. (0x09) -> return to Stock Live View (shell_active = 0)
+        emit(bytes([0xA5, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d1
+        emit_br8(0xC8, "close_hud")                                 # beq close_hud
+        # - Q.MENU (0x25, 0x0A, or Entry 3) -> open GM-STORM1 Quick Menu (shell_active = 1)
+        emit(bytes([0xA5, MN103_LUMIX_KEY_QMENU_PHYS]))             # cmp 0x25, d1
+        emit_br8(0xC8, "open_shell")                                # beq open_shell
+        emit(bytes([0xA5, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d1
+        emit_br8(0xC8, "open_shell")                                # beq open_shell
+        # - Playback (0x08) -> clear HUD and pass through so Playback opens immediately
+        emit(bytes([0xA5, MN103_LUMIX_KEY_PLAY]))                   # cmp 0x08, d1
+        emit_br8(0xC9, "hud_chk_rel")                               # bne hud_chk_rel
+        emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
+        emit_br8(0xCA, "pass_through")                              # bra pass_through
+        label("hud_chk_rel")
+        emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
+        emit(bytes([0xA0, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d0 (swallow DISP. release)
+        emit_br8(0xC8, "swallow_only")                              # beq swallow_only
+        emit_br8(0xCA, "pass_through")                              # ALL other shooting keys pass through 100% stock!
+
+        label("close_hud")
+        emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
+        emit_br8(0xCA, "swallow_only")                              # bra swallow_only
+
         label("open_shell")
         emit(b"\x80\x01\x60")                                       # mov 1, d0; mov d0, (a0) (shell_active=1)
         emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key

@@ -244,6 +244,12 @@ struct FirmwareRuntime {
     #[cfg(target_os = "none")]
     stage6_was_open: bool,
     #[cfg(target_os = "none")]
+    stage6_hud_mode: bool,
+    #[cfg(target_os = "none")]
+    stage6_hud_drawn: bool,
+    #[cfg(target_os = "none")]
+    stage6_hud_last_style: u32,
+    #[cfg(target_os = "none")]
     stage6_last_seq: u32,
     #[cfg(target_os = "none")]
     stage6_redraw_tick: u32,
@@ -453,6 +459,9 @@ struct OsdArgb8888Target<'a> {
     drawn_pixels: u32,
     /// 480-bit dirty-row mask (15 × 32 rows) so `DCCMVAC` only cleans modified OSD strips.
     dirty_rows: [u32; 15],
+    /// When true on same-screen live redraws, skips full-height panel background clears
+    /// (`>= 320x460`) so rows/values overwrite in place with zero blank-panel flicker.
+    skip_full_panel_fill: bool,
 }
 
 impl OsdArgb8888Target<'_> {
@@ -627,6 +636,9 @@ impl DrawTarget for OsdArgb8888Target<'_> {
     }
 
     fn fill_solid(&mut self, area: &Rectangle, color: Self::Color) -> Result<(), Self::Error> {
+        if self.skip_full_panel_fill && area.size.height >= 460 && area.size.width >= 320 {
+            return Ok(());
+        }
         let x0 = area.top_left.x.max(0) as u32;
         let y0 = area.top_left.y.max(0) as u32;
         let x1 =
@@ -890,6 +902,7 @@ unsafe fn render_osd_frame(fb_argb8888: *mut u32, flush: bool) -> u32 {
         live: None,
         drawn_pixels: 0,
         dirty_rows: [0u32; 15],
+        skip_full_panel_fill: false,
     };
     let _ = MinimalHighContrastTheme.render(&vm, &mut target);
     if flush && target.drawn_pixels > 0 {
@@ -2640,8 +2653,10 @@ unsafe fn stage6_poll_step() -> u32 {
                 rt.stage6_pending_bake_slot as usize,
             );
         }
-        if rt.stage6_was_open {
+        if rt.stage6_was_open || rt.stage6_hud_drawn {
             rt.stage6_was_open = false;
+            rt.stage6_hud_mode = false;
+            rt.stage6_hud_drawn = false;
             rt.ui.active_screen = ActiveScreen::LiveViewHud;
             if let Some((fb_arm, w, h, stride, bpp, _)) = read_live_osd_plane() {
                 gm1_ui_theme::clear_live_plane_transparent(
@@ -2660,7 +2675,50 @@ unsafe fn stage6_poll_step() -> u32 {
     let Some((fb_arm, w, h, stride, bpp, photo_style)) = read_live_osd_plane() else {
         return 0;
     };
+
+    // shell_active == 2: GM-STORM1 Live View HUD (`DISP.` toggle) — renders transparent-center
+    // Live View HUD (top film-recipe/slot/battery bar + bottom exposure triangle) while MN103
+    // passes through ALL shooting controls (Shutter, Dial, D-pad, Playback) 100% stock!
+    if shell_active == 2 {
+        let hud_needs_draw =
+            !rt.stage6_hud_drawn || rt.stage6_was_open || rt.stage6_hud_last_style != photo_style;
+        rt.stage6_hud_mode = true;
+        rt.stage6_was_open = false;
+        if hud_needs_draw {
+            rt.stage6_hud_drawn = true;
+            rt.stage6_hud_last_style = photo_style;
+            if (1..=5).contains(&photo_style) {
+                rt.ui.config.active_slot = (photo_style - 1) as u8;
+            }
+            rt.ui.shell_mode = ShellMode::CustomShellActive;
+            rt.ui.active_screen = ActiveScreen::LiveViewHud;
+            let fb_ptr = fb_arm as usize as *mut u8;
+            gm1_ui_theme::clear_live_plane_transparent(fb_ptr, w, h, stride, bpp);
+            let mut target = OsdArgb8888Target {
+                fb: &mut [],
+                live: Some(LivePlaneSpec {
+                    fb_ptr,
+                    w,
+                    h,
+                    stride,
+                    bpp,
+                }),
+                drawn_pixels: 0,
+                dirty_rows: [0u32; 15],
+                skip_full_panel_fill: false,
+            };
+            let vm = rt.ui.view_model();
+            let _ = MinimalHighContrastTheme.render(&vm, &mut target);
+            flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
+            return target.drawn_pixels;
+        }
+        return 1;
+    }
+
     let mut need_render = false;
+    let was_open = rt.stage6_was_open;
+    let prev_screen = rt.ui.active_screen;
+    let prev_tab = rt.ui.editor_tab;
 
     if !rt.stage6_was_open {
         rt.stage6_was_open = true;
@@ -2688,16 +2746,17 @@ unsafe fn stage6_poll_step() -> u32 {
             }
             let key = raw_code & 0xFFFF;
             // Ignore hold-repeat on action/toggle buttons so a slightly long press never
-            // double-toggles MENU/SET or immediately closes DISP.!
-            if key_state == 1 && matches!(key, 7..=10) {
+            // double-toggles MENU/SET or immediately closes Q.MENU/DISP.!
+            if key_state == 1 && (matches!(key, 7..=10) || key == 0x25) {
                 continue;
             }
             // Silicon-verified DMC-GM1 raw physical keys at 0x4014e707:
-            // DISP.=0x0A toggles GM-STORM1 (Back to Quick Menu from Editor, Close from Quick Menu);
-            // Playback=0x08 (and key 9) are always instant close/escape.
+            // Q.MENU (0x25 / 0x0A) toggles GM-STORM1 (Back to Quick Menu from Editor, Close from Quick Menu);
+            // Playback=0x08 (and DISP=0x09) are always instant close/escape.
+            let is_qmenu_back = key == 0x0A || key == 0x25;
             let close_shell = key == 8
                 || key == 9
-                || (key == 0x0A && rt.ui.active_screen == ActiveScreen::LutQuickMenu);
+                || (is_qmenu_back && rt.ui.active_screen == ActiveScreen::LutQuickMenu);
             if close_shell {
                 if rt.stage6_pending_bake_ticks > 0 {
                     rt.stage6_pending_bake_ticks = 0;
@@ -2707,7 +2766,15 @@ unsafe fn stage6_poll_step() -> u32 {
                         rt.stage6_pending_bake_slot as usize,
                     );
                 }
-                core::ptr::write_volatile(mbox, 0);
+                let next_mode = if key == 8 || !rt.stage6_hud_mode {
+                    rt.stage6_hud_mode = false;
+                    rt.stage6_hud_drawn = false;
+                    0u32
+                } else {
+                    rt.stage6_hud_drawn = false;
+                    2u32
+                };
+                core::ptr::write_volatile(mbox, next_mode);
                 flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
                 rt.stage6_was_open = false;
                 rt.ui.active_screen = ActiveScreen::LiveViewHud;
@@ -2721,7 +2788,7 @@ unsafe fn stage6_poll_step() -> u32 {
                 flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
                 return 0;
             }
-            if key == 0x0A {
+            if is_qmenu_back {
                 rt.ui.active_screen = ActiveScreen::LutQuickMenu;
                 need_render = true;
             } else {
@@ -2796,40 +2863,11 @@ unsafe fn stage6_poll_step() -> u32 {
 
     rt.stage6_redraw_tick = rt.stage6_redraw_tick.wrapping_add(1);
 
-    let draw_heartbeat = |fb_arm: u32,
-                          w: usize,
-                          h: usize,
-                          stride: usize,
-                          bpp: usize,
-                          tick: u32,
-                          seq: u32,
-                          kcode: u32| {
-        if h >= 28 && w >= 360 {
-            let split_x = w / 2;
-            let hex = b"0123456789ABCDEF";
-            let mut line = *b"T:0000 S:00 K:00 B:0000";
-            line[2] = hex[((tick >> 12) & 0xF) as usize];
-            line[3] = hex[((tick >> 8) & 0xF) as usize];
-            line[4] = hex[((tick >> 4) & 0xF) as usize];
-            line[5] = hex[(tick & 0xF) as usize];
-            line[9] = hex[((seq >> 4) & 0xF) as usize];
-            line[10] = hex[(seq & 0xF) as usize];
-            line[14] = hex[((kcode >> 4) & 0xF) as usize];
-            line[15] = hex[(kcode & 0xF) as usize];
-            let b16 = (fb_arm >> 16) & 0xFFFF;
-            line[19] = hex[((b16 >> 12) & 0xF) as usize];
-            line[20] = hex[((b16 >> 8) & 0xF) as usize];
-            line[21] = hex[((b16 >> 4) & 0xF) as usize];
-            line[22] = hex[(b16 & 0xF) as usize];
-            let text = core::str::from_utf8_unchecked(&line);
-            let strip_ptr = (fb_arm as usize as *mut u8).add((h - 28) * stride + split_x * bpp);
-            gm1_ui_theme::render_key_probe_strip(strip_ptr, w - split_x, 28, stride, bpp, text);
-        }
-    };
-
     if need_render {
         let fb_ptr = fb_arm as usize as *mut u8;
         let split_x = w / 2;
+        let same_screen_and_tab =
+            was_open && prev_screen == rt.ui.active_screen && prev_tab == rt.ui.editor_tab;
         let mut target = OsdArgb8888Target {
             fb: &mut [],
             live: Some(LivePlaneSpec {
@@ -2841,46 +2879,41 @@ unsafe fn stage6_poll_step() -> u32 {
             }),
             drawn_pixels: 0,
             dirty_rows: [0u32; 15],
+            skip_full_panel_fill: same_screen_and_tab,
         };
         let aligned4 = (fb_ptr as usize & 3) == 0 && (stride & 3) == 0;
-        for y in 0..h {
-            let row = fb_ptr.add(y * stride);
-            if bpp == 4 {
-                // Fill left half (x = 0..split_x) with silicon-verified 0x0000_0080 video-through
-                // transparent key so Live View ALWAYS shines through on Quick Menu (even after
-                // returning from full-screen Editor or opening over a stock menu!), and fill right
-                // panel with VG_sRGBA_8888 deep violet.
-                if aligned4 {
-                    let pixels = core::slice::from_raw_parts_mut(row.cast::<u32>(), w);
-                    pixels[..split_x].fill(0x0000_0080);
-                    pixels[split_x..w].fill(0x1E18_36F0);
+        // Clear full framebuffer ONLY on initial open or screen transitions (e.g. Editor -> Quick Menu).
+        // Skipping the 1.38 MB pre-wipe on same-screen value/cursor edits prevents L2 write-back
+        // evictions from flashing a blank violet panel to the live 60 Hz LCD before text redraws!
+        if !was_open || prev_screen != rt.ui.active_screen {
+            for y in 0..h {
+                let row = fb_ptr.add(y * stride);
+                if bpp == 4 {
+                    // Fill left half (x = 0..split_x) with silicon-verified 0x0000_0080 video-through
+                    // transparent key so Live View ALWAYS shines through on Quick Menu, and fill right
+                    // panel with VG_sRGBA_8888 deep violet.
+                    if aligned4 {
+                        let pixels = core::slice::from_raw_parts_mut(row.cast::<u32>(), w);
+                        pixels[..split_x].fill(0x0000_0080);
+                        pixels[split_x..w].fill(0x1E18_36F0);
+                    } else {
+                        for x in 0..split_x {
+                            core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0080);
+                        }
+                        for x in split_x..w {
+                            core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x1E18_36F0);
+                        }
+                    }
                 } else {
-                    for x in 0..split_x {
-                        core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0080);
-                    }
+                    row.write_bytes(0, split_x * bpp);
                     for x in split_x..w {
-                        core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x1E18_36F0);
+                        core::ptr::write_unaligned(row.add(x * 2).cast::<u16>(), 0xE8E0);
                     }
-                }
-            } else {
-                row.write_bytes(0, split_x * bpp);
-                for x in split_x..w {
-                    core::ptr::write_unaligned(row.add(x * 2).cast::<u16>(), 0xE8E0);
                 }
             }
         }
         let vm = rt.ui.view_model();
         let _ = MinimalHighContrastTheme.render(&vm, &mut target);
-        draw_heartbeat(
-            fb_arm,
-            w,
-            h,
-            stride,
-            bpp,
-            rt.stage6_redraw_tick,
-            key_seq,
-            key_code,
-        );
         // Single UniPhier L2 range flush (avoids 480x per-row L2 sync barriers on hardware!).
         flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
         return target.drawn_pixels;
@@ -2893,20 +2926,6 @@ unsafe fn stage6_poll_step() -> u32 {
                 rt.stage6_pending_bake_slot as usize,
             );
         }
-    } else if (rt.stage6_redraw_tick & 0x0F) == 0 && h >= 28 {
-        // Lightweight 28-row bottom-right heartbeat (~0.1 ms, zero left-half touch) every 160 ms
-        // so physical-camera debugging immediately shows ARM liveness (T:) + MN103 input (S:/K:).
-        draw_heartbeat(
-            fb_arm,
-            w,
-            h,
-            stride,
-            bpp,
-            rt.stage6_redraw_tick,
-            key_seq,
-            key_code,
-        );
-        flush_l1_l2_sdram(fb_arm + ((h - 28) * stride) as u32, (28 * stride) as u32);
     }
     1
 }
