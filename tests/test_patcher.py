@@ -708,14 +708,13 @@ class TestFirmwarePatcher(unittest.TestCase):
         self.assertEqual(len(asset_pcm) % 64, 0)
         self.assertLessEqual(len(asset_pcm), mn103_bridge.MN103_ESHUTTER_DMA_MAX_BYTES)
         self.assertEqual(mn103_bridge.MN103_ESHUTTER_CHANNELS, 1)
-        self.assertEqual(mn103_bridge.MN103_ESHUTTER_SAMPLE_RATE, 24000)
+        self.assertEqual(mn103_bridge.MN103_ESHUTTER_SAMPLE_RATE, 48000)
         samples = struct.unpack(f"<{len(asset_pcm) // 2}h", asset_pcm)
         # Stock eshut20..22 have 0 ms pre-roll (40 ms pre-roll cut off clip on silicon)
         self.assertEqual(mn103_bridge.MN103_ESHUTTER_PREROLL_FRAMES, 0)
-        # Peak hitmarker transient lands cleanly in the first 40 ms with -2.7 dB headroom (no clipping)
-        active_peak = max(abs(x) for x in samples[:960])
-        self.assertGreater(active_peak, 20000, f"Expected punchy hitmarker transient in 0..40 ms, got {active_peak}")
-        self.assertLessEqual(active_peak, 24500, f"Expected headroom below clipping, got {active_peak}")
+        # Peak hitmarker transient lands cleanly in the first 40 ms at 0 dBFS full scale
+        active_peak = max(abs(x) for x in samples[:1920])
+        self.assertGreater(active_peak, 30000, f"Expected 0 dBFS hitmarker transient in 0..40 ms, got {active_peak}")
 
         with tempfile.TemporaryDirectory() as tmp:
             wav_path = Path(tmp) / "hit.wav"

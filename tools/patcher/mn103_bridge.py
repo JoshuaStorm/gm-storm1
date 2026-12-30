@@ -1536,8 +1536,8 @@ MN103_ESHUTTER_PCM_MAX_BYTES = 28672  # full 0x709386d0..0x7093f6d0 bank
 # Stock sound table max is 6,700 B (`sound_id=22`); cap at 6,656 B (64-byte aligned, 208.0 ms @ 16 kHz mono)
 # so the GM1 audio DMA buffer never rejects oversized clips (9,024 B fell back to stock on silicon).
 MN103_ESHUTTER_DMA_MAX_BYTES = 6656
-MN103_ESHUTTER_SAMPLE_RATE = 24000    # 24 kHz mono (48 kHz / 2 = 48,000 B/s — silicon-tuned: 16 kHz was ~1.5x fast, 32 kHz was ~0.75x slow)
-MN103_ESHUTTER_CHANNELS = 1           # mono (stereo L == R played 2x slow on GM1 e-shutter DAC!)
+MN103_ESHUTTER_SAMPLE_RATE = 48000    # 48 kHz mono (96,000 B/s — matches 0x40165abc (32,sp)=2 -> 48000 Hz in 0x40352bdb!)
+MN103_ESHUTTER_CHANNELS = 1           # mono (0x40166565 a0=1)
 MN103_ESHUTTER_PREROLL_FRAMES = 0     # stock eshut20..22 have 0 ms pre-roll (40 ms pre-roll cut off clip on silicon)
 
 # (sound_id, len_imm16_vma, stock_len_u16, ptr_imm32_vma, stock_ptr_u32)
@@ -1588,9 +1588,9 @@ def resample_wav_to_gm1_pcm(
     if not mono:
         raise ValueError("WAV file contains no audio samples")
 
-    # Normalize peak to 24,000 (-2.7 dB headroom) to prevent speaker clipping on the GM1 body speaker
+    # Normalize peak to 0 dBFS (32,767) for maximum loudness on the GM1 body speaker
     peak = max(abs(x) for x in mono)
-    gain = (24000.0 / peak) if peak > 0 else 1.0
+    gain = (32767.0 / peak) if peak > 0 else 1.0
 
     # Linear resample to target_rate (16 kHz mono, 2 bytes/frame = 32,000 B/s, no low-pass muffling)
     frame_bytes = MN103_ESHUTTER_CHANNELS * 2

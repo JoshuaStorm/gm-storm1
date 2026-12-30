@@ -20,9 +20,10 @@ pub fn disp_next_density(density: HudDensity) -> Option<HudDensity> {
     }
 }
 
-/// Panasonic APEX values are 1/256 stop; the UI steps in thirds (85.33 raw units).
+/// Panasonic APEX values are 1/256 stop; the UI steps in thirds (`256 / 3 = 85.333...`).
+/// Using `(raw * 3 + 128) / 256` avoids cumulative drift at high shutter speeds / apertures.
 fn third_stop_index(raw: i32) -> i32 {
-    (raw + 42) / 85
+    (raw * 3 + 128) / 256
 }
 
 /// Shutter denominators in 1/3 stops from 1 s (TV = 0) to 1/16000 (TV = 14 stops), using
