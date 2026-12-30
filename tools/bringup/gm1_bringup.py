@@ -25,6 +25,7 @@ VENDOR = ROOT / "vendor" / "lumix-firmware-research"
 USB_PROBE = VENDOR / "tools" / "run_gm1_usb_probe.sh"
 OFFICIAL_FW = ROOT / "firmware" / "official-gm1-v11" / "GM1__V11.bin"
 DIST_FW = ROOT / "build" / "dist" / "GM1__V11.bin"
+LAST_BUILT_JSON = ROOT / "build" / "last_built.json"
 
 OFFICIAL_SHA256 = "3e8b4aab23f79db160cd016af0e466011f047add07bb7441c642f6b70df30d90"
 EXPECTED_MAIN_SHA256 = "a96fb6da618b33207db0d357ac5e2513583aaa71dd01df44bed498e63992fabe"
@@ -133,11 +134,36 @@ def verify_firmware_provenance(
     }
 
 
-def cmd_preflight() -> int:
+def resolve_default_dist_fw() -> Path:
+    """Return `DIST_FW` if valid for the current ARM payload, otherwise fall back to
+    `build/last_built.json` (written by `build_fw.py` for staged builds like `build/dist_stage6/`)."""
+    if DIST_FW.is_file():
+        try:
+            verify_build(DIST_FW)
+            return DIST_FW
+        except (OSError, KeyError, ValueError, TypeError):
+            pass
+    if LAST_BUILT_JSON.is_file():
+        try:
+            rec = json.loads(LAST_BUILT_JSON.read_text(encoding="utf-8"))
+            fw_rel = rec.get("fw_path")
+            if isinstance(fw_rel, str):
+                candidate = Path(fw_rel)
+                if not candidate.is_absolute():
+                    candidate = ROOT / candidate
+                if candidate.is_file():
+                    return candidate
+        except (OSError, ValueError, TypeError):
+            pass
+    return DIST_FW
+
+
+def cmd_preflight(fw_path: Path | None = None) -> int:
+    built_fw = fw_path if fw_path is not None else resolve_default_dist_fw()
     checks = [
         ("Official GM1__V11.bin", OFFICIAL_FW, OFFICIAL_SHA256),
         ("Service-USB probe script", USB_PROBE, None),
-        ("Built GM-STORM1 GM1__V11.bin", DIST_FW, None),
+        ("Built GM-STORM1 GM1__V11.bin", built_fw, None),
     ]
     ok = True
     for label, path, expected_sha in checks:
@@ -151,15 +177,16 @@ def cmd_preflight() -> int:
                 print(f"[FAIL] {label}: SHA-256 mismatch ({got})")
                 ok = False
                 continue
-        if path == DIST_FW:
+        if path == built_fw:
             try:
-                verify_build(path)
+                manifest = verify_build(path)
                 crc = verify_v2_crc32(path)
             except (OSError, KeyError, ValueError, TypeError) as exc:
                 print(f"[FAIL] {label}: {exc}")
                 ok = False
                 continue
-            print(f"[ OK ] {label}: {path.stat().st_size:,} bytes, CRC32=0x{crc:08x}")
+            stage_tag = f", stage={manifest['stage']}" if manifest.get("stage") else ""
+            print(f"[ OK ] {label}: {path} ({path.stat().st_size:,} bytes, CRC32=0x{crc:08x}{stage_tag})")
         else:
             print(f"[ OK ] {label}: {path}")
     captures_dir = VENDOR / "captures"
@@ -577,7 +604,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Day-1 safe hardware bring-up for DMC-GM1")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("preflight", help="Verify offline firmware & tool prerequisites")
+    p_pre = sub.add_parser("preflight", help="Verify offline firmware & tool prerequisites")
+    p_pre.add_argument("--fw", type=Path, default=None, help="Optional built GM1__V11.bin path to verify")
 
     p_probe = sub.add_parser("probe", help="Run read-only Service-USB inspect/settings/window probes")
     p_probe.add_argument("--step", choices=["inspect", "settings", "window"], default=None,
@@ -681,7 +709,7 @@ def main() -> int:
     except (ValueError, KeyError, OSError, TypeError, AttributeError, OverflowError) as exc:
         parser.error(str(exc))
     if args.cmd == "preflight":
-        return cmd_preflight()
+        return cmd_preflight(args.fw)
     if args.cmd == "probe":
         steps = [args.step] if args.step else ["inspect", "settings", "window"]
         return run_probe_steps(steps, dry_run=args.dry_run)

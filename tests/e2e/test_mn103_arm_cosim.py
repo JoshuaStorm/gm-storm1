@@ -215,12 +215,19 @@ class TestMn103ArmCosim(unittest.TestCase):
         self.assertEqual(struct.unpack("<5I", d2["mbox"]), (1, 6, 2, 0x0A, 6))
 
     def test_stage6_osd_draw_swap_flip_suppression_real_am33_cpu(self) -> None:
-        """Real AM33-2 execution proves:
-        - shell_active=0: draw (0x7bd25f9a) calls 0x7bd26058, swap (0x7bd25fb3) calls 0x7bd26e17,
-          and flip (0x7bd26e9f) updates OSD1.src_addr ONLY for plane 6 (not plane 18/19/20).
-        - shell_active=1: ALL THREE are skipped cleanly so stock UI cannot touch the LCD!"""
-        # A. Draw gate (0x7bd25f9a -> 0x7bd26058)
-        for shell_active, expected_stop in ((0, "stock_draw"), (1, "skipped_draw")):
+        """Real AM33-2 execution proves (including the `0x88a6488f` cold-boot guardrail):
+        - shell_active=0: draw (0x7bd25f9a), swap (0x7bd25fb3), SetGfxDisplaySource (0x7bd263d8),
+          and plane-6 flip (0x7bd26e9f) ALL pass through to stock AVIO so boot plane-6 init works,
+          while flip updates OSD1.src_addr ONLY for plane 6 (not plane 18/19/20).
+        - shell_active in {1, 2, 3} (Quick Menu, Live View HUD, Boot Splash): draw, swap, and
+          plane-6 flip are all skipped cleanly so stock UI cannot touch the LCD!"""
+        # A. Draw gate (0x7bd25f9a -> 0x7bd26058) across all shell_active states {0, 1, 2, 3}
+        for shell_active, expected_stop in (
+            (0, "stock_draw"),
+            (1, "skipped_draw"),
+            (2, "skipped_draw"),
+            (3, "skipped_draw"),
+        ):
             res, _ = run_am33_scenario(
                 self.prog_path,
                 self.prog2_path,
@@ -235,8 +242,13 @@ class TestMn103ArmCosim(unittest.TestCase):
             )
             self.assertEqual(res["stop"], expected_stop, f"draw gate shell_active={shell_active}")
 
-        # B. Swap gate (0x7bd25fb3 -> 0x7bd26e17)
-        for shell_active, expected_stop in ((0, "stock_swap"), (1, "skipped_swap")):
+        # B. Swap gate (0x7bd25fb3 -> 0x7bd26e17) across all shell_active states {0, 1, 2, 3}
+        for shell_active, expected_stop in (
+            (0, "stock_swap"),
+            (1, "skipped_swap"),
+            (2, "skipped_swap"),
+            (3, "skipped_swap"),
+        ):
             res, _ = run_am33_scenario(
                 self.prog_path,
                 self.prog2_path,
@@ -251,7 +263,30 @@ class TestMn103ArmCosim(unittest.TestCase):
             )
             self.assertEqual(res["stop"], expected_stop, f"swap gate shell_active={shell_active}")
 
-        # C. Flip gate (0x7bd26e9f -> 0x7bce19c2): plane 6 updates 0xB31FEC4C, plane 18 does NOT
+        # C. Cold-boot SetGfxDisplaySource (0x7bd263d8) non-suppression (`0x88a6488f` guardrail):
+        # First boot call with shell_active=0 MUST reach stock AVIO and publish OSD1!
+        desc_addr = 0x700F1000
+        desc_bytes = struct.pack("<8I", 0, 6, 0x14300000, 720 * 4, 0, 0, 720, 480)
+        res_boot, d_boot = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {REG_A0: desc_addr, REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_CALLER1_SITE},
+            {
+                mn103_bridge.MN103_AVIO_SET_GFX_SOURCE: "reached_avio",
+                mn103_bridge.MN103_OSD_CALLER1_RETURN: "suppressed_avio",
+            },
+            mem_writes={
+                desc_addr: desc_bytes,
+                mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", 0),
+                mn103_bridge.MN103_STAGE4B_OSD_DESC: bytes(40),
+            },
+            dumps={"osd1": (mn103_bridge.MN103_STAGE4B_OSD_DESC, 40)},
+        )
+        self.assertEqual(res_boot["stop"], "reached_avio", "Cold-boot SetGfxDisplaySource must never be suppressed")
+        self.assertEqual(struct.unpack_from("<I", d_boot["osd1"], 0)[0], mn103_bridge.STAGE4B_OSD_MAGIC)
+
+        # D. Flip gate (0x7bd26e9f -> 0x7bce19c2): plane 6 updates 0xB31FEC4C when shell_active=0,
+        # plane 18 does NOT, and shell_active in {1, 2, 3} suppresses plane-6 flips!
         res_p6, d_p6 = run_am33_scenario(
             self.prog_path,
             self.prog2_path,
@@ -274,6 +309,30 @@ class TestMn103ArmCosim(unittest.TestCase):
         )
         self.assertEqual(res_p6["stop"], "stock_flip")
         self.assertEqual(struct.unpack("<I", d_p6["src"])[0], 0x14400000)
+
+        for shell_active in (1, 2, 3):
+            res_sup, d_sup = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {
+                    REG_D0: 0,
+                    REG_D1: 6,
+                    REG_A1: 0x14460000,
+                    REG_SP: 0x700F0000,
+                    REG_PC: mn103_bridge.MN103_OSD_FLIP1_SITE,
+                },
+                {
+                    mn103_bridge.MN103_AVIO_CHANGE_GFX_ADDR: "stock_flip",
+                    mn103_bridge.MN103_OSD_FLIP1_RETURN: "skipped_flip",
+                },
+                mem_writes={
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", shell_active),
+                    mn103_bridge.MN103_STAGE4B_OSD_DESC + 12: struct.pack("<I", 0x14300000),
+                },
+                dumps={"src": (mn103_bridge.MN103_STAGE4B_OSD_DESC + 12, 4)},
+            )
+            self.assertEqual(res_sup["stop"], "skipped_flip", f"flip gate shell_active={shell_active}")
+            self.assertEqual(struct.unpack("<I", d_sup["src"])[0], 0x14300000)
 
         res_p18, d_p18 = run_am33_scenario(
             self.prog_path,

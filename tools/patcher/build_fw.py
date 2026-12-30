@@ -32,9 +32,12 @@ SYMBOLS_JSON = ROOT / "build" / "gm1_v11_symbols.json"
 AES5_BIN = ROOT / "build" / "panasonic-aes5"
 ESHUTTER_WAV = ROOT / "assets" / "audio" / "codHitmarker.wav"
 DEFAULT_OUT_DIR = ROOT / "build" / "dist"
+LAST_BUILT_JSON = ROOT / "build" / "last_built.json"
 
 OFFICIAL_SHA256 = "3e8b4aab23f79db160cd016af0e466011f047add07bb7441c642f6b70df30d90"
 GM1_AES5_KEY = "350481b566d22d5b89dc46775e644622"
+# Stock `program` is 0x900000 bytes, with `0x880000..0x900000` (512 KiB) 100% 0xFF (user LUT bank).
+# Truncating at `0x880000` preserves any on-camera LUT bank state across firmware flashes.
 BANK_PRESERVING_PREFIX = 0x880000
 PAYLOAD_START = 0x1000
 TABLE_OFFSET = 0x2EC
@@ -292,6 +295,14 @@ def verify_container(
     return entries
 
 
+def _rel_path(path: Path) -> str:
+    """Return a portable repo-relative POSIX path when `path` is inside `ROOT`."""
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def build_firmware(
     out_dir: Path,
     skip_cargo_build: bool = False,
@@ -306,6 +317,7 @@ def build_firmware(
     mn103_stage6_input_hook: bool = False,
     mn103_stage6_key_probe: bool = False,
     mn103_stage6_router_probe: bool = False,
+    stage: str | None = None,
 ) -> dict:
     if not OFFICIAL_FW.is_file():
         raise FileNotFoundError(f"Missing official firmware {OFFICIAL_FW}")
@@ -581,9 +593,11 @@ def build_firmware(
                             )
                             if not ESHUTTER_WAV.is_file():
                                 raise FileNotFoundError(f"Missing required e-shutter WAV: {ESHUTTER_WAV}")
-                            mn103_bridge_info["stage6_eshutter_sound"] = (
-                                mn103_bridge.patch_eshutter_sound(prog_mut, str(ESHUTTER_WAV))
+                            eshutter_info = mn103_bridge.patch_eshutter_sound(
+                                prog_mut, str(ESHUTTER_WAV)
                             )
+                            eshutter_info["wav"] = _rel_path(ESHUTTER_WAV)
+                            mn103_bridge_info["stage6_eshutter_sound"] = eshutter_info
                             s6_sites_str.append(f"0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
                     mn103_bridge_info["stage6_input_hook"] = {
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE6_INPUT_ADDR:08x}",
@@ -622,6 +636,9 @@ def build_firmware(
         if arm_only:
             ordered_plains = {"armcode": armcode_patched}
         else:
+            # Intentionally emit only the 4 executable/UI components and omit stock `other`
+            # (3.67 MB `DYC0` sensor calibration tables) and `eep` (384 KiB `Pana` EEPROM)
+            # so per-camera calibration and user EEPROM/NOR state are preserved on flash.
             ordered_plains = {
                 "program": program_prefix,
                 "guires": guires_plain,
@@ -672,8 +689,9 @@ def build_firmware(
 
     manifest = {
         "model": "DMC-GM1",
+        "stage": stage,
         "arm_only": arm_only,
-        "output_file": str(fw_out),
+        "output_file": _rel_path(fw_out),
         "output_bytes": len(container),
         "output_sha256": sha256_hex(container),
         "outer_crc32": f"0x{outer_crc:08x}",
@@ -691,8 +709,27 @@ def build_firmware(
             name: {"bytes": len(data), "sha256": sha256_hex(data)}
             for name, data in ordered_plains.items()
         },
+        "omitted_components": sorted(set(official_dir) - set(ordered_plains)),
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    try:
+        fw_out.resolve().relative_to(ROOT / "build")
+    except ValueError:
+        pass
+    else:
+        LAST_BUILT_JSON.write_text(
+            json.dumps(
+                {
+                    "stage": stage,
+                    "fw_path": _rel_path(fw_out),
+                    "outer_crc32": manifest["outer_crc32"],
+                    "output_sha256": manifest["output_sha256"],
+                    "arm_payload_sha256": manifest["arm_payload"]["sha256"],
+                },
+                indent=2,
+            )
+            + "\n"
+        )
     print(
         f"[build_fw] Built {fw_out} ({len(container):,} bytes, CRC32=0x{outer_crc:08x}, "
         f"payload={len(payload)}/{cave_max} B, hooks={len(applied_hooks)})"
@@ -860,6 +897,7 @@ def main() -> int:
         mn103_stage6_input_hook=mn103_stage6_input_hook,
         mn103_stage6_key_probe=args.key_probe,
         mn103_stage6_router_probe=args.router_probe,
+        stage=args.stage,
     )
     return 0
 

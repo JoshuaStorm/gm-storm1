@@ -37,6 +37,20 @@ class TestGm1Bringup(unittest.TestCase):
     def test_preflight_passes_offline(self) -> None:
         self.assertEqual(gm1_bringup.cmd_preflight(), 0)
 
+    def test_preflight_falls_back_to_last_built_when_dist_stale_and_records_omitted(self) -> None:
+        valid_fw = gm1_bringup.DIST_FW
+        manifest = json.loads(valid_fw.with_name("manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest.get("omitted_components"), ["eep", "other"])
+        with tempfile.TemporaryDirectory(prefix="gm1-last-built-") as td:
+            stale_dist = Path(td) / "missing_dist" / "GM1__V11.bin"
+            pointer = Path(td) / "last_built.json"
+            pointer.write_text(json.dumps({"fw_path": str(valid_fw)}), encoding="utf-8")
+            with patch.object(gm1_bringup, "DIST_FW", stale_dist), patch.object(
+                gm1_bringup, "LAST_BUILT_JSON", pointer
+            ):
+                self.assertEqual(gm1_bringup.resolve_default_dist_fw(), valid_fw)
+                self.assertEqual(gm1_bringup.cmd_preflight(), 0)
+
     def test_probe_and_backup_dry_run(self) -> None:
         self.assertEqual(gm1_bringup.run_probe_steps(["inspect", "settings", "window"], dry_run=True), 0)
         self.assertEqual(gm1_bringup.run_probe_steps(["program", "secondary"], dry_run=True), 0)
