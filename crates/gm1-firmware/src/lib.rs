@@ -251,7 +251,7 @@ struct FirmwareRuntime {
     #[cfg(target_os = "none")]
     stage6_hud_last_style: u32,
     #[cfg(target_os = "none")]
-    stage6_hud_last_ae: [u32; 4],
+    stage6_hud_last_ae: [u32; 5],
     #[cfg(target_os = "none")]
     stage6_last_seq: u32,
     #[cfg(target_os = "none")]
@@ -2191,8 +2191,12 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         }
         // Leave Slot 0 (Kodak2383) active (lazy-baked on first ModeB frame) and mark ready with STR1.
         rt.ui.config.active_slot = 0;
+        // Hide unhooked hardware telemetry widgets until real GM1 sensors are wired.
         rt.ui.level_enabled = false;
         rt.ui.focus_point.visible = false;
+        rt.ui.histogram_bins = [0; 16];
+        rt.ui.battery_pct = 0;
+        rt.ui.remaining_shots = 0;
         rt.slot_baked = false;
         rt.cached_17 = false;
         let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
@@ -2693,11 +2697,18 @@ unsafe fn stage6_poll_step() -> u32 {
         let ae_tv_av = core::ptr::read_volatile(ae_ptr);
         let ae_sv = core::ptr::read_volatile(ae_ptr.add(1));
         let ae_lens_av = core::ptr::read_volatile(ae_ptr.add(2));
-        let ae_ev = core::ptr::read_volatile(ae_ptr.add(3));
-        let ae_now = [ae_tv_av, ae_sv, ae_lens_av, ae_ev];
+        let ae_meta = core::ptr::read_volatile(ae_ptr.add(3));
+        let ae_manual_tv_av = core::ptr::read_volatile(ae_ptr.add(4));
+        let ae_now = [ae_tv_av, ae_sv, ae_lens_av, ae_meta, ae_manual_tv_av];
+        let user_setting_changed =
+            ae_meta != rt.stage6_hud_last_ae[3] || ae_manual_tv_av != rt.stage6_hud_last_ae[4];
         let ae_changed = ae_now != rt.stage6_hud_last_ae
-            && (ae_tv_av != 0 || ae_sv != 0 || ae_lens_av != 0 || ae_ev != 0)
-            && (rt.stage6_redraw_tick & 0x07) == 0;
+            && (ae_tv_av != 0
+                || ae_sv != 0
+                || ae_lens_av != 0
+                || ae_meta != 0
+                || ae_manual_tv_av != 0)
+            && (user_setting_changed || (rt.stage6_redraw_tick & 0x07) == 0);
         rt.stage6_redraw_tick = rt.stage6_redraw_tick.wrapping_add(1);
         let mut full_clear =
             !rt.stage6_hud_drawn || rt.stage6_was_open || rt.stage6_hud_last_style != photo_style;
@@ -2797,24 +2808,23 @@ unsafe fn stage6_poll_step() -> u32 {
                 rt.ui.config.active_slot = (photo_style - 1) as u8;
             }
             if !hud_key_handled {
-                let tv_raw = (ae_tv_av & 0xFFFF) as i16 as i32;
-                let av_raw = ((ae_tv_av >> 16) & 0xFFFF) as i16 as i32;
-                let av_use = if av_raw > 0 {
-                    av_raw
-                } else {
-                    (ae_lens_av & 0xFFFF) as i16 as i32
-                };
-                let sv_raw = (ae_sv & 0xFFFF) as i16 as i32;
-                if let Some(ss) = stage6_hud::shutter_denom(tv_raw) {
+                let (ss_opt, ap_opt, iso_opt, ev_opt) = stage6_hud::resolve_hud_exposure(
+                    ae_tv_av,
+                    ae_sv,
+                    ae_lens_av,
+                    ae_meta,
+                    ae_manual_tv_av,
+                );
+                if let Some(ss) = ss_opt {
                     rt.ui.exposure.shutter_denom = ss;
                 }
-                if let Some(ap) = stage6_hud::aperture_tenths(av_use) {
+                if let Some(ap) = ap_opt {
                     rt.ui.exposure.aperture_tenths = ap;
                 }
-                if let Some(iso) = stage6_hud::iso(sv_raw) {
+                if let Some(iso) = iso_opt {
                     rt.ui.exposure.iso = iso;
                 }
-                if let Some(ev) = stage6_hud::ev_thirds(ae_ev) {
+                if let Some(ev) = ev_opt {
                     rt.ui.exposure.ev_thirds = ev;
                 }
             }

@@ -66,12 +66,85 @@ pub fn iso(sv_raw: i32) -> Option<u16> {
         .then(|| lookup(&ISO_VALUES, third_stop_index(sv_raw) - ISO_SV_INDEX_OFFSET))
 }
 
-/// Decodes MN103 live EV Comp (`*(u8*)(0x70102afa) + 1`, where `16` = 0.0 EV, `0` = uninitialized)
-/// to signed 1/3-stop EV steps (`-15..=+15`, i.e., `-5.0..=+5.0 EV`).
-pub fn ev_thirds(ev_raw: u32) -> Option<i8> {
+/// Decodes MN103 live EV Comp (`*(u8*)(0x70102afa) + 1`, in low byte of `0xB31FEC74`, where
+/// `16` = 0.0 EV, `0` = uninitialized) to signed 1/3-stop EV steps (`-15..=+15`).
+pub fn ev_thirds(ev_meta: u32) -> Option<i8> {
+    let ev_raw = ev_meta & 0xFF;
     (1..=31)
         .contains(&ev_raw)
         .then(|| (ev_raw as i32 - 16) as i8)
+}
+
+/// Decodes Panasonic GM1 `*(u8*)(0x70102b1c)` ISO index (`0x708f3a68` option table) to ISO.
+/// Returns `None` for `0` (AUTO) and `1` (iISO) so the HUD falls back to live AE `SV`.
+pub fn iso_from_idx(idx: u32) -> Option<u16> {
+    match idx {
+        6 => Some(125),
+        7 => Some(160),
+        8 => Some(200),
+        9 => Some(250),
+        10 => Some(320),
+        11 => Some(400),
+        12 => Some(500),
+        13 => Some(640),
+        14 => Some(800),
+        15 => Some(1000),
+        16 => Some(1250),
+        17 => Some(1600),
+        18 => Some(2000),
+        19 => Some(2500),
+        20 => Some(3200),
+        21 => Some(4000),
+        22 => Some(5000),
+        23 => Some(6400),
+        24 => Some(8000),
+        25 | 26 => Some(12800),
+        27 | 28 => Some(16000),
+        29 => Some(20000),
+        30 | 31 => Some(25600),
+        _ => None,
+    }
+}
+
+/// Resolves the 4 HUD exposure readouts `(shutter_denom, aperture_tenths, iso, ev_thirds)` from
+/// MN103's `0xB31FEC68..0xB31FEC7B` telemetry block:
+/// - In `S` (`17`) or `M` (`18`) mode, prefers manual `0x70102ce2` TV over live AE TV.
+/// - In `A` (`16`) or `M` (`18`) mode, prefers manual `0x70102ce0` AV over live AE/lens AV.
+/// - When `iso_idx >= 6` (manual ISO at `0x70102b1c`), prefers manual ISO over live AE `SV`.
+pub fn resolve_hud_exposure(
+    ae_tv_av: u32,
+    ae_sv: u32,
+    ae_lens_av: u32,
+    ae_meta: u32,
+    ae_manual_tv_av: u32,
+) -> (Option<u16>, Option<u16>, Option<u16>, Option<i8>) {
+    let mode = (ae_meta >> 16) & 0xFF;
+    let iso_idx = (ae_meta >> 8) & 0xFF;
+    let manual_tv = (ae_manual_tv_av & 0xFFFF) as i16 as i32;
+    let manual_av = ((ae_manual_tv_av >> 16) & 0xFFFF) as i16 as i32;
+    let live_tv = (ae_tv_av & 0xFFFF) as i16 as i32;
+    let live_av = ((ae_tv_av >> 16) & 0xFFFF) as i16 as i32;
+    let live_sv = (ae_sv & 0xFFFF) as i16 as i32;
+
+    let tv_raw = if (mode == 17 || mode == 18) && manual_tv > 0 {
+        manual_tv
+    } else {
+        live_tv
+    };
+    let av_raw = if (mode == 16 || mode == 18) && manual_av > 0 {
+        manual_av
+    } else if live_av > 0 {
+        live_av
+    } else {
+        (ae_lens_av & 0xFFFF) as i16 as i32
+    };
+    let iso_out = iso_from_idx(iso_idx).or_else(|| iso(live_sv));
+    (
+        shutter_denom(tv_raw),
+        aperture_tenths(av_raw),
+        iso_out,
+        ev_thirds(ae_meta),
+    )
 }
 
 /// Encodes GM-STORM1's active HUD focus for MN103 (`mbox[12]` at `0xB31FECF0`):
@@ -150,6 +223,29 @@ mod tests {
         assert_eq!(focus_to_mbox(DirectControlFocus::Aperture), 1);
         assert_eq!(focus_to_mbox(DirectControlFocus::Iso), 2);
         assert_eq!(focus_to_mbox(DirectControlFocus::ExposureComp), 3);
+        // Packed ae_meta (ev | iso_idx<<8 | mode<<16) + manual TV/AV resolution
+        assert_eq!(iso_from_idx(0), None);
+        assert_eq!(iso_from_idx(1), None);
+        assert_eq!(iso_from_idx(6), Some(125));
+        assert_eq!(iso_from_idx(11), Some(400));
+        assert_eq!(iso_from_idx(12), Some(500));
+        assert_eq!(iso_from_idx(31), Some(25600));
+        let meta_m = 16u32 | (12u32 << 8) | (18u32 << 16); // M mode, ISO 500, 0.0 EV
+        let manual = 1878u32 | (1110u32 << 16); // 1/160, f/4.5
+        let live_tv_av = 1536u32 | (768u32 << 16); // live AE 1/60, f/2.8
+        let (ss, ap, iso_v, ev) = resolve_hud_exposure(live_tv_av, 13 * 85 + 1, 0, meta_m, manual);
+        assert_eq!(
+            (ss, ap, iso_v, ev),
+            (Some(160), Some(45), Some(500), Some(0))
+        );
+        // P mode (11) with AUTO ISO (0) uses live AE TV/AV/SV + user EV (+0.3 EV = 17)
+        let meta_p = 17u32 | (11u32 << 16);
+        let (ss_p, ap_p, iso_p, ev_p) =
+            resolve_hud_exposure(live_tv_av, 13 * 85 + 1, 0, meta_p, manual);
+        assert_eq!(
+            (ss_p, ap_p, iso_p, ev_p),
+            (Some(60), Some(28), Some(200), Some(1))
+        );
     }
 
     #[test]

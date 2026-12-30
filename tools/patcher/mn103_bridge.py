@@ -1415,19 +1415,29 @@ def encode_mn103_stage6_input_hook(
     emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
     emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
 
-    # Leaf helper: mirror_hud_ae() — copies live TV/AV/SV/lens_AV/EV to 0xB31FEC68..0xB31FEC74.
+    # Leaf helper: mirror_hud_ae() — copies live AE (TV/AV/SV/lens_AV) + user settings
+    # (EV, ISO idx, mode dial, manual TV/AV) to 0xB31FEC68..0xB31FEC7B (inside OSD1 64B line!).
     # Clobbers ONLY d0 and a1 (preserves a0, d1, d2, d3, a2, a3).
     label("mirror_hud_ae")
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
-    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))               # mov (0x70267f84), d0 [TV|AV]
+    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))               # mov (0x70267f84), d0 [live TV|AV]
     emit(b"\xf8\x11\x04")                                           # mov d0, (4, a1)  [0xB31FEC68]
-    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))               # movhu (0x70267f88), d0 [SV]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))               # movhu (0x70267f88), d0 [live SV]
     emit(b"\xf8\x11\x08")                                           # mov d0, (8, a1)  [0xB31FEC6C]
     emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))               # movhu (0x70264f00), d0 [lens AV]
     emit(b"\xf8\x11\x0c")                                           # mov d0, (12, a1) [0xB31FEC70]
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))               # movbu (0x70102afa), d0 [EV 0..30]
     emit(b"\x28\x01")                                               # add 1, d0        [1..31, 16=0.0EV]
-    emit(b"\xf8\x11\x10")                                           # mov d0, (16, a1) [0xB31FEC74]
+    emit(b"\xf8\x51\x10")                                           # movbu d0, (16, a1) [0xB31FEC74]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102B1C))               # movbu (0x70102b1c), d0 [ISO idx]
+    emit(b"\xf8\x51\x11")                                           # movbu d0, (17, a1) [0xB31FEC75]
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
+    emit(b"\xf8\x51\x12")                                           # movbu d0, (18, a1) [0xB31FEC76]
+    emit(b"\x00\xf8\x51\x13")                                       # clr d0; movbu d0, (19, a1) [0xB31FEC77]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE2))               # movhu (0x70102ce2), d0 [manual TV]
+    emit(b"\xf8\x71\x14")                                           # movhu d0, (20, a1) [0xB31FEC78]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE0))               # movhu (0x70102ce0), d0 [manual AV]
+    emit(b"\xf8\x71\x16")                                           # movhu d0, (22, a1) [0xB31FEC7A]
     emit(b"\xdf\x00\x00")                                           # ret [], 0
 
     for off, target_label in fixups_br8:
@@ -1526,7 +1536,7 @@ MN103_ESHUTTER_PCM_MAX_BYTES = 28672  # full 0x709386d0..0x7093f6d0 bank
 # Stock sound table max is 6,700 B (`sound_id=22`); cap at 6,656 B (64-byte aligned, 208.0 ms @ 16 kHz mono)
 # so the GM1 audio DMA buffer never rejects oversized clips (9,024 B fell back to stock on silicon).
 MN103_ESHUTTER_DMA_MAX_BYTES = 6656
-MN103_ESHUTTER_SAMPLE_RATE = 16000    # 16 kHz mono (2 B/frame = 32,000 B/s — silicon-verified!)
+MN103_ESHUTTER_SAMPLE_RATE = 24000    # 24 kHz mono (48 kHz / 2 = 48,000 B/s — silicon-tuned: 16 kHz was ~1.5x fast, 32 kHz was ~0.75x slow)
 MN103_ESHUTTER_CHANNELS = 1           # mono (stereo L == R played 2x slow on GM1 e-shutter DAC!)
 MN103_ESHUTTER_PREROLL_FRAMES = 0     # stock eshut20..22 have 0 ms pre-roll (40 ms pre-roll cut off clip on silicon)
 
@@ -1578,9 +1588,9 @@ def resample_wav_to_gm1_pcm(
     if not mono:
         raise ValueError("WAV file contains no audio samples")
 
-    # Normalize peak to 31,500 (~96% full scale) for crisp playback on the GM1 body speaker
+    # Normalize peak to 24,000 (-2.7 dB headroom) to prevent speaker clipping on the GM1 body speaker
     peak = max(abs(x) for x in mono)
-    gain = (31500.0 / peak) if peak > 0 else 1.0
+    gain = (24000.0 / peak) if peak > 0 else 1.0
 
     # Linear resample to target_rate (16 kHz mono, 2 bytes/frame = 32,000 B/s, no low-pass muffling)
     frame_bytes = MN103_ESHUTTER_CHANNELS * 2

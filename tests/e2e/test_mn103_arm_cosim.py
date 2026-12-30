@@ -9,6 +9,7 @@ Skips cleanly if the local GNU AM33-2 simulator or decoded firmware images are n
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -1382,7 +1383,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     "tv": (0x701012BE, 4),
                     "av": (0x70102CE0, 4),
                     "iso": (0x70102B1C, 4),
-                    "ae_mbox": (0xB31FEC68, 16),
+                    "ae_mbox": (0xB31FEC68, 20),
                 }.items():
                     dp = tmp / f"{tag}_{k}.bin"
                     dump_paths[k] = dp
@@ -1395,17 +1396,20 @@ class TestMn103ArmCosim(unittest.TestCase):
                 self.assertEqual(int(res["registers"][REG_SP], 16), 0x700F0000, f"{tag}: stack imbalance")
                 return res, {k: p.read_bytes() for k, p in dump_paths.items()}
 
-            # 1. Shutter TV +1 (1/125 = 1792 -> 1/160 = 1878, +1/3 stop)
+            # 1. Shutter TV +1 in M mode (18): 1/125 = 1792 -> 1/160 = 1878 (+1/3 stop)
             _, d_tv = run_case("tv_up", 0, 0x08000000, {
-                0x70101224: bytes([4, 0]),
+                0x70101224: bytes([18, 0]),
                 0x701012BE: struct.pack("<H", 1792),
                 0x70102CE2: struct.pack("<H", 1792),
             })
             self.assertEqual(struct.unpack("<H", d_tv["tv"][:2])[0], 1878)
+            ae_tv = struct.unpack("<5I", d_tv["ae_mbox"])
+            self.assertEqual((ae_tv[3] >> 16) & 0xFF, 18)
+            self.assertEqual(ae_tv[4] & 0xFFFF, 1878)
 
-            # 2. Aperture AV +1 / -1 (f/4.0 = 1024 -> f/4.5 = 1110 / f/3.5 = 938)
+            # 2. Aperture AV +1 / -1 in A mode (16): f/4.0 = 1024 -> f/4.5 = 1110 / f/3.5 = 938
             av_base = {
-                0x70101224: bytes([3, 0]),
+                0x70101224: bytes([16, 0]),
                 0x70902684: bytes([1, 0]),
                 0x70902688: struct.pack("<HH", 768, 2283),
                 0x709213F0: struct.pack("<HH", 2283, 768),
@@ -1416,10 +1420,11 @@ class TestMn103ArmCosim(unittest.TestCase):
             _, d_av_dn = run_case("av_dn", 1, 0x04000000, av_base)
             self.assertEqual(struct.unpack("<H", d_av_up["av"][:2])[0], 1110)
             self.assertEqual(struct.unpack("<H", d_av_dn["av"][:2])[0], 938)
+            self.assertEqual((struct.unpack("<5I", d_av_up["ae_mbox"])[4] >> 16) & 0xFFFF, 1110)
 
-            # 3. ISO +1 / -1 via 0x402309f0 (ISO 400 idx=11 -> 500 idx=12 / 320 idx=10)
+            # 3. ISO +1 / -1 via 0x402309f0 in M mode (18): ISO 400 idx=11 -> 500 idx=12 / 320 idx=10
             iso_base = {
-                0x70101224: bytes([3, 0]),
+                0x70101224: bytes([18, 0]),
                 0x70102B1C: bytes([11]),
                 0x700FD4B0: struct.pack("<II", 1, 0),
             }
@@ -1427,19 +1432,156 @@ class TestMn103ArmCosim(unittest.TestCase):
             _, d_iso_dn = run_case("iso_dn", 2, 0x04000000, iso_base)
             self.assertEqual(d_iso_up["iso"][0], 12)
             self.assertEqual(d_iso_dn["iso"][0], 10)
+            self.assertEqual((struct.unpack("<5I", d_iso_up["ae_mbox"])[3] >> 8) & 0xFF, 12)
 
-            # 4. EV Comp +1 / -1 (15=0.0EV -> 16=+0.3EV / 14=-0.3EV) + immediate mirror_hud_ae writeback!
+            # 4. EV Comp +1 / -1 in P mode (11): 15=0.0EV -> 16=+0.3EV / 14=-0.3EV + mirror_hud_ae!
             ev_base = {
-                0x70101224: bytes([3, 0]),
+                0x70101224: bytes([11, 0]),
                 0x70102AFA: bytes([15]),
                 0x700FD48E: bytes([0x10]),
             }
             _, d_ev_up = run_case("ev_up", 3, 0x08000000, ev_base)
             _, d_ev_dn = run_case("ev_dn", 3, 0x04000000, ev_base)
             self.assertEqual(d_ev_up["ev"][0], 16)
-            self.assertEqual(struct.unpack("<4I", d_ev_up["ae_mbox"])[3], 17)
+            self.assertEqual(struct.unpack("<5I", d_ev_up["ae_mbox"])[3] & 0xFF, 17)
             self.assertEqual(d_ev_dn["ev"][0], 14)
-            self.assertEqual(struct.unpack("<4I", d_ev_dn["ae_mbox"])[3], 15)
+            self.assertEqual(struct.unpack("<5I", d_ev_dn["ae_mbox"])[3] & 0xFF, 15)
+
+    def test_stage6_hud_full_dual_cpu_pasm_exposure_edit_loop_cosim(self) -> None:
+        """Full closed-loop dual-CPU pre-flash qualification test:
+        Boots real ARMv7-A `gm1-payload.bin` (Unicorn) + real Panasonic `00_program.decoded.bin`
+        with `.data` (GNU AM33-2), opens the `DISP.` Live View HUD, verifies static histogram &
+        fake battery are hidden, and proves all 4 HUD cells (M Shutter, M Aperture, M ISO, P EV)
+        visibly update the rendered ARM OSD framebuffer after real MN103 setter execution."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires compiled build/gm1-payload.bin")
+
+        # Prepare real Panasonic binary with Stage 6 Entry 3 + leaf RTOS/IPC stubs
+        prog_orig = PROG_BIN.read_bytes()[:0x880000]
+        data_sec = prog_orig[0x5AB54C:0x5F2D6C]
+        prog = bytearray(prog_orig)
+        s6 = mn103_bridge.encode_mn103_stage6_input_hook()
+        s6_off = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
+        prog[s6_off : s6_off + len(s6)] = s6
+        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_LIVE_KEYS_SITE,
+            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        )
+        for addr, op in (
+            (0x4020AC23, b"\xdf\x80\x08"),
+            (0x4020DBC5, b"\xdf\xf0\x38"),
+            (0x402262DC, b"\xdf\x80\x08"),
+            (0x4022FDFC, b"\xdf\x00\x04"),
+            (0x4022FD8E, b"\xdf\x00\x04"),
+            (0x4020ACC7, b"\xdf\x00\x04"),
+            (0x40226C85, b"\xdf\x00\x04"),
+            (0x40232312, b"\xdf\x00\x04"),
+        ):
+            prog[addr - 0x40000000 : addr - 0x40000000 + len(op)] = op
+
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            # Enter Live View HUD via DISP.
+            disp = mach.press_gpio("disp")
+            self.assertEqual(disp["shell_active"], 2)
+            # Verify unhooked static histogram & battery region (x=560..706, y=54..130) is 100% transparent!
+            fb = bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+            for y in range(54, 130):
+                row_slice = fb[y * 2944 + 560 * 4 : y * 2944 + 706 * 4]
+                self.assertTrue(
+                    all(b == 0 for b in row_slice),
+                    f"Unhooked histogram/battery area must be transparent at y={y}",
+                )
+
+            with tempfile.TemporaryDirectory(prefix="gm1-dual-pasm-") as td:
+                tmp = Path(td)
+                p1 = tmp / "prog.bin"
+                p1.write_bytes(prog)
+                ds = tmp / "data.bin"
+                ds.write_bytes(data_sec)
+                btn = 0x700F3000
+
+                def run_real_edit(tag: str, focus_expected: int, extra_mem: dict[int, bytes]) -> str:
+                    # Read ARM-published focus from Unicorn SDRAM (proving ARM->MN103 handoff!)
+                    arm_focus = struct.unpack("<I", bytes(mach.mu.mem_read(0x331FECF0, 4)))[0]
+                    self.assertEqual(arm_focus, focus_expected, f"{tag}: ARM mbox[12] focus mismatch")
+                    lines = [
+                        "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
+                        "MAP 0x7BC00000 0x00360000", f"LOAD 0x7BC00000 {self.prog2_path}",
+                        "MAP 0x70000000 0x01000000", f"LOAD 0x708e9220 {ds}",
+                        "MAP 0xB31F0000 0x00010000",
+                        f"BYTES 0x{btn:08x} {struct.pack('<II', 0, 0x04).hex()}",  # D-pad Up
+                        f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
+                        f"BYTES 0x{mn103_bridge.MN103_STAGE6_HUD_FOCUS_ADDR:08x} {struct.pack('<I', arm_focus).hex()}",
+                    ]
+                    for a, d in extra_mem.items():
+                        lines.append(f"BYTES 0x{a:08x} {d.hex()}")
+                    ae_dump = tmp / f"{tag}_ae.bin"
+                    lines += [
+                        f"REG {REG_A0} 0x{btn:08x}", "REG 8 0x700f0000",
+                        f"REG {REG_PC} 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}",
+                        f"STOP 0x{mn103_bridge.MN103_LIVE_KEYS_RETURN:08x} ok",
+                        "MODE fast", "BUDGET 20000", "RUN",
+                        f"DUMP 0xB31FEC68 0x14 {ae_dump}",
+                    ]
+                    proto = tmp / f"{tag}.txt"
+                    proto.write_text("\n".join(lines) + "\n")
+                    out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                    res = json.loads(out.strip().splitlines()[-1])
+                    self.assertEqual(res["stop"], "ok", f"{tag}: {res}")
+                    # Feed MN103's mirror_hud_ae SDRAM block straight into Unicorn ARM & poll!
+                    ae_bytes = ae_dump.read_bytes()
+                    mach.mu.mem_write(0x331FEC68, ae_bytes)
+                    mach.cache.mark_mn103_write(0x331FEC68, len(ae_bytes))
+                    before_hash = hashlib.sha256(
+                        bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+                    ).hexdigest()
+                    drawn = mach.call_arm(mach._ipc_dispatch_fn, 10, 0)
+                    after_hash = hashlib.sha256(
+                        bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+                    ).hexdigest()
+                    self.assertGreater(drawn, 0, f"{tag}: ARM must redraw HUD immediately on user edit")
+                    self.assertNotEqual(after_hash, before_hash, f"{tag}: HUD framebuffer pixels must visibly change!")
+                    return after_hash
+
+                # 1. Focus 0 (Shutter in M mode=18): 1/125 -> 1/160 visibly updates HUD!
+                run_real_edit("m_shutter", 0, {
+                    0x70101224: bytes([18, 0]),
+                    0x701012BE: struct.pack("<H", 1792),
+                    0x70102CE2: struct.pack("<H", 1792),
+                })
+                # 2. D-pad Right -> Focus 1 (Aperture in M mode=18): f/4.0 -> f/4.5 visibly updates HUD!
+                mach.press_gpio("right")
+                run_real_edit("m_aperture", 1, {
+                    0x70101224: bytes([18, 0]),
+                    0x70902684: bytes([1, 0]),
+                    0x70902688: struct.pack("<HH", 768, 2283),
+                    0x709213F0: struct.pack("<HH", 2283, 768),
+                    0x701012B8: struct.pack("<H", 1024),
+                    0x70102CE0: struct.pack("<H", 1024),
+                })
+                # 3. D-pad Right -> Focus 2 (ISO in M mode=18): ISO 400 -> 500 visibly updates HUD!
+                mach.press_gpio("right")
+                run_real_edit("m_iso", 2, {
+                    0x70101224: bytes([18, 0]),
+                    0x70102B1C: bytes([11]),
+                    0x700FD4B0: struct.pack("<II", 1, 0),
+                })
+                # 4. D-pad Right -> Focus 3 (EV Comp in P mode=11): 0.0 -> +0.3 EV visibly updates HUD!
+                mach.press_gpio("right")
+                run_real_edit("p_ev", 3, {
+                    0x70101224: bytes([11, 0]),
+                    0x70102AFA: bytes([15]),
+                    0x700FD48E: bytes([0x10]),
+                })
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
 
 
 if __name__ == "__main__":

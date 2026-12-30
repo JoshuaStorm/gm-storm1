@@ -744,32 +744,36 @@ impl ThemeColors {
         // Actionable shutter-blocked or non-blocking post-shot "SAVING STILL..." banner
         self.draw_capture_state_banner(target, vm)?;
 
-        // Live 16-bin histogram in top-right below status bar
+        // Live 16-bin histogram in top-right below status bar (hidden when unhooked / all-zero)
         let hx = 560;
         let hy = 54;
-        Self::draw_box(target, hx, hy, 146, 54, self.bg_bar, Some(self.border))?;
-        for (i, &bin) in vm.histogram_bins.iter().enumerate() {
-            let bh = ((bin as u32) * 44 / 64).clamp(2, 44);
-            let bar_color = if i == 0 && vm.shadow_clipping {
-                self.clip_blue
-            } else if i == 15 && vm.highlight_clipping {
-                self.clip_red
-            } else {
-                self.text_white
-            };
-            Self::draw_box(
-                target,
-                hx + 8 + (i as i32) * 8,
-                hy + 48 - bh as i32,
-                6,
-                bh,
-                bar_color,
-                None,
-            )?;
+        if vm.histogram_bins.iter().any(|&b| b > 0) {
+            Self::draw_box(target, hx, hy, 146, 54, self.bg_bar, Some(self.border))?;
+            for (i, &bin) in vm.histogram_bins.iter().enumerate() {
+                let bh = ((bin as u32) * 44 / 64).clamp(2, 44);
+                let bar_color = if i == 0 && vm.shadow_clipping {
+                    self.clip_blue
+                } else if i == 15 && vm.highlight_clipping {
+                    self.clip_red
+                } else {
+                    self.text_white
+                };
+                Self::draw_box(
+                    target,
+                    hx + 8 + (i as i32) * 8,
+                    hy + 48 - bh as i32,
+                    6,
+                    bh,
+                    bar_color,
+                    None,
+                )?;
+            }
         }
 
-        // Compact Battery % + Remaining Shots strip directly below the live histogram
-        self.draw_battery_strip(target, hx, hy + 58, vm.battery_pct, vm.remaining_shots)?;
+        // Compact Battery % + Remaining Shots strip (hidden when unhooked / both 0)
+        if vm.battery_pct > 0 || vm.remaining_shots > 0 {
+            self.draw_battery_strip(target, hx, hy + 58, vm.battery_pct, vm.remaining_shots)?;
+        }
 
         // Bottom exposure triangle bar (1-button direct controls)
         Self::draw_box(target, 0, 422, OSD_WIDTH, 58, self.bg_bar, None)?;
