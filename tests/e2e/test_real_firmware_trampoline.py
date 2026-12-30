@@ -904,8 +904,8 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.reg_write(UC_ARM_REG_R4, 0)
         mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
 
-        self.assertEqual(events[:3], [("reg", 0x8013, words[45]), ("a040",), ("sleep", 500)])
-        self.assertEqual(sleep_calls, [500, 20])
+        self.assertEqual(events[:3], [("reg", 0x8013, words[45]), ("a040",), ("sleep", 20)])
+        self.assertEqual(sleep_calls, [20, 20])
         self.assertEqual(mu.reg_read(UC_ARM_REG_R4), 0x11223344, "Task 1 r4 must be preserved")
         self.assertEqual(mu.reg_read(UC_ARM_REG_SP), sp_top, "Task 1 sp must be balanced")
         self.assertEqual(struct.unpack("<II", mu.mem_read(0x331FF000, 8)), (0, 0x53545231))

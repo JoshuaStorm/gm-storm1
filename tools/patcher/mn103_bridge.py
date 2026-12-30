@@ -1160,9 +1160,19 @@ def encode_mn103_stage6_input_hook(
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
     label("live_chk_disp")
     emit(b"\xf8\xec\x40")                                      # btst 0x40, d0
-    emit_br8(0xC8, "live_pass")                                # beq live_pass
+    emit_br8(0xC8, "live_chk_hud_nav")                         # beq live_chk_hud_nav
     emit(bytes([0x85, MN103_LUMIX_KEY_DISP_HUD]))              # mov 0x09, d1
     emit_call_local("stage6_key_filter")                       # toggle GM-STORM1 Live View HUD!
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_chk_hud_nav")
+    # When Live View HUD is active (shell_active == 2), route D-pad (0x01..0x08), SET (0x10),
+    # and Rear Dial (0x04000000 | 0x08000000) to menu decoder -> stage6_key_filter so the user
+    # can directly edit Shutter/Aperture/ISO/EV with D-pad + Dial!
+    emit(b"\xa5\x02")                                          # cmp 2, d1 (shell_active == 2?)
+    emit_br8(0xC9, "live_pass")                                # bne live_pass
+    emit(b"\xfc\xec" + struct.pack("<I", 0x0C00001F))          # btst (Dpad|SET|Dial), d0
+    emit_br8(0xC9, "live_route_menu")                          # bne live_route_menu
+    emit_br8(0xCA, "live_pass")                                # bra live_pass (Shutter/Play/etc. -> stock!)
     label("live_swallow")
     emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
     emit(_jmp_rel32(pc(), MN103_LIVE_KEYS_RETURN))
@@ -1244,10 +1254,24 @@ def encode_mn103_stage6_input_hook(
         emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
         emit_br8(0xCA, "pass_through")                              # bra pass_through
         label("hud_chk_rel")
+        # In Live View HUD (shell_active == 2), forward D-pad (3..6), SET (7), and Rear Dial (14..15)
+        # to ARM for direct exposure-triangle editing, swallowing stock D-pad menus.
         emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
         emit(bytes([0xA0, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d0 (swallow DISP. release)
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
-        emit_br8(0xCA, "pass_through")                              # ALL other shooting keys pass through 100% stock!
+        emit(b"\xa0\x03")                                           # cmp 3, d0 (< 3 -> Shutter 0/1 -> pass!)
+        emit_br8(0xC4, "pass_through")                              # bcs pass_through
+        emit(b"\xa0\x08")                                           # cmp 8, d0 (3..7 = Dpad/SET)
+        emit_br8(0xC4, "hud_enqueue")                               # bcs hud_enqueue
+        emit(b"\xa0\x0e")                                           # cmp 14, d0
+        emit_br8(0xC8, "hud_enqueue")                               # beq hud_enqueue (Dial CCW)
+        emit(b"\xa0\x0f")                                           # cmp 15, d0
+        emit_br8(0xC8, "hud_enqueue")                               # beq hud_enqueue (Dial CW)
+        emit_br8(0xCA, "pass_through")                              # ALL other keys pass through 100% stock!
+        label("hud_enqueue")
+        emit(b"\x84\xf8\xc4\x10\xa0\x02")                           # mov d1,d0; lsr 16,d0; cmp 2,d0 (release?)
+        emit_br8(0xC8, "swallow_only")                              # beq swallow_only
+        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key
 
         label("close_hud")
         emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)

@@ -393,8 +393,8 @@ class TestMn103ArmCosim(unittest.TestCase):
         mid_row = bytes(mu.mem_read(0x34300000 + 240 * 720 * 4, 720 * 4))
         self.assertEqual(
             mid_row[: 350 * 4],
-            struct.pack("<I", 0x00000080) * 350,
-            "Left half must be filled with silicon-verified 0x0000_0080 transparent Live View key",
+            struct.pack("<I", 0x00000000) * 350,
+            "Left half must be filled with VG_sRGBA_8888 0x0000_0000 undimmed transparent Live View",
         )
         self.assertTrue(any(b != 0 for b in mid_row[370 * 4 :]), "Right half must render UI")
 
@@ -832,7 +832,7 @@ class TestMn103ArmCosim(unittest.TestCase):
         try:
             # Seed left half of Buffer B with a Live-View sentinel word (0x0000_0080)
             mach.flip_stock_osd_buffer(plane=6)
-            sentinel = struct.pack("<I", 0x00000080) * (722 // 2)
+            sentinel = struct.pack("<I", 0x00000000) * (722 // 2)
             for y in range(480):
                 mach.mu.mem_write(mach.active_fb_arm + y * mach.stride, sentinel)
 
@@ -880,8 +880,8 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(close_step["shell_active"], 0)
             self.assertEqual(close_step["release_stop"], "swallowed_by_gm_storm1")
             fb_closed = mach.read_osd_fb()
-            self.assertEqual(struct.unpack_from("<I", fb_closed, 0)[0], 0x00000080)
-            self.assertEqual(struct.unpack_from("<I", fb_closed, 240 * mach.stride + 500 * 4)[0], 0x00000080)
+            self.assertEqual(struct.unpack_from("<I", fb_closed, 0)[0], 0x00000000)
+            self.assertEqual(struct.unpack_from("<I", fb_closed, 240 * mach.stride + 500 * 4)[0], 0x00000000)
             self.assertEqual(mach.cache.violations, [])
         finally:
             mach.close()

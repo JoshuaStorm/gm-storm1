@@ -2423,16 +2423,16 @@ pub unsafe fn clear_live_plane_transparent(
         return;
     }
     if bpp == 4 {
-        // Silicon-verified on physical DMC-GM1 (2-for-2 confirmed): 0x0000_0080 is the 32-bit
-        // LCDIF video-through transparent key (0x0000_0000 renders opaque black over Live View).
+        // VG_sRGBA_8888 (0xRRGGBBAA): alpha=0x00 (0x0000_0000) is 100% undimmed transparent
+        // Live View (0x0000_0080 was 50% translucent black from Panasonic's bottom exposure bar).
         let aligned4 = (fb_ptr as usize & 3) == 0 && (stride & 3) == 0;
         for y in 0..h {
             let row = fb_ptr.add(y * stride);
             if aligned4 {
-                core::slice::from_raw_parts_mut(row.cast::<u32>(), w).fill(0x0000_0080);
+                core::slice::from_raw_parts_mut(row.cast::<u32>(), w).fill(0x0000_0000);
             } else {
                 for x in 0..w {
-                    core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0080);
+                    core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0000);
                 }
             }
         }
