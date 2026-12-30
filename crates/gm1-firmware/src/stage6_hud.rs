@@ -2,7 +2,7 @@
 //!
 //! Kept separate from the MMIO/IPC plumbing in `stage6_poll_step()` so the stock-firmware
 //! coupling lives in one place and can be deleted once GM-STORM1 owns Live View outright.
-use gm1_ui_core::HudDensity;
+use gm1_ui_core::{DirectControlFocus, HudDensity};
 
 /// Whether `DISP.` past `Clean` hands Live View back to Panasonic's stock overlays.
 ///
@@ -66,6 +66,25 @@ pub fn iso(sv_raw: i32) -> Option<u16> {
         .then(|| lookup(&ISO_VALUES, third_stop_index(sv_raw) - ISO_SV_INDEX_OFFSET))
 }
 
+/// Decodes MN103 live EV Comp (`*(u8*)(0x70102afa) + 1`, where `16` = 0.0 EV, `0` = uninitialized)
+/// to signed 1/3-stop EV steps (`-15..=+15`, i.e., `-5.0..=+5.0 EV`).
+pub fn ev_thirds(ev_raw: u32) -> Option<i8> {
+    (1..=31)
+        .contains(&ev_raw)
+        .then(|| (ev_raw as i32 - 16) as i8)
+}
+
+/// Encodes GM-STORM1's active HUD focus for MN103 (`mbox[12]` at `0xB31FECF0`):
+/// `0` = Shutter (TV), `1` = Aperture (AV), `2` = ISO (SV), `3` = EV Comp.
+pub const fn focus_to_mbox(focus: DirectControlFocus) -> u32 {
+    match focus {
+        DirectControlFocus::None => 0,
+        DirectControlFocus::Aperture => 1,
+        DirectControlFocus::Iso => 2,
+        DirectControlFocus::ExposureComp => 3,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +136,20 @@ mod tests {
         assert_eq!(iso(10 * 85 + 1), Some(100));
         assert_eq!(iso(13 * 85 + 1), Some(200));
         assert_eq!(iso(-1), None);
+    }
+
+    #[test]
+    fn ev_thirds_and_focus_encoding_match_mn103_contract() {
+        assert_eq!(ev_thirds(0), None);
+        assert_eq!(ev_thirds(1), Some(-15));
+        assert_eq!(ev_thirds(16), Some(0));
+        assert_eq!(ev_thirds(19), Some(3));
+        assert_eq!(ev_thirds(31), Some(15));
+        assert_eq!(ev_thirds(32), None);
+        assert_eq!(focus_to_mbox(DirectControlFocus::None), 0);
+        assert_eq!(focus_to_mbox(DirectControlFocus::Aperture), 1);
+        assert_eq!(focus_to_mbox(DirectControlFocus::Iso), 2);
+        assert_eq!(focus_to_mbox(DirectControlFocus::ExposureComp), 3);
     }
 
     #[test]

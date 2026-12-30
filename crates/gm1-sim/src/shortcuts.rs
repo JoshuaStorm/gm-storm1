@@ -1027,8 +1027,8 @@ mod tests {
         assert_eq!(sim.view_model().focus_peaking, FocusPeakingMode::Amber);
         let _ = disp.poll_frame(&mut sim, |_| false);
 
-        // Select EV Comp (D-pad Right), then hold `]` across 3 frames: dial repeats 3 times (+3 thirds).
-        let _ = disp.tap_key(&mut sim, DesktopKey::Right);
+        // Select EV Comp (D-pad Left wraps from Shutter), then hold `]` across 3 frames: dial repeats 3 times (+3 thirds).
+        let _ = disp.tap_key(&mut sim, DesktopKey::Left);
         assert_eq!(sim.view_model().exposure.ev_thirds, 0);
         for _ in 0..3 {
             let _ = disp.poll_frame(&mut sim, |k| k == DesktopKey::RightBracket);

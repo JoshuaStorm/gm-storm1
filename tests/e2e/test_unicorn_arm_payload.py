@@ -1185,8 +1185,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         drawn_hud = self._call(self.fn_render_osd, OSD_FB_BASE)
         self.assertGreater(drawn_hud, 50_000)
 
-        # 3. Select ISO with three right presses, then raise it two steps with up.
-        self._call(self.fn_on_input, 0, 3, 0)
+        # 3. Select ISO with two right presses (Shutter -> Aperture -> ISO), then raise it two steps with up.
         self._call(self.fn_on_input, 0, 3, 0)
         self._call(self.fn_on_input, 0, 3, 0)
         self._call(self.fn_on_input, 0, 0, 0)

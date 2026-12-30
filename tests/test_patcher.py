@@ -684,6 +684,8 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "mov\td0,(a1)",
                 "mov\td1,(a1)",
                 "bhi\t",
+                "call\t0x4022ff95,[d2,d3,a2,a3],20",
+                "call\t0x4020e36e,[d2],8",
                 "ret\t[],0",
             ):
                 self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
@@ -702,7 +704,7 @@ class TestFirmwarePatcher(unittest.TestCase):
         asset_pcm = mn103_bridge.resample_wav_to_gm1_pcm(str(build_fw.ESHUTTER_WAV))
         self.assertGreater(len(asset_pcm), 3840, "32 kHz hitmarker should exceed old 16 kHz 3840 B cap")
         self.assertEqual(len(asset_pcm) % 64, 0)
-        self.assertLessEqual(len(asset_pcm), mn103_bridge.MN103_ESHUTTER_PCM_MAX_BYTES)
+        self.assertLessEqual(len(asset_pcm), mn103_bridge.MN103_ESHUTTER_DMA_MAX_BYTES)
 
         with tempfile.TemporaryDirectory() as tmp:
             wav_path = Path(tmp) / "hit.wav"

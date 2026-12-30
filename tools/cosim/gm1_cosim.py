@@ -489,9 +489,9 @@ class Gm1DualCpuMachine:
     ) -> tuple[dict, dict[str, bytes]]:
         with tempfile.TemporaryDirectory(prefix="gm1-am33-step-") as td:
             tmp = Path(td)
-            # MN103 reads 0xB31FECC0 (shell_active) & 0xB31FEC40 (OSD1): check ARM flushed them!
-            self.cache.check_dma_read("mn103_mbox", 0x331FECC0, 16)
-            mbox = bytes(self.mu.mem_read(0x331FECC0, 16))
+            # MN103 reads 0xB31FECC0..0xB31FED00 (shell_active + hud_focus) & 0xB31FEC40 (OSD1): check ARM flushed them!
+            self.cache.check_dma_read("mn103_mbox", 0x331FECC0, 64)
+            mbox = bytes(self.mu.mem_read(0x331FECC0, 64))
             osd1 = bytes(self.mu.mem_read(0x331FEC40, 40))
             lines = [
                 "MAP 0x40000000 0x00880000",
@@ -534,6 +534,87 @@ class Gm1DualCpuMachine:
         assert res["stop"] in ("reached_avio", "suppressed")
         self.mu.mem_write(0x331FEC40, d["osd1"])
         self.cache.mark_mn103_write(0x331FEC40, len(d["osd1"]))
+
+    def publish_ae_telemetry(
+        self,
+        tv_apex: int = 0x0600,
+        av_apex: int = 0x0300,
+        sv_apex: int = 0x0600,
+        ev_raw: int = 15,
+        lens_av: int = 0,
+    ) -> dict:
+        """Execute Panasonic's real Stage 3b bridge (`0x40830000`) on AM33-2 with live MN103 AE/EV
+        globals (`0x70267f84` TV, `0x70267f86` AV, `0x70267f88` SV, `0x70102afa` EV Comp `0..30`,
+        `0x70101252` `photo_style`) and mirror the resulting 64 B `OSD1`+AE line into ARM."""
+        parent = 0x700F4000
+        ctx = 0x700F5000
+        sp = 0x700F0000
+        extra = {
+            sp + 0x58: struct.pack("<I", ctx),
+            ctx + 36: struct.pack("<I", parent),
+            parent + 0xA88: struct.pack("<I", 1),
+            parent + 0xAA4: struct.pack("<I", 1),
+            parent + 0xA8C: struct.pack("<H", 0x0080),
+            mn103_bridge.MN103_MBOX_REPLY: struct.pack("<II", 0, mn103_bridge.IPC_MAGIC_STR1),
+            0x70267F84: struct.pack("<HH", tv_apex & 0xFFFF, av_apex & 0xFFFF),
+            0x70267F88: struct.pack("<H", sv_apex & 0xFFFF),
+            0x70264F00: struct.pack("<H", lens_av & 0xFFFF),
+            0x70102AFA: bytes([ev_raw & 0xFF]),
+        }
+        # Start right after stock constructor tail + 0x8050 check (+42 bytes): executes full
+        # ctx/STR1/parent validation, TV/AV/SV/EV/photo_style mirroring, and ISP bank selection!
+        res, d = self._run_am33(
+            {
+                REG_SP: sp,
+                REG_PC: mn103_bridge.MN103_BRIDGE_ADDR + 42,
+            },
+            {
+                mn103_bridge.MN103_CONSTRUCTOR_TAIL_RETURN: "bridge_tail",
+                mn103_bridge.MN103_NATIVE_BANKED_COPY: "bridge_apply_bank",
+            },
+            extra_mem=extra,
+            dumps={"osd1_ae": (mn103_bridge.MN103_STAGE4B_OSD_DESC, 64)},
+        )
+        self.mu.mem_write(0x331FEC40, d["osd1_ae"])
+        self.cache.mark_mn103_write(0x331FEC40, len(d["osd1_ae"]))
+        tv_av_w, sv_w, lav_w, ev_w = struct.unpack_from("<4I", d["osd1_ae"], 40)
+        return {
+            "stop": res["stop"],
+            "photo_style": struct.unpack_from("<I", d["osd1_ae"], 36)[0],
+            "tv_av": tv_av_w,
+            "sv": sv_w,
+            "lens_av": lav_w,
+            "ev_encoded": ev_w,
+        }
+
+    def press_raw_key(self, key_code: int) -> dict:
+        """Deliver a raw physical key code directly at `0x4014e707` (e.g. `0x08` Playback,
+        `0x25` physical Q.MENU, `0`/`1` Shutter Half/Full) and run one ARM Stage 6 poll."""
+        res, d = self._run_am33(
+            {
+                REG_D0: 0x0F000002,
+                REG_D1: key_code,
+                REG_A0: 0,
+                REG_SP: 0x700F0000,
+                REG_PC: mn103_bridge.MN103_KEY_SITE1,
+            },
+            {
+                mn103_bridge.MN103_KEY_DISPATCH_TARGET: "stock_passthrough",
+                mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed_by_gm_storm1",
+            },
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 64)},
+        )
+        self.mu.mem_write(0x331FECC0, d["mbox"])
+        self.cache.mark_mn103_write(0x331FECC0, len(d["mbox"]))
+        arm_ret = self.call_arm(self._ipc_dispatch_fn, 10, 0)
+        mbox_after = struct.unpack("<4I", bytes(self.mu.mem_read(0x331FECC0, 16)))
+        return {
+            "key_code": key_code,
+            "am33_stop": res["stop"],
+            "arm_drawn": arm_ret,
+            "shell_active": mbox_after[0],
+            "key_seq": mbox_after[2],
+        }
 
     def load_storm1_cfg(self, cfg_bytes: bytes) -> int:
         self.mu.mem_write(0x331FEA00, cfg_bytes)
@@ -589,6 +670,9 @@ class Gm1DualCpuMachine:
                 mn103_bridge.MN103_LIVE_KEYS_TARGET: "stock_live_dispatch",
                 mn103_bridge.MN103_MENU_KEYS_TARGET: "menu_decoder",
                 mn103_bridge.MN103_LIVE_KEYS_RETURN: "swallowed_by_gm_storm1",
+                mn103_bridge.MN103_HW_DIAL_DISPATCH: "hw_dial_dispatch",
+                mn103_bridge.MN103_HW_ISO_NEXT: "hw_iso_next",
+                mn103_bridge.MN103_HW_ISO_PREV: "hw_iso_prev",
             },
             extra_mem={btn_struct: struct.pack("<II", 0, edge_mask)},
             dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 64)},
@@ -597,12 +681,15 @@ class Gm1DualCpuMachine:
         self.cache.mark_mn103_write(0x331FECC0, len(d["mbox"]))
         arm_ret = self.call_arm(self._ipc_dispatch_fn, 10, 0)
         mbox_after = struct.unpack("<4I", bytes(self.mu.mem_read(0x331FECC0, 16)))
+        hud_focus = struct.unpack("<I", bytes(self.mu.mem_read(0x331FECF0, 4)))[0]
         return {
             "edge_mask": edge_mask,
             "am33_stop": res["stop"],
+            "am33_regs": res.get("registers", []),
             "arm_drawn": arm_ret,
             "shell_active": mbox_after[0],
             "key_seq": mbox_after[2],
+            "hud_focus": hud_focus,
         }
 
     def tick_vsync_idle(self) -> dict:

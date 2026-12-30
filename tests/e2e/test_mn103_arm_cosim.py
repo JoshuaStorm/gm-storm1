@@ -1042,15 +1042,39 @@ class TestMn103ArmCosim(unittest.TestCase):
             idle = mach.tick_vsync_idle()
             self.assertEqual(idle["draw_stop"], "suppressed")
 
-            # 2. Rear Dial (both paths) -> stock exposure change, HUD stays up.
-            for btn in ("dial_cw", "dial_ccw"):
-                step = mach.press_gpio(btn)
-                self.assertEqual(step["am33_stop"], "stock_passthrough", btn)
-                self.assertEqual(step["shell_active"], 2, btn)
-            for edge in (0x08000000, 0x04000000):
+            # 2. Direct hardware exposure setters on Entry 3 (D-pad Up/Down & Rear Dial CW/CCW):
+            #    Verify full 4-field cycle Shutter(0) -> Aperture(1) -> ISO(2) -> EV(3) -> Shutter(0)
+            #    dispatches to Panasonic's native 0x4022ff95 (TV=14, AV=12, EV=4) & ISO steppers!
+            def assert_dial_hw(edge: int, expected_stop: str, expected_a0: int | None = None, expected_a1: int | None = None) -> None:
                 step = mach.press_live_edge(edge)
-                self.assertEqual(step["am33_stop"], "stock_live_dispatch", hex(edge))
-                self.assertEqual(step["shell_active"], 2, hex(edge))
+                self.assertEqual(step["am33_stop"], expected_stop, f"edge={edge:#x}")
+                self.assertEqual(step["shell_active"], 2)
+                if expected_a0 is not None:
+                    self.assertEqual(int(step["am33_regs"][REG_A0], 16), expected_a0)
+                if expected_a1 is not None:
+                    self.assertEqual(int(step["am33_regs"][REG_A1], 16), expected_a1 & 0xFFFFFFFF)
+
+            # Focus 0 (Shutter): Up/Dial CW -> 0x4022ff95(a0=14, a1=+1), Down/Dial CCW -> a1=-1
+            assert_dial_hw(0x08000000, "hw_dial_dispatch", expected_a0=14, expected_a1=1)
+            assert_dial_hw(0x00000008, "hw_dial_dispatch", expected_a0=14, expected_a1=-1)
+
+            # Focus 1 (Aperture): D-pad Right -> ARM publishes mbox[12]=1 -> 0x4022ff95(a0=12)
+            r1 = mach.press_gpio("right")
+            self.assertEqual(r1["am33_stop"], "swallowed_by_gm_storm1")
+            assert_dial_hw(0x00000004, "hw_dial_dispatch", expected_a0=12, expected_a1=1)
+
+            # Focus 2 (ISO): D-pad Right -> ARM publishes mbox[12]=2 -> 0x4014d9b4 / 0x4014d972
+            mach.press_gpio("right")
+            assert_dial_hw(0x08000000, "hw_iso_next")
+            assert_dial_hw(0x04000000, "hw_iso_prev")
+
+            # Focus 3 (EV Comp): D-pad Right -> ARM publishes mbox[12]=3 -> 0x4022ff95(a0=4)
+            mach.press_gpio("right")
+            assert_dial_hw(0x04000000, "hw_dial_dispatch", expected_a0=4, expected_a1=-1)
+
+            # Wrap back to Focus 0 (Shutter)!
+            mach.press_gpio("right")
+            assert_dial_hw(0x08000000, "hw_dial_dispatch", expected_a0=14, expected_a1=1)
 
             # 3. DISP. cycles Full -> Minimal -> Clean -> Full (no stock in cycle).
             minimal = mach.press_gpio("disp")
@@ -1064,18 +1088,14 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(wrapped_full["shell_active"], 2, "4th DISP. wraps cleanly back to Full HUD")
             self.assertGreater(wrapped_full["arm_drawn"], 10000, "Wrapped Full HUD must render")
 
-            # 4. D-pad stays inside GM-STORM1 HUD (never opens stock WB/AF/Drive!).
+            # 4. D-pad Left/Right routes to menu_decoder on Entry 3 & visibly updates HUD highlight!
             fb_before_dpad = mach.read_osd_fb()
-            for btn in ("right", "up", "left", "down"):
-                step = mach.press_gpio(btn)
-                self.assertEqual(step["am33_stop"], "swallowed_by_gm_storm1", btn)
-                self.assertEqual(step["shell_active"], 2, f"{btn} must keep HUD active")
-                self.assertGreater(step["arm_drawn"], 0, f"{btn} must redraw HUD highlight")
-            self.assertNotEqual(mach.read_osd_fb(), fb_before_dpad, "D-pad must visibly update HUD")
-            for edge in (0x01, 0x02, 0x04, 0x08):
+            for edge in (0x01, 0x02):
                 step = mach.press_live_edge(edge)
                 self.assertEqual(step["am33_stop"], "menu_decoder", hex(edge))
-                self.assertEqual(step["shell_active"], 2, f"D-pad edge {edge:#x} must stay in HUD")
+                self.assertEqual(step["shell_active"], 2)
+            mach.press_gpio("right")
+            self.assertNotEqual(mach.read_osd_fb(), fb_before_dpad, "D-pad Right must visibly move HUD highlight")
 
             # 5. MENU/SET yields to stock on both raw-key (0x4014e707) and live-edge (0x40212957) paths.
             step_set = mach.press_gpio("set")
@@ -1097,6 +1117,130 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(step["am33_stop"], "swallowed_by_gm_storm1")
             self.assertEqual(step["shell_active"], 1)
 
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_p0_live_ae_ev_telemetry_roundtrip_and_eshutter_dma_cap_cosim(self) -> None:
+        """P0 validation without hardware flash:
+        1. Real AM33-2 Stage 3b bridge (`0x40830000`) mirrors live MN103 TV/AV/SV/EV globals
+           (`0x70267f84..88`, `0x70102afa`) into `0xB31FEC68..74` -> ARM `stage6_poll_step()`
+           decodes and visibly redraws the HUD on every single parameter change (TV, AV, SV, EV).
+        2. Tracked `assets/audio/codHitmarker.wav` resamples to 32 kHz / <= 6,656 B (stock DMA max)."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            mach.photo_style = 1
+            mach.publish_osd_descriptor()
+            self.assertEqual(mach.press_gpio("disp")["shell_active"], 2)
+
+            snapshots: list[bytes] = []
+            for tv, av, sv, ev in (
+                (0x0600, 0x0300, 0x0600, 15),  # 1/60, f/2.8, ISO 200, EV 0.0
+                (0x0800, 0x0300, 0x0600, 15),  # TV changed -> 1/250
+                (0x0800, 0x0500, 0x0600, 15),  # AV changed -> f/5.6
+                (0x0800, 0x0500, 0x0800, 15),  # SV changed -> ISO 800
+                (0x0800, 0x0500, 0x0800, 18),  # EV changed -> +1.0 EV
+            ):
+                ae = mach.publish_ae_telemetry(tv_apex=tv, av_apex=av, sv_apex=sv, ev_raw=ev)
+                self.assertEqual(ae["ev_encoded"], ev + 1)
+                mach.advance_idle_ticks(8)
+                fb = mach.read_osd_fb()
+                if snapshots:
+                    self.assertNotEqual(
+                        fb,
+                        snapshots[-1],
+                        f"HUD framebuffer did not visibly update for TV={tv:#x} AV={av:#x} SV={sv:#x} EV={ev}",
+                    )
+                snapshots.append(fb)
+
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+        wav_path = ROOT / "assets" / "audio" / "codHitmarker.wav"
+        pcm = mn103_bridge.resample_wav_to_gm1_pcm(str(wav_path))
+        self.assertEqual(len(pcm), mn103_bridge.MN103_ESHUTTER_DMA_MAX_BYTES)
+        self.assertLessEqual(len(pcm), 6700)
+        samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+        self.assertGreater(max(abs(s) for s in samples), 5000, "Resampled PCM must have strong hitmarker peak")
+
+    def test_p3_startup_splash_gate_and_instant_dismiss_cosim(self) -> None:
+        """P3 validation: splash (`shell_active == 3`) gates stock draw/swap/flip cleanly AFTER
+        cold-boot AVIO init (`shell_active == 0`), and `DISP.` / `Q.MENU` instantly dismiss it."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            idle0 = mach.tick_vsync_idle()
+            self.assertEqual(idle0["draw_stop"], "stock_draw")
+            self.assertEqual(idle0["swap_stop"], "stock_swap")
+
+            mach.mu.mem_write(0x331FECC0, struct.pack("<I", 3))
+            mach.cache.mark_mn103_write(0x331FECC0, 4)
+            idle3 = mach.tick_vsync_idle()
+            self.assertEqual(idle3["draw_stop"], "suppressed")
+            self.assertEqual(idle3["swap_stop"], "suppressed")
+
+            step_disp = mach.press_live_edge(0x40)
+            self.assertEqual(step_disp["am33_stop"], "swallowed_by_gm_storm1")
+            self.assertEqual(step_disp["shell_active"], 2)
+
+            mach.mu.mem_write(0x331FECC0, struct.pack("<I", 3))
+            mach.cache.mark_mn103_write(0x331FECC0, 4)
+            step_q = mach.press_live_edge(0x80)
+            self.assertEqual(step_q["am33_stop"], "swallowed_by_gm_storm1")
+            self.assertEqual(step_q["shell_active"], 1)
+
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_p6_p7_all_6_styles_fx_glitch_editor_and_fuzz_playback_escape_cosim(self) -> None:
+        """P6 + P7 validation:
+        - All 6 Photo Styles (1..6) publish distinct 2,284 B 9x9x9 ISP LUT banks.
+        - Full interactive FX & Glitch Rack editor navigation renders cleanly with 0 cache violations.
+        - Rapid button-mashing followed by Playback (0x08) ALWAYS escapes cleanly to shell_active=0."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            bank_hashes = {mach.read_isp_bank(i) for i in range(6)}
+            self.assertEqual(len(bank_hashes), 6, "All 6 built-in ISP LUT banks must be distinct")
+
+            self.assertEqual(mach.press_gpio("qmenu")["shell_active"], 1)
+            self.assertEqual(mach.press_gpio("set")["shell_active"], 1)
+            self.assertEqual(mach.press_gpio("right")["shell_active"], 1)
+            for _ in range(6):
+                step = mach.press_gpio("down")
+                self.assertEqual(step["shell_active"], 1)
+                self.assertGreater(step["arm_drawn"], 10000)
+            self.assertEqual(mach.press_gpio("set")["shell_active"], 1)
+            self.assertGreater(mach.press_gpio("dial_cw")["arm_drawn"], 10000)
+            self.assertEqual(mach.press_gpio("qmenu")["shell_active"], 1)
+
+            for btn in ("down", "up", "dial_cw", "dial_ccw", "left", "right", "qmenu", "disp", "right", "right"):
+                mach.press_gpio(btn)
+            esc = mach.press_raw_key(mn103_bridge.MN103_LUMIX_KEY_PLAY)
+            self.assertEqual(esc["am33_stop"], "stock_passthrough")
+            self.assertEqual(esc["shell_active"], 0, "Playback (0x08) must ALWAYS escape to stock!")
+            self.assertEqual(mach.read_osd_fb(), bytes(mach.h * mach.stride), "OSD must clear on escape")
+            idle = mach.tick_vsync_idle()
+            self.assertEqual(idle["draw_stop"], "stock_draw")
+            self.assertEqual(idle["swap_stop"], "stock_swap")
             self.assertEqual(mach.cache.violations, [])
         finally:
             mach.close()

@@ -348,6 +348,9 @@ def encode_mn103_stage3b_photo_style_bridge(
     emit(b"\xf8\x11\x08")                                               # mov d0, (8, a1)  [0xB31FEC6C]
     emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))                   # movhu (0x70264f00), d0 [lens AV]
     emit(b"\xf8\x11\x0c")                                               # mov d0, (12, a1) [0xB31FEC70]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))                   # movbu (0x70102afa), d0 [EV 0..30]
+    emit(b"\x28\x01")                                                   # add 1, d0        [1..31, 16=0.0EV]
+    emit(b"\xf8\x11\x10")                                               # mov d0, (16, a1) [0xB31FEC74]
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))                   # movbu (0x70101252), d0
     emit(b"\x61")                                                       # mov d0, (a1)     [0xB31FEC64]
     for style_idx in range(1, 6):
@@ -1063,7 +1066,18 @@ MN103_LIVE_KEYS_SITE = 0x40212957    # stock: cd 5e 0b f0 2c (`call 0x402134b5,[
 MN103_LIVE_KEYS_RETURN = 0x4021295C
 MN103_LIVE_KEYS_TARGET = 0x402134B5  # stock Live View shooting button dispatcher
 MN103_MENU_KEYS_TARGET = 0x4021566C  # stock Menu button dispatcher (feeds 0x4014e707)
-MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ring[8], probe_magic]
+MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ring[8], probe_magic, hud_focus]
+MN103_STAGE6_HUD_FOCUS_ADDR = MN103_STAGE6_INPUT_MBOX + 48  # 0xB31FECF0: 0=Shutter, 1=Aperture, 2=ISO, 3=EV
+# Verified Panasonic DMC-GM1 v1.1 hardware exposure setters (00_program.decoded.bin):
+MN103_HW_DIAL_DISPATCH = 0x4022FF95   # (d0=mode, d1=submode, a0=target{14=TV,12=AV,4=EV}, a1=delta)
+MN103_HW_ISO_NEXT = 0x4014D9B4        # (d0=cur_iso_idx, a0=0x708f3a68, d1=1) -> next valid ISO idx
+MN103_HW_ISO_PREV = 0x4014D972        # (d0=cur_iso_idx, a0=0x708f3a68, d1=1) -> prev valid ISO idx
+MN103_HW_ISO_COMMIT = 0x4020E36E      # (d0=iso_idx) -> writes 0x7000d570/0x70102b1c & sets dirty flag
+MN103_HW_AE_FLUSH = 0x4020AC23        # flushes dirty exposure/ISO flags to 02_program2 (0x7bc7c69c)
+MN103_HW_MODE_ADDR = 0x70101224
+MN103_HW_SUBMODE_ADDR = 0x70101225
+MN103_HW_ISO_IDX_ADDR = 0x70102B1C
+MN103_HW_ISO_LIST_ADDR = 0x708F3A68
 MN103_LUMIX_KEY_DISP = 0x0A           # Silicon-verified GM1 Q.MENU/Return key at 0x4014e707 (`bit 0x80`)
 MN103_LUMIX_KEY_QMENU_PHYS = 0x25     # Silicon-verified GM1 physical Q.MENU key at 0x40215a0c (`bit 0x02000000`)
 MN103_LUMIX_KEY_DISP_HUD = 0x09       # Silicon-verified GM1 DISP. button at 0x4014e707 (`bit 0x40`, Live View HUD)
@@ -1188,13 +1202,28 @@ def encode_mn103_stage6_input_hook(
     label("live_chk_hud_keys")
     emit(b"\xa5\x02")                                          # cmp 2, d1         [shell_active == 2?]
     emit_br8(0xC9, "live_pass")                                # bne live_pass
-    # In Live View HUD, D-pad (0x01..0x08) routes to GM-STORM1 (never stock WB/AF/Drive!).
-    emit(bytes([0xF8, 0xEC, MN103_HUD_DPAD_EDGE_MASK]))        # btst 0x0F, d0
+    # In Live View HUD (`shell_active == 2`):
+    # - D-pad Left/Right (0x01 | 0x02): route to ARM to cycle Shutter/Aperture/ISO/EV highlight
+    emit(b"\xf8\xec\x03")                                      # btst 0x03, d0
     emit_br8(0xC9, "live_route_menu")                          # bne live_route_menu
+    # - D-pad Up (0x04) or Rear Dial CW (0x08000000): step selected hardware exposure parameter +1
+    emit(b"\xfc\xec" + struct.pack("<I", 0x08000004))          # btst 0x08000004, d0
+    emit_br8(0xC8, "live_chk_hud_dec")                         # beq live_chk_hud_dec
+    emit(b"\x80\x01")                                          # mov 1, d0         [delta = +1]
+    emit_call_local("stage6_hud_adjust_hw")
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_chk_hud_dec")
+    # - D-pad Down (0x08) or Rear Dial CCW (0x04000000): step selected hardware exposure parameter -1
+    emit(b"\xfc\xec" + struct.pack("<I", 0x04000008))          # btst 0x04000008, d0
+    emit_br8(0xC8, "live_chk_hud_menu")                        # beq live_chk_hud_menu
+    emit(b"\x80\xff")                                          # mov -1, d0        [delta = -1]
+    emit_call_local("stage6_hud_adjust_hw")
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_chk_hud_menu")
     if MN103_HUD_YIELD_TO_STOCK:
-        # MENU/SET (0x10) yields shell_active=0 so stock Settings menu opens visibly.
+        # - MENU/SET (0x10) yields shell_active=0 so stock Settings menu opens visibly.
         emit(bytes([0xF8, 0xEC, MN103_HUD_YIELD_EDGE_MASK]))   # btst 0x10, d0
-        emit_br8(0xC8, "live_pass")                            # beq live_pass     (Rear Dial stays in HUD!)
+        emit_br8(0xC8, "live_pass")                            # beq live_pass
         emit(b"\x00\x61")                                      # clr d0; mov d0, (a1) [shell_active = 0]
     emit_br8(0xCA, "live_pass")                                # bra live_pass
     label("live_swallow")
@@ -1338,6 +1367,48 @@ def encode_mn103_stage6_input_hook(
     emit(b"\x00")                                                   # clr d0 (pass-through)
     emit(b"\xdf\x00\x00")                                           # ret [], 0
 
+    # Helper: stage6_hud_adjust_hw(d0 = signed delta +1 / -1)
+    # Reads ARM-published HUD focus at 0xB31FECF0 (0=Shutter, 1=Aperture, 2=ISO, 3=EV Comp) and
+    # invokes Panasonic's native hardware exposure/ISO steppers in-place (zero stock popups!).
+    label("stage6_hud_adjust_hw")
+    emit(b"\x82")                                                   # mov d0, d2 (save delta; saved by Entry 3 movm)
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_HUD_FOCUS_ADDR))  # mov 0xB31FECF0, a1
+    emit(b"\x71")                                                   # mov (a1), d0 [hud_focus]
+    emit(b"\xa0\x02")                                               # cmp 2, d0 (ISO?)
+    emit_br8(0xC8, "hw_adj_iso")                                    # beq hw_adj_iso
+    emit(b"\xa0\x01")                                               # cmp 1, d0 (Aperture?)
+    emit_br8(0xC8, "hw_adj_av")                                     # beq hw_adj_av
+    emit(b"\xa0\x03")                                               # cmp 3, d0 (EV Comp?)
+    emit_br8(0xC8, "hw_adj_ev")                                     # beq hw_adj_ev
+    emit(b"\x90\x0e")                                               # mov 14, a0 (Shutter TV)
+    emit_br8(0xCA, "hw_adj_dial")                                   # bra hw_adj_dial
+    label("hw_adj_av")
+    emit(b"\x90\x0c")                                               # mov 12, a0 (Aperture AV)
+    emit_br8(0xCA, "hw_adj_dial")                                   # bra hw_adj_dial
+    label("hw_adj_ev")
+    emit(b"\x90\x04")                                               # mov 4, a0  (EV Comp)
+    label("hw_adj_dial")
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
+    emit(b"\xfc\xa9" + struct.pack("<I", MN103_HW_SUBMODE_ADDR))    # movbu (0x70101225), d1 [submode]
+    emit(b"\xf1\xe9")                                               # mov d2, a1 [delta]
+    emit(_call_rel32(pc(), MN103_HW_DIAL_DISPATCH, 0xF0, 20))       # call 0x4022ff95,[d2,d3,a2,a3],20
+    emit(b"\xdf\x00\x00")                                           # ret [], 0
+    label("hw_adj_iso")
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_ISO_IDX_ADDR))    # movbu (0x70102b1c), d0 [cur iso idx]
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_HW_ISO_LIST_ADDR))   # mov 0x708f3a68, a0 [iso option list]
+    emit(b"\x85\x01")                                               # mov 1, d1 [step = 1]
+    emit(b"\xaa\x00")                                               # cmp 0, d2 (delta < 0?)
+    emit_br8(0xC0, "hw_iso_dec")                                    # blt hw_iso_dec
+    emit(_call_rel32(pc(), MN103_HW_ISO_NEXT, 0xF0, 20))            # call 0x4014d9b4,[d2,d3,a2,a3],20
+    emit_br8(0xCA, "hw_iso_commit")                                 # bra hw_iso_commit
+    label("hw_iso_dec")
+    emit(_call_rel32(pc(), MN103_HW_ISO_PREV, 0xE0, 16))            # call 0x4014d972,[d2,d3,a2],16
+    label("hw_iso_commit")
+    emit(b"\xfc\x82" + struct.pack("<I", MN103_HW_ISO_IDX_ADDR))    # movbu d0, (0x70102b1c)
+    emit(_call_rel32(pc(), MN103_HW_ISO_COMMIT, 0x80, 8))           # call 0x4020e36e,[d2],8
+    emit(_call_rel32(pc(), MN103_HW_AE_FLUSH, 0x80, 8))             # call 0x4020ac23,[d2],8
+    emit(b"\xdf\x00\x00")                                           # ret [], 0
+
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off
         if not (-128 <= disp <= 127):
@@ -1428,6 +1499,9 @@ MN103_ESHUTTER_PCM_ROM_OFF = MN103_AUDIO_BANK_ROM_BASE + (
     MN103_ESHUTTER_PCM_RAM_ADDR - MN103_AUDIO_BANK_RAM_BASE
 )  # 0x5FA9FC
 MN103_ESHUTTER_PCM_MAX_BYTES = 28672  # full 0x709386d0..0x7093f6d0 bank
+# Stock sound table max is 6,700 B (`sound_id=22`); cap at 6,656 B (64-byte aligned, 104.0 ms @ 32 kHz)
+# so the GM1 audio DMA buffer never rejects oversized clips (9,024 B fell back to stock on silicon).
+MN103_ESHUTTER_DMA_MAX_BYTES = 6656
 MN103_ESHUTTER_SAMPLE_RATE = 32000    # 64,000 B/s (32 kHz 16-bit mono PCM — silicon-verified!)
 
 # (sound_id, len_imm16_vma, stock_len_u16, ptr_imm32_vma, stock_ptr_u32)
@@ -1447,7 +1521,7 @@ MN103_ESHUTTER_TABLE_PATCHES: tuple[tuple[int, int, int, int, int], ...] = (
 def resample_wav_to_gm1_pcm(
     wav_path: str | bytes,
     target_rate: int = MN103_ESHUTTER_SAMPLE_RATE,
-    max_bytes: int = MN103_ESHUTTER_PCM_MAX_BYTES,
+    max_bytes: int = MN103_ESHUTTER_DMA_MAX_BYTES,
 ) -> bytes:
     """Load a 16-bit PCM WAV file, downmix to mono, trim leading silence, and linearly
     resample to `target_rate` Hz 16-bit signed little-endian mono PCM (64-byte aligned)."""

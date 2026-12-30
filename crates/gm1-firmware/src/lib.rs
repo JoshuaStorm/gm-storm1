@@ -251,7 +251,7 @@ struct FirmwareRuntime {
     #[cfg(target_os = "none")]
     stage6_hud_last_style: u32,
     #[cfg(target_os = "none")]
-    stage6_hud_last_ae: [u32; 3],
+    stage6_hud_last_ae: [u32; 4],
     #[cfg(target_os = "none")]
     stage6_last_seq: u32,
     #[cfg(target_os = "none")]
@@ -2693,20 +2693,23 @@ unsafe fn stage6_poll_step() -> u32 {
         let ae_tv_av = core::ptr::read_volatile(ae_ptr);
         let ae_sv = core::ptr::read_volatile(ae_ptr.add(1));
         let ae_lens_av = core::ptr::read_volatile(ae_ptr.add(2));
-        let ae_now = [ae_tv_av, ae_sv, ae_lens_av];
+        let ae_ev = core::ptr::read_volatile(ae_ptr.add(3));
+        let ae_now = [ae_tv_av, ae_sv, ae_lens_av, ae_ev];
         let ae_changed = ae_now != rt.stage6_hud_last_ae
-            && (ae_tv_av != 0 || ae_sv != 0 || ae_lens_av != 0)
+            && (ae_tv_av != 0 || ae_sv != 0 || ae_lens_av != 0 || ae_ev != 0)
             && (rt.stage6_redraw_tick & 0x07) == 0;
         rt.stage6_redraw_tick = rt.stage6_redraw_tick.wrapping_add(1);
         let mut full_clear =
             !rt.stage6_hud_drawn || rt.stage6_was_open || rt.stage6_hud_last_style != photo_style;
         let mut hud_key_handled = false;
         let mut exit_to_stock = false;
+        let mut publish_focus = false;
         if full_clear {
             rt.stage6_last_seq = key_seq;
             if !rt.stage6_hud_drawn {
-                // Fresh HUD entry: the HUD has no exposure cursor, so never inherit one.
+                // Fresh HUD entry: start on Shutter (None) and publish focus=0 to MN103.
                 rt.ui.direct_focus = gm1_ui_core::DirectControlFocus::None;
+                publish_focus = true;
             }
         } else if key_seq != rt.stage6_last_seq {
             let pending = key_seq.wrapping_sub(rt.stage6_last_seq).min(8);
@@ -2738,12 +2741,14 @@ unsafe fn stage6_poll_step() -> u32 {
                             .ui
                             .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
                         hud_key_handled = true;
+                        publish_focus = true;
                     }
                     4 => {
                         let _ = rt
                             .ui
                             .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
                         hud_key_handled = true;
+                        publish_focus = true;
                     }
                     5 => {
                         let _ = rt
@@ -2760,6 +2765,10 @@ unsafe fn stage6_poll_step() -> u32 {
                     _ => {}
                 }
             }
+        }
+        if publish_focus {
+            core::ptr::write_volatile(mbox.add(12), stage6_hud::focus_to_mbox(rt.ui.direct_focus));
+            flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
         }
         if exit_to_stock {
             core::ptr::write_volatile(mbox, 0);
@@ -2804,6 +2813,9 @@ unsafe fn stage6_poll_step() -> u32 {
                 }
                 if let Some(iso) = stage6_hud::iso(sv_raw) {
                     rt.ui.exposure.iso = iso;
+                }
+                if let Some(ev) = stage6_hud::ev_thirds(ae_ev) {
+                    rt.ui.exposure.ev_thirds = ev;
                 }
             }
             rt.ui.shell_mode = ShellMode::CustomShellActive;
