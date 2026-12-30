@@ -1070,14 +1070,10 @@ MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code
 MN103_STAGE6_HUD_FOCUS_ADDR = MN103_STAGE6_INPUT_MBOX + 48  # 0xB31FECF0: 0=Shutter, 1=Aperture, 2=ISO, 3=EV
 # Verified Panasonic DMC-GM1 v1.1 hardware exposure setters (00_program.decoded.bin):
 MN103_HW_DIAL_DISPATCH = 0x4022FF95   # (d0=mode, d1=submode, a0=target{14=TV,12=AV,4=EV}, a1=delta)
-MN103_HW_ISO_NEXT = 0x4014D9B4        # (d0=cur_iso_idx, a0=0x708f3a68, d1=1) -> next valid ISO idx
-MN103_HW_ISO_PREV = 0x4014D972        # (d0=cur_iso_idx, a0=0x708f3a68, d1=1) -> prev valid ISO idx
-MN103_HW_ISO_COMMIT = 0x4020E36E      # (d0=iso_idx) -> writes 0x7000d570/0x70102b1c & sets dirty flag
+MN103_HW_ISO_STEP = 0x402309F0        # (d0=delta{+1=up,-1=down}) -> populates 0x708f3a68 via 0x400e1cdb, steps & calls 0x4020e36e
 MN103_HW_AE_FLUSH = 0x4020AC23        # flushes dirty exposure/ISO flags to 02_program2 (0x7bc7c69c)
 MN103_HW_MODE_ADDR = 0x70101224
 MN103_HW_SUBMODE_ADDR = 0x70101225
-MN103_HW_ISO_IDX_ADDR = 0x70102B1C
-MN103_HW_ISO_LIST_ADDR = 0x708F3A68
 MN103_LUMIX_KEY_DISP = 0x0A           # Silicon-verified GM1 Q.MENU/Return key at 0x4014e707 (`bit 0x80`)
 MN103_LUMIX_KEY_QMENU_PHYS = 0x25     # Silicon-verified GM1 physical Q.MENU key at 0x40215a0c (`bit 0x02000000`)
 MN103_LUMIX_KEY_DISP_HUD = 0x09       # Silicon-verified GM1 DISP. button at 0x4014e707 (`bit 0x40`, Live View HUD)
@@ -1179,11 +1175,15 @@ def encode_mn103_stage6_input_hook(
     #   before passing to stock `0x402134b5` so stock MENU/D-pad pickers are visible!
     # - Otherwise (including Shutter Half/Full and Rear Dial): replay stock `0x402134b5`!
     emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a1
+    emit(b"\x75")                                              # mov (a1), d1      [shell_active]
+    emit(b"\xa5\x02")                                          # cmp 2, d1         [HUD active?]
+    emit_br8(0xC9, "live_chk_edge")                            # bne live_chk_edge
+    emit_call_local("mirror_hud_ae")                           # mirror live TV/AV/SV/EV @ 60 fps (preserves a0, d1)
+    label("live_chk_edge")
     emit(b"\xf8\x00\x04")                                      # mov (4, a0), d0   [edge bitmask]
     emit(b"\xa0\x00")                                          # cmp 0, d0
     emit_br8(0xC8, "live_pass")                                # beq live_pass     (shutter/empty -> stock!)
-    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a1
-    emit(b"\x75")                                              # mov (a1), d1      [shell_active]
     emit(b"\xa5\x01")                                          # cmp 1, d1
     emit_br8(0xC8, "live_route_menu")                          # beq live_route_menu
     # Shell closed (0), HUD (2), or Boot Splash (3): check Q.MENU (bit 0x80) and DISP. (bit 0x40).
@@ -1224,6 +1224,7 @@ def encode_mn103_stage6_input_hook(
         # - MENU/SET (0x10) yields shell_active=0 so stock Settings menu opens visibly.
         emit(bytes([0xF8, 0xEC, MN103_HUD_YIELD_EDGE_MASK]))   # btst 0x10, d0
         emit_br8(0xC8, "live_pass")                            # beq live_pass
+        emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a1
         emit(b"\x00\x61")                                      # clr d0; mov d0, (a1) [shell_active = 0]
     emit_br8(0xCA, "live_pass")                                # bra live_pass
     label("live_swallow")
@@ -1392,22 +1393,29 @@ def encode_mn103_stage6_input_hook(
     emit(b"\xfc\xa9" + struct.pack("<I", MN103_HW_SUBMODE_ADDR))    # movbu (0x70101225), d1 [submode]
     emit(b"\xf1\xe9")                                               # mov d2, a1 [delta]
     emit(_call_rel32(pc(), MN103_HW_DIAL_DISPATCH, 0xF0, 20))       # call 0x4022ff95,[d2,d3,a2,a3],20
+    emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
     emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
     label("hw_adj_iso")
-    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_ISO_IDX_ADDR))    # movbu (0x70102b1c), d0 [cur iso idx]
-    emit(b"\xfc\xdc" + struct.pack("<I", MN103_HW_ISO_LIST_ADDR))   # mov 0x708f3a68, a0 [iso option list]
-    emit(b"\x85\x01")                                               # mov 1, d1 [step = 1]
-    emit(b"\xaa\x00")                                               # cmp 0, d2 (delta < 0?)
-    emit_br8(0xC0, "hw_iso_dec")                                    # blt hw_iso_dec
-    emit(_call_rel32(pc(), MN103_HW_ISO_NEXT, 0xF0, 20))            # call 0x4014d9b4,[d2,d3,a2,a3],20
-    emit_br8(0xCA, "hw_iso_commit")                                 # bra hw_iso_commit
-    label("hw_iso_dec")
-    emit(_call_rel32(pc(), MN103_HW_ISO_PREV, 0xE0, 16))            # call 0x4014d972,[d2,d3,a2],16
-    label("hw_iso_commit")
-    emit(b"\xfc\x82" + struct.pack("<I", MN103_HW_ISO_IDX_ADDR))    # movbu d0, (0x70102b1c)
-    emit(_call_rel32(pc(), MN103_HW_ISO_COMMIT, 0x80, 8))           # call 0x4020e36e,[d2],8
+    emit(b"\x88")                                                   # mov d2, d0 [delta +1/-1]
+    emit(_call_rel32(pc(), MN103_HW_ISO_STEP, 0x80, 8))             # call 0x402309f0,[d2],8 (init list + step + commit!)
     emit(_call_rel32(pc(), MN103_HW_AE_FLUSH, 0x80, 8))             # call 0x4020ac23,[d2],8
+    emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
     emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
+
+    # Leaf helper: mirror_hud_ae() — copies live TV/AV/SV/lens_AV/EV to 0xB31FEC68..0xB31FEC74.
+    # Clobbers ONLY d0 and a1 (preserves a0, d1, d2, d3, a2, a3).
+    label("mirror_hud_ae")
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
+    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))               # mov (0x70267f84), d0 [TV|AV]
+    emit(b"\xf8\x11\x04")                                           # mov d0, (4, a1)  [0xB31FEC68]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))               # movhu (0x70267f88), d0 [SV]
+    emit(b"\xf8\x11\x08")                                           # mov d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))               # movhu (0x70264f00), d0 [lens AV]
+    emit(b"\xf8\x11\x0c")                                           # mov d0, (12, a1) [0xB31FEC70]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))               # movbu (0x70102afa), d0 [EV 0..30]
+    emit(b"\x28\x01")                                               # add 1, d0        [1..31, 16=0.0EV]
+    emit(b"\xf8\x11\x10")                                           # mov d0, (16, a1) [0xB31FEC74]
+    emit(b"\xdf\x00\x00")                                           # ret [], 0
 
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off
@@ -1488,10 +1496,14 @@ def encode_mn103_router_probe(
     return bytes(buf)
 
 
-# Stage 6 Electronic Shutter custom sound replacement (32 kHz 16-bit signed LE mono PCM)
-# Silicon-verified 2026-12-29: 16 kHz PCM played at 2x speed on physical GM1 -> DAC clock is 32 kHz mono.
-# Stock boot `.data` copy (`0x400030ce`) copies `0x405f2e1c..0x406019fc` -> `0x70930af0..0x7093f6d0`.
-# All 9 electronic shutter sound IDs (`14..22`) live contiguously at `0x709386d0..0x7093f6d0` (28,672 B).
+# Stage 6 Electronic Shutter custom sound replacement (16 kHz 16-bit signed LE STEREO PCM)
+# Silicon + stock beepB (`0x70935cf0`) verified 2026-12-30:
+# - GM1 DAC plays 16 kHz 16-bit LE STEREO interleaved (`L, R`, 4 B/frame = 64,000 B/s; stock beepB
+#   has 100.0% `L == R` at 3.2 kHz tone -> 16 kHz stereo, which is why 16 kHz mono played 2x fast!).
+# - Stock beepA/beepB both prepend 640 stereo frames (2,560 B = 40.0 ms) of leading silence so the
+#   GM1 speaker amp finishes unmuting before the transient starts.
+# - Stock boot `.data` copy (`0x400030ce`) copies `0x405f2e1c..0x406019fc` -> `0x70930af0..0x7093f6d0`.
+# - All 9 electronic shutter sound IDs (`14..22`) live contiguously at `0x709386d0..0x7093f6d0` (28,672 B).
 MN103_AUDIO_BANK_ROM_BASE = 0x5F2E1C
 MN103_AUDIO_BANK_RAM_BASE = 0x70930AF0
 MN103_ESHUTTER_PCM_RAM_ADDR = 0x709386D0
@@ -1499,10 +1511,12 @@ MN103_ESHUTTER_PCM_ROM_OFF = MN103_AUDIO_BANK_ROM_BASE + (
     MN103_ESHUTTER_PCM_RAM_ADDR - MN103_AUDIO_BANK_RAM_BASE
 )  # 0x5FA9FC
 MN103_ESHUTTER_PCM_MAX_BYTES = 28672  # full 0x709386d0..0x7093f6d0 bank
-# Stock sound table max is 6,700 B (`sound_id=22`); cap at 6,656 B (64-byte aligned, 104.0 ms @ 32 kHz)
+# Stock sound table max is 6,700 B (`sound_id=22`); cap at 6,656 B (64-byte aligned, 104.0 ms @ 16 kHz stereo)
 # so the GM1 audio DMA buffer never rejects oversized clips (9,024 B fell back to stock on silicon).
 MN103_ESHUTTER_DMA_MAX_BYTES = 6656
-MN103_ESHUTTER_SAMPLE_RATE = 32000    # 64,000 B/s (32 kHz 16-bit mono PCM — silicon-verified!)
+MN103_ESHUTTER_SAMPLE_RATE = 16000    # 16 kHz stereo (4 B/frame = 64,000 B/s — verified from stock beepB!)
+MN103_ESHUTTER_CHANNELS = 2           # dual-mono interleaved (L == R) for zero speaker cancellation
+MN103_ESHUTTER_PREROLL_FRAMES = 640   # 40.0 ms (2,560 B) amp wake-up silence matching stock beepA/beepB
 
 # (sound_id, len_imm16_vma, stock_len_u16, ptr_imm32_vma, stock_ptr_u32)
 MN103_ESHUTTER_TABLE_PATCHES: tuple[tuple[int, int, int, int, int], ...] = (
@@ -1522,9 +1536,12 @@ def resample_wav_to_gm1_pcm(
     wav_path: str | bytes,
     target_rate: int = MN103_ESHUTTER_SAMPLE_RATE,
     max_bytes: int = MN103_ESHUTTER_DMA_MAX_BYTES,
+    preroll_frames: int = MN103_ESHUTTER_PREROLL_FRAMES,
 ) -> bytes:
-    """Load a 16-bit PCM WAV file, downmix to mono, trim leading silence, and linearly
-    resample to `target_rate` Hz 16-bit signed little-endian mono PCM (64-byte aligned)."""
+    """Load a 16-bit PCM WAV file, downmix to mono, apply 3-tap anti-alias smoothing when
+    downsampling, trim leading silence, prepend `preroll_frames` of speaker-amp wake-up silence
+    (matching stock beepA/beepB's 40 ms pre-roll), and emit `target_rate` Hz 16-bit signed LE
+    stereo dual-mono (`L == R`, 4 B/frame, 64-byte aligned)."""
     import wave
 
     with wave.open(str(wav_path), "rb") as wf:
@@ -1542,23 +1559,35 @@ def resample_wav_to_gm1_pcm(
     else:
         mono = [sum(interleaved[i * ch : (i + 1) * ch]) // ch for i in range(nf)]
 
-    # Trim leading silence (keep 16 samples ~0.36ms pre-roll for crisp transient attack)
+    # Trim leading silence (keep 16 samples ~0.36ms pre-roll before transient attack)
     first_nz = next((i for i, x in enumerate(mono) if abs(x) > 500), 0)
     start = max(0, first_nz - 16)
     mono = mono[start:]
     if not mono:
         raise ValueError("WAV file contains no audio samples")
 
-    # Linear resample to target_rate (e.g. 16 kHz)
-    ratio = sr / float(target_rate)
-    max_samples = min(max_bytes, MN103_ESHUTTER_PCM_MAX_BYTES) // 2
-    out_n = min(int(len(mono) / ratio), max_samples)
-    # Round down to multiple of 32 samples (64 bytes) for clean DMA cache alignment
-    out_n = max(32, (out_n // 32) * 32)
+    # 3-tap [0.25, 0.5, 0.25] low-pass pre-filter when downsampling to prevent high-freq aliasing
+    if sr > target_rate and len(mono) >= 3:
+        filtered = [mono[0]]
+        for i in range(1, len(mono) - 1):
+            filtered.append((mono[i - 1] + 2 * mono[i] + mono[i + 1]) >> 2)
+        filtered.append(mono[-1])
+        mono = filtered
 
-    out = bytearray(out_n * 2)
+    # Linear resample to target_rate (16 kHz stereo, 4 bytes/frame = 64,000 B/s)
+    ratio = sr / float(target_rate)
+    max_frames = min(max_bytes, MN103_ESHUTTER_PCM_MAX_BYTES) // 4
+    preroll = min(max(0, preroll_frames), max(0, max_frames - 16))
+    avail_frames = max_frames - preroll
+    active_frames = min(int(len(mono) / ratio), avail_frames)
+    total_frames = preroll + active_frames
+    # Round down to multiple of 16 stereo frames (64 bytes) for clean DMA cache alignment
+    total_frames = max(16, (total_frames // 16) * 16)
+    active_frames = max(0, total_frames - preroll)
+
+    out = bytearray(total_frames * 4)  # pre-roll region is already zero-filled
     last_idx = len(mono) - 1
-    for i in range(out_n):
+    for i in range(active_frames):
         pos = i * ratio
         idx = int(pos)
         frac = pos - idx
@@ -1570,13 +1599,14 @@ def resample_wav_to_gm1_pcm(
             s = 32767
         elif s < -32768:
             s = -32768
-        struct.pack_into("<h", out, i * 2, s)
+        # Dual-mono stereo (L == R) matching stock beepB (100% L == R)
+        struct.pack_into("<hh", out, (preroll + i) * 4, s, s)
     return bytes(out)
 
 
 def patch_eshutter_sound(prog_mut: bytearray, wav_path: str) -> dict[str, object]:
     """Replace all 9 stock electronic shutter sound entries (`sound_id = 14..22`) in
-    `00_program.decoded.bin` with resampled 16 kHz 16-bit LE mono PCM from `wav_path`."""
+    `00_program.decoded.bin` with resampled 16 kHz 16-bit LE stereo PCM from `wav_path`."""
     pcm = resample_wav_to_gm1_pcm(wav_path)
     pcm_len = len(pcm)
     if pcm_len > 32767 or pcm_len > MN103_ESHUTTER_PCM_MAX_BYTES:
@@ -1610,6 +1640,8 @@ def patch_eshutter_sound(prog_mut: bytearray, wav_path: str) -> dict[str, object
         "ram_addr": f"0x{MN103_ESHUTTER_PCM_RAM_ADDR:08x}",
         "rom_off": f"0x{rom_off:06x}",
         "pcm_bytes": pcm_len,
-        "duration_ms": round(pcm_len / (MN103_ESHUTTER_SAMPLE_RATE * 2) * 1000.0, 1),
+        "duration_ms": round(
+            pcm_len / (MN103_ESHUTTER_SAMPLE_RATE * MN103_ESHUTTER_CHANNELS * 2) * 1000.0, 1
+        ),
         "sound_ids": [e[0] for e in MN103_ESHUTTER_TABLE_PATCHES],
     }

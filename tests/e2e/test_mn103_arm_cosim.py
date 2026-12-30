@@ -1063,10 +1063,14 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(r1["am33_stop"], "swallowed_by_gm_storm1")
             assert_dial_hw(0x00000004, "hw_dial_dispatch", expected_a0=12, expected_a1=1)
 
-            # Focus 2 (ISO): D-pad Right -> ARM publishes mbox[12]=2 -> 0x4014d9b4 / 0x4014d972
+            # Focus 2 (ISO): D-pad Right -> ARM publishes mbox[12]=2 -> 0x402309f0(d0=+1/-1)
             mach.press_gpio("right")
-            assert_dial_hw(0x08000000, "hw_iso_next")
-            assert_dial_hw(0x04000000, "hw_iso_prev")
+            step_iso_up = mach.press_live_edge(0x08000000)
+            self.assertEqual(step_iso_up["am33_stop"], "hw_iso_step")
+            self.assertEqual(int(step_iso_up["am33_regs"][REG_D0], 16), 1)
+            step_iso_dn = mach.press_live_edge(0x04000000)
+            self.assertEqual(step_iso_dn["am33_stop"], "hw_iso_step")
+            self.assertEqual(int(step_iso_dn["am33_regs"][REG_D0], 16), 0xFFFFFFFF)
 
             # Focus 3 (EV Comp): D-pad Right -> ARM publishes mbox[12]=3 -> 0x4022ff95(a0=4)
             mach.press_gpio("right")
@@ -1260,9 +1264,7 @@ class TestMn103ArmCosim(unittest.TestCase):
         # Stub stock callees with their exact AM33-2 `ret` opcodes so full return path executes.
         for addr, ret_op in (
             (mn103_bridge.MN103_HW_DIAL_DISPATCH, b"\xdf\xf0\x14"),  # ret [d2,d3,a2,a3], 20
-            (mn103_bridge.MN103_HW_ISO_NEXT, b"\xdf\xf0\x14"),       # ret [d2,d3,a2,a3], 20
-            (mn103_bridge.MN103_HW_ISO_PREV, b"\xdf\xe0\x10"),       # ret [d2,d3,a2], 16
-            (mn103_bridge.MN103_HW_ISO_COMMIT, b"\xdf\x80\x08"),     # ret [d2], 8
+            (mn103_bridge.MN103_HW_ISO_STEP, b"\xdf\x80\x08"),       # ret [d2], 8
             (mn103_bridge.MN103_HW_AE_FLUSH, b"\xdf\x80\x08"),       # ret [d2], 8
         ):
             off = addr - 0x40000000
@@ -1305,6 +1307,135 @@ class TestMn103ArmCosim(unittest.TestCase):
                     0x700F0000,
                     f"Stack imbalance on return for focus={focus} edge={edge:#x}",
                 )
+
+    def test_stage6_hud_real_panasonic_exposure_setters_am33(self) -> None:
+        """Executes REAL Panasonic DMC-GM1 v1.1 `00_program.decoded.bin` + `.data` (`0x5AB54C..0x5F2D6C`)
+        through our `Entry 3 -> stage6_hud_adjust_hw -> 0x4022ff95 / 0x402309f0 -> mirror_hud_ae` path
+        on GNU AM33-2, proving all 4 HUD cells (Shutter, Aperture, ISO, EV Comp) mutate the real
+        hardware registers by ±1/3 stop, mirror live telemetry to `0xB31FEC68..0xB31FEC74`, and
+        return cleanly to `0x4021295c` with exact stack balance."""
+        prog_orig = PROG_BIN.read_bytes()[:0x880000]
+        data_sec = prog_orig[0x5AB54C:0x5F2D6C]
+        prog = bytearray(prog_orig)
+        s6 = mn103_bridge.encode_mn103_stage6_input_hook()
+        s6_off = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
+        prog[s6_off : s6_off + len(s6)] = s6
+        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_LIVE_KEYS_SITE,
+            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        )
+        # Stub ONLY leaf RTOS/IPC notification calls (keep all exposure/ISO stepping logic real!)
+        for addr, op in (
+            (0x4020AC23, b"\xdf\x80\x08"),  # AE IPC flush to 02_program2
+            (0x4020DBC5, b"\xdf\xf0\x38"),  # AE redraw/RTOS notify
+            (0x402262DC, b"\xdf\x80\x08"),  # stock UI dirty flag notify
+            (0x4022FDFC, b"\xdf\x00\x04"),  # stock popup timer
+            (0x4022FD8E, b"\xdf\x00\x04"),  # stock popup flag
+            (0x4020ACC7, b"\xdf\x00\x04"),  # TV/AV IPC flush
+            (0x40226C85, b"\xdf\x00\x04"),  # TV post-hook
+            (0x40232312, b"\xdf\x00\x04"),  # TV post-hook
+        ):
+            o = addr - 0x40000000
+            prog[o : o + len(op)] = op
+
+        with tempfile.TemporaryDirectory(prefix="gm1-am33-real-setters-") as td:
+            tmp = Path(td)
+            p1 = tmp / "prog.bin"
+            p1.write_bytes(prog)
+            ds = tmp / "data.bin"
+            ds.write_bytes(data_sec)
+            btn = 0x700F3000
+
+            def run_case(tag: str, focus: int, edge: int, extra_mem: dict[int, bytes]) -> tuple[dict, dict[str, bytes]]:
+                lines = [
+                    "MAP 0x40000000 0x00880000",
+                    f"LOAD 0x40000000 {p1}",
+                    "MAP 0x7BC00000 0x00360000",
+                    f"LOAD 0x7BC00000 {self.prog2_path}",
+                    "MAP 0x70000000 0x01000000",
+                    f"LOAD 0x708e9220 {ds}",
+                    "MAP 0xB31F0000 0x00010000",
+                ]
+                mem = {
+                    btn: struct.pack("<II", 0, edge),
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", 2),
+                    mn103_bridge.MN103_STAGE6_HUD_FOCUS_ADDR: struct.pack("<I", focus),
+                }
+                mem.update(extra_mem)
+                for addr, data in mem.items():
+                    lines.append(f"BYTES 0x{addr:08x} {data.hex()}")
+                lines.append(f"REG {REG_A0} 0x{btn:08x}")
+                lines.append(f"REG {REG_SP} 0x700f0000")
+                lines.append(f"REG {REG_PC} 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
+                lines.append(f"STOP 0x{mn103_bridge.MN103_LIVE_KEYS_RETURN:08x} returned_cleanly")
+                lines.append("MODE fast")
+                lines.append("BUDGET 20000")
+                lines.append("RUN")
+                dump_paths: dict[str, Path] = {}
+                for k, (addr, sz) in {
+                    "ev": (0x70102AFA, 4),
+                    "tv": (0x701012BE, 4),
+                    "av": (0x70102CE0, 4),
+                    "iso": (0x70102B1C, 4),
+                    "ae_mbox": (0xB31FEC68, 16),
+                }.items():
+                    dp = tmp / f"{tag}_{k}.bin"
+                    dump_paths[k] = dp
+                    lines.append(f"DUMP 0x{addr:08x} 0x{sz:x} {dp}")
+                proto = tmp / f"{tag}.txt"
+                proto.write_text("\n".join(lines) + "\n")
+                out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                res = json.loads(out.strip().splitlines()[-1])
+                self.assertEqual(res["stop"], "returned_cleanly", f"{tag}: {res}")
+                self.assertEqual(int(res["registers"][REG_SP], 16), 0x700F0000, f"{tag}: stack imbalance")
+                return res, {k: p.read_bytes() for k, p in dump_paths.items()}
+
+            # 1. Shutter TV +1 (1/125 = 1792 -> 1/160 = 1878, +1/3 stop)
+            _, d_tv = run_case("tv_up", 0, 0x08000000, {
+                0x70101224: bytes([4, 0]),
+                0x701012BE: struct.pack("<H", 1792),
+                0x70102CE2: struct.pack("<H", 1792),
+            })
+            self.assertEqual(struct.unpack("<H", d_tv["tv"][:2])[0], 1878)
+
+            # 2. Aperture AV +1 / -1 (f/4.0 = 1024 -> f/4.5 = 1110 / f/3.5 = 938)
+            av_base = {
+                0x70101224: bytes([3, 0]),
+                0x70902684: bytes([1, 0]),
+                0x70902688: struct.pack("<HH", 768, 2283),
+                0x709213F0: struct.pack("<HH", 2283, 768),
+                0x701012B8: struct.pack("<H", 1024),
+                0x70102CE0: struct.pack("<H", 1024),
+            }
+            _, d_av_up = run_case("av_up", 1, 0x08000000, av_base)
+            _, d_av_dn = run_case("av_dn", 1, 0x04000000, av_base)
+            self.assertEqual(struct.unpack("<H", d_av_up["av"][:2])[0], 1110)
+            self.assertEqual(struct.unpack("<H", d_av_dn["av"][:2])[0], 938)
+
+            # 3. ISO +1 / -1 via 0x402309f0 (ISO 400 idx=11 -> 500 idx=12 / 320 idx=10)
+            iso_base = {
+                0x70101224: bytes([3, 0]),
+                0x70102B1C: bytes([11]),
+                0x700FD4B0: struct.pack("<II", 1, 0),
+            }
+            _, d_iso_up = run_case("iso_up", 2, 0x08000000, iso_base)
+            _, d_iso_dn = run_case("iso_dn", 2, 0x04000000, iso_base)
+            self.assertEqual(d_iso_up["iso"][0], 12)
+            self.assertEqual(d_iso_dn["iso"][0], 10)
+
+            # 4. EV Comp +1 / -1 (15=0.0EV -> 16=+0.3EV / 14=-0.3EV) + immediate mirror_hud_ae writeback!
+            ev_base = {
+                0x70101224: bytes([3, 0]),
+                0x70102AFA: bytes([15]),
+                0x700FD48E: bytes([0x10]),
+            }
+            _, d_ev_up = run_case("ev_up", 3, 0x08000000, ev_base)
+            _, d_ev_dn = run_case("ev_dn", 3, 0x04000000, ev_base)
+            self.assertEqual(d_ev_up["ev"][0], 16)
+            self.assertEqual(struct.unpack("<4I", d_ev_up["ae_mbox"])[3], 17)
+            self.assertEqual(d_ev_dn["ev"][0], 14)
+            self.assertEqual(struct.unpack("<4I", d_ev_dn["ae_mbox"])[3], 15)
 
 
 if __name__ == "__main__":

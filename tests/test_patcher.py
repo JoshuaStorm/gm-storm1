@@ -685,7 +685,9 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "mov\td1,(a1)",
                 "bhi\t",
                 "call\t0x4022ff95,[d2,d3,a2,a3],20",
-                "call\t0x4020e36e,[d2],8",
+                "call\t0x402309f0,[d2],8",
+                "call\t0x4020ac23,[d2],8",
+                "ret\t[],4",
                 "ret\t[],0",
             ):
                 self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
@@ -702,9 +704,24 @@ class TestFirmwarePatcher(unittest.TestCase):
             f"Missing tracked e-shutter WAV asset: {build_fw.ESHUTTER_WAV}",
         )
         asset_pcm = mn103_bridge.resample_wav_to_gm1_pcm(str(build_fw.ESHUTTER_WAV))
-        self.assertGreater(len(asset_pcm), 3840, "32 kHz hitmarker should exceed old 16 kHz 3840 B cap")
+        self.assertGreater(len(asset_pcm), 3840, "16 kHz stereo + 40 ms pre-roll hitmarker should exceed old 3840 B cap")
         self.assertEqual(len(asset_pcm) % 64, 0)
         self.assertLessEqual(len(asset_pcm), mn103_bridge.MN103_ESHUTTER_DMA_MAX_BYTES)
+        samples = struct.unpack(f"<{len(asset_pcm) // 2}h", asset_pcm)
+        # 100% dual-mono stereo (L == R), matching stock beepB (0x70935cf0)
+        self.assertTrue(
+            all(samples[i] == samples[i + 1] for i in range(0, len(samples), 2)),
+            "GM1 e-shutter PCM must be dual-mono stereo (L == R)",
+        )
+        # 40.0 ms (640 stereo frames = 2,560 B) amp wake-up pre-roll, matching stock beepA/beepB
+        preroll_samples = mn103_bridge.MN103_ESHUTTER_PREROLL_FRAMES * 2
+        self.assertTrue(
+            all(x == 0 for x in samples[:preroll_samples]),
+            "First 40 ms (640 stereo frames) must be zero pre-roll for GM1 speaker amp unmute",
+        )
+        # Transient energy lands cleanly in 40..80 ms (after amp unmute, before DMA cap)
+        active_peak = max(abs(x) for x in samples[preroll_samples : preroll_samples + 640 * 2])
+        self.assertGreater(active_peak, 20000, f"Expected strong hitmarker transient after pre-roll, got {active_peak}")
 
         with tempfile.TemporaryDirectory() as tmp:
             wav_path = Path(tmp) / "hit.wav"
