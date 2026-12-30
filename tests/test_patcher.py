@@ -704,19 +704,16 @@ class TestFirmwarePatcher(unittest.TestCase):
             f"Missing tracked e-shutter WAV asset: {build_fw.ESHUTTER_WAV}",
         )
         asset_pcm = mn103_bridge.resample_wav_to_gm1_pcm(str(build_fw.ESHUTTER_WAV))
-        self.assertGreater(len(asset_pcm), 3840, "16 kHz stereo + 40 ms pre-roll hitmarker should exceed old 3840 B cap")
+        self.assertGreater(len(asset_pcm), 3840, "16 kHz mono full hitmarker should exceed old 3840 B cap")
         self.assertEqual(len(asset_pcm) % 64, 0)
         self.assertLessEqual(len(asset_pcm), mn103_bridge.MN103_ESHUTTER_DMA_MAX_BYTES)
+        self.assertEqual(mn103_bridge.MN103_ESHUTTER_CHANNELS, 1)
+        self.assertEqual(mn103_bridge.MN103_ESHUTTER_SAMPLE_RATE, 16000)
         samples = struct.unpack(f"<{len(asset_pcm) // 2}h", asset_pcm)
-        # 100% dual-mono stereo (L == R), matching stock beepB (0x70935cf0)
-        self.assertTrue(
-            all(samples[i] == samples[i + 1] for i in range(0, len(samples), 2)),
-            "GM1 e-shutter PCM must be dual-mono stereo (L == R)",
-        )
         # Stock eshut20..22 have 0 ms pre-roll (40 ms pre-roll cut off clip on silicon)
         self.assertEqual(mn103_bridge.MN103_ESHUTTER_PREROLL_FRAMES, 0)
         # Peak hitmarker transient lands cleanly in the first 40 ms with strong full-scale punch
-        active_peak = max(abs(x) for x in samples[: 640 * 2])
+        active_peak = max(abs(x) for x in samples[:640])
         self.assertGreater(active_peak, 25000, f"Expected punchy hitmarker transient in 0..40 ms, got {active_peak}")
 
         with tempfile.TemporaryDirectory() as tmp:

@@ -1169,7 +1169,9 @@ class TestMn103ArmCosim(unittest.TestCase):
 
         wav_path = ROOT / "assets" / "audio" / "codHitmarker.wav"
         pcm = mn103_bridge.resample_wav_to_gm1_pcm(str(wav_path))
-        self.assertEqual(len(pcm), mn103_bridge.MN103_ESHUTTER_DMA_MAX_BYTES)
+        self.assertGreater(len(pcm), 3840)
+        self.assertEqual(len(pcm) % 64, 0)
+        self.assertLessEqual(len(pcm), mn103_bridge.MN103_ESHUTTER_DMA_MAX_BYTES)
         self.assertLessEqual(len(pcm), 6700)
         samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
         self.assertGreater(max(abs(s) for s in samples), 5000, "Resampled PCM must have strong hitmarker peak")
@@ -1266,6 +1268,8 @@ class TestMn103ArmCosim(unittest.TestCase):
             (mn103_bridge.MN103_HW_DIAL_DISPATCH, b"\xdf\xf0\x14"),  # ret [d2,d3,a2,a3], 20
             (mn103_bridge.MN103_HW_ISO_STEP, b"\xdf\x80\x08"),       # ret [d2], 8
             (mn103_bridge.MN103_HW_AE_FLUSH, b"\xdf\x80\x08"),       # ret [d2], 8
+            (mn103_bridge.MN103_HW_AE_RECALC, b"\xdf\xf0\x38"),      # ret [d2,d3,a2,a3], 56
+            (mn103_bridge.MN103_HW_UI_NOTIFY, b"\xdf\x80\x08"),      # ret [d2], 8
         ):
             off = addr - 0x40000000
             prog[off : off + 3] = ret_op
