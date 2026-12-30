@@ -251,8 +251,6 @@ struct FirmwareRuntime {
     #[cfg(target_os = "none")]
     stage6_hud_last_style: u32,
     #[cfg(target_os = "none")]
-    stage6_hud_last_ae: [u32; 5],
-    #[cfg(target_os = "none")]
     stage6_level_auto_enabled: bool,
     #[cfg(target_os = "none")]
     stage6_last_seq: u32,
@@ -2702,9 +2700,6 @@ unsafe fn stage6_poll_step() -> u32 {
         let ae_meta = core::ptr::read_volatile(ae_ptr.add(3));
         let ae_manual_tv_av = core::ptr::read_volatile(ae_ptr.add(4));
         let ae_level = core::ptr::read_volatile(ae_ptr.add(5));
-        let ae_now = [ae_tv_av, ae_sv, ae_lens_av, ae_meta, ae_manual_tv_av];
-        let user_setting_changed =
-            ae_meta != rt.stage6_hud_last_ae[3] || ae_manual_tv_av != rt.stage6_hud_last_ae[4];
         let mut level_changed = false;
         let mut level_roll_next = rt.ui.roll_tenths_deg;
         if let Some(roll) = stage6_hud::decode_level_roll_tenths(ae_meta, ae_level) {
@@ -2720,14 +2715,6 @@ unsafe fn stage6_poll_step() -> u32 {
                 level_changed = true;
             }
         }
-        let ae_changed = ae_now != rt.stage6_hud_last_ae
-            && (ae_tv_av != 0
-                || ae_sv != 0
-                || ae_lens_av != 0
-                || ae_meta != 0
-                || ae_manual_tv_av != 0)
-            && (user_setting_changed || (rt.stage6_redraw_tick & 0x07) == 0);
-        rt.stage6_redraw_tick = rt.stage6_redraw_tick.wrapping_add(1);
         let mut full_clear =
             !rt.stage6_hud_drawn || rt.stage6_was_open || rt.stage6_hud_last_style != photo_style;
         let mut hud_key_handled = false;
@@ -2815,39 +2802,47 @@ unsafe fn stage6_poll_step() -> u32 {
             flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
             return 0;
         }
-        let hud_needs_draw = full_clear || ae_changed || level_changed || hud_key_handled;
+        // Apply the resolved hardware exposure readouts unconditionally and redraw only when a
+        // displayed value actually changes. Raw live AE meter jitter (e.g. in manual mode) must
+        // never cause idle full-HUD redraws or drop an update when focus changes on the same tick.
+        let (ss_opt, ap_opt, iso_opt, ev_opt) =
+            stage6_hud::resolve_hud_exposure(ae_tv_av, ae_sv, ae_lens_av, ae_meta, ae_manual_tv_av);
+        let mut exposure_changed = false;
+        if let Some(ss) = ss_opt {
+            if rt.ui.exposure.shutter_denom != ss {
+                exposure_changed = true;
+            }
+            rt.ui.exposure.shutter_denom = ss;
+        }
+        if let Some(ap) = ap_opt {
+            if rt.ui.exposure.aperture_tenths != ap {
+                exposure_changed = true;
+            }
+            rt.ui.exposure.aperture_tenths = ap;
+        }
+        if let Some(iso) = iso_opt {
+            if rt.ui.exposure.iso != iso {
+                exposure_changed = true;
+            }
+            rt.ui.exposure.iso = iso;
+        }
+        if let Some(ev) = ev_opt {
+            if rt.ui.exposure.ev_thirds != ev {
+                exposure_changed = true;
+            }
+            rt.ui.exposure.ev_thirds = ev;
+        }
+        let hud_needs_draw = full_clear || exposure_changed || level_changed || hud_key_handled;
         rt.stage6_hud_mode = true;
         rt.stage6_was_open = false;
         if hud_needs_draw {
             rt.stage6_hud_drawn = true;
             rt.stage6_hud_last_style = photo_style;
-            rt.stage6_hud_last_ae = ae_now;
             if level_changed || full_clear {
                 rt.ui.roll_tenths_deg = level_roll_next;
             }
             if (1..=5).contains(&photo_style) {
                 rt.ui.config.active_slot = (photo_style - 1) as u8;
-            }
-            if !hud_key_handled {
-                let (ss_opt, ap_opt, iso_opt, ev_opt) = stage6_hud::resolve_hud_exposure(
-                    ae_tv_av,
-                    ae_sv,
-                    ae_lens_av,
-                    ae_meta,
-                    ae_manual_tv_av,
-                );
-                if let Some(ss) = ss_opt {
-                    rt.ui.exposure.shutter_denom = ss;
-                }
-                if let Some(ap) = ap_opt {
-                    rt.ui.exposure.aperture_tenths = ap;
-                }
-                if let Some(iso) = iso_opt {
-                    rt.ui.exposure.iso = iso;
-                }
-                if let Some(ev) = ev_opt {
-                    rt.ui.exposure.ev_thirds = ev;
-                }
             }
             rt.ui.shell_mode = ShellMode::CustomShellActive;
             rt.ui.active_screen = ActiveScreen::LiveViewHud;

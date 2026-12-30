@@ -1174,6 +1174,7 @@ def encode_mn103_stage6_input_hook(
         Stock), opens Quick Menu on `Q.MENU`, yields `shell_active = 0` on D-pad/MENU/SET/Playback
         (`3..8`) when `MN103_HUD_YIELD_TO_STOCK`, and passes Rear Dial/Shutter to stock."""
     buf = bytearray()
+    fixups_bra16: list[tuple[int, str]] = []
     fixups_br8: list[tuple[int, str]] = []
     fixups_call: list[tuple[int, str]] = []
     labels: dict[str, int] = {}
@@ -1186,6 +1187,14 @@ def encode_mn103_stage6_input_hook(
 
     def label(name: str) -> None:
         labels[name] = len(buf)
+
+    def emit_bra16(target_label: str) -> None:
+        fixups_bra16.append((len(buf), target_label))
+        emit(b"\xcc\x00\x00")
+
+    def emit_skip_bra16(skip_cond_op: int, target_label: str) -> None:
+        emit(bytes([skip_cond_op, 5]))
+        emit_bra16(target_label)
 
     def emit_br8(cond_op: int, target_label: str) -> None:
         fixups_br8.append((len(buf), target_label))
@@ -1241,9 +1250,9 @@ def encode_mn103_stage6_input_hook(
     label("live_chk_edge")
     emit(b"\xf8\x00\x04")                                      # mov (4, a0), d0   [edge bitmask]
     emit(b"\xa0\x00")                                          # cmp 0, d0
-    emit_br8(0xC8, "live_pass")                                # beq live_pass     (shutter/empty -> stock!)
+    emit_skip_bra16(0xC9, "live_pass")                         # beq live_pass     (shutter/empty -> stock!)
     emit(b"\xa5\x01")                                          # cmp 1, d1
-    emit_br8(0xC8, "live_route_menu")                          # beq live_route_menu
+    emit_skip_bra16(0xC9, "live_route_menu")                   # beq live_route_menu
     # Shell closed (0), HUD (2), or Boot Splash (3): check Q.MENU (bit 0x80) and DISP. (bit 0x40).
     # Rear Dial & Shutter pass through to stock 0x402134b5 so exposure edits affect real captures.
     emit(b"\xf8\xec\x80")                                      # btst 0x80, d0
@@ -1259,11 +1268,23 @@ def encode_mn103_stage6_input_hook(
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
     label("live_chk_hud_keys")
     emit(b"\xa5\x02")                                          # cmp 2, d1         [shell_active == 2?]
-    emit_br8(0xC9, "live_pass")                                # bne live_pass
+    emit_skip_bra16(0xC8, "live_pass")                         # bne live_pass
     # In Live View HUD (`shell_active == 2`):
-    # - D-pad Left/Right (0x01 | 0x02): route to ARM to cycle Shutter/Aperture/ISO/EV highlight
+    # - D-pad Left/Right (0x01 / 0x02): enqueue key 3/4 directly to ARM to cycle the
+    #   Shutter/Aperture/ISO/EV highlight. Never call stock menu dispatcher (it can emit
+    #   duplicate/extra key events and side effects on real hardware).
     emit(b"\xf8\xec\x03")                                      # btst 0x03, d0
-    emit_br8(0xC9, "live_route_menu")                          # bne live_route_menu
+    emit_br8(0xC8, "live_chk_hud_up")                          # beq live_chk_hud_up
+    emit(b"\xf8\xec\x01")                                      # btst 0x01, d0 [Left?]
+    emit_br8(0xC8, "live_hud_right")                           # beq live_hud_right
+    emit(b"\x85\x03")                                          # mov 3, d1 (D-pad Left)
+    emit_call_local("stage6_key_filter")                       # enqueue focus cycle -1
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_hud_right")
+    emit(b"\x85\x04")                                          # mov 4, d1 (D-pad Right)
+    emit_call_local("stage6_key_filter")                       # enqueue focus cycle +1
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_chk_hud_up")
     # - D-pad Up (0x04) or Rear Dial CW (0x08000000): step selected hardware exposure parameter +1
     emit(b"\xfc\xec" + struct.pack("<I", 0x08000004))          # btst 0x08000004, d0
     emit_br8(0xC8, "live_chk_hud_dec")                         # beq live_chk_hud_dec
@@ -1281,10 +1302,10 @@ def encode_mn103_stage6_input_hook(
     if MN103_HUD_YIELD_TO_STOCK:
         # - MENU/SET (0x10) yields shell_active=0 so stock Settings menu opens visibly.
         emit(bytes([0xF8, 0xEC, MN103_HUD_YIELD_EDGE_MASK]))   # btst 0x10, d0
-        emit_br8(0xC8, "live_pass")                            # beq live_pass
+        emit_skip_bra16(0xC9, "live_pass")                     # if zero -> live_pass (near rel32)
         emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a1
         emit(b"\x00\x61")                                      # clr d0; mov d0, (a1) [shell_active = 0]
-    emit_br8(0xCA, "live_pass")                                # bra live_pass
+    emit_bra16("live_pass")                                    # bra live_pass
     label("live_swallow")
     emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
     emit(_jmp_rel32(pc(), MN103_LIVE_KEYS_RETURN))
@@ -1377,17 +1398,21 @@ def encode_mn103_stage6_input_hook(
             emit(b"\x00\x60")                                       # clr d0; mov d0, (a0) (shell_active=0)
             emit_br8(0xCA, "pass_through")                          # bra pass_through
         label("hud_chk_dpad")
-        # - D-pad (3..6): swallow & forward to ARM HUD exposure cursor (never stock WB/AF/Drive!).
+        # - HUD keys: only Left/Right (3/4) enqueue to ARM focus cursor. Up/Down (5/6) and
+        #   Rear Dial (14/15) are hardware-adjusted directly in Entry 3 — swallow them here so
+        #   the ARM never applies a second simulated edit that flickers/overrides hardware state.
         emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
         emit(bytes([0xA0, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d0 (swallow DISP. release)
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
         emit(b"\xa0\x03")                                           # cmp 3, d0
         emit_br8(0xC4, "pass_through")                              # bcs pass_through (< 3 -> Shutter!)
         emit(b"\xa0\x06")                                           # cmp 6, d0
-        emit_br8(0xC5, "pass_through")                              # bhi pass_through (> 6 -> Rear Dial!)
+        emit_br8(0xC5, "swallow_only")                              # bhi swallow_only (> 6 -> Rear Dial!)
+        emit(b"\xa0\x04")                                           # cmp 4, d0
+        emit_br8(0xC5, "swallow_only")                              # bhi swallow_only (5/6 -> Up/Down!)
         emit(b"\x84\xf8\xc4\x10\xa0\x02")                           # mov d1,d0; lsr 16,d0; cmp 2,d0 (release?)
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
-        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key (D-pad -> ARM HUD!)
+        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key (Left/Right -> ARM HUD!)
 
         label("open_shell")
         emit(b"\x80\x01\x60")                                       # mov 1, d0; mov d0, (a0) (shell_active=1)
@@ -1478,6 +1503,12 @@ def encode_mn103_stage6_input_hook(
     label("mirror_hud_ae")
     _emit_mirror_hud_telemetry(emit)
     emit(b"\xdf\x00\x00")                                           # ret [], 0
+
+    for off, target_label in fixups_bra16:
+        disp = labels[target_label] - off
+        if not (-32768 <= disp <= 32767):
+            raise ValueError(f"bra16 out of range for {target_label}: {disp}")
+        struct.pack_into("<h", buf, off + 1, disp)
 
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off

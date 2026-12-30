@@ -1252,6 +1252,11 @@ class TestUnicornArmPayload(unittest.TestCase):
             level_tenths: int,
             key_seq: int = 0,
             key_code: int = 0,
+            tv_av: int = 0x0600 | (0x0300 << 16),
+            sv: int = 0x0600,
+            lens_av: int = 0,
+            manual_tv_av: int = 0,
+            photo_style: int = 1,
         ) -> None:
             fields = [
                 0x4F534431,  # "OSD1"
@@ -1263,12 +1268,12 @@ class TestUnicornArmPayload(unittest.TestCase):
                 0,
                 w,
                 h,
-                1,  # photo_style Vivid
-                0x0600 | (0x0300 << 16),  # TV | AV
-                0x0600,  # SV
-                0,
+                photo_style,
+                tv_av,
+                sv,
+                lens_av,
                 ae_meta,
-                0,
+                manual_tv_av,
                 (level_tenths & 0xFFFF) | (0x0032 << 16),  # roll | pitch
             ]
             self.mu.mem_write(desc, struct.pack(f"<{len(fields)}I", *fields))
@@ -1291,6 +1296,14 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertGreater(poll(), 0)
         level_fb = framebuffer()
         self.assertNotEqual(level_fb, no_level_fb)
+        # Perfectly level green horizon must be a single pixel row at y=240 (not 2px high).
+        green = 0x739670FF  # StormTwilight af_lock_green (115,150,112)
+        green_rows = []
+        for y in range(200, 280):
+            row = level_fb[y * stride : (y + 1) * stride]
+            if any(struct.unpack_from("<I", row, x * 4)[0] == green for x in range(312, 408)):
+                green_rows.append(y)
+        self.assertEqual(green_rows, [240], "level horizon bar must be exactly 1px high at y=240")
 
         # 3. < 0.5 deg delta stays within hysteresis and does not redraw.
         write_state(shell_active=2, ae_meta=1 << 24, level_tenths=4)
@@ -1313,7 +1326,77 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertGreater(poll(), 0)
         self.assertNotEqual(framebuffer(), level_fb)
 
-        # 7. Leaving HUD (shell_active == 0) clears the live plane back to transparent.
+        # 7. Raw live AE jitter with unchanged manual M-mode readouts must not redraw (flicker).
+        ready = 1 << 24
+        m_meta = ready | (18 << 16) | (11 << 8) | 16  # mode M, ISO idx 11, EV raw 16 (0.0)
+        manual = 1792 | (1024 << 16)  # 1/125, f/4.0
+        write_state(
+            shell_active=2,
+            ae_meta=m_meta,
+            level_tenths=0,
+            tv_av=0x0700 | (0x0300 << 16),
+            manual_tv_av=manual,
+        )
+        self.assertGreater(poll(), 0)
+        stable_fb = framebuffer()
+        for tick in range(16):
+            write_state(
+                shell_active=2,
+                ae_meta=m_meta,
+                level_tenths=0,
+                tv_av=(0x0600 + tick * 16) | ((0x0300 + tick * 8) << 16),
+                sv=0x0600 + tick * 8,
+                manual_tv_av=manual,
+            )
+            self.assertEqual(poll(), 1, f"raw AE jitter must not redraw tick={tick}")
+            self.assertEqual(framebuffer(), stable_fb)
+
+        # 8. A manual exposure update on the same tick as a focus-cycle key must still apply
+        #    (old code skipped telemetry when hud_key_handled and marked it stale forever).
+        write_state(
+            shell_active=2,
+            ae_meta=m_meta,
+            level_tenths=0,
+            key_seq=1,
+            key_code=4,
+            manual_tv_av=1878 | (1024 << 16),
+        )
+        self.assertGreater(poll(), 0)
+        focus_edit_fb = framebuffer()
+        self.assertEqual(poll(), 1)
+        self.assertEqual(framebuffer(), focus_edit_fb)
+
+        # Fresh identical HUD entry with same manual readouts + focus right must match byte-for-byte.
+        write_state(shell_active=0, ae_meta=0, level_tenths=0)
+        self.assertEqual(poll(), 0)
+        write_state(
+            shell_active=2,
+            ae_meta=m_meta,
+            level_tenths=0,
+            manual_tv_av=1878 | (1024 << 16),
+        )
+        self.assertGreater(poll(), 0)
+        write_state(
+            shell_active=2,
+            ae_meta=m_meta,
+            level_tenths=0,
+            key_seq=1,
+            key_code=9,
+            manual_tv_av=1878 | (1024 << 16),
+        )
+        self.assertGreater(poll(), 0)
+        write_state(
+            shell_active=2,
+            ae_meta=m_meta,
+            level_tenths=0,
+            key_seq=2,
+            key_code=4,
+            manual_tv_av=1878 | (1024 << 16),
+        )
+        self.assertGreater(poll(), 0)
+        self.assertEqual(framebuffer(), focus_edit_fb)
+
+        # 9. Leaving HUD (shell_active == 0) clears the live plane back to transparent.
         write_state(shell_active=0, ae_meta=0, level_tenths=0)
         self.assertEqual(poll(), 0)
         self.assertTrue(all(b == 0 for b in framebuffer()[:stride * 4]))

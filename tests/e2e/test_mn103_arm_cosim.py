@@ -215,6 +215,24 @@ class TestMn103ArmCosim(unittest.TestCase):
         self.assertEqual(res2["stop"], "swallowed_to_ret")
         self.assertEqual(struct.unpack("<5I", d2["mbox"]), (1, 6, 2, 0x0A, 6))
 
+        # 4. shell_active=2 (HUD): Left/Right (3/4) enqueue focus keys; Up/Down (5/6) and dial
+        #    (14/15) are hardware-handled in Entry 3 and must be swallowed without touching the ring.
+        for key, enqueues in ((3, True), (4, True), (5, False), (6, False), (14, False), (15, False)):
+            res, d = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {**key_regs, REG_D1: key},
+                key_stops,
+                mem_writes={
+                    0x70101252: b"\x01",
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<4I", 2, 0, 0, 0),
+                },
+                dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+            )
+            self.assertEqual(res["stop"], "swallowed_to_ret", f"key={key}")
+            expected = (2, key, 1, key) if enqueues else (2, 0, 0, 0)
+            self.assertEqual(struct.unpack("<4I", d["mbox"]), expected, f"HUD Entry1 key={key}")
+
     def test_stage6_osd_draw_swap_flip_suppression_real_am33_cpu(self) -> None:
         """Real AM33-2 execution proves (including the `0x88a6488f` cold-boot guardrail):
         - shell_active=0: draw (0x7bd25f9a), swap (0x7bd25fb3), SetGfxDisplaySource (0x7bd263d8),
@@ -1093,12 +1111,13 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(wrapped_full["shell_active"], 2, "4th DISP. wraps cleanly back to Full HUD")
             self.assertGreater(wrapped_full["arm_drawn"], 10000, "Wrapped Full HUD must render")
 
-            # 4. D-pad Left/Right routes to menu_decoder on Entry 3 & visibly updates HUD highlight!
+            # 4. D-pad Left/Right enqueues focus keys directly on Entry 3 & visibly updates HUD highlight!
             fb_before_dpad = mach.read_osd_fb()
-            for edge in (0x01, 0x02):
+            for edge, expected_focus in ((0x01, 3), (0x02, 0)):
                 step = mach.press_live_edge(edge)
-                self.assertEqual(step["am33_stop"], "menu_decoder", hex(edge))
+                self.assertEqual(step["am33_stop"], "swallowed_by_gm_storm1", hex(edge))
                 self.assertEqual(step["shell_active"], 2)
+                self.assertEqual(step["hud_focus"], expected_focus, hex(edge))
             mach.press_gpio("right")
             self.assertNotEqual(mach.read_osd_fb(), fb_before_dpad, "D-pad Right must visibly move HUD highlight")
 

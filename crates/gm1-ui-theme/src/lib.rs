@@ -1436,14 +1436,20 @@ impl ThemeColors {
         Self::draw_box(target, cx - 72, cy - 1, 14, 2, self.text_muted, None)?;
         Self::draw_box(target, cx + 58, cy - 1, 14, 2, self.text_muted, None)?;
 
-        // Tilted center bar rendered in 8px segments (low pixel count for fast ARM OSD budget)
+        // Tilted center bar rendered in 8px segments (low pixel count for fast ARM OSD budget).
+        // A perfectly level horizon is a crisp 1-pixel line; tilted segments stay 2px high so
+        // the slope remains visible without stair-stepping artifacts.
         // slope ≈ tan(deg) ≈ roll_tenths * (pi / 1800) ≈ (roll_tenths * 29) >> 14
         let slope_q14 = clamped * 29;
         let mut dx = -48i32;
         while dx < 48 {
-            let mid = dx + 4;
-            let dy = (mid * slope_q14) >> 14;
-            Self::draw_box(target, cx + dx, cy + dy - 1, 8, 2, bar_c, None)?;
+            if clamped == 0 {
+                Self::draw_box(target, cx + dx, cy, 8, 1, bar_c, None)?;
+            } else {
+                let mid = dx + 4;
+                let dy = (mid * slope_q14) >> 14;
+                Self::draw_box(target, cx + dx, cy + dy - 1, 8, 2, bar_c, None)?;
+            }
             dx += 8;
         }
         Ok(())
