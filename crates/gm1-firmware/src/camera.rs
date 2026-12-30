@@ -1033,6 +1033,7 @@ unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
         live: None,
         drawn_pixels: 0,
         dirty_rows: [0; 15],
+        skip_full_panel_fill: false,
     };
     let is_osd_size = f.width == 720 && f.height == 480;
     let post = settings[8] != 0;

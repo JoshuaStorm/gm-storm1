@@ -554,12 +554,6 @@ def build_firmware(
                                 bytes.fromhex("ddc4befaffe014"),
                                 mn103_bridge.MN103_STAGE6_INPUT_ADDR,
                             ),
-                            (
-                                mn103_bridge.MN103_QMENU_CMD_SITE,
-                                bytes.fromhex("ddd3bcfaffe014"),
-                                mn103_bridge.MN103_STAGE6_INPUT_ADDR
-                                + mn103_bridge.MN103_STAGE6_ENTRY2_OFF,
-                            ),
                         ]
                         for site_addr, expected_7, target_addr in s6_sites:
                             off_7 = site_addr - 0x40000000
@@ -571,6 +565,20 @@ def build_firmware(
                                 mn103_bridge.encode_mn103_jmp5(site_addr, target_addr) + b"\xcb\xcb"
                             )
                         s6_sites_str = [f"0x{s[0]:08x}" for s in s6_sites]
+                        if not mn103_stage6_key_probe:
+                            lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+                            expected_5 = bytes.fromhex("cd5e0bf02c")
+                            if bytes(prog_mut[lv_off : lv_off + 5]) != expected_5:
+                                raise ValueError(
+                                    f"Unexpected bytes at 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}: "
+                                    f"{bytes(prog_mut[lv_off : lv_off + 5]).hex()}"
+                                )
+                            prog_mut[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+                                mn103_bridge.MN103_LIVE_KEYS_SITE,
+                                mn103_bridge.MN103_STAGE6_INPUT_ADDR
+                                + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+                            )
+                            s6_sites_str.append(f"0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
                     mn103_bridge_info["stage6_input_hook"] = {
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE6_INPUT_ADDR:08x}",
                         "stub_bytes": len(s6_stub),

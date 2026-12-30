@@ -132,10 +132,6 @@ class TestMn103ArmCosim(unittest.TestCase):
         prog[off_s6 : off_s6 + len(s6_stub)] = s6_stub
         for site, target in (
             (mn103_bridge.MN103_KEY_SITE1, mn103_bridge.MN103_STAGE6_INPUT_ADDR),
-            (
-                mn103_bridge.MN103_QMENU_CMD_SITE,
-                mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_ENTRY2_OFF,
-            ),
         ):
             off = site - 0x40000000
             prog[off : off + 7] = mn103_bridge.encode_mn103_jmp5(site, target) + b"\xcb\xcb"
@@ -150,14 +146,14 @@ class TestMn103ArmCosim(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_stage6_input_hook_real_am33_cpu(self) -> None:
-        """Real AM33-2 execution of 0x4014e707 (keys) & 0x4014e8f8 (Q.MENU cmd 0x25) -> 0x40830D00:
-        - Closed + DISP (0x0A) or DOWN (6) at 0x4014e707: passes through 100% stock to 0x400fa5cb.
-        - Closed + Q.MENU (0x25) at 0x4014e8f8: swallowed (-> 0x4014e8ff), sets shell_active=1.
-        - Open + release (0x0002_0006) at 0x4014e707: swallowed, does not clobber ring buffer.
-        - Open + DOWN (6) at 0x4014e707: swallowed, updates key_code=6 & key_seq=2."""
+        """Real AM33-2 execution of 0x4014e707 (raw physical keys ONLY) -> 0x40830D00:
+        - Closed + non-DISP key (DOWN=6): passes through 100% stock to 0x400fa5cb.
+        - Closed + DISP. (0x0A): swallowed (-> 0x4014e70e), sets shell_active=1.
+        - Open + release (0x0002_0006): swallowed, does not clobber ring buffer.
+        - Open + DOWN (6): swallowed, updates key_code=6 & key_seq=2."""
         key_regs = {
             REG_D0: 0x0F000002,
-            REG_D1: 0x0A,  # Silicon-verified DISP.
+            REG_D1: 0x0A,  # Silicon-verified DISP. shell toggle
             REG_A0: 0,
             REG_SP: 0x700F0000,
             REG_PC: mn103_bridge.MN103_KEY_SITE1,
@@ -166,20 +162,23 @@ class TestMn103ArmCosim(unittest.TestCase):
             mn103_bridge.MN103_KEY_DISPATCH_TARGET: "reached_stock_router",
             mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed_to_ret",
         }
-        cmd_regs = {
-            REG_D0: 0x0F000003,
-            REG_D1: 0x25,  # Silicon-verified Q.MENU (`K:0325`)
-            REG_A0: 0,
-            REG_SP: 0x700F0000,
-            REG_PC: mn103_bridge.MN103_QMENU_CMD_SITE,
-        }
-        cmd_stops = {
-            mn103_bridge.MN103_KEY_DISPATCH_TARGET: "reached_stock_router",
-            mn103_bridge.MN103_QMENU_CMD_RETURN: "swallowed_to_ret",
-        }
 
-        # 1. Shell closed + DISP (0x0A) at 0x4014e707 -> must pass through 100% stock!
+        # 1. Shell closed + DOWN (6) at 0x4014e707 -> must pass through 100% stock!
         res0, d0 = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {**key_regs, REG_D1: 6},
+            key_stops,
+            mem_writes={0x70101252: b"\x00", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
+            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+        )
+        self.assertEqual(res0["stop"], "reached_stock_router")
+        self.assertEqual(int(res0["registers"][REG_D0], 16), 0x0F000002)
+        self.assertEqual(int(res0["registers"][REG_D1], 16), 6)
+        self.assertEqual(struct.unpack("<4I", d0["mbox"]), (0, 0, 0, 0))
+
+        # 2. Shell closed + DISP. (0x0A) at 0x4014e707, even in Live Shooting (0x70101252==0) -> opens shell!
+        res1, d1 = run_am33_scenario(
             self.prog_path,
             self.prog2_path,
             key_regs,
@@ -187,23 +186,9 @@ class TestMn103ArmCosim(unittest.TestCase):
             mem_writes={0x70101252: b"\x00", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
             dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
         )
-        self.assertEqual(res0["stop"], "reached_stock_router")
-        self.assertEqual(int(res0["registers"][REG_D0], 16), 0x0F000002)
-        self.assertEqual(int(res0["registers"][REG_D1], 16), 0x0A)
-        self.assertEqual(struct.unpack("<4I", d0["mbox"]), (0, 0, 0, 0))
-
-        # 2. Shell closed + Q.MENU (0x25) at 0x4014e8f8, even in Live Shooting (0x70101252==0) -> opens shell!
-        res1, d1 = run_am33_scenario(
-            self.prog_path,
-            self.prog2_path,
-            cmd_regs,
-            cmd_stops,
-            mem_writes={0x70101252: b"\x00", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
-            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
-        )
         self.assertEqual(res1["stop"], "swallowed_to_ret")
         self.assertEqual(int(res1["registers"][REG_D0], 16), 0)
-        self.assertEqual(struct.unpack("<4I", d1["mbox"]), (1, 0x25, 1, 0x25))
+        self.assertEqual(struct.unpack("<4I", d1["mbox"]), (1, 0x0A, 1, 0x0A))
 
         # Case 3b: Release event (0x0002_0006) while open -> swallowed, does NOT clobber key_code or key_seq!
         res_rel, d_rel = run_am33_scenario(
@@ -215,7 +200,7 @@ class TestMn103ArmCosim(unittest.TestCase):
             dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
         )
         self.assertEqual(res_rel["stop"], "swallowed_to_ret")
-        self.assertEqual(struct.unpack("<4I", d_rel["mbox"]), (1, 0x25, 1, 0x25))
+        self.assertEqual(struct.unpack("<4I", d_rel["mbox"]), (1, 0x0A, 1, 0x0A))
 
         # 3. shell_active=1 + DOWN (6) -> must swallow and advance key_seq to 2!
         res2, d2 = run_am33_scenario(
@@ -227,7 +212,7 @@ class TestMn103ArmCosim(unittest.TestCase):
             dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 20)},
         )
         self.assertEqual(res2["stop"], "swallowed_to_ret")
-        self.assertEqual(struct.unpack("<5I", d2["mbox"]), (1, 6, 2, 0x25, 6))
+        self.assertEqual(struct.unpack("<5I", d2["mbox"]), (1, 6, 2, 0x0A, 6))
 
     def test_stage6_osd_draw_swap_flip_suppression_real_am33_cpu(self) -> None:
         """Real AM33-2 execution proves:
@@ -352,20 +337,20 @@ class TestMn103ArmCosim(unittest.TestCase):
         self.assertEqual(res_osd["stop"], "reached_avio")
         self.assertEqual(struct.unpack_from("<I", d_osd["osd1"], 0)[0], mn103_bridge.STAGE4B_OSD_MAGIC)
 
-        # Step 2: AM33-2 runs Q.MENU (0x25) at 0x4014e8f8 -> swallows and populates 0xB31FECC0
+        # Step 2: AM33-2 runs DISP. (0x0A) at 0x4014e707 -> swallows and populates 0xB31FECC0
         res_q, d_q = run_am33_scenario(
             self.prog_path,
             self.prog2_path,
             {
-                REG_D0: 0x0F000003,
-                REG_D1: 0x25,
+                REG_D0: 0x0F000002,
+                REG_D1: 0x0A,
                 REG_A0: 0,
                 REG_SP: 0x700F0000,
-                REG_PC: mn103_bridge.MN103_QMENU_CMD_SITE,
+                REG_PC: mn103_bridge.MN103_KEY_SITE1,
             },
             {
                 mn103_bridge.MN103_KEY_DISPATCH_TARGET: "stock_router",
-                mn103_bridge.MN103_QMENU_CMD_RETURN: "swallowed",
+                mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed",
             },
             mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
             dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
@@ -408,8 +393,8 @@ class TestMn103ArmCosim(unittest.TestCase):
         mid_row = bytes(mu.mem_read(0x34300000 + 240 * 720 * 4, 720 * 4))
         self.assertEqual(
             mid_row[: 350 * 4],
-            struct.pack("<I", 0x00000080) * 350,
-            "Left half must be filled with silicon-verified 0x0000_0080 transparent Live View key",
+            struct.pack("<I", 0x00000000) * 350,
+            "Left half must be filled with VG_sRGBA_8888 0x0000_0000 undimmed transparent Live View",
         )
         self.assertTrue(any(b != 0 for b in mid_row[370 * 4 :]), "Right half must render UI")
 
@@ -515,13 +500,13 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.prog_path,
             self.prog2_path,
             {
-                REG_D0: 0x0F000003,
-                REG_D1: 0x25,
+                REG_D0: 0x0F000002,
+                REG_D1: 0x0A,
                 REG_A0: 0,
                 REG_SP: 0x700F0000,
-                REG_PC: mn103_bridge.MN103_QMENU_CMD_SITE,
+                REG_PC: mn103_bridge.MN103_KEY_SITE1,
             },
-            {mn103_bridge.MN103_QMENU_CMD_RETURN: "swallowed"},
+            {mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed"},
             mem_writes={0x70101252: b"\x01", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
             dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
         )
@@ -577,8 +562,8 @@ class TestMn103ArmCosim(unittest.TestCase):
         self.assertNotEqual(bank0_after, bank0_before)
 
         # 5. Real GM1 hardware button scanner (0x4021588f, bit 0x80 = Q.MENU) ->
-        #    Silicon-verified: 0x4021588f (bit 0x80 = DISP., 0x0A) passes through stock when closed,
-        #    while 0x4014e8f8 (d0=0x0F000003, d1=0x25 = Q.MENU) swallows & opens shell!
+        #    Silicon-verified: 0x4021588f (bit 0x80 = DISP., 0x0A) swallows & opens shell directly
+        #    through 0x4014e707 with zero UI-transition hooks!
         gpio_addr = 0x700F2000
         sp_addr = 0x700F0000
         res_scan, d_scan = run_am33_scenario(
@@ -592,33 +577,13 @@ class TestMn103ArmCosim(unittest.TestCase):
             mem_writes={
                 sp_addr + 4: struct.pack("<I", gpio_addr),
                 gpio_addr: struct.pack("<I", 0x80),  # bit 7 = silicon-verified GM1 DISP. (0x0A)
-                0x70101252: b"\x01",
+                0x70101252: b"\x00",
                 mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16),
             },
             dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
         )
-        self.assertEqual(res_scan["stop"], "reached_stock_router")
-        self.assertEqual(struct.unpack("<4I", d_scan["mbox"]), (0, 0, 0, 0))
-
-        res_qm, d_qm = run_am33_scenario(
-            self.prog_path,
-            self.prog2_path,
-            {
-                REG_D0: 0x0F000003,
-                REG_D1: 0x25,
-                REG_A0: 0,
-                REG_SP: sp_addr,
-                REG_PC: mn103_bridge.MN103_QMENU_CMD_SITE,
-            },
-            {
-                mn103_bridge.MN103_KEY_DISPATCH_TARGET: "reached_stock_router",
-                mn103_bridge.MN103_QMENU_CMD_RETURN: "swallowed_qmenu",
-            },
-            mem_writes={0x70101252: b"\x00", mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(16)},
-            dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
-        )
-        self.assertEqual(res_qm["stop"], "swallowed_qmenu")
-        self.assertEqual(struct.unpack("<4I", d_qm["mbox"]), (1, 0x25, 1, 0x25))
+        self.assertEqual(res_scan["stop"], "scanner_finished_disp")
+        self.assertEqual(struct.unpack("<4I", d_scan["mbox"]), (1, 0x0A, 1, 0x0A))
 
     def test_full_gm1_dual_cpu_machine_all_buttons_cfg_and_stock_fallback(self) -> None:
         """Exercises tools/cosim/gm1_cosim.py (`Gm1DualCpuMachine`) end-to-end:
@@ -867,7 +832,7 @@ class TestMn103ArmCosim(unittest.TestCase):
         try:
             # Seed left half of Buffer B with a Live-View sentinel word (0x0000_0080)
             mach.flip_stock_osd_buffer(plane=6)
-            sentinel = struct.pack("<I", 0x00000080) * (722 // 2)
+            sentinel = struct.pack("<I", 0x00000000) * (722 // 2)
             for y in range(480):
                 mach.mu.mem_write(mach.active_fb_arm + y * mach.stride, sentinel)
 
@@ -915,9 +880,73 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(close_step["shell_active"], 0)
             self.assertEqual(close_step["release_stop"], "swallowed_by_gm_storm1")
             fb_closed = mach.read_osd_fb()
-            self.assertEqual(struct.unpack_from("<I", fb_closed, 0)[0], 0x00000080)
-            self.assertEqual(struct.unpack_from("<I", fb_closed, 240 * mach.stride + 500 * 4)[0], 0x00000080)
+            self.assertEqual(struct.unpack_from("<I", fb_closed, 0)[0], 0x00000000)
+            self.assertEqual(struct.unpack_from("<I", fb_closed, 240 * mach.stride + 500 * 4)[0], 0x00000000)
             self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_post_l2_dcimvac_ordering_and_shutter_passthrough_while_open(self) -> None:
+        """Guards two hardware-discovered invariants:
+        1. Cortex-A9 + UniPhier outer L2: stock 0x0003_0AC9 (0x0019_F364) invalidates L1 BEFORE L2,
+           allowing speculative prefetch to pull stale L2 mailbox data back into L1. Asserts
+           `invalidate_l1_l2_sdram` executes ARMv7 `DCIMVAC` (`mcr p15, 0, rX, c7, c6, 1`) AFTER
+           calling 0x0003_0AC8.
+        2. Shutter Half (0) and Shutter Full (1) ALWAYS pass through to stock 0x400fa5cb even while
+           GM-STORM1 is open so the photographer can always focus and take shots."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+        from unicorn import UC_HOOK_CODE
+
+        mach = gm1_cosim.Gm1DualCpuMachine(width=722, height=480, bpp=4)
+        try:
+            # 1. Verify post-L2 DCIMVAC fires strictly AFTER stock 0x0003_0AC8 on stage6_poll_step
+            events: list[str] = []
+
+            def on_code(uc, addr, size, _ud):
+                if addr == 0x00030AC8:
+                    events.append("l2_inv")
+                elif size == 4 and addr >= 0x002D2000:
+                    w = struct.unpack("<I", uc.mem_read(addr, 4))[0]
+                    if (w & 0xFFFF0FFF) == 0xEE070F36:  # mcr p15, 0, rX, c7, c6, 1 (DCIMVAC)
+                        events.append("dcimvac")
+
+            h = mach.mu.hook_add(UC_HOOK_CODE, on_code)
+            mach.mu.ctl_remove_cache(0x00030000, 0x00031000)
+            mach.mu.ctl_remove_cache(0x002D2000, 0x00340000)
+            mach.call_arm(mach._ipc_dispatch_fn, 10, 0)
+            mach.mu.hook_del(h)
+
+            self.assertIn("l2_inv", events, "Expected stock 0x0003_0AC8 L2 invalidate call")
+            self.assertIn("dcimvac", events, "Expected post-L2 L1 DCIMVAC instruction")
+            first_l2 = events.index("l2_inv")
+            self.assertTrue(
+                any(ev == "dcimvac" for ev in events[first_l2 + 1 :]),
+                f"DCIMVAC must execute AFTER 0x0003_0AC8 L2 invalidate! Trace: {events}",
+            )
+
+            # 2. Open GM-STORM1, then verify Shutter Half (0) & Shutter Full (1) pass through to stock!
+            q = mach.press_and_release_gpio("qmenu")
+            self.assertEqual(q["shell_active"], 1)
+            for shutter_key in (0, 1):
+                res, _ = mach._run_am33(
+                    {
+                        REG_D0: 0x0F000002,
+                        REG_D1: shutter_key,
+                        REG_A0: 0,
+                        REG_SP: 0x700F0000,
+                        REG_PC: mn103_bridge.MN103_KEY_SITE1,
+                    },
+                    {
+                        mn103_bridge.MN103_KEY_DISPATCH_TARGET: "stock_passthrough",
+                        mn103_bridge.MN103_KEY_SITE1_RETURN: "swallowed",
+                    },
+                )
+                self.assertEqual(
+                    res["stop"],
+                    "stock_passthrough",
+                    f"Shutter key {shutter_key} must pass through to stock while GM-STORM1 is open!",
+                )
         finally:
             mach.close()
 

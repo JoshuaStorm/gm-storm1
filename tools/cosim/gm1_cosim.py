@@ -42,10 +42,9 @@ REG_D0, REG_D1, REG_D2, REG_D3 = 0, 1, 2, 3
 REG_A0, REG_A1, REG_A2, REG_A3 = 4, 5, 6, 7
 REG_SP, REG_PC = 8, 9
 
-# Silicon-verified GM1 button dispatch table (00_program.decoded.bin + live key/router probes):
+# Silicon-verified GM1 raw physical GPIO button scanner table (00_program.decoded.bin + live key probe):
 # - D-pad (0x4021580a..0x40215836): a0 points to GPIO word; bits 0..3 -> keys 3..6 (0x0F000002)
-# - Main buttons (0x4021587f..0x402158dd): (4,sp) points to GPIO word; bits -> keys 7(SET),10(DISP),14/15(Dial)
-# - Q.MENU (0x4014e8f8): logical UI command d0=0x0F000003, d1=0x25 (`K:0325` silicon-verified!)
+# - Main buttons (0x4021587f..0x402158dd): (4,sp) points to GPIO word; bits -> keys 7(SET),9,10(DISP),14/15(Dial)
 GPIO_BUTTONS: dict[str, tuple[str, int, int, int, int]] = {
     # name: (group, start_pc, end_pc, bitmask, expected_key)
     "left":     ("dpad", 0x4021580A, 0x40215836, 0x00000001, 3),
@@ -53,8 +52,8 @@ GPIO_BUTTONS: dict[str, tuple[str, int, int, int, int]] = {
     "up":       ("dpad", 0x4021580A, 0x40215836, 0x00000004, 5),
     "down":     ("dpad", 0x4021580A, 0x40215836, 0x00000008, 6),
     "set":      ("main", 0x4021587F, 0x4021588F, 0x00000010, 7),
-    "disp":     ("main", 0x4021588F, 0x402158A1, 0x00000080, 0x0A),
-    "qmenu":    ("cmd3", 0x4014E8F8, 0x4014E8FF, 0x00000025, 0x25),
+    "disp":     ("main", 0x402158A1, 0x402158B3, 0x00000040, 9),
+    "qmenu":    ("main", 0x4021588F, 0x402158A1, 0x00000080, 0x0A),  # Silicon-verified DISP. (0x0A) shell toggle
     "dial_ccw": ("main", 0x402158C8, 0x402158DD, 0x04000000, 14),
     "dial_cw":  ("main", 0x402158B3, 0x402158C8, 0x08000000, 15),
 }
@@ -259,6 +258,7 @@ class CacheCoherencyMonitor:
     """
 
     LINE = 32
+    L2_LINE = 128  # Panasonic UniPhier SSC outer L2 (`0x612c0000`) masks bits [6:0] of start & size!
     TRACKED_RANGES = (
         (0x331FB000, 0x33200000),  # 6-recipe ISP banks, STORM1.CFG, OSD1, YC51, Stage 6 mbox, IPC reply
         (0x34300000, 0x34700000),  # Double-buffered LCD OSD planes (Buffer A 0x34300000 + Buffer B 0x34460000)
@@ -290,12 +290,18 @@ class CacheCoherencyMonitor:
 
     def on_arm_invalidate(self, addr: int, size: int) -> None:
         self.inv_count += 1
-        for line in self._lines(addr, size):
+        # Model Panasonic UniPhier SSC L2 hardware: bits [6:0] of 0x612c024c/0250 are masked to 0,
+        # so any size < 128 B is a 0-byte no-op in outer L2!
+        l2_addr = addr & ~(self.L2_LINE - 1)
+        l2_size = size & ~(self.L2_LINE - 1)
+        for line in self._lines(l2_addr, l2_size):
             self.stale_for_arm.discard(line)
 
     def on_arm_clean_invalidate(self, addr: int, size: int) -> None:
         self.cln_count += 1
-        for line in self._lines(addr, size):
+        l2_addr = addr & ~(self.L2_LINE - 1)
+        l2_size = size & ~(self.L2_LINE - 1)
+        for line in self._lines(l2_addr, l2_size):
             self.dirty_for_dma.discard(line)
             self.stale_for_arm.discard(line)
 
@@ -383,10 +389,6 @@ class Gm1DualCpuMachine:
         prog[off_s6 : off_s6 + len(s6_stub)] = s6_stub
         for site, target in (
             (mn103_bridge.MN103_KEY_SITE1, mn103_bridge.MN103_STAGE6_INPUT_ADDR),
-            (
-                mn103_bridge.MN103_QMENU_CMD_SITE,
-                mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_ENTRY2_OFF,
-            ),
         ):
             off = site - 0x40000000
             prog[off : off + 7] = mn103_bridge.encode_mn103_jmp5(site, target) + b"\xcb\xcb"

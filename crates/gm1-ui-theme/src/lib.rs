@@ -902,7 +902,14 @@ impl ThemeColors {
                 )?;
                 let mut hdr = StackStr::<32>::new();
                 let _ = write!(hdr, "QUICK MENU  C{}", vm.active_slot + 1);
-                Self::draw_text(target, 398, 32, self.accent_amber, hdr.as_str())?;
+                Self::draw_text_bg(
+                    target,
+                    398,
+                    32,
+                    self.accent_amber,
+                    self.panel_bg,
+                    hdr.as_str(),
+                )?;
                 Self::draw_text(
                     target,
                     398,
@@ -1046,9 +1053,16 @@ impl ThemeColors {
             hdr,
             "LUT C{}{}",
             vm.active_slot + 1,
-            if vm.slot_dirty { "*" } else { "" }
+            if vm.slot_dirty { "*" } else { " " }
         );
-        Self::draw_text(target, 370, 26, self.accent_cyan, hdr.as_str())?;
+        Self::draw_text_bg(
+            target,
+            370,
+            26,
+            self.accent_cyan,
+            self.panel_bg,
+            hdr.as_str(),
+        )?;
 
         // 16 MP CPU processing targets: Street <250 ms, Film <1 s, Darkroom otherwise.
         let ms = vm.estimated_shot_ms;
@@ -1139,6 +1153,8 @@ impl ThemeColors {
             let selected = field == vm.editor_field;
             if selected {
                 self.draw_row_highlight(target, 370, y, 340, 27)?;
+            } else {
+                Self::draw_box(target, 370, y, 340, 27, self.panel_bg, None)?;
             }
             let color = if selected {
                 self.accent_amber
@@ -1521,6 +1537,8 @@ impl ThemeColors {
             };
             if selected {
                 self.draw_row_highlight(target, 366, y, 348, 38)?;
+            } else {
+                Self::draw_box(target, 366, y, 348, 38, self.panel_bg, None)?;
             }
             let mut row_lbl = StackStr::<22>::new();
             let _ = write!(row_lbl, "{}{}", if selected { ">" } else { " " }, label);
@@ -1694,6 +1712,8 @@ impl ThemeColors {
             };
             if selected {
                 self.draw_row_highlight(target, 366, y, 348, 38)?;
+            } else {
+                Self::draw_box(target, 366, y, 348, 38, self.panel_bg, None)?;
             }
             let mut row_lbl = StackStr::<22>::new();
             let _ = write!(row_lbl, "{}{}", if selected { ">" } else { " " }, label);
@@ -2403,16 +2423,16 @@ pub unsafe fn clear_live_plane_transparent(
         return;
     }
     if bpp == 4 {
-        // Silicon-verified on physical DMC-GM1 (2-for-2 confirmed): 0x0000_0080 is the 32-bit
-        // LCDIF video-through transparent key (0x0000_0000 renders opaque black over Live View).
+        // VG_sRGBA_8888 (0xRRGGBBAA): alpha=0x00 (0x0000_0000) is 100% undimmed transparent
+        // Live View (0x0000_0080 was 50% translucent black from Panasonic's bottom exposure bar).
         let aligned4 = (fb_ptr as usize & 3) == 0 && (stride & 3) == 0;
         for y in 0..h {
             let row = fb_ptr.add(y * stride);
             if aligned4 {
-                core::slice::from_raw_parts_mut(row.cast::<u32>(), w).fill(0x0000_0080);
+                core::slice::from_raw_parts_mut(row.cast::<u32>(), w).fill(0x0000_0000);
             } else {
                 for x in 0..w {
-                    core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0080);
+                    core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), 0x0000_0000);
                 }
             }
         }

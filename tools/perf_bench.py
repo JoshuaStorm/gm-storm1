@@ -573,8 +573,8 @@ def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
         results.append(entry)
         return entry
 
-    # 1. Open Quick Menu via Q.MENU (0x25)
-    push_key(0x25)
+    # 1. Open Quick Menu via DISP. (0x0A)
+    push_key(0x0A)
     measure("ui_stage6_open_qmenu")
 
     # 2. Steady-state idle poll while shell open
@@ -664,7 +664,7 @@ def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
     measure("ui_stage6_open_glitch_rack")
     push_key(4)  # Right -> adjust glitch layer
     measure("ui_stage6_edit_glitch_layer")
-    push_key(0x25)  # Q.MENU -> back to Quick Menu
+    push_key(0x0A)  # DISP. -> back to Quick Menu
     measure("ui_stage6_glitch_back_to_quick")
 
     # 8d. Re-enter Editor -> step up (wrap 0 -> 25 = UiPalette) & edit palette live
@@ -675,17 +675,17 @@ def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
     push_key(4)  # Right -> cycle UiPalette
     measure("ui_stage6_edit_ui_palette")
 
-    # 9. Return from LUT Editor to Quick Menu via Q.MENU (0x25)
-    push_key(0x25)
+    # 9. Return from LUT Editor to Quick Menu via DISP. (0x0A)
+    push_key(0x0A)
     measure("ui_stage6_editor_back_to_quick")
 
-    # 9b. Close shell cleanly via Q.MENU toggle on Quick Menu
-    push_key(0x25)
+    # 9b. Close shell cleanly via DISP. toggle on Quick Menu
+    push_key(0x0A)
     measure("ui_stage6_close_qmenu_toggle")
 
-    # 9c. Reopen, tweak Contrast so a custom ISP bake is pending, then immediately DISP-close
+    # 9c. Reopen, tweak Contrast so a custom ISP bake is pending, then immediately escape-close
     #     (measures worst-case synchronous Apply/ISP-commit + full OSD clear on exit!)
-    push_key(0x25, shell_active=1)
+    push_key(0x0A, shell_active=1)
     prof.profile_call(ipc_dispatch_fn, 10, 0)
     push_key(7)  # Open Editor
     prof.profile_call(ipc_dispatch_fn, 10, 0)
@@ -693,13 +693,13 @@ def stage6_ui_benchmarks(payload_path: Path) -> list[dict]:
     prof.profile_call(ipc_dispatch_fn, 10, 0)
     push_key(4)  # Edit Opacity -> queues debounced ISP bake!
     prof.profile_call(ipc_dispatch_fn, 10, 0)
-    push_key(0x0A, shell_active=0)
+    push_key(8, shell_active=0)
     measure("ui_stage6_close_apply_pending")
 
-    # 10. Clean close via DISP (0x0A) with no pending bake
-    push_key(0x25, shell_active=1)
+    # 10. Clean close via Playback escape (8) with no pending bake
+    push_key(0x0A, shell_active=1)
     prof.profile_call(ipc_dispatch_fn, 10, 0)
-    push_key(0x0A, shell_active=0)
+    push_key(8, shell_active=0)
     measure("ui_stage6_close_disp")
 
     return results
