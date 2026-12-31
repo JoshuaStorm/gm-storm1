@@ -2206,6 +2206,7 @@ pub const IPC_CMD_EXPORT_GM1_ISP_LUT: u32 = 7;
 pub const IPC_CMD_RELOAD_STAGE3B_CONFIG: u32 = 8;
 pub const IPC_CMD_RENDER_OSD_BUFFER: u32 = 9;
 pub const IPC_CMD_STAGE6_STEP: u32 = 10;
+pub const IPC_CMD_STAGE5_GRADE_STILL: u32 = 11;
 const IPC_INVALID: u32 = u32::MAX;
 /// Dedicated 64-byte Stage 6 physical button/dial input mailbox (`0x331F_ECC0`, MN103 `0xB31F_ECC0`),
 /// strictly on its own 64 B cache line disjoint from Stage 4b (`0x331F_EC40`) and Stage 5 (`0x331F_EC80`):
@@ -3678,6 +3679,10 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             ipc_render_osd_buffer(arm_addr)
         }
         IPC_CMD_STAGE6_STEP => stage6_poll_step(),
+        #[cfg(target_os = "none")]
+        IPC_CMD_STAGE5_GRADE_STILL => stage5_grade_still_luma(STAGE5_STILL_DESC_ARM_BASE),
+        #[cfg(not(target_os = "none"))]
+        IPC_CMD_STAGE5_GRADE_STILL => 0,
         _ => IPC_INVALID,
     }
 }
