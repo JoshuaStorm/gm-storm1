@@ -2,8 +2,8 @@
 
 Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real-time in-camera film LUTs, analog film effects, a modular circuit-bend Glitch Rack, and a fast camera UI — built on [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research).
 
-> **Status:** Simulator and ARM prototype. Camera integration, physical recovery and on-device measurements remain unverified. See [bring-up and recovery](docs/BRINGUP.md).
-> **Warning:** Do not flash current builds. Service-USB program captures alone cannot restore a bricked camera.
+> **Status (Active Hardware Bring-Up — DMC-GM1 v1.1):** Running on physical hardware with live 60 fps `9×9×9` hardware ISP film LUTs (Photo Styles `1–6`; Standard `0` stays stock), `Q.MENU` & `DISP.` HUD, direct Shutter/Aperture/ISO/EV hardware controls, live electronic level, custom electronic shutter sound, and boot `A:\STORM1.CFG` load. Under active hardware verification: full-res NV16 still FX/GlitchRack, M-mode live exposure preview tint, and on-camera `STORM1.CFG` save. Next: Live View spatial FX tap, AF focus box & touchscreen hooks, and code-cave headroom cleanup (see [`notes/20261231.md`](notes/20261231.md)).
+> **Warning — Flash AT YOUR OWN RISK:** Custom camera firmware can brick hardware. Always keep a verified stock `GM1.upd` recovery file on the SD card root and read [bring-up and recovery](docs/BRINGUP.md) before flashing.
 
 ## Simulator Demo & Visual Showcase
 
@@ -92,6 +92,18 @@ cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
 # 3. Install the pre-commit hook (runs CI + logs ARMv7-A performance metrics)
 ./tools/install_hooks.sh
 ```
+
+## Flashing (AT YOUR OWN RISK) & Contributing
+> **AT YOUR OWN RISK:** Flashing modified firmware can permanently brick a camera. Keep a verified stock `GM1.upd` recovery image on the SD card root at all times and review [docs/BRINGUP.md](docs/BRINGUP.md) first.
+
+- **Local-only prerequisites (gitignored):** place your own stock Panasonic `GM1__V11.bin` at `firmware/official-gm1-v11/GM1__V11.bin` and clone [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research) into `vendor/lumix-firmware-research`.
+- **Build & preflight:**
+  ```sh
+  .venv/bin/python tools/patcher/build_fw.py --stage 6 --out build/dist_stage6
+  .venv/bin/python tools/bringup/gm1_bringup.py preflight --fw build/dist_stage6/GM1__V11.bin
+  ```
+- **Stage to SD:** copy `build/dist_stage6/GM1__V11.bin` to the SD root alongside `GM1.upd`, verify SHA-256 readback, remove macOS `._*` files, eject cleanly, and run the camera's Playback firmware updater.
+- **Contributing:** see [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), and the latest dated notes in `notes/` for active tasks. Run `./tools/ci.sh` before opening a PR.
 
 ## Documentation
 - [docs/lut-accuracy/README.md](docs/lut-accuracy/README.md) — `ModeA` (`0 ms`) vs `17³` L1-cache vs `33³` LUT error analysis & `AutoHybrid` rationale
