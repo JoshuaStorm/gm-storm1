@@ -1396,7 +1396,49 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertGreater(poll(), 0)
         self.assertEqual(framebuffer(), focus_edit_fb)
 
+        # 8b. Any green-snapped level value (±1.0° = ±10 tenths) renders a crisp 1px line at y=240,
+        #     so physical sensor jitter of 0.1–0.9° never appears 2px tall.
+        green = 0x739670FF
+        for non_zero_level in (1, 4, 9):
+            write_state(shell_active=0, ae_meta=0, level_tenths=0)
+            self.assertEqual(poll(), 0)
+            write_state(shell_active=2, ae_meta=ready, level_tenths=non_zero_level)
+            self.assertGreater(poll(), 0)
+            snap_fb = framebuffer()
+            snap_rows = []
+            for y in range(200, 280):
+                row = snap_fb[y * stride : (y + 1) * stride]
+                if any(struct.unpack_from("<I", row, x * 4)[0] == green for x in range(312, 408)):
+                    snap_rows.append(y)
+            self.assertEqual(
+                snap_rows,
+                [240],
+                f"level snap roll={non_zero_level} tenths must be exactly 1px high",
+            )
+
         # 9. Leaving HUD (shell_active == 0) clears the live plane back to transparent.
+        write_state(shell_active=0, ae_meta=0, level_tenths=0)
+        self.assertEqual(poll(), 0)
+        self.assertTrue(all(b == 0 for b in framebuffer()[:stride * 4]))
+
+        # 10. M-mode exposure preview simulation: fast manual shutter (1/4000, f/4, ISO 400)
+        #     against a bright auto-metered preview (1/60, f/2.8) draws a translucent black
+        #     full-frame tint behind the HUD so the preview darkens like the actual shot.
+        write_state(
+            shell_active=2,
+            ae_meta=ready | (11 << 8) | (18 << 16),  # M mode, manual ISO index 11 (400)
+            level_tenths=0,
+            tv_av=1536 | (768 << 16),  # live preview 1/60, f/2.8
+            sv=1365,
+            manual_tv_av=(12 * 256) | (1024 << 16),  # manual 1/4000, f/4.0
+        )
+        self.assertGreater(poll(), 0)
+        tint_fb = framebuffer()
+        tint_px = struct.unpack_from("<I", tint_fb, (120 * stride) + 100 * 4)[0]
+        self.assertEqual(tint_px & 0xFFFF_FF00, 0, f"expected black RGB tint, got {tint_px:#010x}")
+        self.assertGreater(tint_px & 0xFF, 128, f"fast shutter tint too weak: {tint_px:#010x}")
+
+        # Leaving HUD again clears the preview tint back to fully transparent.
         write_state(shell_active=0, ae_meta=0, level_tenths=0)
         self.assertEqual(poll(), 0)
         self.assertTrue(all(b == 0 for b in framebuffer()[:stride * 4]))
@@ -1990,6 +2032,145 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(bytes(self.mu.mem_read(frame_addr, len(frame_bytes))), frame_bytes)
         self.assertEqual(bytes(self.mu.mem_read(frame_addr - 32, 32)), guard)
         self.assertEqual(bytes(self.mu.mem_read(frame_addr + len(frame_bytes), 32)), guard)
+
+    def test_stage5_nv16_still_fx_and_all_glitch_layers(self) -> None:
+        """Exercises the bare-metal ARMv7-A Stage 5 NV16 still pipeline (`IPC_CMD_STAGE5_GRADE_STILL = 11`)
+        across all 13 wired GlitchRack NV16 layers + Halation + Grain + Light Leak + Date Stamp,
+        plus the `src_uv == 0` luma fallback, `photo_style` zero-FX fast path, and guard checks."""
+        import zlib
+
+        cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
+        save_cfg = struct.unpack_from("<I", self.payload, 22 * 4)[0]
+        load_cfg = struct.unpack_from("<I", self.payload, 21 * 4)[0]
+        ipc_dispatch = struct.unpack_from("<I", self.payload, 44 * 4)[0]
+        self.assertEqual(self._call(cold_start), self.magic)
+
+        # Save default 512 B config, enable all 13 NV16 GlitchRack layers + Halation + Grain +
+        # Light Leak + Date Stamp on Slot 0 (Photo Style 1), leave Slot 1 (Photo Style 2) clean.
+        cfg_addr = 0x331FEA00
+        self.assertEqual(self._call(save_cfg, cfg_addr, 512), 512)
+        cfg = bytearray(self.mu.mem_read(cfg_addr, 512))
+        p0 = 16 + 2 + 24
+        cfg[p0 + 12] = 1                          # GrainAlgorithm::SilverHalide
+        cfg[p0 + 13] = 2 | (1 << 4)               # GrainStrength::Medium | GrainSize::Large
+        cfg[p0 + 14] = 1 | (1 << 4)               # Halation::Cine800T | LightLeak::WarmCorner
+        struct.pack_into("<H", cfg, p0 + 15, 0x1FFF)  # All 13 wired NV16 GlitchRack layers
+        cfg[p0 + 33] = 1                          # DateStampMode::ClassicRed
+        cfg[p0 + 36] = 1                          # Halation extended byte
+        struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+        self.mu.mem_write(cfg_addr, bytes(cfg))
+        self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
+
+        w, h, stride = 64, 64, 64
+        y_arm, uv_arm = 0x36200000, 0x36300000
+        y_mn103, uv_mn103 = 0x16200000, 0x16300000
+        self.mu.mem_map(y_arm, 0x100000)
+        self.mu.mem_map(uv_arm, 0x100000)
+        raw_y = bytes(((i * 19 + 41) ^ (i >> 2)) & 0xFF for i in range(stride * h))
+        raw_uv = bytes(((i * 13 + 97) ^ (i >> 3)) & 0xFF for i in range(stride * h))
+        desc_arm = 0x331FED00
+
+        # 1. Full NV16 pipeline (format 57 with non-zero upper-16 bits 0x00010039) on Photo Style 1:
+        #    first pass exercises legacy Grain + Halation + Light Leak + all 13 GlitchRack layers + Date Stamp.
+        self.mu.mem_write(y_arm, raw_y)
+        self.mu.mem_write(uv_arm, raw_uv)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack(
+                "<14I",
+                0x59433531, y_mn103, stride, w, h, 0x00010039, 1, 0, 0, 0, 0, 0, uv_mn103, stride,
+            ),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+        self.assertEqual(struct.unpack("<I", self.mu.mem_read(desc_arm, 4))[0], 0)
+        self.assertEqual(struct.unpack("<I", self.mu.mem_read(desc_arm + 28, 4))[0], self.magic)
+        self.assertNotEqual(bytes(self.mu.mem_read(y_arm, stride * h)), raw_y)
+        self.assertNotEqual(bytes(self.mu.mem_read(uv_arm, stride * h)), raw_uv)
+
+        # 1b. Load STEX v1 sector enabling Diffusion + Lens Profile + Calibrated Grain Texture
+        #     so every branch of `stage5_apply_nv16_pipeline` is exercised on bare-metal ARMv7-A.
+        stex = bytearray(512)
+        stex[0:4] = b"STEX"
+        stex[4] = 1
+        struct.pack_into("<H", stex, 6, 96)
+        stex[8 + 0] = 0   # GrainTexture::Silk
+        stex[8 + 1] = 5   # GrainStrength::Fine
+        stex[8 + 2] = 0   # GrainSize::Small
+        stex[8 + 3] = 0   # DiffusionProfile::AmberEdge
+        stex[8 + 4] = 1   # DiffusionGrade::Grade1_16
+        stex[8 + 14] = 1  # LensProfile::Helios58
+        struct.pack_into("<I", stex, 508, zlib.crc32(stex[:508]) & 0xFFFFFFFF)
+        self.mu.mem_write(cfg_addr, bytes(stex))
+        self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
+
+        self.mu.mem_write(y_arm, raw_y)
+        self.mu.mem_write(uv_arm, raw_uv)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack(
+                "<14I",
+                0x59433531, y_mn103, stride, w, h, 57, 1, 0, 0, 0, 0, 0, uv_mn103, stride,
+            ),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+        self.assertNotEqual(bytes(self.mu.mem_read(y_arm, stride * h)), raw_y)
+        self.assertNotEqual(bytes(self.mu.mem_read(uv_arm, stride * h)), raw_uv)
+
+        # Clear STEX back to Off for Slot 1 zero-FX check.
+        stex_off = bytearray(512)
+        stex_off[0:4] = b"STEX"
+        stex_off[4] = 1
+        struct.pack_into("<H", stex_off, 6, 96)
+        struct.pack_into("<I", stex_off, 508, zlib.crc32(stex_off[:508]) & 0xFFFFFFFF)
+        self.mu.mem_write(cfg_addr, bytes(stex_off))
+        self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
+
+        # 2. Zero-FX fast path on Photo Style 2 (Slot 1 clean): planes must stay bit-exact.
+        self.mu.mem_write(y_arm, raw_y)
+        self.mu.mem_write(uv_arm, raw_uv)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack(
+                "<14I",
+                0x59433531, y_mn103, stride, w, h, 17, 2, 0, 0, 0, 0, 0, uv_mn103, stride,
+            ),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+        self.assertEqual(bytes(self.mu.mem_read(y_arm, stride * h)), raw_y)
+        self.assertEqual(bytes(self.mu.mem_read(uv_arm, stride * h)), raw_uv)
+
+        # 3. Legacy luma-only fallback (`src_uv == 0`) + invalid dimension guard (`status == 1`).
+        self.mu.mem_write(y_arm, raw_y)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack("<14I", 0x59433531, y_mn103, stride, w, h, 49, 1, 0, 0, 0, 0, 0, 0, 0),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+        self.assertNotEqual(bytes(self.mu.mem_read(y_arm, stride * h)), raw_y)
+
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack("<14I", 0x59433531, y_mn103, 16, 16, 16, 57, 1, 0, 0, 0, 0, 0, 0, 0),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 1)
+
+        # 4. Exercise Stage 6 Q.MENU open/scroll/save + key-probe strip via IPC_CMD_STAGE6_STEP.
+        fb_arm, fb_mn103 = 0x36400000, 0x16400000
+        self.mu.mem_map(fb_arm, 0x200000)
+        self.mu.mem_write(
+            0x331FEC40,
+            struct.pack("<10I", 0x4F534431, 0, 0, fb_mn103, 720 * 4, 0, 0, 720, 480, 1),
+        )
+        # Key-probe strip ("PROB" at mbox[11] with shell_active == 0)
+        self.mu.mem_write(0x331FECC0, struct.pack("<12I", 0, 0x09, 1, 0x09, 0, 0, 0, 0, 0, 0, 0, 0x50524F42))
+        self.assertEqual(self._call(ipc_dispatch, 10, 0), 1)
+        # Open Q.MENU (shell_active == 1), scroll down (key 6), close via Q.MENU (key 0x25)
+        self.mu.mem_write(0x331FECC0, struct.pack("<12I", 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        self.assertGreater(self._call(ipc_dispatch, 10, 0), 0)
+        self.mu.mem_write(0x331FECC0, struct.pack("<12I", 1, 6, 1, 6, 0, 0, 0, 0, 0, 0, 0, 0))
+        self.assertGreater(self._call(ipc_dispatch, 10, 0), 0)
+        self.mu.mem_write(0x331FECC0, struct.pack("<12I", 1, 0x25, 2, 6, 0x25, 0, 0, 0, 0, 0, 0, 0))
+        self.assertEqual(self._call(ipc_dispatch, 10, 0), 0)
 
 
 if __name__ == "__main__":

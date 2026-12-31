@@ -23,6 +23,7 @@ pub mod local;
 pub mod metering;
 #[cfg(feature = "neural-look")]
 pub mod neural;
+pub mod nv16;
 pub mod pipeline;
 pub mod recipes;
 pub mod retro;

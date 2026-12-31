@@ -824,6 +824,8 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         )
         self.assertEqual(len(records), 2)
         mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        mu.reg_write(UC_ARM_REG_C1_C0_2, mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
+        mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         mu.mem_map(0x00000000, 0x00600000)
         mu.mem_map(0x33100000, 0x00100000)
         mu.mem_map(0x93F00000, 0x00010000)
@@ -941,9 +943,9 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             self.assertNotEqual(bar_data, b"\x55" * (32 * stride), f"Banner {idx} must draw HUD pixels")
             self.assertEqual(below_data, b"\x55" * (8 * stride), f"Banner {idx} must not touch rows >= 32")
 
-        # 5. Stage 5: Verify pre-JPEG full-res still grading ("YC51" at 0x331FEC80) runs inside
-        #    Task 1 poller, adds organic 35mm film grain + bottom-right '26 12 28 stamp onto the
-        #    semi-planar 8-bit Y plane, flushes via 0x00030AF2, clears magic, and writes STR1!
+        # 5. Stage 5: Verify pre-JPEG full-res still grading ("YC51" at 0x331FED00, own 128B L2
+        #    line disjoint from Stage 6 0x331FECC0!) runs inside Task 1 poller, flushes via
+        #    0x00030AF2, clears magic, and writes STR1 at 0x331FED1C!
         y_arm = 0x34800000
         y_mn103 = 0x14800000
         w5, h5, stride5 = 256, 240, 256
@@ -951,7 +953,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         raw_y = bytes([128] * (stride5 * h5))
         mu.mem_write(y_arm, raw_y)
         mu.mem_write(
-            0x331FEC80,
+            0x331FED00,
             struct.pack("<8I", 0x59433531, y_mn103, stride5, w5, h5, 57, 1, 0),
         )
         inv_calls.clear()
@@ -960,12 +962,100 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.reg_write(UC_ARM_REG_SP, sp_top - 8)
         mu.mem_write(sp_top - 8, struct.pack("<II", 0x11223344, SENTINEL_THUMB_LR))
         mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
-        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FEC80, 4))[0], 0, "YC51 magic must clear")
-        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FEC9C, 4))[0], 0x53545231, "done_magic must be STR1")
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FED00, 4))[0], 0, "YC51 magic must clear")
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FED1C, 4))[0], 0x53545231, "done_magic must be STR1")
         graded_y = bytes(mu.mem_read(y_arm, stride5 * h5))
         self.assertNotEqual(graded_y, raw_y, "Stage 5 must apply grain + date stamp to Y plane")
         self.assertGreaterEqual(max(graded_y[stride5 * (h5 - 20) :]), 232, "Bottom-right '26 12 28 date stamp must be drawn")
         self.assertTrue(any(addr >= y_arm and addr < y_arm + stride5 * h5 for addr, _ in cln_calls))
+
+        # 5b. Stage 5 NV16 full FX pipeline: enable GlitchRack PinMatrix on Slot 0 and confirm BOTH
+        #     the Y plane and interleaved UV plane are graded + cleaned via the poller for every
+        #     accepted GM1 YC semi-planar job format (17/49/57), even with non-zero upper 16 bits.
+        import zlib
+        cfg_glitch = bytearray(cfg_bytes)
+        p0 = 16 + 2 + 24
+        cfg_glitch[p0 + 15] = 0x20  # enable GlitchLayer::PinMatrix (bit 5)
+        cfg_glitch[p0 + 16] = 0x00
+        struct.pack_into("<I", cfg_glitch, 508, zlib.crc32(cfg_glitch[:508]) & 0xFFFFFFFF)
+        mu.mem_write(0x331FEA00, bytes(cfg_glitch))
+        mu.reg_write(UC_ARM_REG_R0, 0x331FEA00)
+        mu.reg_write(UC_ARM_REG_R1, 512)
+        mu.reg_write(UC_ARM_REG_SP, sp_top)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR & ~1)
+        mu.emu_start(words[21], SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(mu.reg_read(UC_ARM_REG_R0), 0)
+
+        uv_arm = 0x34900000
+        uv_mn103 = 0x14900000
+        mu.mem_map(uv_arm, 0x100000)
+        raw_y = bytes(((i * 7) ^ (i >> 3)) & 0xFF for i in range(stride5 * h5))
+        raw_uv = bytes(((i * 13 + 64) ^ (i >> 2)) & 0xFF for i in range(stride5 * h5))
+        for yc_format in (17, 49, 57, 0x00010039):
+            mu.mem_write(y_arm, raw_y)
+            mu.mem_write(uv_arm, raw_uv)
+            mu.mem_write(
+                0x331FED00,
+                struct.pack(
+                    "<14I",
+                    0x59433531,
+                    y_mn103,
+                    stride5,
+                    w5,
+                    h5,
+                    yc_format,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    uv_mn103,
+                    stride5,
+                ),
+            )
+            inv_calls.clear()
+            cln_calls.clear()
+            sleep_calls.clear()
+            mu.reg_write(UC_ARM_REG_SP, sp_top - 8)
+            mu.mem_write(sp_top - 8, struct.pack("<II", 0x11223344, SENTINEL_THUMB_LR))
+            mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
+            self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FED00, 4))[0], 0)
+            self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FED1C, 4))[0], 0x53545231)
+            graded_nv_y = bytes(mu.mem_read(y_arm, stride5 * h5))
+            graded_nv_uv = bytes(mu.mem_read(uv_arm, stride5 * h5))
+            self.assertNotEqual(
+                graded_nv_y, raw_y, f"NV16 glitch must modify Y plane (format {yc_format:#x})"
+            )
+            self.assertNotEqual(
+                graded_nv_uv, raw_uv, f"NV16 glitch must modify UV plane (format {yc_format:#x})"
+            )
+            self.assertIn((y_arm, stride5 * h5), cln_calls)
+            self.assertIn((uv_arm, stride5 * h5), cln_calls)
+
+        # 5c. Photo Style 2 (Slot 1, no FX active) while active_slot == 0 (Slot 0 has PinMatrix):
+        #     proves photo_style slot routing AND the 0 ms zero-FX fast path (0 Y/UV cache cleans).
+        mu.mem_write(y_arm, raw_y)
+        mu.mem_write(uv_arm, raw_uv)
+        mu.mem_write(
+            0x331FED00,
+            struct.pack(
+                "<14I",
+                0x59433531, y_mn103, stride5, w5, h5, 57, 2, 0, 0, 0, 0, 0, uv_mn103, stride5,
+            ),
+        )
+        inv_calls.clear()
+        cln_calls.clear()
+        sleep_calls.clear()
+        mu.reg_write(UC_ARM_REG_SP, sp_top - 8)
+        mu.mem_write(sp_top - 8, struct.pack("<II", 0x11223344, SENTINEL_THUMB_LR))
+        mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FED00, 4))[0], 0)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FED1C, 4))[0], 0x53545231)
+        self.assertEqual(bytes(mu.mem_read(y_arm, stride5 * h5)), raw_y)
+        self.assertEqual(bytes(mu.mem_read(uv_arm, stride5 * h5)), raw_uv)
+        self.assertNotIn((y_arm, stride5 * h5), cln_calls)
+        self.assertNotIn((uv_arm, stride5 * h5), cln_calls)
 
 
 if __name__ == "__main__":

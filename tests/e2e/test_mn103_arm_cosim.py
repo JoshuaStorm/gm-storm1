@@ -1082,14 +1082,23 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(r1["am33_stop"], "swallowed_by_gm_storm1")
             assert_dial_hw(0x00000004, "hw_dial_dispatch", expected_a0=12, expected_a1=1)
 
-            # Focus 2 (ISO): D-pad Right -> ARM publishes mbox[12]=2 -> 0x402309f0(d0=+1/-1)
+            # Focus 2 (ISO): D-pad Right -> ARM publishes mbox[12]=2 -> direct stock ISO
+            # option-list step (0x4014d972 / 0x4014d9b4 with d1=1) then 0x4020e36e commit.
             mach.press_gpio("right")
             step_iso_up = mach.press_live_edge(0x08000000)
-            self.assertEqual(step_iso_up["am33_stop"], "hw_iso_step")
-            self.assertEqual(int(step_iso_up["am33_regs"][REG_D0], 16), 1)
+            self.assertEqual(step_iso_up["am33_stop"], "hw_iso_next")
+            self.assertEqual(int(step_iso_up["am33_regs"][REG_D1], 16), 1)
+            self.assertEqual(
+                int(step_iso_up["am33_regs"][REG_A0], 16),
+                mn103_bridge.MN103_HW_ISO_TABLE,
+            )
             step_iso_dn = mach.press_live_edge(0x04000000)
-            self.assertEqual(step_iso_dn["am33_stop"], "hw_iso_step")
-            self.assertEqual(int(step_iso_dn["am33_regs"][REG_D0], 16), 0xFFFFFFFF)
+            self.assertEqual(step_iso_dn["am33_stop"], "hw_iso_prev")
+            self.assertEqual(int(step_iso_dn["am33_regs"][REG_D1], 16), 1)
+            self.assertEqual(
+                int(step_iso_dn["am33_regs"][REG_A0], 16),
+                mn103_bridge.MN103_HW_ISO_TABLE,
+            )
 
             # Focus 3 (EV Comp): D-pad Right -> ARM publishes mbox[12]=3 -> 0x4022ff95(a0=4)
             mach.press_gpio("right")
@@ -1271,6 +1280,64 @@ class TestMn103ArmCosim(unittest.TestCase):
         finally:
             mach.close()
 
+    def test_stage6_ui_save_publishes_storm1_cfg_and_save_request_cosim(self) -> None:
+        """Stage 6 Save button -> ARM encodes 512 B STORM1.CFG at 0x331FEA00 and posts
+        `SV51` to the Stage 6 mailbox word 13 for MN103 Stage 4b SD persistence."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            self.assertEqual(mach.press_gpio("qmenu")["shell_active"], 1)
+            self.assertEqual(mach.press_gpio("set")["shell_active"], 1)
+            # Editor opens on BaseLut; DpadDown x12 reaches SaveCustomSlot.
+            for _ in range(12):
+                step = mach.press_gpio("down")
+                self.assertEqual(step["shell_active"], 1)
+            self.assertEqual(mach.press_gpio("set")["shell_active"], 1)
+            mbox = struct.unpack("<16I", bytes(mach.mu.mem_read(0x331FECC0, 64)))
+            self.assertEqual(mbox[13], 0x31355653, "ARM must post SV51 save request in mbox word 13")
+            cfg = bytes(mach.mu.mem_read(0x331FEA00, 512))
+            self.assertEqual(cfg[:4], b"STM1")
+            self.assertEqual(
+                struct.unpack_from("<I", cfg, 508)[0],
+                0xFFFFFFFF & __import__("zlib").crc32(cfg[:508]),
+            )
+        finally:
+            mach.close()
+
+    def test_stage4b_save_request_opens_cfg_wb_am33(self) -> None:
+        """MN103 Stage 4b swap gate handles ARM's `SV51` request by calling
+        native_file_open("A:\\STORM1.CFG", "wb") before FS_Write + close."""
+        swap_entry = mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_SWAP_OFF
+        mbox = bytearray(64)
+        struct.pack_into("<I", mbox, 13 * 4, mn103_bridge.MN103_STAGE6_SAVE_REQ_MAGIC)
+        res, d = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {REG_SP: 0x700F0000, REG_PC: swap_entry},
+            {mn103_bridge.MN103_NATIVE_FILE_OPEN: "open_cfg"},
+            mem_writes={mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(mbox)},
+            dumps={"stub": (mn103_bridge.MN103_STAGE4B_OSD_ADDR, 0x400)},
+        )
+        self.assertEqual(res["stop"], "open_cfg")
+        a0 = int(res["registers"][REG_A0], 16)
+        a1 = int(res["registers"][REG_A1], 16)
+        stub_base = mn103_bridge.MN103_STAGE4B_OSD_ADDR
+        stub = d["stub"]
+
+        def cstr(addr: int) -> bytes:
+            off = addr - stub_base
+            self.assertGreaterEqual(off, 0)
+            self.assertLess(off, len(stub))
+            return stub[off : stub.index(0, off)]
+
+        self.assertEqual(cstr(a0), b"A:\\STORM1.CFG")
+        self.assertEqual(cstr(a1), b"wb")
+
     def test_stage6_hud_adjust_hw_non_leaf_return_and_stack_balance_am33(self) -> None:
         """Regression guard for silicon freeze `CRC32=0x896eebb4`:
         `stage6_hud_adjust_hw` is a NON-LEAF AM33-2 function (calls 0x4022ff95 / ISO steppers).
@@ -1286,7 +1353,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         # Stub stock callees with their exact AM33-2 `ret` opcodes so full return path executes.
         for addr, ret_op in (
             (mn103_bridge.MN103_HW_DIAL_DISPATCH, b"\xdf\xf0\x14"),  # ret [d2,d3,a2,a3], 20
-            (mn103_bridge.MN103_HW_ISO_STEP, b"\xdf\x80\x08"),       # ret [d2], 8
+            (mn103_bridge.MN103_HW_ISO_NEXT, b"\xdf\xe0\x10"),       # ret [d2,d3,a2], 16
+            (mn103_bridge.MN103_HW_ISO_PREV, b"\xdf\xf0\x14"),       # ret [d2,d3,a2,a3], 20
+            (mn103_bridge.MN103_HW_ISO_COMMIT, b"\xdf\x80\x08"),     # ret [d2], 8
             (mn103_bridge.MN103_HW_AE_FLUSH, b"\xdf\x80\x08"),       # ret [d2], 8
             (mn103_bridge.MN103_HW_AE_RECALC, b"\xdf\xf0\x38"),      # ret [d2,d3,a2,a3], 56
             (mn103_bridge.MN103_HW_UI_NOTIFY, b"\xdf\x80\x08"),      # ret [d2], 8
@@ -1334,7 +1403,7 @@ class TestMn103ArmCosim(unittest.TestCase):
 
     def test_stage6_hud_real_panasonic_exposure_setters_am33(self) -> None:
         """Executes REAL Panasonic DMC-GM1 v1.1 `00_program.decoded.bin` + `.data` (`0x5AB54C..0x5F2D6C`)
-        through our `Entry 3 -> stage6_hud_adjust_hw -> 0x4022ff95 / 0x402309f0 -> mirror_hud_ae` path
+        through our `Entry 3 -> stage6_hud_adjust_hw -> 0x4022ff95 / 0x4014d972/d9b4 -> 0x4020e36e -> mirror_hud_ae` path
         on GNU AM33-2, proving all 4 HUD cells (Shutter, Aperture, ISO, EV Comp) mutate the real
         hardware registers by ±1/3 stop, mirror live telemetry to `0xB31FEC68..0xB31FEC74`, and
         return cleanly to `0x4021295c` with exact stack balance."""
@@ -1441,7 +1510,7 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(struct.unpack("<H", d_av_dn["av"][:2])[0], 938)
             self.assertEqual((struct.unpack("<5I", d_av_up["ae_mbox"])[4] >> 16) & 0xFFFF, 1110)
 
-            # 3. ISO +1 / -1 via 0x402309f0 in M mode (18): ISO 400 idx=11 -> 500 idx=12 / 320 idx=10
+            # 3. ISO +1 / -1 via direct stock option-list step in M mode (18): ISO 400 idx=11 -> 500 idx=12 / 320 idx=10
             iso_base = {
                 0x70101224: bytes([18, 0]),
                 0x70102B1C: bytes([11]),
@@ -1718,6 +1787,146 @@ class TestMn103ArmCosim(unittest.TestCase):
                     port_fb,
                     "level change on a per-frame OSD tick must redraw HUD continuously (no key press)",
                 )
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_stage5_mn103_to_arm_nv16_format_u16_and_l2_isolation_am33(self) -> None:
+        """Executes the real AM33-2 Stage 5 hook (`0x40830C60` -> `stage5_grade_helper`) on an
+        80-byte `0xF8060091` job descriptor whose `(16, a0)` u16 format is `57` with non-zero
+        upper-16-bit garbage (`0xABCD`) at `(18, a0)`. Verifies `movhu (16, a0), d0` publishes
+        exact `format == 57` into the dedicated 128 B L2 line at `0xB31FED00` (leaving Stage 6
+        `0xB31FECC0..0xB31FECFF` 100% untouched), copies `src_y`/`src_uv`/`stride`, increments
+        `cnt_91`, and returns cleanly when `"STR1"` is present at `0xB31FED1C`."""
+        s5 = mn103_bridge.encode_mn103_stage5_still_hook()
+        # Locate the wait_loop comparison right after "YC51" publish so we can verify the exact
+        # SDRAM descriptor MN103 wrote before ARM replies "STR1".
+        yc51_magic = struct.pack("<I", mn103_bridge.STAGE5_STILL_MAGIC)
+        yc51_pos = s5.index(yc51_magic)
+        # Stop right after `mov d0, (a1)` (`0x61`) that publishes "YC51" at 0xB31FED00!
+        stop_after_publish = mn103_bridge.MN103_STAGE5_STILL_ADDR + yc51_pos + 4 + 1
+        job_addr = 0x700F4000
+        job = bytearray(80)
+        struct.pack_into("<HH", job, 16, 57, 0xABCD)   # u16 format=57 + upper-16 garbage!
+        struct.pack_into("<I", job, 28, 4608)          # y_stride / uv_stride
+        struct.pack_into("<I", job, 36, 0x14800000)    # src_y
+        struct.pack_into("<I", job, 40, 0x15800000)    # src_uv
+        struct.pack_into("<I", job, 52, 4592)          # width
+        struct.pack_into("<I", job, 56, 3448)          # height
+        stage6_sentinel = struct.pack("<16I", *(0xA5000000 + i for i in range(16)))
+
+        with tempfile.TemporaryDirectory(prefix="gm1-am33-stage5-nv16-") as td:
+            tmp = Path(td)
+            p1 = tmp / "prog.bin"
+            prog = bytearray(PROG_BIN.read_bytes()[:0x880000])
+            s5_off = mn103_bridge.MN103_STAGE5_STILL_ADDR - 0x40000000
+            prog[s5_off : s5_off + len(s5)] = s5
+            p1.write_bytes(prog)
+            s5_dump = tmp / "s5_desc.bin"
+            s6_dump = tmp / "s6_mbox.bin"
+            lines = [
+                "MAP 0x40000000 0x00880000",
+                f"LOAD 0x40000000 {p1}",
+                "MAP 0x70000000 0x01000000",
+                "MAP 0xB31F0000 0x00010000",
+                f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
+                f"BYTES 0x70101252 {bytes([2]).hex()}",  # Photo Style 2 (Slot 1)
+                f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {stage6_sentinel.hex()}",
+                f"REG {REG_A0} 0x{job_addr:08x}",
+                f"REG {REG_SP} 0x700f0000",
+                f"REG {REG_PC} 0x{mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_C_OFF:08x}",
+                f"STOP 0x{stop_after_publish:08x} published",
+                "MODE fast",
+                "BUDGET 2000",
+                "RUN",
+                f"DUMP 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} 0x40 {s5_dump}",
+                f"DUMP 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} 0x40 {s6_dump}",
+            ]
+            proto = tmp / "stage5.txt"
+            proto.write_text("\n".join(lines) + "\n")
+            out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+            res = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual(res["stop"], "published", f"Stage 5 publish failed: {res}")
+            words = struct.unpack("<16I", s5_dump.read_bytes())
+            self.assertEqual(words[0], mn103_bridge.STAGE5_STILL_MAGIC, "magic must be YC51")
+            self.assertEqual(words[1], 0x14800000, "src_y")
+            self.assertEqual(words[2], 4608, "y_stride")
+            self.assertEqual(words[3], 4592, "width")
+            self.assertEqual(words[4], 3448, "height")
+            self.assertEqual(words[5], 57, "movhu (16,a0) must strip upper-16 garbage 0xABCD")
+            self.assertEqual(words[6], 2, "photo_style")
+            self.assertEqual(words[7], 0, "done_magic cleared before publish")
+            self.assertEqual(words[10], 1, "cnt_91 incremented")
+            self.assertEqual(words[12], 0x15800000, "src_uv")
+            self.assertEqual(words[13], 4608, "uv_stride")
+            self.assertEqual(
+                s6_dump.read_bytes(),
+                stage6_sentinel,
+                "Stage 5 at 0xB31FED00 must not touch Stage 6 0xB31FECC0..0xB31FECFF",
+            )
+
+    def test_stage6_m_mode_real_0x700fc718_exposure_preview_tint_cosim(self) -> None:
+        """Full dual-CPU AM33-2 + Unicorn ARM co-simulation proving Panasonic's real `0x700FC718`
+        signed M-mode exposure meter delta + `0x700FC724` direct ISO mirrored by the per-frame
+        Stage 4b swap gate (`0x7bd25fb3` -> `mirror_hud_ae`) visibly darkens (`0x000000DF`) and
+        brightens (`0xFFFFFFBF`) the live ARM OSD framebuffer in M mode (even with Auto ISO), and
+        clears to `0x00000000` when matched."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            disp = mach.press_gpio("disp")
+            self.assertEqual(disp["shell_active"], 2)
+            p1_bytes = PROG_BIN.read_bytes()[:0x880000]
+            s4b = mn103_bridge.encode_mn103_stage4b_osd_hook()
+            prog = bytearray(p1_bytes)
+            s4b_off = mn103_bridge.MN103_STAGE4B_OSD_ADDR - 0x40000000
+            prog[s4b_off : s4b_off + len(s4b)] = s4b
+
+            with tempfile.TemporaryDirectory(prefix="gm1-am33-preview-tint-") as td:
+                tmp = Path(td)
+                p1 = tmp / "prog.bin"
+                p1.write_bytes(prog)
+
+                def step_meter(tag: str, meter_thirds: int) -> int:
+                    current = bytes(mach.mu.mem_read(0x331FEC40, 64))
+                    ae_dump = tmp / f"{tag}_osd.bin"
+                    lines = [
+                        "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
+                        "MAP 0x7BC00000 0x00360000", f"LOAD 0x7BC00000 {self.prog2_path}",
+                        "MAP 0x70000000 0x01000000",
+                        "MAP 0xB31F0000 0x00010000",
+                        f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
+                        f"BYTES 0xB31FEC40 {current.hex()}",
+                        f"BYTES 0x70101224 {bytes([18]).hex()}",            # M mode
+                        f"BYTES 0x70102B1C {bytes([0]).hex()}",             # AUTO ISO
+                        f"BYTES 0x700FC70E {struct.pack('<HH', 1024, 1792).hex()}",  # live AV/TV
+                        f"BYTES 0x700FC718 {struct.pack('<h', meter_thirds).hex()}",  # M-mode meter!
+                        f"BYTES 0x700FC724 {struct.pack('<H', 400).hex()}",  # direct live ISO 400
+                        f"BYTES 0x70102CE0 {struct.pack('<HH', 1024, 1792).hex()}",  # manual AV/TV
+                        f"REG {REG_SP} 0x700f0000",
+                        f"REG {REG_PC} 0x{mn103_bridge.MN103_OSD_SWAP_SITE:08x}",
+                        f"STOP 0x{mn103_bridge.MN103_OSD_SWAP_RETURN:08x} ok",
+                        "MODE fast", "BUDGET 5000", "RUN",
+                        f"DUMP 0xB31FEC40 0x40 {ae_dump}",
+                    ]
+                    proto = tmp / f"{tag}.txt"
+                    proto.write_text("\n".join(lines) + "\n")
+                    out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                    res = json.loads(out.strip().splitlines()[-1])
+                    self.assertEqual(res["stop"], "ok", f"{tag}: {res}")
+                    osd_bytes = ae_dump.read_bytes()
+                    mach.mu.mem_write(0x331FEC40, osd_bytes)
+                    mach.cache.mark_mn103_write(0x331FEC40, len(osd_bytes))
+                    mach.call_arm(mach._ipc_dispatch_fn, 10, 0)
+                    # Sample clear Live View center-top pixel (x=360, y=120) in VG_sRGBA_8888
+                    off = 120 * 2944 + 360 * 4
+                    return struct.unpack("<I", mach.mu.mem_read(mach.active_fb_arm + off, 4))[0]
+
+                self.assertEqual(step_meter("dark_3ev", -9), 0x000000DF, "-3 EV must darken with alpha 223")
+                self.assertEqual(step_meter("bright_2ev", 6), 0xFFFFFFBF, "+2 EV must lift with alpha 191")
+                self.assertEqual(step_meter("matched_0ev", 0), 0x00000000, "0 EV must clear transparent")
             self.assertEqual(mach.cache.violations, [])
         finally:
             mach.close()

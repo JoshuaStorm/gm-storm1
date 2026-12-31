@@ -61,10 +61,23 @@ pub fn aperture_tenths(av_raw: i32) -> Option<u16> {
     (av_raw > 0 && av_raw < 3072).then(|| lookup(&APERTURE_TENTHS, third_stop_index(av_raw)))
 }
 
-/// Decodes MN103 live SV (1/256 stop, `0x70267f88`) to ISO.
+/// Decodes MN103 live SV (1/256 stop) to ISO.
 pub fn iso(sv_raw: i32) -> Option<u16> {
     (sv_raw > 0 && sv_raw < 4096)
         .then(|| lookup(&ISO_VALUES, third_stop_index(sv_raw) - ISO_SV_INDEX_OFFSET))
+}
+
+/// Decodes MN103 live ISO word (`0xB31FEC6C` low 16 bits): accepts either Panasonic's direct
+/// integer ISO (`0x700FC724`, `100..=25600`, `0xFFFF` = invalid) or legacy APEX-256 `SV`.
+pub fn iso_from_live(sv_word: u32) -> Option<u16> {
+    let raw = (sv_word & 0xFFFF) as u16;
+    if raw == 0 || raw == 0xFFFF {
+        return None;
+    }
+    if ISO_VALUES.contains(&raw) {
+        return Some(raw);
+    }
+    iso(raw as i16 as i32)
 }
 
 /// Decodes MN103 live EV Comp (`*(u8*)(0x70102afa) + 1`, in low byte of `0xB31FEC74`, where
@@ -76,35 +89,51 @@ pub fn ev_thirds(ev_meta: u32) -> Option<i8> {
         .then(|| (ev_raw as i32 - 16) as i8)
 }
 
+/// Maps Panasonic GM1 `*(u8*)(0x70102b1c)` ISO option-list ID to an index into `ISO_VALUES`.
+/// Option-list IDs skip `25` and `27` (0=AUTO, 1=iISO, 6=125 ... 24=8000, 26=10000,
+/// 28=12800, 29=16000, 30=20000, 31=25600). Returns `None` for AUTO/iISO/unknown IDs so the
+/// HUD falls back to live AE `SV`.
+fn iso_position_from_idx(idx: u32) -> Option<i32> {
+    match idx {
+        6 => Some(1),
+        7 => Some(2),
+        8 => Some(3),
+        9 => Some(4),
+        10 => Some(5),
+        11 => Some(6),
+        12 => Some(7),
+        13 => Some(8),
+        14 => Some(9),
+        15 => Some(10),
+        16 => Some(11),
+        17 => Some(12),
+        18 => Some(13),
+        19 => Some(14),
+        20 => Some(15),
+        21 => Some(16),
+        22 => Some(17),
+        23 => Some(18),
+        24 => Some(19),
+        25 | 26 => Some(20),
+        27 | 28 => Some(21),
+        29 => Some(22),
+        30 => Some(23),
+        31 => Some(24),
+        _ => None,
+    }
+}
+
 /// Decodes Panasonic GM1 `*(u8*)(0x70102b1c)` ISO index (`0x708f3a68` option table) to ISO.
 /// Returns `None` for `0` (AUTO) and `1` (iISO) so the HUD falls back to live AE `SV`.
 pub fn iso_from_idx(idx: u32) -> Option<u16> {
-    match idx {
-        6 => Some(125),
-        7 => Some(160),
-        8 => Some(200),
-        9 => Some(250),
-        10 => Some(320),
-        11 => Some(400),
-        12 => Some(500),
-        13 => Some(640),
-        14 => Some(800),
-        15 => Some(1000),
-        16 => Some(1250),
-        17 => Some(1600),
-        18 => Some(2000),
-        19 => Some(2500),
-        20 => Some(3200),
-        21 => Some(4000),
-        22 => Some(5000),
-        23 => Some(6400),
-        24 => Some(8000),
-        25 | 26 => Some(12800),
-        27 | 28 => Some(16000),
-        29 => Some(20000),
-        30 | 31 => Some(25600),
-        _ => None,
-    }
+    iso_position_from_idx(idx).and_then(|p| ISO_VALUES.get(p as usize).copied())
+}
+
+/// Panasonic APEX `SV` raw value for a manual ISO option ID (`256` raw units = 1 stop,
+/// ISO 100 at `10*256/3` due to Panasonic's 1/3-stop option index offset).
+fn iso_sv_raw_from_idx(idx: u32) -> Option<i32> {
+    let pos = iso_position_from_idx(idx)?;
+    Some(((pos + ISO_SV_INDEX_OFFSET) * 256 + 1) / 3)
 }
 
 /// Resolves the 4 HUD exposure readouts `(shutter_denom, aperture_tenths, iso, ev_thirds)` from
@@ -125,7 +154,6 @@ pub fn resolve_hud_exposure(
     let manual_av = ((ae_manual_tv_av >> 16) & 0xFFFF) as i16 as i32;
     let live_tv = (ae_tv_av & 0xFFFF) as i16 as i32;
     let live_av = ((ae_tv_av >> 16) & 0xFFFF) as i16 as i32;
-    let live_sv = (ae_sv & 0xFFFF) as i16 as i32;
 
     let tv_raw = if (mode == 17 || mode == 18) && manual_tv > 0 {
         manual_tv
@@ -139,7 +167,7 @@ pub fn resolve_hud_exposure(
     } else {
         (ae_lens_av & 0xFFFF) as i16 as i32
     };
-    let iso_out = iso_from_idx(iso_idx).or_else(|| iso(live_sv));
+    let iso_out = iso_from_idx(iso_idx).or_else(|| iso_from_live(ae_sv));
     (
         shutter_denom(tv_raw),
         aperture_tenths(av_raw),
@@ -196,6 +224,83 @@ pub const fn focus_to_mbox(focus: DirectControlFocus) -> u32 {
         DirectControlFocus::ExposureComp => 3,
     }
 }
+
+/// Approximate visual preview exposure compensation (`VG_sRGBA_8888`, `0xRRGGBBAA`) for M mode
+/// when stock Panasonic "Constant Preview" is OFF and the Live View feed stays at its auto-metered
+/// brightness. Returns `0` when no tint is needed, `0x000000AA` (translucent black) when the manual
+/// exposure is darker than the preview feed, or `0xFFFFFFAA` (translucent white) when brighter.
+///
+/// Primary source (real hardware): signed 1/3-stop M-mode exposure meter delta mirrored from
+/// `0x700FC718` (`0x70101261`) into the upper 16 bits of `ae_sv` (`0xB31FEC6E`). Works with
+/// manual ISO, Auto ISO, manual lenses, electronic lenses, and slow shutters >= 1 s.
+/// Fallback (when upper 16 bits are 0): APEX-256 delta `(manual_SV - manual_TV - manual_AV) -
+/// (live_SV - live_TV - live_AV)`.
+pub fn m_mode_preview_tint(ae_tv_av: u32, ae_sv: u32, ae_meta: u32, ae_manual_tv_av: u32) -> u32 {
+    let mode = (ae_meta >> 16) & 0xFF;
+    if mode != 18 {
+        return 0;
+    }
+    let meter_thirds = ((ae_sv >> 16) as i16) as i32;
+    if meter_thirds != 0 && (-18..=18).contains(&meter_thirds) {
+        let k = meter_thirds.unsigned_abs().clamp(0, 18) as usize;
+        let alpha = PREVIEW_TINT_ALPHA[k] as u32;
+        return if meter_thirds < 0 {
+            alpha
+        } else {
+            0xFFFF_FF00 | alpha
+        };
+    }
+    let live_sv = (ae_sv & 0xFFFF) as i16 as i32;
+    if live_sv <= 0 || live_sv >= 4096 {
+        return 0;
+    }
+    let iso_idx = (ae_meta >> 8) & 0xFF;
+    let manual_sv = iso_sv_raw_from_idx(iso_idx).unwrap_or(live_sv);
+    let live_tv = (ae_tv_av & 0xFFFF) as i16 as i32;
+    let live_av = ((ae_tv_av >> 16) & 0xFFFF) as i16 as i32;
+    let manual_tv = (ae_manual_tv_av & 0xFFFF) as i16 as i32;
+    let manual_av = ((ae_manual_tv_av >> 16) & 0xFFFF) as i16 as i32;
+    if live_av <= 0
+        || manual_av <= 0
+        || live_tv < -1536
+        || manual_tv < -1536
+        || (live_tv == 0 && manual_tv == 0)
+    {
+        return 0;
+    }
+    let delta = (manual_sv - manual_tv - manual_av) - (live_sv - live_tv - live_av);
+    let k = ((delta.abs() * 3 + 128) / 256).clamp(0, 18) as usize;
+    if k == 0 {
+        return 0;
+    }
+    let alpha = PREVIEW_TINT_ALPHA[k] as u32;
+    if delta < 0 {
+        alpha // R=0 G=0 B=0 A=alpha -> translucent black (darken)
+    } else {
+        0xFFFF_FF00 | alpha // R=255 G=255 B=255 A=alpha -> translucent white (lift)
+    }
+}
+
+/// Hysteresis for preview-tint updates between user edits: ignore <~0.6 stop jitter so the live AE
+/// meter cannot cause constant hint redraws, while still updating on larger scene changes.
+pub fn preview_tint_changed(old_argb: u32, new_argb: u32) -> bool {
+    if old_argb == new_argb {
+        return false;
+    }
+    if old_argb == 0 || new_argb == 0 {
+        return true;
+    }
+    if (old_argb & 0xFFFF_FF00) != (new_argb & 0xFFFF_FF00) {
+        return true;
+    }
+    let old_a = (old_argb & 0xFF).abs_diff(new_argb & 0xFF);
+    old_a >= 48
+}
+
+/// Translucent tint alpha per 1/3-stop (`round(255 * (1 - 2^(-k/3)))`).
+const PREVIEW_TINT_ALPHA: [u8; 19] = [
+    0, 53, 94, 128, 154, 175, 191, 204, 215, 223, 230, 235, 239, 242, 245, 247, 249, 250, 251,
+];
 
 #[cfg(test)]
 mod tests {
@@ -268,6 +373,11 @@ mod tests {
         assert_eq!(iso_from_idx(6), Some(125));
         assert_eq!(iso_from_idx(11), Some(400));
         assert_eq!(iso_from_idx(12), Some(500));
+        assert_eq!(iso_from_idx(24), Some(8000));
+        assert_eq!(iso_from_idx(26), Some(10000));
+        assert_eq!(iso_from_idx(28), Some(12800));
+        assert_eq!(iso_from_idx(29), Some(16000));
+        assert_eq!(iso_from_idx(30), Some(20000));
         assert_eq!(iso_from_idx(31), Some(25600));
         let meta_m = 16u32 | (12u32 << 8) | (18u32 << 16); // M mode, ISO 500, 0.0 EV
         let manual = 1878u32 | (1110u32 << 16); // 1/160, f/4.5
@@ -328,5 +438,73 @@ mod tests {
         assert!(SHUTTER_DENOMS.windows(2).all(|w| w[0] <= w[1]));
         assert!(APERTURE_TENTHS.windows(2).all(|w| w[0] < w[1]));
         assert!(ISO_VALUES.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn m_mode_preview_tint_darkens_fast_manual_exposure_and_clears_when_matched() {
+        // M mode, manual ISO 400 (idx 11), manual 1/4000 (TV=12*256=3072), f/4.0 (AV=1024)
+        let meta_m = 16u32 | (11u32 << 8) | (18u32 << 16);
+        let manual = 3072u32 | (1024u32 << 16);
+        // Live preview metered bright at 1/60 (TV=1536), f/2.8 (AV=768), ISO 400 (SV≈1365)
+        let tint = m_mode_preview_tint(1536 | (768 << 16), 1365, meta_m, manual);
+        assert_ne!(
+            tint & 0xFFFF_FF00,
+            0xFFFF_FF00,
+            "fast shutter must darken (black tint)"
+        );
+        assert!(
+            tint & 0xFF >= 128,
+            "several stops darker must be strong tint"
+        );
+
+        // Matched manual exposure -> no tint
+        assert_eq!(
+            m_mode_preview_tint(1536 | (768 << 16), 1365, meta_m, 1536 | (768 << 16)),
+            0
+        );
+        // P/A/S modes never tint
+        let meta_p = 16u32 | (11u32 << 8) | (11u32 << 16);
+        assert_eq!(
+            m_mode_preview_tint(1536 | (768 << 16), 1365, meta_p, manual),
+            0
+        );
+        // Brighter manual exposure -> white tint
+        let bright = m_mode_preview_tint(3072 | (1024 << 16), 1365, meta_m, 1536 | (768 << 16));
+        assert_eq!(bright & 0xFFFF_FF00, 0xFFFF_FF00);
+        assert!(bright & 0xFF > 0);
+
+        // Hysteresis ignores small jitter but updates on large changes or clear
+        assert!(!preview_tint_changed(215, 204));
+        assert!(!preview_tint_changed(215, 175));
+        assert!(preview_tint_changed(215, 154));
+        assert!(preview_tint_changed(215, 0));
+        assert!(preview_tint_changed(0, 128));
+        assert!(preview_tint_changed(0x0000_00D7, 0xFFFF_FFD7));
+    }
+
+    #[test]
+    fn m_mode_preview_tint_uses_real_0x700fc718_meter_thirds_and_direct_iso() {
+        // Real hardware 0x700FC718 M-mode exposure meter delta in upper 16 bits of ae_sv
+        // works even with AUTO ISO (iso_idx = 0) or manual lens (live_av = 0).
+        let meta_m_auto_iso = 16u32 | (18u32 << 16);
+        let dark_meter = 400u32 | (((-9i16) as u16 as u32) << 16); // -3.0 EV underexposed
+        let dark_tint = m_mode_preview_tint(0, dark_meter, meta_m_auto_iso, 0);
+        assert_eq!(dark_tint & 0xFFFF_FF00, 0, "negative meter must darken");
+        assert_eq!(dark_tint & 0xFF, PREVIEW_TINT_ALPHA[9] as u32);
+
+        let bright_meter = 400u32 | (((6i16) as u16 as u32) << 16); // +2.0 EV overexposed
+        let bright_tint = m_mode_preview_tint(0, bright_meter, meta_m_auto_iso, 0);
+        assert_eq!(
+            bright_tint & 0xFFFF_FF00,
+            0xFFFF_FF00,
+            "positive meter must brighten"
+        );
+        assert_eq!(bright_tint & 0xFF, PREVIEW_TINT_ALPHA[6] as u32);
+
+        // Direct integer ISO from 0x700FC724 and 0xFFFF invalid sentinel
+        assert_eq!(iso_from_live(400), Some(400));
+        assert_eq!(iso_from_live(3200), Some(3200));
+        assert_eq!(iso_from_live(0xFFFF), None);
+        assert_eq!(iso_from_live(1365), Some(400)); // legacy APEX-256 fallback
     }
 }

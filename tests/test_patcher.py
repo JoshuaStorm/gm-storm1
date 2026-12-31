@@ -443,14 +443,16 @@ class TestFirmwarePatcher(unittest.TestCase):
         self.assertLessEqual(len(code), mn103_bridge.MN103_STAGE4B_OSD_MAX)
         self.assertIn("4b", build_fw.STAGE_PRESETS)
 
-        # 1. If official GNU binutils-2.42 AM33-2 decoder is built, verify EVERY instruction!
+        # 1. If official GNU binutils-2.42 AM33-2 decoder is built, verify EVERY executable instruction!
         mn103_dis = ROOT / "build" / "toolchain" / "mn10300" / "mn103-dis"
+        data_off = code.index(b"A:\\STORM1.CFG")
+        self.assertEqual(code[data_off - 1 : data_off], b"\x00")
         if mn103_dis.is_file():
             with tempfile.NamedTemporaryFile(suffix=".bin") as tf:
-                tf.write(code)
+                tf.write(code[:data_off])
                 tf.flush()
                 dis_out = subprocess.check_output(
-                    [str(mn103_dis), tf.name, hex(base), hex(base), hex(base + len(code)), "am33-2"],
+                    [str(mn103_dis), tf.name, hex(base), hex(base), hex(base + data_off), "am33-2"],
                     text=True,
                 )
             for required in (
@@ -645,7 +647,7 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "mov\t(28,a0),d0",
                 "mov\t(52,a0),d0",
                 "mov\t(56,a0),d0",
-                "mov\t(16,a0),d0",
+                "movhu\t(16,a0),d0",
                 "cmp\t1398034993,d0",
                 "ret\t[],0",
             ):
@@ -685,7 +687,9 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "mov\td1,(a1)",
                 "bhi\t",
                 "call\t0x4022ff95,[d2,d3,a2,a3],20",
-                "call\t0x402309f0,[d2],8",
+                "call\t0x4014d972,[d2,d3,a2],16",
+                "call\t0x4014d9b4,[d2,d3,a2,a3],20",
+                "call\t0x4020e36e,[d2],8",
                 "call\t0x4020ac23,[d2],8",
                 "ret\t[],4",
                 "ret\t[],0",

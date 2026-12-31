@@ -386,6 +386,123 @@ pub fn apply_light_leak_yuyv(
     }
 }
 
+/// Applies procedural analog film light leak in-place to an NV16 frame.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_light_leak_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    mode: LightLeakMode,
+    seed: u32,
+) {
+    if mode == LightLeakMode::Off
+        || width < 2
+        || height < 2
+        || !width.is_multiple_of(2)
+        || y_stride < width
+        || uv_stride < width
+        || y.len() < y_stride * height
+        || uv.len() < uv_stride * height
+    {
+        return;
+    }
+    let pairs = width / 2;
+    let nx_step_q16 = ((255u32 << 16) / (pairs - 1).max(1) as u32).max(1);
+    let h_max = (height - 1).max(1);
+    let (spec_a, spec_b): (EdgeSpan, Option<EdgeSpan>) = match mode {
+        LightLeakMode::Off => return,
+        LightLeakMode::LeftWarm => (
+            EdgeSpan {
+                center_x: 0,
+                span: 92,
+                inv_span_q16: (255 << 16) / 92,
+                hot_core: true,
+                from_right: false,
+            },
+            None,
+        ),
+        LightLeakMode::RightAmber => (
+            EdgeSpan {
+                center_x: 255,
+                span: 96,
+                inv_span_q16: (255 << 16) / 96,
+                hot_core: false,
+                from_right: true,
+            },
+            None,
+        ),
+        LightLeakMode::DualEdge => (
+            EdgeSpan {
+                center_x: 0,
+                span: 72,
+                inv_span_q16: (255 << 16) / 72,
+                hot_core: true,
+                from_right: false,
+            },
+            Some(EdgeSpan {
+                center_x: 255,
+                span: 76,
+                inv_span_q16: (255 << 16) / 76,
+                hot_core: false,
+                from_right: true,
+            }),
+        ),
+        LightLeakMode::Random => {
+            let (cx, span, inv, hot) = random_frame_params(seed);
+            (
+                EdgeSpan {
+                    center_x: cx,
+                    span,
+                    inv_span_q16: inv,
+                    hot_core: hot,
+                    from_right: false,
+                },
+                None,
+            )
+        }
+    };
+    let apply = |y: &mut [u8], uv: &mut [u8], row: usize, spec: &EdgeSpan, ny: u32| {
+        let (wobble_q4, v_mod) = row_leak_params(ny, seed);
+        let span_q4 = spec.span << 4;
+        if wobble_q4 >= span_q4 {
+            return;
+        }
+        for p in 0..pairs {
+            let nx = ((p as u32).wrapping_mul(nx_step_q16) >> 16).min(255);
+            let dist = nx.abs_diff(spec.center_x);
+            let (active, inv_ly, du, dv) = eval_yuyv_deltas(
+                dist,
+                span_q4,
+                spec.inv_span_q16,
+                wobble_q4,
+                v_mod,
+                spec.hot_core,
+            );
+            if !active {
+                continue;
+            }
+            let yi = row * y_stride + p * 2;
+            let ci = row * uv_stride + p * 2;
+            let mut pair = [y[yi], uv[ci], y[yi + 1], uv[ci + 1]];
+            blend_yuyv_pair(&mut pair, inv_ly, du, dv);
+            y[yi] = pair[0];
+            uv[ci] = pair[1];
+            y[yi + 1] = pair[2];
+            uv[ci + 1] = pair[3];
+        }
+    };
+    for row in 0..height {
+        let ny = ((row * 255) / h_max) as u32;
+        apply(y, uv, row, &spec_a, ny);
+        if let Some(ref sb) = spec_b {
+            apply(y, uv, row, sb, ny);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;

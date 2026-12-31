@@ -339,13 +339,18 @@ def encode_mn103_stage3b_photo_style_bridge(
     label("parent_valid")
     # 3. Read global GM1 Photo Style byte *(u8*)(0x70101252) (verified from 0x4020F4EB &
     #    gm1_lut_fixed_style.S: 0=Standard -> stock, 1..6 -> ARM-baked GM-STORM1 recipes!)
-    #    Mirror photo_style to 0xB31FEC64 and live AE triangle (TV=0x70267f84, AV=0x70267f86,
-    #    SV=0x70267f88, lens_AV=0x70264f00) to 0xB31FEC68..0xB31FEC74 (same 128B L2 line!).
+    #    Mirror photo_style to 0xB31FEC64 and real live AE telemetry from 00_program's
+    #    0x700fc70c AE packet (0x700fc710=TV, 0x700fc70e=AV, 0x700fc724=ISO, 0x700fc718=M-meter,
+    #    0x70264f00=lens_AV, 0x70102afa=EV) to 0xB31FEC68..0xB31FEC74 (same 128B L2 line!).
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
-    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))                   # mov (0x70267f84), d0 [TV|AV]
-    emit(b"\xf8\x11\x04")                                               # mov d0, (4, a1)  [0xB31FEC68]
-    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))                   # movhu (0x70267f88), d0 [SV]
-    emit(b"\xf8\x11\x08")                                               # mov d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC710))                   # movhu (0x700fc710), d0 [live TV]
+    emit(b"\xf8\x71\x04")                                               # movhu d0, (4, a1) [0xB31FEC68]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC70E))                   # movhu (0x700fc70e), d0 [live AV]
+    emit(b"\xf8\x71\x06")                                               # movhu d0, (6, a1) [0xB31FEC6A]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC724))                   # movhu (0x700fc724), d0 [live ISO]
+    emit(b"\xf8\x71\x08")                                               # movhu d0, (8, a1) [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC718))                   # movhu (0x700fc718), d0 [M-meter i16]
+    emit(b"\xf8\x71\x0a")                                               # movhu d0, (10, a1) [0xB31FEC6E]
     emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))                   # movhu (0x70264f00), d0 [lens AV]
     emit(b"\xf8\x11\x0c")                                               # mov d0, (12, a1) [0xB31FEC70]
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))                   # movbu (0x70102afa), d0 [EV 0..30]
@@ -716,6 +721,9 @@ MN103_OSD_SWAP_TARGET = 0x7BD26E17
 MN103_OSD_SWAP_SITE = 0x7BD25FB3     # stock: cd 64 0e f0 44 (`call 0x7bd26e17,[d2,d3,a2,a3],68`)
 MN103_OSD_SWAP_RETURN = 0x7BD25FB8
 MN103_STAGE4B_OSD_DESC = 0xB31FEC40  # 40 B: ["OSD1", output, plane, src, stride, x, y, w, h, style]
+MN103_STAGE6_SAVE_REQ_MAGIC = 0x31355653  # "SV51" at Stage 6 mbox word 13
+MN103_STAGE6_SAVE_ACK_OK = 0x4B4F5653     # "SVOK" at Stage 6 mbox word 14
+MN103_STAGE6_SAVE_ACK_ERR = 0x52455653    # "SVER"
 MN103_SDRAM_CMD_MBOX = 0xB31FF024    # 16 B: [cmd, arg, reply_mn103, req_seq]
 MN103_SDRAM_CMD_REPLY = 0xB31FF010
 IPC_CMD_RENDER_OSD_BUFFER = 9
@@ -725,14 +733,20 @@ STAGE4B_OSD_MAGIC = 0x4F534431       # "OSD1"
 def _emit_mirror_hud_telemetry(emit) -> None:
     """Emit the leaf MN103 -> shared SDRAM HUD telemetry copy (clobbers only d0 and a1).
 
-    Copies live APEX TV/AV/SV, lens AV, EV thirds, ISO index, shooting mode, manual TV/AV,
-    and the electronic level roll/pitch + ready flag into `0xB31FEC68..0xB31FEC7F`.
+    Copies real 00_program live AE telemetry (`0x700fc710` TV, `0x700fc70e` AV, `0x700fc724` ISO,
+    `0x700fc718` signed M-mode exposure meter delta in 1/3-stop steps), lens AV, EV thirds, ISO
+    index, shooting mode, manual TV/AV, and the electronic level roll/pitch + ready flag into
+    `0xB31FEC68..0xB31FEC7F`.
     """
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
-    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))               # mov (0x70267f84), d0 [live TV|AV]
-    emit(b"\xf8\x11\x04")                                           # mov d0, (4, a1)  [0xB31FEC68]
-    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))               # movhu (0x70267f88), d0 [live SV]
-    emit(b"\xf8\x11\x08")                                           # mov d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC710))               # movhu (0x700fc710), d0 [live TV]
+    emit(b"\xf8\x71\x04")                                           # movhu d0, (4, a1)  [0xB31FEC68]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC70E))               # movhu (0x700fc70e), d0 [live AV]
+    emit(b"\xf8\x71\x06")                                           # movhu d0, (6, a1)  [0xB31FEC6A]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC724))               # movhu (0x700fc724), d0 [live ISO]
+    emit(b"\xf8\x71\x08")                                           # movhu d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC718))               # movhu (0x700fc718), d0 [M-meter i16]
+    emit(b"\xf8\x71\x0a")                                           # movhu d0, (10, a1) [0xB31FEC6E]
     emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))               # movhu (0x70264f00), d0 [lens AV]
     emit(b"\xf8\x11\x0c")                                           # mov d0, (12, a1) [0xB31FEC70]
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))               # movbu (0x70102afa), d0 [EV 0..30]
@@ -765,6 +779,7 @@ def encode_mn103_stage4b_osd_hook(
     buf = bytearray()
     fixups_br8: list[tuple[int, str]] = []
     fixups_call: list[tuple[int, str]] = []
+    fixups_abs32: list[tuple[int, str]] = []
     labels: dict[str, int] = {}
 
     def emit(b: bytes) -> None:
@@ -783,6 +798,11 @@ def encode_mn103_stage4b_osd_hook(
     def emit_call_local(target_label: str, frame_sz: int = 0) -> None:
         fixups_call.append((len(buf), target_label))
         emit(bytes([0xDD, 0, 0, 0, 0, 0, frame_sz]))
+
+    def emit_mov_abs32_a(prefix: bytes, target_label: str) -> None:
+        emit(prefix)
+        fixups_abs32.append((len(buf), target_label))
+        emit(b"\x00\x00\x00\x00")
 
     def emit_entry(idx: int, return_addr: int) -> None:
         skip_lbl = f"skip_avio_{idx}"
@@ -923,6 +943,13 @@ def encode_mn103_stage4b_osd_hook(
         emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
         if mirror_telemetry:
             no_mirror_lbl = f"no_mirror_{name}"
+            # Service Stage 6 UI save request (mbox word 13) from any open shell (Quick Menu/Editor/HUD).
+            emit(b"\xf8\x00\x34")                                     # mov (52,a0), d0 [save_req]
+            emit(b"\xfc\xc8" + struct.pack("<I", MN103_STAGE6_SAVE_REQ_MAGIC))
+            emit_br8(0xC9, "no_save_req")                          # bne no_save_req
+            emit_call_local("save_storm1_cfg", frame_sz=4)          # write A:\STORM1.CFG to SD
+            label("no_save_req")
+            emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # restore a0 = mbox
             emit(b"\x70")                                         # mov (a0), d0 [shell_active]
             emit(b"\xa0\x02")                                     # cmp 2, d0 (Live View HUD?)
             emit_br8(0xC9, no_mirror_lbl)                          # bne no_mirror
@@ -957,6 +984,54 @@ def encode_mn103_stage4b_osd_hook(
     _emit_mirror_hud_telemetry(emit)
     emit(b"\xdf\x00\x00")                                       # ret [], 0
 
+    # SD writer for STORM1_CFG.BIN (save request from Stage 6 UI via mbox word 13 -> ack word 14).
+    label("save_storm1_cfg")
+    emit(b"\xfa\xfe" + struct.pack("<h", -32))                    # add -32, sp (locals for FS_Write)
+    emit_mov_abs32_a(b"\xfc\xdc", "str_cfg_path")
+    emit_mov_abs32_a(b"\xfc\xdd", "str_wb")
+    emit(_call_rel32(pc(), MN103_NATIVE_FILE_OPEN, 0xC0, 32))
+    emit(b"\xf1\xd3")                                             # mov a0, d3 (handle)
+    emit(b"\xaf\x00")                                             # cmp 0, d3
+    emit_br8(0xC8, "save_fail")                                    # beq save_fail (handle == 0)
+    emit(b"\x3c\xfa\xd0" + struct.pack("<h", 24))                # a0 = sp + 24 (&written)
+    emit(b"\x43\x04")                                             # mov a0, (4, sp)
+    emit(b"\x00\x42\x08")                                         # clr d0; mov d0, (8, sp)
+    emit(b"\xf1\xec")                                             # mov d3, a0 (handle)
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4A_CFG_BUF))  # mov 0xB31FEA00, a1 (src)
+    emit(b"\x2c\x00\x02\x04")                                    # mov 512, d0; clr d1
+    emit(_call_rel32(pc(), MN103_NATIVE_FS_WRITE, 0xA0, 84))
+    emit(b"\xf1\xec")                                             # mov d3, a0
+    emit(_call_rel32(pc(), MN103_NATIVE_FILE_CLOSE, 0x80, 8))
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))
+    emit(b"\x00")                                                 # clr d0
+    emit(b"\xf8\x10\x34")                                        # mov d0,(52,a0) [save_req=0]
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_STAGE6_SAVE_ACK_OK))
+    emit(b"\xf8\x10\x38")                                        # mov d0,(56,a0) [ack=SVOK]
+    emit_br8(0xCA, "save_done")
+    label("save_fail")
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))
+    emit(b"\x00\xf8\x10\x34")                                    # clr d0; mov d0,(52,a0)
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_STAGE6_SAVE_ACK_ERR))
+    emit(b"\xf8\x10\x38")                                        # mov d0,(56,a0) [ack=SVER]
+    label("save_done")
+    emit(b"\xfa\xfe" + struct.pack("<h", 32))                     # add 32, sp
+    emit(b"\xdf\x00\x04")                                       # ret [], 4
+
+    # 8.3 string table for persistent STORM1.CFG writes
+    while len(buf) & 3:
+        emit(b"\x00")
+    label("str_cfg_path")
+    emit(b"A:\\STORM1.CFG\x00")
+    while len(buf) & 3:
+        emit(b"\x00")
+    label("str_wb")
+    emit(b"wb\x00")
+    while len(buf) & 3:
+        emit(b"\x00")
+
+    for off, target_label in fixups_abs32:
+        struct.pack_into("<I", buf, off, base_addr + labels[target_label])
+
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off
         if not (-128 <= disp <= 127):
@@ -986,13 +1061,13 @@ MN103_STILL_21090_CALL_RETURN = 0x7BD2E9F4
 MN103_NATIVE_JPEG_UNPACK_1SLOT = 0x7BD2F055
 MN103_STILL_1SLOT_CALL_SITE = 0x7BD2EBB7   # stock: cd 9e 04 f0 14 (`call 0x7bd2f055, [d2,d3,a2,a3], 20`)
 MN103_STILL_1SLOT_CALL_RETURN = 0x7BD2EBBC
-MN103_STAGE5_STILL_DESC = 0xB31FEC80       # 32 B: ["YC51", src_y, y_stride, w, h, fmt, style, done_magic]
-MN103_STAGE5_CNT_90 = 0xB31FECA0           # u32 hit counter for 0xF8060090 (`0x7bd2eaeb`)
-MN103_STAGE5_CNT_21090 = 0xB31FECA4        # u32 hit counter for 0x00021090 (`0x7bd2e9ef`)
-MN103_STAGE5_CNT_91 = 0xB31FECA8           # u32 hit counter for 0xF8060091 (`0x7bd2ebb7`)
+MN103_STAGE5_STILL_DESC = 0xB31FED00       # own 128 B L2 line (disjoint from Stage 6 0xB31FECC0!): ["YC51", src_y, y_stride, w, h, fmt, style, done_magic]
+MN103_STAGE5_CNT_90 = 0xB31FED20           # u32 hit counter for 0xF8060090 (`0x7bd2eaeb`)
+MN103_STAGE5_CNT_21090 = 0xB31FED24        # u32 hit counter for 0x00021090 (`0x7bd2e9ef`)
+MN103_STAGE5_CNT_91 = 0xB31FED28           # u32 hit counter for 0xF8060091 (`0x7bd2ebb7`)
 STAGE5_STILL_MAGIC = 0x59433531            # "YC51"
 STAGE5_DONE_MAGIC = 0x53545231             # "STR1"
-STAGE5_WAIT_ITERS = 0x02000000             # bounded safety timeout (~5 s on MN103, never hangs)
+STAGE5_WAIT_ITERS = 0x08000000             # bounded safety timeout for 16MP full-res FX (never hangs)
 
 
 def encode_mn103_stage5_still_hook(
@@ -1071,12 +1146,20 @@ def encode_mn103_stage5_still_hook(
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 24))
     emit(b"\x61")                                                  # mov d0, (a1)
     emit(b"\x21\x04\x00\x61")                                      # add 4, a1; clr d0; mov d0, (a1)
-    # 3. Copy GNU-verified fields from a0 (80-byte 0xF8060091 job desc) to 0xB31FEC84..94:
-    #    +36=src_y, +28=y_stride, +52=width, +56=height, +16=format (verified from 0x7bd2f055!)
+    # 3. Copy GNU-verified fields from a0 (80-byte 0xF8060091 job desc) to 0xB31FED04..14:
+    #    +36=src_y, +28=y_stride, +52=width, +56=height (u32), +16=format (u16! verified at 0x7bd2f0aa!)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 4))
-    for field_off in (36, 28, 52, 56, 16):
+    for field_off in (36, 28, 52, 56):
         emit(bytes([0xF8, 0x00, field_off]))                       # mov (field_off, a0), d0
         emit(b"\x61\x21\x04")                                      # mov d0, (a1); add 4, a1
+    emit(b"\xf8\x60\x10")                                          # movhu (16, a0), d0 [u16 format]
+    emit(b"\x61\x21\x04")                                          # mov d0, (a1); add 4, a1
+    # 3b. Copy NV16 UV plane pointer (+40) & UV stride (+28) into free words 12/13
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 48))
+    emit(b"\xf8\x00\x28")                                          # mov (40,a0), d0 [src_uv]
+    emit(b"\x61\x21\x04")
+    emit(b"\xf8\x00\x1c")                                          # mov (28,a0), d0 [uv_stride]
+    emit(b"\x61")
     # 4. Publish "YC51" magic LAST at 0xB31FEC80 (release-order!)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC))
     emit(b"\xfc\xcc" + struct.pack("<I", STAGE5_STILL_MAGIC))      # mov "YC51", d0
@@ -1126,7 +1209,13 @@ MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code
 MN103_STAGE6_HUD_FOCUS_ADDR = MN103_STAGE6_INPUT_MBOX + 48  # 0xB31FECF0: 0=Shutter, 1=Aperture, 2=ISO, 3=EV
 # Verified Panasonic DMC-GM1 v1.1 hardware exposure setters (00_program.decoded.bin):
 MN103_HW_DIAL_DISPATCH = 0x4022FF95   # (d0=mode, d1=submode, a0=target{14=TV,12=AV,4=EV}, a1=delta)
-MN103_HW_ISO_STEP = 0x402309F0        # (d0=delta{+1=up,-1=down}) -> populates 0x708f3a68 via 0x400e1cdb, steps & calls 0x4020e36e
+# Stock direct Live-View ISO step (GNU-verified from 00_program 0x401026ab):
+# reads current id from 0x70102b1c, steps 0x708f3a68 with Next(prev, d1=1), commits via 0x4020e36e.
+MN103_HW_ISO_NEXT = 0x4014D972        # ret [d2,d3,a2],16  (d0=current id, d1=wrap=1, a0=option list -> next id)
+MN103_HW_ISO_PREV = 0x4014D9B4        # ret [d2,d3,a2,a3],20 (d0=current id, d1=wrap=1, a0=option list -> prev id)
+MN103_HW_ISO_COMMIT = 0x4020E36E      # ret [d2],8 (d0=new ISO id -> writes 0x70102b1c & 0x7000d570)
+MN103_HW_ISO_TABLE = 0x708F3A68       # live ISO option list (ID 0=AUTO,1=iISO,6=125..31=25600)
+MN103_HW_ISO_IDX = 0x70102B1C         # current ISO option-list id (u8)
 MN103_HW_AE_FLUSH = 0x4020AC23        # flushes dirty exposure/ISO flags to 02_program2 (0x7bc7c69c)
 MN103_HW_AE_RECALC = 0x4020DBC5       # recalculates AE metering/sensor state (called by EV/AV/TV setters)
 MN103_HW_UI_NOTIFY = 0x402262DC       # notifies AE/UI task of setting change (called by stock ISO & EV)
@@ -1488,10 +1577,19 @@ def encode_mn103_stage6_input_hook(
     emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
     emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
     label("hw_adj_iso")
-    emit(b"\x88")                                                   # mov d2, d0 [delta +1/-1]
-    emit(_call_rel32(pc(), MN103_HW_ISO_STEP, 0x80, 8))             # call 0x402309f0,[d2],8 (init list + step + commit!)
+    # Match stock direct Live-View ISO path (0x401026ab): no list rebuild, d1=1 wrap, no AE recalc.
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_ISO_IDX))       # movbu (0x70102b1c), d0 [current ISO id]
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_HW_ISO_TABLE))     # mov 0x708f3a68, a0 [ISO option list]
+    emit(b"\x85\x01")                                             # mov 1, d1 (wrap/search enabled)
+    emit(b"\xaa\x00")                                             # cmp 0, d2 [delta +1/-1]
+    emit_br8(0xC3, "hw_iso_down")                                   # ble hw_iso_down
+    emit(_call_rel32(pc(), MN103_HW_ISO_NEXT, 0xE0, 16))            # call 0x4014d972,[d2,d3,a2],16 -> next id
+    emit_br8(0xCA, "hw_iso_commit")                                 # bra hw_iso_commit
+    label("hw_iso_down")
+    emit(_call_rel32(pc(), MN103_HW_ISO_PREV, 0xF0, 20))            # call 0x4014d9b4,[d2,d3,a2,a3],20 -> prev id
+    label("hw_iso_commit")
+    emit(_call_rel32(pc(), MN103_HW_ISO_COMMIT, 0x80, 8))           # call 0x4020e36e,[d2],8 (commit ISO id)
     emit(_call_rel32(pc(), MN103_HW_AE_FLUSH, 0x80, 8))             # call 0x4020ac23,[d2],8
-    emit(_call_rel32(pc(), MN103_HW_AE_RECALC, 0xF0, 56))           # call 0x4020dbc5,[d2,d3,a2,a3],56
     emit(_call_rel32(pc(), MN103_HW_UI_NOTIFY, 0x80, 8))            # call 0x402262dc,[d2],8
     emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
     emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
