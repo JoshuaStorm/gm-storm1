@@ -2,7 +2,7 @@
 
 Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real-time in-camera film LUTs, analog film effects, a modular circuit-bend Glitch Rack, and a fast camera UI — built on [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research).
 
-> **Status (Active Hardware Bring-Up — DMC-GM1 v1.1):** Running on physical hardware with live 60 fps `9×9×9` hardware ISP film LUTs (Photo Styles `1–6`; Standard `0` stays stock), `Q.MENU` & `DISP.` HUD, direct Shutter/Aperture/ISO/EV hardware controls, live electronic level, custom electronic shutter sound, and boot `A:\STORM1.CFG` load. Under active hardware verification: full-res NV16 still FX/GlitchRack, M-mode live exposure preview tint, and on-camera `STORM1.CFG` save. Next: Live View spatial FX tap, AF focus box & touchscreen hooks, and code-cave headroom cleanup (see [`notes/20261231.md`](notes/20261231.md)).
+> **Status:** Actively iterating on a flashed camera. We have confirmed we can successfully flash and recover on physical hardware, and are actively debugging and fixing gaps where software emulation did not match real hardware. See [`notes/`](notes/) (`notes/<date>.md`) for dated progress logs (beware: unedited AI-written prose).
 > **Warning — Flash AT YOUR OWN RISK:** Custom camera firmware can brick hardware. Always keep a verified stock `GM1.upd` recovery file on the SD card root and read [bring-up and recovery](docs/BRINGUP.md) before flashing.
 
 ## Simulator Demo & Visual Showcase
