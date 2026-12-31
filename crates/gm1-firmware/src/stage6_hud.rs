@@ -243,7 +243,15 @@ pub fn m_mode_preview_tint(ae_tv_av: u32, ae_sv: u32, ae_meta: u32, ae_manual_tv
     let meter_thirds = ((ae_sv >> 16) as i16) as i32;
     if meter_thirds != 0 && (-18..=18).contains(&meter_thirds) {
         let k = meter_thirds.unsigned_abs().clamp(0, 18) as usize;
-        let alpha = PREVIEW_TINT_ALPHA[k] as u32;
+        // ±1/3-stop deadband around 0 EV prevents live AE metering noise from flickering the tint.
+        if k <= 1 {
+            return 0;
+        }
+        let alpha = if meter_thirds < 0 {
+            PREVIEW_TINT_ALPHA_DARK[k] as u32
+        } else {
+            PREVIEW_TINT_ALPHA_BRIGHT[k] as u32
+        };
         return if meter_thirds < 0 {
             alpha
         } else {
@@ -270,36 +278,50 @@ pub fn m_mode_preview_tint(ae_tv_av: u32, ae_sv: u32, ae_meta: u32, ae_manual_tv
     }
     let delta = (manual_sv - manual_tv - manual_av) - (live_sv - live_tv - live_av);
     let k = ((delta.abs() * 3 + 128) / 256).clamp(0, 18) as usize;
-    if k == 0 {
+    if k <= 1 {
         return 0;
     }
-    let alpha = PREVIEW_TINT_ALPHA[k] as u32;
     if delta < 0 {
-        alpha // R=0 G=0 B=0 A=alpha -> translucent black (darken)
+        PREVIEW_TINT_ALPHA_DARK[k] as u32 // R=0 G=0 B=0 A=alpha -> translucent black (darken)
     } else {
-        0xFFFF_FF00 | alpha // R=255 G=255 B=255 A=alpha -> translucent white (lift)
+        0xFFFF_FF00 | (PREVIEW_TINT_ALPHA_BRIGHT[k] as u32) // gentle translucent white (lift)
     }
 }
 
 /// Hysteresis for preview-tint updates between user edits: ignore <~0.6 stop jitter so the live AE
-/// meter cannot cause constant hint redraws, while still updating on larger scene changes.
+/// meter cannot cause constant full-screen redraws, while still updating on larger scene changes.
 pub fn preview_tint_changed(old_argb: u32, new_argb: u32) -> bool {
     if old_argb == new_argb {
         return false;
     }
-    if old_argb == 0 || new_argb == 0 {
+    if new_argb == 0 {
         return true;
+    }
+    if old_argb == 0 {
+        return (new_argb & 0xFF) >= 24;
     }
     if (old_argb & 0xFFFF_FF00) != (new_argb & 0xFFFF_FF00) {
         return true;
     }
     let old_a = (old_argb & 0xFF).abs_diff(new_argb & 0xFF);
-    old_a >= 48
+    let threshold = if (new_argb & 0xFFFF_FF00) == 0xFFFF_FF00 {
+        20
+    } else {
+        48
+    };
+    old_a >= threshold
 }
 
-/// Translucent tint alpha per 1/3-stop (`round(255 * (1 - 2^(-k/3)))`).
-const PREVIEW_TINT_ALPHA: [u8; 19] = [
-    0, 53, 94, 128, 154, 175, 191, 204, 215, 223, 230, 235, 239, 242, 245, 247, 249, 250, 251,
+/// Translucent black alpha per 1/3-stop underexposure (`round(255 * (1 - 2^(-k/3)))`, capped at
+/// `215` so composition stays visible even at -5/-6 EV).
+const PREVIEW_TINT_ALPHA_DARK: [u8; 19] = [
+    0, 53, 94, 128, 154, 175, 191, 204, 210, 215, 215, 215, 215, 215, 215, 215, 215, 215, 215,
+];
+
+/// Gentle translucent white alpha per 1/3-stop overexposure (capped at `116` / ~45% so bright
+/// highlights lift visibly without milky whiteout washing out shadow detail).
+const PREVIEW_TINT_ALPHA_BRIGHT: [u8; 19] = [
+    0, 16, 26, 36, 46, 56, 64, 72, 80, 88, 94, 99, 104, 108, 111, 113, 115, 116, 116,
 ];
 
 #[cfg(test)]
@@ -490,7 +512,7 @@ mod tests {
         let dark_meter = 400u32 | (((-9i16) as u16 as u32) << 16); // -3.0 EV underexposed
         let dark_tint = m_mode_preview_tint(0, dark_meter, meta_m_auto_iso, 0);
         assert_eq!(dark_tint & 0xFFFF_FF00, 0, "negative meter must darken");
-        assert_eq!(dark_tint & 0xFF, PREVIEW_TINT_ALPHA[9] as u32);
+        assert_eq!(dark_tint & 0xFF, PREVIEW_TINT_ALPHA_DARK[9] as u32);
 
         let bright_meter = 400u32 | (((6i16) as u16 as u32) << 16); // +2.0 EV overexposed
         let bright_tint = m_mode_preview_tint(0, bright_meter, meta_m_auto_iso, 0);
@@ -499,7 +521,15 @@ mod tests {
             0xFFFF_FF00,
             "positive meter must brighten"
         );
-        assert_eq!(bright_tint & 0xFF, PREVIEW_TINT_ALPHA[6] as u32);
+        assert_eq!(bright_tint & 0xFF, PREVIEW_TINT_ALPHA_BRIGHT[6] as u32);
+
+        // ±1/3-stop deadband returns 0 so live metering jitter around 0 EV never flickers
+        let jitter_neg = 400u32 | (((-1i16) as u16 as u32) << 16);
+        let jitter_pos = 400u32 | ((1u16 as u32) << 16);
+        assert_eq!(m_mode_preview_tint(0, jitter_neg, meta_m_auto_iso, 0), 0);
+        assert_eq!(m_mode_preview_tint(0, jitter_pos, meta_m_auto_iso, 0), 0);
+        assert!(!preview_tint_changed(0, 16));
+        assert!(preview_tint_changed(0, 94));
 
         // Direct integer ISO from 0x700FC724 and 0xFFFF invalid sentinel
         assert_eq!(iso_from_live(400), Some(400));

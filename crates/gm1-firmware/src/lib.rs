@@ -265,6 +265,12 @@ struct FirmwareRuntime {
     /// Last M-mode translucent preview exposure tint (`VG_sRGBA_8888`; 0 = transparent/none).
     #[cfg(target_os = "none")]
     stage6_preview_tint: u32,
+    /// Cooldown ticks (~150 ms) between idle scene-driven preview-tint updates to prevent flicker.
+    #[cfg(target_os = "none")]
+    stage6_tint_cooldown: u8,
+    /// Last observed Stage 5 `cnt_91` (`0x331F_ED28`) so Quick HUD shows a 1-line post-shot status toast.
+    #[cfg(target_os = "none")]
+    stage5_last_cnt91: u32,
     #[cfg(target_os = "none")]
     isp_recipe_cached_mask: u16,
 }
@@ -2186,6 +2192,8 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
         reply.write_volatile(0);
         reply.add(1).write_volatile(DISPATCH_MAGIC);
+        // Publish active GM-STORM1 slot bank (0..5; 0xFF = Stock bypass) to 0x331F_F01C.
+        publish_active_bank(rt);
         // Flush ONLY the 6 ISP LUT banks (0x331F_B000..0x331F_E600) and the 64 B IPC reply
         // mailbox (0x331F_F000) — NEVER flush across 0x331F_EC40 (OSD1), which MN103 populates!
         flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 6 * STAGE3B_ISP_BANK_STRIDE);
@@ -2227,6 +2235,20 @@ pub const STAGE4A_CFG_ARM_BASE: u32 = 0x331F_EA00;
 /// - ARM WBWA view (flushed via stock `0x0003_0AF3` L1 + UniPhier L2 clean-invalidate): `0x331F_F000`
 /// - MN103 uncached view: `0xB31F_F000..0xB320_0000`
 pub const IPC_MAILBOX_ARM_BASE: u32 = 0x331F_F000;
+/// Active GM-STORM1 ISP/Stage-5 bank word (`0..=5` = active slot bank, `0xFF` = StockFallbackMode),
+/// read by MN103 Stage 3b (`0xB31F_F01C`) and Stage 5 so Panasonic's Photo Style never overrides GM-STORM1.
+pub const STAGE3B_ACTIVE_BANK_ARM_ADDR: u32 = 0x331F_F01C;
+
+#[cfg(target_os = "none")]
+unsafe fn publish_active_bank(rt: &FirmwareRuntime) {
+    let bank = if rt.ui.shell_mode == ShellMode::StockFallbackMode {
+        0xFFu32
+    } else {
+        (rt.ui.config.active_slot as u32).min(5)
+    };
+    core::ptr::write_volatile(STAGE3B_ACTIVE_BANK_ARM_ADDR as usize as *mut u32, bank);
+    flush_l1_l2_sdram(IPC_MAILBOX_ARM_BASE, 64);
+}
 pub const IPC_MAILBOX_ARM_END: u32 = 0x3320_0000;
 
 /// Translates an MN103 SDRAM address (`0x1000_0000..=0x1FFF_FFFF` cached, `0x9000_0000..=0x9FFF_FFFF`
@@ -2317,7 +2339,10 @@ unsafe fn ipc_reload_stage3b_config(arm_addr: u32) -> u32 {
     rt.slot_baked = false;
     rt.cached_17 = false;
     #[cfg(target_os = "none")]
-    flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 6 * STAGE3B_ISP_BANK_STRIDE);
+    {
+        flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 6 * STAGE3B_ISP_BANK_STRIDE);
+        publish_active_bank(rt);
+    }
     0
 }
 
@@ -2387,11 +2412,9 @@ unsafe fn stage5_apply_nv16_pipeline(
     seed: u32,
 ) -> u32 {
     let rt = runtime_mut();
-    let slot = if (1..=5).contains(&photo_style) {
-        rt.ui.config.slots[(photo_style - 1) as usize]
-    } else {
-        *rt.ui.active_slot()
-    };
+    let _ = photo_style;
+    // Always grade using GM-STORM1's own active slot (decoupled from Panasonic's stock Photo Style).
+    let slot = *rt.ui.active_slot();
     let params = slot.params;
     let ext = *rt.ui.ext();
     let any_fx = params.halation != HalationMode::Off
@@ -2554,7 +2577,6 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
         || !(64..=4500).contains(&height)
         || y_stride < width
         || y_stride > 8192
-        || !(1..=6).contains(&photo_style)
     {
         return finish(1);
     }
@@ -2596,7 +2618,7 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
                 && (y_arm as u64) + (y_total as u64) <= 0x4000_0000
                 && disjoint(y_arm as usize, y_total, uv_arm as usize, uv_total)
             {
-                stage5_apply_nv16_pipeline(
+                let stages = stage5_apply_nv16_pipeline(
                     y_arm,
                     uv_arm,
                     y_stride,
@@ -2606,11 +2628,13 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
                     photo_style,
                     seed,
                 );
+                core::ptr::write_volatile(d.add(14), stages);
                 return finish(0);
             }
         }
     }
 
+    core::ptr::write_volatile(d.add(14), 0xFF);
     let y_base = y_arm as usize as *mut u8;
 
     // 1. Classic 35mm Film Date Stamp (`'26 12 28`) FIRST (< 1 ms!) in the bottom-right corner
@@ -2789,6 +2813,7 @@ unsafe fn stage6_commit_isp_bank(rt: &mut FirmwareRuntime, target_bank: usize, s
         STAGE3B_ISP_BANK_ARM_BASE + bank_off,
         STAGE3B_ISP_BANK_STRIDE,
     );
+    publish_active_bank(rt);
 }
 
 /// Fills `[x0..x1) × [y0..y1)` of a live OSD plane with a `VG_sRGBA_8888` word (or clears
@@ -2951,7 +2976,7 @@ unsafe fn stage6_poll_step() -> u32 {
         return 0;
     }
 
-    let Some((fb_arm, w, h, stride, bpp, photo_style)) = read_live_osd_plane() else {
+    let Some((fb_arm, w, h, stride, bpp, _photo_style)) = read_live_osd_plane() else {
         return 0;
     };
 
@@ -2984,8 +3009,10 @@ unsafe fn stage6_poll_step() -> u32 {
                 level_changed = true;
             }
         }
-        let mut full_clear =
-            !rt.stage6_hud_drawn || rt.stage6_was_open || rt.stage6_hud_last_style != photo_style;
+        let active_slot_u32 = rt.ui.config.active_slot as u32;
+        let mut full_clear = !rt.stage6_hud_drawn
+            || rt.stage6_was_open
+            || rt.stage6_hud_last_style != active_slot_u32;
         let mut hud_key_handled = false;
         let mut exit_to_stock = false;
         let mut publish_focus = false;
@@ -3107,13 +3134,56 @@ unsafe fn stage6_poll_step() -> u32 {
         } else {
             0
         };
-        let tint_changed = if full_clear || exposure_changed || hud_key_handled {
+        if rt.stage6_tint_cooldown > 0 {
+            rt.stage6_tint_cooldown -= 1;
+        }
+        let sign_or_clear = raw_tint != rt.stage6_preview_tint
+            && (raw_tint == 0
+                || (rt.stage6_preview_tint != 0
+                    && (raw_tint & 0xFFFF_FF00) != (rt.stage6_preview_tint & 0xFFFF_FF00)));
+        let tint_changed = if full_clear || exposure_changed || hud_key_handled || sign_or_clear {
             raw_tint != rt.stage6_preview_tint
-        } else {
+        } else if rt.stage6_tint_cooldown == 0 {
             stage6_hud::preview_tint_changed(rt.stage6_preview_tint, raw_tint)
+        } else {
+            false
         };
         if tint_changed {
             rt.stage6_preview_tint = raw_tint;
+            rt.stage6_tint_cooldown = 15;
+        }
+        let mut save_ack_changed = save_ack_changed;
+        invalidate_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
+        let s5 = STAGE5_STILL_DESC_ARM_BASE as *const u32;
+        let s5_cnt91 = core::ptr::read_volatile(s5.add(10));
+        if s5_cnt91 != rt.stage5_last_cnt91 {
+            rt.stage5_last_cnt91 = s5_cnt91;
+            let st = core::ptr::read_volatile(s5.add(11)) & 0xF;
+            let fmt = core::ptr::read_volatile(s5.add(5)) & 0xFF;
+            let stg = core::ptr::read_volatile(s5.add(14)) & 0xFF;
+            let yhi = (core::ptr::read_volatile(s5.add(1)) >> 16) & 0xFFFF;
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            let msg: [u8; 15] = [
+                b'S',
+                HEX[st as usize],
+                b' ',
+                b'F',
+                HEX[((fmt >> 4) & 0xF) as usize],
+                HEX[(fmt & 0xF) as usize],
+                b' ',
+                b'G',
+                HEX[((stg >> 4) & 0xF) as usize],
+                HEX[(stg & 0xF) as usize],
+                b' ',
+                HEX[((yhi >> 12) & 0xF) as usize],
+                HEX[((yhi >> 8) & 0xF) as usize],
+                HEX[((yhi >> 4) & 0xF) as usize],
+                HEX[(yhi & 0xF) as usize],
+            ];
+            if let Ok(s) = core::str::from_utf8(&msg) {
+                rt.ui.status_toast = gm1_ui_core::FixedName::new(s);
+                save_ack_changed = true;
+            }
         }
         let hud_needs_draw = full_clear
             || exposure_changed
@@ -3125,18 +3195,23 @@ unsafe fn stage6_poll_step() -> u32 {
         rt.stage6_was_open = false;
         if hud_needs_draw {
             rt.stage6_hud_drawn = true;
-            rt.stage6_hud_last_style = photo_style;
+            rt.stage6_hud_last_style = active_slot_u32;
             if level_changed || full_clear {
                 rt.ui.roll_tenths_deg = level_roll_next;
-            }
-            if (1..=5).contains(&photo_style) {
-                rt.ui.config.active_slot = (photo_style - 1) as u8;
             }
             rt.ui.shell_mode = ShellMode::CustomShellActive;
             rt.ui.active_screen = ActiveScreen::LiveViewHud;
             let fb_ptr = fb_arm as usize as *mut u8;
-            if full_clear || tint_changed {
+            if full_clear {
                 fill_live_rect_argb(fb_ptr, w, h, stride, bpp, 0, 0, w, h, raw_tint);
+            } else if tint_changed {
+                // Only tint the visible viewfinder window so active HUD bars never flicker during
+                // live M-mode exposure tint updates, while matching full_clear pixel-for-pixel.
+                let (ty0, ty1) = match rt.ui.hud_density {
+                    gm1_ui_core::HudDensity::Full => (44usize.min(h), h.saturating_sub(58)),
+                    gm1_ui_core::HudDensity::Minimal | gm1_ui_core::HudDensity::Clean => (0, h),
+                };
+                fill_live_rect_argb(fb_ptr, w, h, stride, bpp, 0, ty0, w, ty1, raw_tint);
             } else if level_changed && w >= 436 && h >= 286 {
                 // Clear only the center horizon gauge bounding box (286..434, 196..284) to the
                 // current preview tint (transparent normally) so tilted bar segments never ghost.
@@ -3173,9 +3248,6 @@ unsafe fn stage6_poll_step() -> u32 {
         rt.stage6_last_seq = key_seq;
         rt.stage6_redraw_tick = 0;
         rt.stage6_pending_bake_ticks = 0;
-        if (1..=5).contains(&photo_style) {
-            rt.ui.config.active_slot = (photo_style - 1) as u8;
-        }
         rt.ui.shell_mode = ShellMode::CustomShellActive;
         rt.ui.active_screen = ActiveScreen::LutQuickMenu;
         need_render = true;
@@ -3284,9 +3356,9 @@ unsafe fn stage6_poll_step() -> u32 {
                         UiSideEffect::LutSelectionChanged { .. } | UiSideEffect::LutParamsChanged
                     ) {
                         let slot_idx = rt.ui.config.active_slot as usize;
-                        let ps_bank = photo_style.saturating_sub(1) as usize;
-                        let target_bank = if ps_bank == 5 { 5 } else { slot_idx };
-                        if target_bank < 6 && slot_idx < 5 {
+                        let target_bank = slot_idx;
+                        if target_bank < 5 {
+                            publish_active_bank(rt);
                             let slot = rt.ui.config.slots[slot_idx];
                             let lut_idx = slot.lut_index as usize;
                             let cache_hit = lut_idx < FilmRecipe::ALL.len()
@@ -3620,6 +3692,8 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             rt.ui.config.active_slot = arg as u8;
             rt.ui.config.slots[arg as usize].lut_index = arg as u8;
             rebake_active_slot(rt, true);
+            #[cfg(target_os = "none")]
+            publish_active_bank(rt);
             arg
         }
         IPC_CMD_SET_FALLBACK => {
@@ -3635,6 +3709,8 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             } else {
                 ShellMode::StockFallbackMode
             };
+            #[cfg(target_os = "none")]
+            publish_active_bank(rt);
             arg
         }
         IPC_CMD_EXPORT_GM1_ISP_LUT => {

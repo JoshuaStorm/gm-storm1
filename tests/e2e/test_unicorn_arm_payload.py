@@ -2125,14 +2125,16 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.mem_write(cfg_addr, bytes(stex_off))
         self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
 
-        # 2. Zero-FX fast path on Photo Style 2 (Slot 1 clean): planes must stay bit-exact.
+        # 2. Zero-FX fast path on clean Slot 1 (`IPC_CMD_SELECT_SLOT = 5`): planes must stay bit-exact
+        #    even when Panasonic's stock Photo Style is 0 (Standard).
+        self.assertEqual(self._call(ipc_dispatch, 5, 1), 1)
         self.mu.mem_write(y_arm, raw_y)
         self.mu.mem_write(uv_arm, raw_uv)
         self.mu.mem_write(
             desc_arm,
             struct.pack(
                 "<14I",
-                0x59433531, y_mn103, stride, w, h, 17, 2, 0, 0, 0, 0, 0, uv_mn103, stride,
+                0x59433531, y_mn103, stride, w, h, 17, 0, 0, 0, 0, 0, 0, uv_mn103, stride,
             ),
         )
         self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)

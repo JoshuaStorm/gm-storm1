@@ -253,9 +253,12 @@ def encode_mn103_isp_lut_bridge(
     return bytes(buf)
 
 
-# Stage 3b pre-baked 6-recipe bank (`0xB31FB000 + (style - 1) * 0x900` for Photo Styles 1..6)
+# Stage 3b pre-baked 6-recipe bank (`0xB31FB000 + bank * 0x900`, `bank = *(u32*)(0xB31FF01C)`)
 MN103_STAGE3B_BANK_BASE = 0xB31FB000
 MN103_STAGE3B_BANK_STRIDE = 0x900
+# ARM-published active GM-STORM1 slot bank (`0..=5` = apply bank, `>= 6` e.g. `0xFF` = Stock bypass).
+# Decouples GM-STORM1 from Panasonic's stock Photo Style (`0x70101252`).
+MN103_STAGE3B_ACTIVE_BANK = 0xB31FF01C
 
 
 def encode_mn103_stage3b_photo_style_bridge(
@@ -355,26 +358,35 @@ def encode_mn103_stage3b_photo_style_bridge(
     emit(b"\xf8\x11\x0c")                                               # mov d0, (12, a1) [0xB31FEC70]
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))                   # movbu (0x70102afa), d0 [EV 0..30]
     emit(b"\x28\x01")                                                   # add 1, d0        [1..31, 16=0.0EV]
-    emit(b"\xf8\x11\x10")                                               # mov d0, (16, a1) [0xB31FEC74]
+    emit(b"\xf8\x51\x10")                                               # movbu d0, (16, a1) [0xB31FEC74 — preserve iso_idx/mode/level_ready!]
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))                   # movbu (0x70101252), d0
     emit(b"\x61")                                                       # mov d0, (a1)     [0xB31FEC64]
-    for style_idx in range(1, 6):
-        next_lbl = f"chk_{style_idx + 1}"
-        emit(bytes([0xA0, style_idx]))  # cmp style_idx, d0
-        emit_br8(0xC9, next_lbl)        # bne next_lbl
-        table_addr = MN103_STAGE3B_BANK_BASE + (style_idx - 1) * MN103_STAGE3B_BANK_STRIDE
-        emit(b"\xfc\xdd" + struct.pack("<I", table_addr))  # mov table_addr, a1
-        emit_bra16("do_apply")
-        label(next_lbl)
-
-    # Style 6 (Custom): either fixed GameBoy1998 (bank 5) or Stage 4a checkpoint selector.
-    emit(b"\xa0\x06")                   # cmp 6, d0
-    emit_skip_bra16(0xC8, "tail_return")  # beq +5; bra16 tail_return
     if not diag_custom_checkpoint:
-        table_addr = MN103_STAGE3B_BANK_BASE + 5 * MN103_STAGE3B_BANK_STRIDE
-        emit(b"\xfc\xdd" + struct.pack("<I", table_addr))
-        emit_br8(0xCA, "do_apply")
+        # Select ISP LUT bank directly from ARM's active GM-STORM1 slot (`0xB31FF01C`: 0..5, >=6 = Stock bypass)
+        # so Panasonic's stock Photo Style menu (`0x70101252`) never silently disables GM-STORM1!
+        emit(b"\xfc\xa4" + struct.pack("<I", MN103_STAGE3B_ACTIVE_BANK))  # mov (0xB31FF01C), d0
+        for bank_idx in range(6):
+            next_lbl = f"chk_bank_{bank_idx + 1}"
+            emit(bytes([0xA0, bank_idx]))  # cmp bank_idx, d0
+            emit_br8(0xC9, next_lbl)       # bne next_lbl
+            table_addr = MN103_STAGE3B_BANK_BASE + bank_idx * MN103_STAGE3B_BANK_STRIDE
+            emit(b"\xfc\xdd" + struct.pack("<I", table_addr))  # mov table_addr, a1
+            emit_bra16("do_apply")
+            label(next_lbl)
+        emit_bra16("tail_return")
     else:
+        for style_idx in range(1, 6):
+            next_lbl = f"chk_{style_idx + 1}"
+            emit(bytes([0xA0, style_idx]))  # cmp style_idx, d0
+            emit_br8(0xC9, next_lbl)        # bne next_lbl
+            table_addr = MN103_STAGE3B_BANK_BASE + (style_idx - 1) * MN103_STAGE3B_BANK_STRIDE
+            emit(b"\xfc\xdd" + struct.pack("<I", table_addr))  # mov table_addr, a1
+            emit_bra16("do_apply")
+            label(next_lbl)
+
+        # Style 6 (Custom): Stage 4a checkpoint selector.
+        emit(b"\xa0\x06")                   # cmp 6, d0
+        emit_skip_bra16(0xC8, "tail_return")  # beq +5; bra16 tail_return
         # Map *(0xB31FF020) = 0..5 -> banks (0=Kodak2383, 2=AcrosMono B&W, 3=Cinestill800T,
         # 4=Portra400, 1=ClassicChrome, 5=GameBoy1998 green).
         ckpt_banks = (0, 2, 3, 4, 1, 5)
@@ -1138,11 +1150,13 @@ def encode_mn103_stage5_still_hook(
     label("stage5_grade_helper")
     # 0. Always count Entry C hits in cnt_91 (0xB31FECA8)
     emit_inc_counter(MN103_STAGE5_CNT_91)
-    # 1. Bypass grading on Standard (0) = 100% untouched stock JPEG
-    emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))              # movbu (0x70101252), d0
-    emit(b"\xa0\x00")                                              # cmp 0, d0
-    emit_br8(0xC8, "done")                                         # beq done
-    # 2. Write photo_style (0xB31FEC98) & clear done_magic = 0 (0xB31FEC9C)
+    # 1. Gate ONLY on GM-STORM1's own active bank (`0xB31FF01C`: 0..5 = active, >=6 = StockFallbackMode),
+    #    completely decoupled from Panasonic's stock Photo Style (`0x70101252`).
+    emit(b"\xfc\xa4" + struct.pack("<I", MN103_STAGE3B_ACTIVE_BANK))  # mov (0xB31FF01C), d0
+    emit(b"\xa0\x06")                                                 # cmp 6, d0
+    emit_br8(0xC6, "done")                                            # bcc done (unsigned >= 6 -> Stock bypass)
+    emit(b"\x28\x01")                                                 # add 1, d0 (1..6 for ARM descriptor word 6)
+    # 2. Write active_slot+1 (0xB31FED18) & clear done_magic = 0 (0xB31FED1C)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 24))
     emit(b"\x61")                                                  # mov d0, (a1)
     emit(b"\x21\x04\x00\x61")                                      # add 4, a1; clr d0; mov d0, (a1)

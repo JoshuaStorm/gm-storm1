@@ -1830,7 +1830,10 @@ class TestMn103ArmCosim(unittest.TestCase):
                 "MAP 0x70000000 0x01000000",
                 "MAP 0xB31F0000 0x00010000",
                 f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
-                f"BYTES 0x70101252 {bytes([2]).hex()}",  # Photo Style 2 (Slot 1)
+                # Panasonic stock Photo Style = Standard (0), while GM-STORM1 active bank = 1 (Slot 1):
+                # proves Stage 5 is decoupled from Panasonic's stock Photo Style and still fires!
+                f"BYTES 0x70101252 {bytes([0]).hex()}",
+                f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', 1).hex()}",
                 f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {stage6_sentinel.hex()}",
                 f"REG {REG_A0} 0x{job_addr:08x}",
                 f"REG {REG_SP} 0x700f0000",
@@ -1924,8 +1927,8 @@ class TestMn103ArmCosim(unittest.TestCase):
                     off = 120 * 2944 + 360 * 4
                     return struct.unpack("<I", mach.mu.mem_read(mach.active_fb_arm + off, 4))[0]
 
-                self.assertEqual(step_meter("dark_3ev", -9), 0x000000DF, "-3 EV must darken with alpha 223")
-                self.assertEqual(step_meter("bright_2ev", 6), 0xFFFFFFBF, "+2 EV must lift with alpha 191")
+                self.assertEqual(step_meter("dark_3ev", -9), 0x000000D7, "-3 EV must darken with alpha 215")
+                self.assertEqual(step_meter("bright_2ev", 6), 0xFFFFFF40, "+2 EV must lift gently with alpha 64")
                 self.assertEqual(step_meter("matched_0ev", 0), 0x00000000, "0 EV must clear transparent")
             self.assertEqual(mach.cache.violations, [])
         finally:
