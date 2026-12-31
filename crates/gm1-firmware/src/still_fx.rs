@@ -216,7 +216,16 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
     let Some(total_bytes) = height.checked_mul(y_stride) else {
         return finish(3);
     };
-    if (y_arm as u64) + (total_bytes as u64) > 0x4000_0000 {
+    const POOL10_GUARD_BASE: usize = 0x3300_0000;
+    const POOL10_GUARD_LEN: usize = 0x0020_0000;
+    if (y_arm as u64) + (total_bytes as u64) > 0x4000_0000
+        || !disjoint(
+            y_arm as usize,
+            total_bytes,
+            POOL10_GUARD_BASE,
+            POOL10_GUARD_LEN,
+        )
+    {
         return finish(3);
     }
 
@@ -227,17 +236,16 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
     rt.shot_counter = rt.shot_counter.wrapping_add(1);
     let seed = rt.shot_counter.wrapping_mul(0x9E37_79B9) ^ (photo_style << 16);
 
-    // 0x7bd2f055 accepts all three GM1 YC semi-planar job formats (17/49/57) with the same
-    // two-plane pointer/stride layout (Y + interleaved UV). Accept all three so config-driven
-    // FX/GlitchRack works regardless of which YC flavor the capture pipeline selected.
-    if matches!(format, 17 | 49 | 56 | 57)
-        && src_uv != 0
-        && uv_stride >= width
-        && uv_stride <= 8192
-        && (src_uv & 1) == 0
-    {
+    // Accept both 0x7bd2e505 (0xF8060040/42, formats 0..=3) and 0x7bd2f055 (17/49/56/57)
+    // semi-planar YC layouts when src_uv is valid and disjoint from y_arm & pool10/LUT_ARENA.
+    let eff_uv_stride = if uv_stride >= width && uv_stride <= 8192 {
+        uv_stride
+    } else {
+        y_stride
+    };
+    if matches!(format, 0 | 1 | 2 | 3 | 17 | 49 | 56 | 57) && src_uv != 0 && (src_uv & 1) == 0 {
         if let Some(uv_arm) = translate_osd_fb_addr(src_uv) {
-            let Some(uv_total) = uv_stride.checked_mul(height) else {
+            let Some(uv_total) = eff_uv_stride.checked_mul(height) else {
                 return finish(3);
             };
             let y_total = match y_stride.checked_mul(height) {
@@ -247,12 +255,18 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
             if (uv_arm as u64) + (uv_total as u64) <= 0x4000_0000
                 && (y_arm as u64) + (y_total as u64) <= 0x4000_0000
                 && disjoint(y_arm as usize, y_total, uv_arm as usize, uv_total)
+                && disjoint(
+                    uv_arm as usize,
+                    uv_total,
+                    POOL10_GUARD_BASE,
+                    POOL10_GUARD_LEN,
+                )
             {
                 let stages = stage5_apply_nv16_pipeline(
                     y_arm,
                     uv_arm,
                     y_stride,
-                    uv_stride,
+                    eff_uv_stride,
                     width,
                     height,
                     photo_style,
@@ -264,18 +278,28 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
         }
     }
 
-    core::ptr::write_volatile(d.add(14), 0xFF);
+    let slot_params = rt.ui.active_slot().params;
+    let ext = *rt.ui.ext();
+    let want_stamp = slot_params.date_stamp != DateStampMode::Off;
+    let want_grain = slot_params.grain_strength != GrainStrength::Off
+        || ext.grain_texture_strength != GrainStrength::Off
+        || slot_params.glitch_rack.is_active();
+    if !want_stamp && !want_grain {
+        core::ptr::write_volatile(d.add(14), 0);
+        return finish(0);
+    }
+    core::ptr::write_volatile(d.add(14), 0xFE);
     let y_base = y_arm as usize as *mut u8;
 
-    // 1. Classic 35mm Film Date Stamp (`'26 12 28`) FIRST (< 1 ms!) in the bottom-right corner
+    // 1. Classic 35mm Film Date Stamp (`'26 12 31`) FIRST (< 1 ms!) in the bottom-right corner
     //    on the Y plane with a dark backing box so it is crisp on both bright and dark scenes.
-    const STAMP: &[u8] = b"'26 12 28";
+    const STAMP: &[u8] = b"'26 12 31";
     let scale = (height / 180).clamp(1, 16);
     let char_w = 6 * scale;
     let stamp_w = STAMP.len() * char_w;
     let stamp_h = 7 * scale;
     let pad = 2 * scale;
-    if width > stamp_w + 16 * scale && height > stamp_h + 12 * scale {
+    if want_stamp && width > stamp_w + 16 * scale && height > stamp_h + 12 * scale {
         let sx0 = width - stamp_w - 8 * scale;
         let sy0 = height - stamp_h - 6 * scale;
         let box_y0 = sy0 - pad;
@@ -300,6 +324,9 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
                 ],
                 b'2' => [
                     0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+                ],
+                b'3' => [
+                    0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110,
                 ],
                 b'6' => [
                     0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
@@ -327,42 +354,72 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
         flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
     }
 
-    // 2. Fast 4-pixel-per-step organic 35mm luma grain in 64-row cache-coherent strips
-    //    (~120 ms @ 16 MP on Cortex-A9), skipping the bottom-right stamp box.
-    let mut strip_y = 0usize;
-    let mut rng = seed | 1;
-    while strip_y < height {
-        let rows = (height - strip_y).min(64);
-        let strip_off = strip_y * y_stride;
-        let strip_bytes = (rows * y_stride) as u32;
-        invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
-        for dy in 0..rows {
-            let py = strip_y + dy;
-            let row_ptr = y_base.add(py * y_stride);
-            rng ^= (py as u32).wrapping_mul(0x85EB_CA6B);
-            let mut px = 0usize;
-            while px + 3 < width {
-                // Fast xorshift32 produces 4 signed [-16, +15] luma grain deltas at once.
-                rng ^= rng << 13;
-                rng ^= rng >> 17;
-                rng ^= rng << 5;
-                let w = core::ptr::read_unaligned(row_ptr.add(px).cast::<u32>());
-                let b0 = ((w & 0xFF) as i32 + (((rng & 0x1F) as i32) - 16)).clamp(0, 255) as u32;
-                let b1 = (((w >> 8) & 0xFF) as i32 + ((((rng >> 8) & 0x1F) as i32) - 16))
-                    .clamp(0, 255) as u32;
-                let b2 = (((w >> 16) & 0xFF) as i32 + ((((rng >> 16) & 0x1F) as i32) - 16))
-                    .clamp(0, 255) as u32;
-                let b3 = (((w >> 24) & 0xFF) as i32 + ((((rng >> 24) & 0x1F) as i32) - 16))
-                    .clamp(0, 255) as u32;
-                core::ptr::write_unaligned(
-                    row_ptr.add(px).cast::<u32>(),
-                    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24),
-                );
-                px += 4;
+    // 2. Fast 4-pixel-per-step Y-plane Grain + compact GlitchRack pass in 64-row cache-coherent
+    //    strips when src_uv is absent or guarded (e.g. 1440x1080 screennail with src_uv == 0).
+    let grain_amp: i32 = match (slot_params.grain_strength, ext.grain_texture_strength) {
+        (GrainStrength::Strong, _) | (_, GrainStrength::Strong) => 24,
+        (GrainStrength::Weak, _) | (_, GrainStrength::Weak) => 12,
+        _ => 0,
+    };
+    let glitch_on = slot_params.glitch_rack.is_active();
+    if grain_amp > 0 || glitch_on {
+        let mut strip_y = 0usize;
+        let mut rng = seed | 1;
+        let glitch_seed = (slot_params.glitch_rack.seed as u32) ^ 0xA5A5_5A5A;
+        while strip_y < height {
+            let rows = (height - strip_y).min(64);
+            let strip_off = strip_y * y_stride;
+            let strip_bytes = (rows * y_stride) as u32;
+            invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+            for dy in 0..rows {
+                let py = strip_y + dy;
+                let row_ptr = y_base.add(py * y_stride);
+                rng ^= (py as u32).wrapping_mul(0x85EB_CA6B);
+                if glitch_on {
+                    let band = (py >> 4) as u32;
+                    let bh = band.wrapping_mul(0x27D4_EB2D) ^ glitch_seed;
+                    if (bh & 3) == 0 && width > 64 {
+                        let shift = ((bh >> 4) as usize & 0x3F).min(width / 4) & !3;
+                        if shift > 0 {
+                            let mut x = width - 4;
+                            while x >= shift {
+                                let v =
+                                    core::ptr::read_unaligned(row_ptr.add(x - shift).cast::<u32>());
+                                core::ptr::write_unaligned(row_ptr.add(x).cast::<u32>(), v);
+                                x = x.saturating_sub(4);
+                                if x < shift {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if grain_amp > 0 {
+                    let mut px = 0usize;
+                    while px + 3 < width {
+                        rng ^= rng << 13;
+                        rng ^= rng >> 17;
+                        rng ^= rng << 5;
+                        let w = core::ptr::read_unaligned(row_ptr.add(px).cast::<u32>());
+                        let d0 = ((((rng & 0x1F) as i32) - 16) * grain_amp) >> 4;
+                        let d1 = (((((rng >> 8) & 0x1F) as i32) - 16) * grain_amp) >> 4;
+                        let d2 = (((((rng >> 16) & 0x1F) as i32) - 16) * grain_amp) >> 4;
+                        let d3 = (((((rng >> 24) & 0x1F) as i32) - 16) * grain_amp) >> 4;
+                        let b0 = ((w & 0xFF) as i32 + d0).clamp(0, 255) as u32;
+                        let b1 = (((w >> 8) & 0xFF) as i32 + d1).clamp(0, 255) as u32;
+                        let b2 = (((w >> 16) & 0xFF) as i32 + d2).clamp(0, 255) as u32;
+                        let b3 = (((w >> 24) & 0xFF) as i32 + d3).clamp(0, 255) as u32;
+                        core::ptr::write_unaligned(
+                            row_ptr.add(px).cast::<u32>(),
+                            b0 | (b1 << 8) | (b2 << 16) | (b3 << 24),
+                        );
+                        px += 4;
+                    }
+                }
             }
+            flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+            strip_y += rows;
         }
-        flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
-        strip_y += rows;
     }
 
     finish(0)

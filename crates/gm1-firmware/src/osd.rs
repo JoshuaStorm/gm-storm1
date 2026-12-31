@@ -797,7 +797,7 @@ pub(crate) unsafe fn stage6_poll_step() -> u32 {
         let s5_c21 = core::ptr::read_volatile(s5.add(9));
         let s5_c91 = core::ptr::read_volatile(s5.add(10));
         let s5_total = s5_c90.wrapping_add(s5_c21).wrapping_add(s5_c91);
-        if s5_total != rt.stage5_last_cnt91 {
+        if full_clear || s5_total != rt.stage5_last_cnt91 {
             rt.stage5_last_cnt91 = s5_total;
             const HEX: &[u8; 16] = b"0123456789ABCDEF";
             let msg: [u8; 15] = if s5_c91 != 0 {

@@ -1792,81 +1792,167 @@ class TestMn103ArmCosim(unittest.TestCase):
             mach.close()
 
     def test_stage5_mn103_to_arm_nv16_format_u16_and_l2_isolation_am33(self) -> None:
-        """Executes the real AM33-2 Stage 5 hook (`0x40830C60` -> `stage5_grade_helper`) on an
-        80-byte `0xF8060091` job descriptor whose `(16, a0)` u16 format is `57` with non-zero
-        upper-16-bit garbage (`0xABCD`) at `(18, a0)`. Verifies `movhu (16, a0), d0` publishes
-        exact `format == 57` into the dedicated 128 B L2 line at `0xB31FED00` (leaving Stage 6
-        `0xB31FECC0..0xB31FECFF` 100% untouched), copies `src_y`/`src_uv`/`stride`, increments
-        `cnt_91`, and returns cleanly when `"STR1"` is present at `0xB31FED1C`."""
+        """Executes the real AM33-2 Stage 5 hook (`0x40830C00`, hooked at `0x7bd2e505`) across:
+        1. Full-res `4592×3448` `0xF8060040` JPEG encode (`ACTIVE_BANK = 1`, stock Photo Style = 0):
+           publishes `"YC51"` into dedicated 128 B L2 line `0xB31FED00`, copies `src_y`/`y_stride`/
+           `width`/`height`/`format`/`src_uv`/`uv_stride`, increments `cnt_90` & `cnt_91`, and
+           leaves Stage 6 `0xB31FECC0..0xB31FECFF` 100% untouched.
+        2. `160×120` thumbnail (`w < 1000`): increments `cnt_90` only, skips `"YC51"` publish,
+           and cleanly replays `call 0x7bd30807,[d2],8`.
+        3. `0xF8060043` JPEG decode (non-encode): increments `cnt_90` only and skips publish.
+        4. `StockFallbackMode` (`ACTIVE_BANK = 0xFF`) on `4592×3448`: increments `cnt_90` & `cnt_91`
+           but skips `"YC51"` publish and cleanly replays `call 0x7bd30807,[d2],8`."""
         s5 = mn103_bridge.encode_mn103_stage5_still_hook()
-        # Locate the wait_loop comparison right after "YC51" publish so we can verify the exact
-        # SDRAM descriptor MN103 wrote before ARM replies "STR1".
         yc51_magic = struct.pack("<I", mn103_bridge.STAGE5_STILL_MAGIC)
         yc51_pos = s5.index(yc51_magic)
-        # Stop right after `mov d0, (a1)` (`0x61`) that publishes "YC51" at 0xB31FED00!
         stop_after_publish = mn103_bridge.MN103_STAGE5_STILL_ADDR + yc51_pos + 4 + 1
+        msg_addr = 0x700F3F00
         job_addr = 0x700F4000
-        job = bytearray(80)
-        struct.pack_into("<HH", job, 16, 57, 0xABCD)   # u16 format=57 + upper-16 garbage!
-        struct.pack_into("<I", job, 28, 4608)          # y_stride / uv_stride
-        struct.pack_into("<I", job, 36, 0x14800000)    # src_y
-        struct.pack_into("<I", job, 40, 0x15800000)    # src_uv
-        struct.pack_into("<I", job, 52, 4592)          # width
-        struct.pack_into("<I", job, 56, 3448)          # height
         stage6_sentinel = struct.pack("<16I", *(0xA5000000 + i for i in range(16)))
 
-        with tempfile.TemporaryDirectory(prefix="gm1-am33-stage5-nv16-") as td:
-            tmp = Path(td)
-            p1 = tmp / "prog.bin"
-            prog = bytearray(PROG_BIN.read_bytes()[:0x880000])
-            s5_off = mn103_bridge.MN103_STAGE5_STILL_ADDR - 0x40000000
-            prog[s5_off : s5_off + len(s5)] = s5
-            p1.write_bytes(prog)
-            s5_dump = tmp / "s5_desc.bin"
-            s6_dump = tmp / "s6_mbox.bin"
-            lines = [
-                "MAP 0x40000000 0x00880000",
-                f"LOAD 0x40000000 {p1}",
-                "MAP 0x70000000 0x01000000",
-                "MAP 0xB31F0000 0x00010000",
-                f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
-                # Panasonic stock Photo Style = Standard (0), while GM-STORM1 active bank = 1 (Slot 1):
-                # proves Stage 5 is decoupled from Panasonic's stock Photo Style and still fires!
-                f"BYTES 0x70101252 {bytes([0]).hex()}",
-                f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', 1).hex()}",
-                f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {stage6_sentinel.hex()}",
-                f"REG {REG_A0} 0x{job_addr:08x}",
-                f"REG {REG_SP} 0x700f0000",
-                f"REG {REG_PC} 0x{mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_C_OFF:08x}",
-                f"STOP 0x{stop_after_publish:08x} published",
-                "MODE fast",
-                "BUDGET 2000",
-                "RUN",
-                f"DUMP 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} 0x40 {s5_dump}",
-                f"DUMP 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} 0x40 {s6_dump}",
-            ]
-            proto = tmp / "stage5.txt"
-            proto.write_text("\n".join(lines) + "\n")
-            out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
-            res = json.loads(out.strip().splitlines()[-1])
-            self.assertEqual(res["stop"], "published", f"Stage 5 publish failed: {res}")
-            words = struct.unpack("<16I", s5_dump.read_bytes())
-            self.assertEqual(words[0], mn103_bridge.STAGE5_STILL_MAGIC, "magic must be YC51")
-            self.assertEqual(words[1], 0x14800000, "src_y")
-            self.assertEqual(words[2], 4608, "y_stride")
-            self.assertEqual(words[3], 4592, "width")
-            self.assertEqual(words[4], 3448, "height")
-            self.assertEqual(words[5], 57, "movhu (16,a0) must strip upper-16 garbage 0xABCD")
-            self.assertEqual(words[6], 2, "photo_style")
-            self.assertEqual(words[7], 0, "done_magic cleared before publish")
-            self.assertEqual(words[10], 1, "cnt_91 incremented")
-            self.assertEqual(words[12], 0x15800000, "src_uv")
-            self.assertEqual(words[13], 4608, "uv_stride")
-            self.assertEqual(
-                s6_dump.read_bytes(),
-                stage6_sentinel,
-                "Stage 5 at 0xB31FED00 must not touch Stage 6 0xB31FECC0..0xB31FECFF",
-            )
+        def run_case(
+            msg_id: int,
+            width: int,
+            height: int,
+            active_bank: int,
+            stop_addr: int,
+            stop_name: str,
+        ) -> tuple[dict, tuple[int, ...], bytes]:
+            msg = struct.pack("<4I", 0x001E0016, msg_id, job_addr, 0)
+            job = bytearray(80)
+            struct.pack_into("<I", job, 12, 0x92000040)   # src_y
+            struct.pack_into("<I", job, 16, 0x95800000)   # src_uv
+            struct.pack_into("<I", job, 24, width)        # width
+            struct.pack_into("<I", job, 28, height)       # height
+            struct.pack_into("<I", job, 40, 4736)         # y_stride
+            struct.pack_into("<I", job, 48, 3)            # format = 3 (NV16)
+            struct.pack_into("<I", job, 52, 4736)         # uv_stride
+            with tempfile.TemporaryDirectory(prefix="gm1-am33-stage5-jpeg40-") as td:
+                tmp = Path(td)
+                p1 = tmp / "prog.bin"
+                prog = bytearray(PROG_BIN.read_bytes()[:0x880000])
+                s5_off = mn103_bridge.MN103_STAGE5_STILL_ADDR - 0x40000000
+                prog[s5_off : s5_off + len(s5)] = s5
+                p1.write_bytes(prog)
+                s5_dump = tmp / "s5_desc.bin"
+                s6_dump = tmp / "s6_mbox.bin"
+                lines = [
+                    "MAP 0x40000000 0x00880000",
+                    f"LOAD 0x40000000 {p1}",
+                    "MAP 0x70000000 0x01000000",
+                    "MAP 0xB31F0000 0x00010000",
+                    f"BYTES 0x{msg_addr:08x} {msg.hex()}",
+                    f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
+                    f"BYTES 0x70101252 {bytes([0]).hex()}",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', active_bank).hex()}",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {stage6_sentinel.hex()}",
+                    f"REG {REG_A0} 0x{msg_addr:08x}",
+                    f"REG {REG_SP} 0x700f0000",
+                    f"REG {REG_PC} 0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
+                    f"STOP 0x{stop_addr:08x} {stop_name}",
+                    "MODE fast",
+                    "BUDGET 2000",
+                    "RUN",
+                    f"DUMP 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} 0x40 {s5_dump}",
+                    f"DUMP 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} 0x40 {s6_dump}",
+                ]
+                proto = tmp / "stage5.txt"
+                proto.write_text("\n".join(lines) + "\n")
+                out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                res = json.loads(out.strip().splitlines()[-1])
+                return res, struct.unpack("<16I", s5_dump.read_bytes()), s6_dump.read_bytes()
+
+        # 1. Full-res 4592x3448 0xF8060040 JPEG encode -> publishes YC51 cleanly.
+        res, words, s6_bytes = run_case(0xF8060040, 4592, 3448, 1, stop_after_publish, "published")
+        self.assertEqual(res["stop"], "published", f"Stage 5 publish failed: {res}")
+        self.assertEqual(words[0], mn103_bridge.STAGE5_STILL_MAGIC, "magic must be YC51")
+        self.assertEqual(words[1], 0x92000040, "src_y")
+        self.assertEqual(words[2], 4736, "y_stride")
+        self.assertEqual(words[3], 4592, "width")
+        self.assertEqual(words[4], 3448, "height")
+        self.assertEqual(words[5], 3, "format = 3 (NV16)")
+        self.assertEqual(words[6], 2, "photo_style = active_bank + 1")
+        self.assertEqual(words[7], 0, "done_magic cleared before publish")
+        self.assertEqual(words[8], 1, "cnt_90 incremented")
+        self.assertEqual(words[10], 1, "cnt_91 incremented")
+        self.assertEqual(words[12], 0x95800000, "src_uv")
+        self.assertEqual(words[13], 4736, "uv_stride")
+        self.assertEqual(
+            s6_bytes,
+            stage6_sentinel,
+            "Stage 5 at 0xB31FED00 must not touch Stage 6 0xB31FECC0..0xB31FECFF",
+        )
+
+        # 2. 160x120 thumbnail -> skips YC51 and reaches replayed call 0x7bd30807.
+        replay_call = mn103_bridge.MN103_STAGE5_STILL_ADDR + 0x0B
+        res_t, words_t, _ = run_case(0xF8060040, 160, 120, 1, replay_call, "replayed")
+        self.assertEqual(res_t["stop"], "replayed", f"Thumbnail bypass failed: {res_t}")
+        self.assertEqual(words_t[0], 0, "Thumbnail must not publish YC51")
+        self.assertEqual(words_t[8], 1, "cnt_90 incremented for thumbnail")
+        self.assertEqual(words_t[10], 0, "cnt_91 must stay 0 for thumbnail")
+
+        # 3. 0xF8060043 JPEG decode -> skips YC51 and replays call.
+        res_d, words_d, _ = run_case(0xF8060043, 4592, 3448, 1, replay_call, "replayed")
+        self.assertEqual(res_d["stop"], "replayed", f"JPEG decode bypass failed: {res_d}")
+        self.assertEqual(words_d[0], 0, "JPEG decode must not publish YC51")
+        self.assertEqual(words_d[8], 1, "cnt_90 incremented for decode")
+        self.assertEqual(words_d[10], 0, "cnt_91 must stay 0 for decode")
+
+        # 4. StockFallbackMode (ACTIVE_BANK = 0xFF) on 4592x3448 -> skips YC51 and replays call.
+        res_s, words_s, _ = run_case(0xF8060042, 4592, 3448, 0xFF, replay_call, "replayed")
+        self.assertEqual(res_s["stop"], "replayed", f"StockFallback bypass failed: {res_s}")
+        self.assertEqual(words_s[0], 0, "StockFallbackMode must not publish YC51")
+        self.assertEqual(words_s[8], 1, "cnt_90 incremented")
+        self.assertEqual(words_s[10], 1, "cnt_91 incremented")
+
+    def test_m_mode_constant_preview_default_on_am33(self) -> None:
+        """Verifies real AM33-2 `mirror_hud_ae` auto-enables native hardware Constant Preview
+        (`0x7010156c = 1`, `0x700fc960 = 1`) whenever in Manual (M) mode (`0x70101224 == 18`),
+        and leaves `0x7010156c` untouched in Program (P) mode (`0x70101224 == 11`)."""
+        inp = mn103_bridge.encode_mn103_stage6_input_hook()
+        # Locate the Constant Preview block inside mirror_hud_ae by finding movbu (0x7010156c), d0
+        cp_pat = b"\xfc\xa8" + struct.pack("<I", 0x7010156C)
+        cp_idx = inp.index(cp_pat)
+        # Back up 8 bytes to `movbu (0x70101224), d0; cmp 18, d0; bne cp_done`
+        start_pc = mn103_bridge.MN103_STAGE6_INPUT_ADDR + cp_idx - 10
+        ret_pc = mn103_bridge.MN103_STAGE6_INPUT_ADDR + len(inp) - 3
+
+        def run_mode(mode_byte: int, init_cp: int) -> tuple[int, int]:
+            with tempfile.TemporaryDirectory(prefix="gm1-am33-cp-") as td:
+                tmp = Path(td)
+                p1 = tmp / "prog.bin"
+                prog = bytearray(PROG_BIN.read_bytes()[:0x880000])
+                s6_off = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
+                prog[s6_off : s6_off + len(inp)] = inp
+                p1.write_bytes(prog)
+                cp_dump = tmp / "cp.bin"
+                apply_dump = tmp / "apply.bin"
+                lines = [
+                    "MAP 0x40000000 0x00880000",
+                    f"LOAD 0x40000000 {p1}",
+                    "MAP 0x70000000 0x01000000",
+                    f"BYTES 0x70101224 {bytes([mode_byte]).hex()}",
+                    f"BYTES 0x7010156c {bytes([init_cp]).hex()}",
+                    f"BYTES 0x700fc960 {bytes([0]).hex()}",
+                    f"REG {REG_SP} 0x700f0000",
+                    f"REG {REG_PC} 0x{start_pc:08x}",
+                    f"STOP 0x{ret_pc:08x} done",
+                    "MODE fast",
+                    "BUDGET 200",
+                    "RUN",
+                    f"DUMP 0x7010156c 1 {cp_dump}",
+                    f"DUMP 0x700fc960 1 {apply_dump}",
+                ]
+                proto = tmp / "cp.txt"
+                proto.write_text("\n".join(lines) + "\n")
+                out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                res = json.loads(out.strip().splitlines()[-1])
+                self.assertEqual(res["stop"], "done", f"Constant Preview block failed: {res}")
+                return cp_dump.read_bytes()[0], apply_dump.read_bytes()[0]
+
+        self.assertEqual(run_mode(18, 0), (1, 1), "M mode must auto-enable Constant Preview + apply flag")
+        self.assertEqual(run_mode(18, 1), (1, 0), "M mode with Constant Preview already ON must not re-dirty apply flag")
+        self.assertEqual(run_mode(11, 0), (0, 0), "P mode must leave Constant Preview untouched")
 
     def test_stage6_m_mode_real_0x700fc718_exposure_preview_tint_cosim(self) -> None:
         """Full dual-CPU AM33-2 + Unicorn ARM co-simulation proving Panasonic's real `0x700FC718`
@@ -1927,9 +2013,141 @@ class TestMn103ArmCosim(unittest.TestCase):
                     off = 120 * 2944 + 360 * 4
                     return struct.unpack("<I", mach.mu.mem_read(mach.active_fb_arm + off, 4))[0]
 
-                self.assertEqual(step_meter("dark_3ev", -9), 0x000000D7, "-3 EV must darken with alpha 215")
-                self.assertEqual(step_meter("bright_2ev", 6), 0xFFFFFF40, "+2 EV must lift gently with alpha 64")
-                self.assertEqual(step_meter("matched_0ev", 0), 0x00000000, "0 EV must clear transparent")
+                # Synthetic OSD preview tint is disabled so M mode keeps the viewfinder clean
+                # while reflecting 0x700FC718 directly in the read-only EV meter pill & needle.
+                self.assertEqual(step_meter("dark_3ev", -9), 0x00000000, "center viewfinder stays transparent")
+                fb_dark_bar = bytes(mach.mu.mem_read(mach.active_fb_arm + 412 * 2944, 68 * 2944))
+                self.assertEqual(step_meter("bright_2ev", 6), 0x00000000, "center viewfinder stays transparent")
+                fb_bright_bar = bytes(mach.mu.mem_read(mach.active_fb_arm + 412 * 2944, 68 * 2944))
+                self.assertNotEqual(
+                    fb_dark_bar,
+                    fb_bright_bar,
+                    "M-mode bottom HUD bar (EV pill + analog needle) must visibly update with 0x700FC718",
+                )
+                self.assertEqual(step_meter("matched_0ev", 0), 0x00000000, "0 EV stays transparent")
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_stage5_end_to_end_am33_to_arm_still_grading_cosim(self) -> None:
+        """Full dual-CPU AM33-2 + Unicorn ARMv7-A round-trip for the HW-confirmed `0x7bd2e505`
+        (`0xF8060040` / `0xF8060042`) Stage 5 still pipeline:
+        1. Real AM33-2 executes `0x40830C00` on a `1024×64` `0xF8060040` job (`src_y=0x93800000`,
+           `src_uv=0x93900000`, `ACTIVE_BANK=0`) and publishes `"YC51"` into `0xB31FED00`.
+        2. Real bare-metal ARMv7-A (`IPC_CMD_STAGE5_GRADE_STILL = 11`) reads `0x331FED00`,
+           grades both `0x33800000` (Y) and `0x33900000` (UV) with GlitchRack + Grain + Date Stamp,
+           clears `"YC51"`, and writes `"STR1"` into `0x331FED1C`.
+        3. AM33-2 resumes from `wait_loop`, observes `"STR1"`, restores `a0`/`d0`, and reaches the
+           replayed `call 0x7bd30807,[d2],8` with zero L1/L2 cache coherency violations."""
+        import zlib
+
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        s5 = mn103_bridge.encode_mn103_stage5_still_hook()
+        yc51_pos = s5.index(struct.pack("<I", mn103_bridge.STAGE5_STILL_MAGIC))
+        stop_after_publish = mn103_bridge.MN103_STAGE5_STILL_ADDR + yc51_pos + 5
+        replay_call = mn103_bridge.MN103_STAGE5_STILL_ADDR + 0x0B
+
+        w, h, stride = 1024, 64, 1024
+        y_mn103, uv_mn103 = 0x93800000, 0x93900000
+        y_arm, uv_arm = 0x33800000, 0x33900000
+        raw_y = bytes(((i * 17 + 53) ^ (i >> 3)) & 0xFF for i in range(stride * h))
+        raw_uv = bytes(((i * 11 + 109) ^ (i >> 2)) & 0xFF for i in range(stride * h))
+        msg_addr = 0x700F3F00
+        job_addr = 0x700F4000
+        msg = struct.pack("<4I", 0x001E0016, 0xF8060040, job_addr, 0)
+        job = bytearray(80)
+        struct.pack_into("<I", job, 12, y_mn103)
+        struct.pack_into("<I", job, 16, uv_mn103)
+        struct.pack_into("<I", job, 24, w)
+        struct.pack_into("<I", job, 28, h)
+        struct.pack_into("<I", job, 40, stride)
+        struct.pack_into("<I", job, 48, 3)  # NV16
+        struct.pack_into("<I", job, 52, stride)
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            mach.mu.mem_map(y_arm, 0x200000)
+            mach.mu.mem_write(y_arm, raw_y)
+            mach.mu.mem_write(uv_arm, raw_uv)
+            # Enable Grain + GlitchRack + Date Stamp on Slot 0 in ARM runtime config.
+            save_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 22 * 4, 4))[0]
+            load_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 21 * 4, 4))[0]
+            cfg_addr = 0x331FEA00
+            self.assertEqual(mach.call_arm(save_cfg, cfg_addr, 512), 512)
+            cfg = bytearray(mach.mu.mem_read(cfg_addr, 512))
+            p0 = 16 + 2 + 24
+            cfg[p0 + 12] = 1                               # SilverHalide grain
+            cfg[p0 + 13] = 2                               # Strong
+            struct.pack_into("<H", cfg, p0 + 15, 0x0001)   # PixelSort GlitchRack
+            cfg[p0 + 33] = 1                               # Quartz90s Date Stamp
+            struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+            mach.mu.mem_write(cfg_addr, bytes(cfg))
+            self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+
+            with tempfile.TemporaryDirectory(prefix="gm1-am33-s5-e2e-") as td:
+                tmp = Path(td)
+                p1 = tmp / "prog.bin"
+                prog = bytearray(PROG_BIN.read_bytes()[:0x880000])
+                s5_off = mn103_bridge.MN103_STAGE5_STILL_ADDR - 0x40000000
+                prog[s5_off : s5_off + len(s5)] = s5
+                p1.write_bytes(prog)
+
+                # Phase 1: AM33-2 publishes "YC51" into 0xB31FED00.
+                s5_dump = tmp / "s5_pub.bin"
+                proto1 = tmp / "p1.txt"
+                proto1.write_text("\n".join([
+                    "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
+                    "MAP 0x70000000 0x01000000", "MAP 0xB31F0000 0x00010000",
+                    f"BYTES 0x{msg_addr:08x} {msg.hex()}",
+                    f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', 0).hex()}",
+                    f"REG {REG_A0} 0x{msg_addr:08x}",
+                    f"REG {REG_SP} 0x700f0000",
+                    f"REG {REG_PC} 0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
+                    f"STOP 0x{stop_after_publish:08x} published",
+                    "MODE fast", "BUDGET 2000", "RUN",
+                    f"DUMP 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} 0x40 {s5_dump}",
+                ]) + "\n")
+                res1 = json.loads(subprocess.check_output([str(SIM_BIN), str(proto1)], text=True).strip().splitlines()[-1])
+                self.assertEqual(res1["stop"], "published", f"AM33-2 publish failed: {res1}")
+                desc_bytes = s5_dump.read_bytes()
+
+                # Phase 2: ARMv7-A grades 0x33800000 / 0x33900000 and replies "STR1".
+                mach.mu.mem_write(0x331FED00, desc_bytes)
+                mach.cache.mark_mn103_write(0x331FED00, len(desc_bytes))
+                mach.cache.mark_mn103_write(y_arm, len(raw_y))
+                mach.cache.mark_mn103_write(uv_arm, len(raw_uv))
+                self.assertEqual(mach.call_arm(mach._ipc_dispatch_fn, 11, 0), 0)
+                graded_y = bytes(mach.mu.mem_read(y_arm, len(raw_y)))
+                graded_uv = bytes(mach.mu.mem_read(uv_arm, len(raw_uv)))
+                self.assertNotEqual(graded_y, raw_y, "ARMv7-A must grade full Y plane")
+                self.assertNotEqual(graded_uv, raw_uv, "ARMv7-A must grade full UV plane")
+                reply_desc = bytes(mach.mu.mem_read(0x331FED00, 64))
+                self.assertEqual(struct.unpack_from("<I", reply_desc, 28)[0], 0x53545231, "STR1 ack")
+
+                # Phase 3: AM33-2 sees "STR1" in wait_loop and replays call 0x7bd30807 cleanly!
+                proto2 = tmp / "p2.txt"
+                proto2.write_text("\n".join([
+                    "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
+                    "MAP 0x70000000 0x01000000", "MAP 0xB31F0000 0x00010000",
+                    f"BYTES 0x{msg_addr:08x} {msg.hex()}",
+                    f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} {reply_desc.hex()}",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', 0).hex()}",
+                    # Pre-populate STR1 so wait_loop exits on first iteration, simulating ARM reply.
+                    f"REG {REG_A0} 0x{msg_addr:08x}",
+                    f"REG {REG_SP} 0x700f0000",
+                    f"REG {REG_PC} 0x{stop_after_publish:08x}",
+                    # Push return address of stage5_jpeg40_grade (0x40830C09) + movm frame
+                    f"BYTES 0x700efffc {struct.pack('<I', mn103_bridge.MN103_STAGE5_STILL_ADDR + 0x09).hex()}",
+                    f"REG {REG_SP} 0x700efffc",
+                    f"STOP 0x{replay_call:08x} replayed",
+                    "MODE fast", "BUDGET 2000", "RUN",
+                ]) + "\n")
+                res2 = json.loads(subprocess.check_output([str(SIM_BIN), str(proto2)], text=True).strip().splitlines()[-1])
+                self.assertEqual(res2["stop"], "replayed", f"AM33-2 resume failed: {res2}")
             self.assertEqual(mach.cache.violations, [])
         finally:
             mach.close()

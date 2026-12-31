@@ -58,6 +58,11 @@ pub const MN103_STILL_HOOK_ADDR: u32 = 0x4083_0C00;
 pub const MN103_STILL_ENTRY_B_OFF: usize = 0x30;
 pub const MN103_STILL_ENTRY_C_OFF: usize = 0x60;
 pub const MN103_STILL_HOOK_MAX: usize = 0x0400;
+pub const MN103_TASK27_SEND_MSG: u32 = 0x7BD3_0807;
+pub const MN103_STILL_JPEG40_CALL_SITE: u32 = 0x7BD2_E505;
+pub const MN103_STILL_JPEG40_CALL_RETURN: u32 = 0x7BD2_E50A;
+pub const MN103_STILL_RESIZE52_CALL_SITE: u32 = 0x7BD3_D6F3;
+pub const MN103_STILL_RESIZE52_CALL_RETURN: u32 = 0x7BD3_D6FA;
 pub const MN103_NATIVE_JPEG_UNPACK_4SLOT: u32 = 0x7BD2_EEE0;
 pub const MN103_STILL_JPEG_CALL_SITE: u32 = 0x7BD2_EAEB;
 pub const MN103_STILL_JPEG_CALL_RETURN: u32 = 0x7BD2_EAF0;
@@ -68,11 +73,13 @@ pub const MN103_NATIVE_JPEG_UNPACK_1SLOT: u32 = 0x7BD2_F055;
 pub const MN103_STILL_1SLOT_CALL_SITE: u32 = 0x7BD2_EBB7;
 pub const MN103_STILL_1SLOT_CALL_RETURN: u32 = 0x7BD2_EBBC;
 pub const STILL_WAIT_ITERS: u32 = 0x0800_0000;
+pub const MN103_HW_CONST_PREVIEW_ADDR: u32 = 0x7010_156C;
+pub const MN103_HW_CONST_PREVIEW_APPLY: u32 = 0x700F_C960;
 
 pub const MN103_INPUT_HOOK_ADDR: u32 = 0x4083_0D00;
 pub const MN103_INPUT_ENTRY2_OFF: usize = 0x40;
 pub const MN103_INPUT_LIVE_KEYS_OFF: usize = 0x80;
-pub const MN103_INPUT_HOOK_MAX: usize = 0x0300;
+pub const MN103_INPUT_HOOK_MAX: usize = 0x0400;
 pub const MN103_KEY_DISPATCH_TARGET: u32 = 0x400F_A5CB;
 pub const MN103_KEY_SITE1: u32 = 0x4014_E707;
 pub const MN103_KEY_SITE1_RETURN: u32 = 0x4014_E70E;
@@ -486,7 +493,7 @@ pub fn encode_osd_hook(base_addr: u32) -> Vec<u8> {
     e.finish("encode_osd_hook")
 }
 
-/// Encode pre-JPEG full-res still grading + 3-path Task 27 counter hook (`0x4083_0C00`).
+/// Encode live still-capture JPEG (`0x7bd2e505`, `0xF8060040`/`0xF8060042`) hook (`0x4083_0C00`).
 pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     let mut e = Am33Emitter::new(base_addr, MN103_STILL_HOOK_MAX);
     let inc_counter = |e: &mut Am33Emitter, addr: u32| {
@@ -494,44 +501,46 @@ pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
         e.emit(b"\x71\x28\x01\x61");
     };
 
-    // Entry A (+0x00, 0x7bd2eaeb — 0xF8060090 4-slot JPEG)
+    // Entry A (+0x00, 0x7bd2e505 — Task 27 0xF8060040/42/43/44 JPEG submitter)
     e.emit(b"\xcf\xf8");
+    e.call_local("stage5_jpeg40_grade", 0, 0);
+    e.emit(b"\xce\xf8");
+    e.call_rel32(MN103_TASK27_SEND_MSG, 0x80, 8);
+    e.jmp_rel32(MN103_STILL_JPEG40_CALL_RETURN);
+    e.label("done_early");
+    e.emit(b"\xdf\x00\x00");
+
+    // Helper: count all 0x7bd2e505 calls in cnt_90, and on 0xF8060040/0xF8060042
+    // JPEG encodes with width >= 1000, publish "YC51" to ARM Task 1 and wait for "STR1".
+    e.label("stage5_jpeg40_grade");
     inc_counter(&mut e, ipc_layout::STILL_CNT_90_MN103_ADDR);
-    e.emit(b"\xce\xf8");
-    e.call_rel32(MN103_NATIVE_JPEG_UNPACK_4SLOT, 0xF0, 24);
-    e.jmp_rel32(MN103_STILL_JPEG_CALL_RETURN);
-    e.pad_nop_to(MN103_STILL_ENTRY_B_OFF, "still entry A");
-
-    // Entry B (+0x30, 0x7bd2e9ef — 0x00021090 capture)
-    e.emit(b"\xcf\xf8");
-    inc_counter(&mut e, ipc_layout::STILL_CNT_21090_MN103_ADDR);
-    e.emit(b"\xce\xf8");
-    e.call_rel32(MN103_NATIVE_JPEG_UNPACK_21090, 0xF0, 56);
-    e.jmp_rel32(MN103_STILL_21090_CALL_RETURN);
-    e.pad_nop_to(MN103_STILL_ENTRY_C_OFF, "still entry B");
-
-    // Entry C (+0x60, 0x7bd2ebb7 — 0xF8060091 1-slot JPEG)
-    e.emit(b"\xcf\xf8");
-    e.call_local("stage5_grade_helper", 0, 0);
-    e.emit(b"\xce\xf8");
-    e.call_rel32(MN103_NATIVE_JPEG_UNPACK_1SLOT, 0xF0, 20);
-    e.jmp_rel32(MN103_STILL_1SLOT_CALL_RETURN);
-
-    e.label("stage5_grade_helper");
+    e.emit(b"\xf8\x04\x04"); // mov (4, a0), d1  [msg_id]
+    e.emit_with_u32(b"\xfc\xc9", 0xF806_0040); // cmp 0xF8060040, d1
+    e.br8(0xC8, "is_jpeg_enc"); // beq is_jpeg_enc
+    e.emit_with_u32(b"\xfc\xc9", 0xF806_0042); // cmp 0xF8060042, d1
+    e.br8(0xC9, "done_early"); // bne done_early
+    e.label("is_jpeg_enc");
+    e.emit(b"\xf8\x20\x08"); // mov (8, a0), a0  [job_ptr]
+    e.emit(b"\xf8\x00\x18"); // mov (24, a0), d0 [width]
+    e.emit(b"\xfa\xc8\xe8\x03"); // cmp 1000, d0
+    e.br8(0xC4, "done_early"); // bcs done_early (skip 160x120 thumbnails)
     inc_counter(&mut e, ipc_layout::STILL_CNT_91_MN103_ADDR);
+    // Bypass ARM grading in StockFallbackMode (ACTIVE_BANK >= 6)
     e.emit_with_u32(b"\xfc\xa4", ipc_layout::ACTIVE_BANK_MN103_ADDR);
     e.emit(b"\xa0\x06");
-    e.br8(0xC6, "done"); // unsigned >= 6 -> Stock bypass
-    e.emit(b"\x28\x01");
+    e.br8(0xC6, "done_early");
+    e.emit(b"\x28\x01"); // photo_style = active_bank + 1
     e.emit_with_u32(b"\xfc\xdd", ipc_layout::STILL_DESC_MN103_BASE + 24);
-    e.emit(b"\x61\x21\x04\x00\x61");
+    e.emit(b"\x61\x21\x04\x00\x61"); // +24=photo_style, +28=done_magic=0
+                                     // Copy +4=src_y (+12), +8=y_stride (+40), +12=width (+24), +16=height (+28), +20=format (+48)
     e.emit_with_u32(b"\xfc\xdd", ipc_layout::STILL_DESC_MN103_BASE + 4);
-    for field_off in [36u8, 28, 52, 56] {
+    for field_off in [12u8, 40, 24, 28, 48] {
         e.emit(&[0xF8, 0x00, field_off, 0x61, 0x21, 0x04]);
     }
-    e.emit(b"\xf8\x60\x10\x61\x21\x04"); // movhu (16, a0), d0 [u16 format]
+    // Copy +48=src_uv (+16), +52=uv_stride (+52)
     e.emit_with_u32(b"\xfc\xdd", ipc_layout::STILL_DESC_MN103_BASE + 48);
-    e.emit(b"\xf8\x00\x28\x61\x21\x04\xf8\x00\x1c\x61"); // src_uv (+40), uv_stride (+28)
+    e.emit(b"\xf8\x00\x10\x61\x21\x04\xf8\x00\x34\x61");
+    // Publish "YC51" magic LAST (release-order) and wait for ARM "STR1"
     e.emit_with_u32(b"\xfc\xdd", ipc_layout::STILL_DESC_MN103_BASE);
     e.emit_with_u32(b"\xfc\xcc", ipc_layout::MAGIC_YC51);
     e.emit(b"\x61");
@@ -767,6 +776,17 @@ pub fn encode_input_hook(base_addr: u32, key_probe: bool) -> Vec<u8> {
 
     e.label("mirror_hud_ae");
     emit_mirror_hud_telemetry(&mut e);
+    // Default native hardware Constant Preview ON whenever in Manual (M) mode (mode == 18).
+    e.emit_with_u32(b"\xfc\xa8", MN103_HW_MODE_ADDR);
+    e.emit(b"\xa0\x12");
+    e.br8(0xC9, "cp_done");
+    e.emit_with_u32(b"\xfc\xa8", MN103_HW_CONST_PREVIEW_ADDR);
+    e.emit(b"\xa0\x00");
+    e.br8(0xC9, "cp_done");
+    e.emit(b"\x80\x01");
+    e.emit_with_u32(b"\xfc\x82", MN103_HW_CONST_PREVIEW_ADDR);
+    e.emit_with_u32(b"\xfc\x82", MN103_HW_CONST_PREVIEW_APPLY);
+    e.label("cp_done");
     e.emit(b"\xdf\x00\x00");
     e.finish("encode_input_hook")
 }

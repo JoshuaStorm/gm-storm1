@@ -504,28 +504,24 @@ def build_firmware(
                     prog_mut[s5_off : s5_off + len(s5_stub)] = s5_stub
                     s5_sites = [
                         (
-                            mn103_bridge.MN103_STILL_JPEG_CALL_SITE,
-                            bytes.fromhex("cdf503f018"),
+                            0x7BD2E505,
+                            bytes.fromhex("cd02238008"),
                             mn103_bridge.MN103_STAGE5_STILL_ADDR,
-                        ),
-                        (
-                            mn103_bridge.MN103_STILL_21090_CALL_SITE,
-                            bytes.fromhex("cd2602f038"),
-                            mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_B_OFF,
-                        ),
-                        (
-                            mn103_bridge.MN103_STILL_1SLOT_CALL_SITE,
-                            bytes.fromhex("cd9e04f014"),
-                            mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_C_OFF,
+                            5,
                         ),
                     ]
-                    for site_addr, expected_5, target_addr in s5_sites:
-                        off_5 = site_addr - 0x7BC00000
-                        if bytes(p2_mut[off_5 : off_5 + 5]) != expected_5:
+                    for site_addr, expected_bytes, target_addr, width in s5_sites:
+                        off_s5 = site_addr - 0x7BC00000
+                        if bytes(p2_mut[off_s5 : off_s5 + width]) != expected_bytes:
                             raise ValueError(
-                                f"Unexpected bytes at 0x{site_addr:08x}: {bytes(p2_mut[off_5 : off_5 + 5]).hex()}"
+                                f"Unexpected bytes at 0x{site_addr:08x}: {bytes(p2_mut[off_s5 : off_s5 + width]).hex()}"
                             )
-                        p2_mut[off_5 : off_5 + 5] = mn103_bridge.encode_mn103_jmp5(site_addr, target_addr)
+                        patch = (
+                            mn103_bridge.encode_mn103_jmp5(site_addr, target_addr)
+                            if width == 5
+                            else mn103_bridge.encode_mn103_jmp7_nop2(site_addr, target_addr)
+                        )
+                        p2_mut[off_s5 : off_s5 + width] = patch
                     mn103_bridge_info["stage5_still_hook"] = {
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
                         "stub_bytes": len(s5_stub),
