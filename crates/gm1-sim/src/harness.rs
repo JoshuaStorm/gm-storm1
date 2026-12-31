@@ -5630,8 +5630,7 @@ mod tests {
         assert!(sim.is_stock_osd_suppressed());
         let boot_hash = sim.framebuffer().pixel_hash();
 
-        // Select ISO horizontally, then adjust with up/down.
-        sim.press_button(PhysicalButton::DpadRight);
+        // Select ISO horizontally (Shutter -> Aperture -> ISO), then adjust with up/down.
         sim.press_button(PhysicalButton::DpadRight);
         sim.press_button(PhysicalButton::DpadRight);
         assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Iso);
@@ -5644,8 +5643,14 @@ mod tests {
         sim.press_button(PhysicalButton::DpadDown);
         assert_eq!(sim.view_model().exposure.aperture_tenths, 20);
 
-        // Left selects EV; up increases it three thirds.
+        // Left selects shutter, left wraps to EV; up increases it three thirds.
         sim.press_button(PhysicalButton::DpadLeft);
+        assert_eq!(sim.view_model().direct_focus, DirectControlFocus::None);
+        sim.press_button(PhysicalButton::DpadLeft);
+        assert_eq!(
+            sim.view_model().direct_focus,
+            DirectControlFocus::ExposureComp
+        );
         for _ in 0..3 {
             sim.press_button(PhysicalButton::DpadUp);
         }
@@ -7176,8 +7181,7 @@ mod tests {
         let baseline_clean_hash = sim.last_capture.as_ref().unwrap().pixel_hash();
 
         // 1. Direct exposure target selection & visibility before first dial turn
-        sim.press_button(PhysicalButton::DpadRight); // Select EV
-        sim.press_button(PhysicalButton::DpadRight); // Select aperture
+        sim.press_button(PhysicalButton::DpadRight); // Shutter -> Aperture
         assert_eq!(sim.view_model().direct_focus, DirectControlFocus::Aperture);
         let aperture_hud_hash = sim.framebuffer().pixel_hash();
         sim.press_button(PhysicalButton::DpadUp); // Change aperture value

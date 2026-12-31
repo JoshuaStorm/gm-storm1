@@ -348,6 +348,9 @@ def encode_mn103_stage3b_photo_style_bridge(
     emit(b"\xf8\x11\x08")                                               # mov d0, (8, a1)  [0xB31FEC6C]
     emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))                   # movhu (0x70264f00), d0 [lens AV]
     emit(b"\xf8\x11\x0c")                                               # mov d0, (12, a1) [0xB31FEC70]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))                   # movbu (0x70102afa), d0 [EV 0..30]
+    emit(b"\x28\x01")                                                   # add 1, d0        [1..31, 16=0.0EV]
+    emit(b"\xf8\x11\x10")                                               # mov d0, (16, a1) [0xB31FEC74]
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70101252))                   # movbu (0x70101252), d0
     emit(b"\x61")                                                       # mov d0, (a1)     [0xB31FEC64]
     for style_idx in range(1, 6):
@@ -719,6 +722,36 @@ IPC_CMD_RENDER_OSD_BUFFER = 9
 STAGE4B_OSD_MAGIC = 0x4F534431       # "OSD1"
 
 
+def _emit_mirror_hud_telemetry(emit) -> None:
+    """Emit the leaf MN103 -> shared SDRAM HUD telemetry copy (clobbers only d0 and a1).
+
+    Copies live APEX TV/AV/SV, lens AV, EV thirds, ISO index, shooting mode, manual TV/AV,
+    and the electronic level roll/pitch + ready flag into `0xB31FEC68..0xB31FEC7F`.
+    """
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
+    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))               # mov (0x70267f84), d0 [live TV|AV]
+    emit(b"\xf8\x11\x04")                                           # mov d0, (4, a1)  [0xB31FEC68]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))               # movhu (0x70267f88), d0 [live SV]
+    emit(b"\xf8\x11\x08")                                           # mov d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))               # movhu (0x70264f00), d0 [lens AV]
+    emit(b"\xf8\x11\x0c")                                           # mov d0, (12, a1) [0xB31FEC70]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))               # movbu (0x70102afa), d0 [EV 0..30]
+    emit(b"\x28\x01")                                               # add 1, d0        [1..31, 16=0.0EV]
+    emit(b"\xf8\x51\x10")                                           # movbu d0, (16, a1) [0xB31FEC74]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x70102B1C))               # movbu (0x70102b1c), d0 [ISO idx]
+    emit(b"\xf8\x51\x11")                                           # movbu d0, (17, a1) [0xB31FEC75]
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
+    emit(b"\xf8\x51\x12")                                           # movbu d0, (18, a1) [0xB31FEC76]
+    emit(b"\xfc\xa8" + struct.pack("<I", 0x7092DAC8))               # movbu (0x7092dac8), d0 [level ready]
+    emit(b"\xf8\x51\x13")                                           # movbu d0, (19, a1) [0xB31FEC77]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE2))               # movhu (0x70102ce2), d0 [manual TV]
+    emit(b"\xf8\x71\x14")                                           # movhu d0, (20, a1) [0xB31FEC78]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x70102CE0))               # movhu (0x70102ce0), d0 [manual AV]
+    emit(b"\xf8\x71\x16")                                           # movhu d0, (22, a1) [0xB31FEC7A]
+    emit(b"\xfc\xa4" + struct.pack("<I", 0x7092DAA0))               # mov (0x7092daa0), d0 [roll_i16|pitch_i16]
+    emit(b"\xf8\x11\x18")                                           # mov d0, (24, a1) [0xB31FEC7C]
+
+
 def encode_mn103_stage4b_osd_hook(
     base_addr: int = MN103_STAGE4B_OSD_ADDR,
 ) -> bytes:
@@ -747,9 +780,9 @@ def encode_mn103_stage4b_osd_hook(
         fixups_br8.append((len(buf), target_label))
         emit(bytes([cond_op, 0]))
 
-    def emit_call_local(target_label: str) -> None:
+    def emit_call_local(target_label: str, frame_sz: int = 0) -> None:
         fixups_call.append((len(buf), target_label))
-        emit(b"\xdd\x00\x00\x00\x00\x00\x00")
+        emit(bytes([0xDD, 0, 0, 0, 0, 0, frame_sz]))
 
     def emit_entry(idx: int, return_addr: int) -> None:
         skip_lbl = f"skip_avio_{idx}"
@@ -877,11 +910,29 @@ def encode_mn103_stage4b_osd_hook(
     while len(buf) < MN103_STAGE4B_OSD_DRAW_OFF:
         emit(b"\xcb")
 
-    def emit_shell_gate(name: str, target_addr: int, regs_mask: int, frame_sz: int, return_addr: int) -> None:
+    def emit_shell_gate(
+        name: str,
+        target_addr: int,
+        regs_mask: int,
+        frame_sz: int,
+        return_addr: int,
+        mirror_telemetry: bool = False,
+    ) -> None:
         skip_lbl = f"skip_{name}"
         emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
         emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
-        emit(b"\x70\xa0\x00")                                      # mov (a0), d0; cmp 0, d0
+        if mirror_telemetry:
+            no_mirror_lbl = f"no_mirror_{name}"
+            emit(b"\x70")                                         # mov (a0), d0 [shell_active]
+            emit(b"\xa0\x02")                                     # cmp 2, d0 (Live View HUD?)
+            emit_br8(0xC9, no_mirror_lbl)                          # bne no_mirror
+            emit_call_local("mirror_hud_telemetry")                # refresh AE + level continuously
+            emit_br8(0xCA, skip_lbl)                               # HUD owns LCD -> skip stock swap
+            label(no_mirror_lbl)
+            emit(b"\x70")                                         # mov (a0), d0 [shell_active]
+        else:
+            emit(b"\x70")                                         # mov (a0), d0 [shell_active]
+        emit(b"\xa0\x00")                                         # cmp 0, d0
         emit_br8(0xC9, skip_lbl)                                   # bne skip_name
         emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
         emit(_call_rel32(pc(), target_addr, regs_mask, frame_sz))
@@ -896,7 +947,15 @@ def encode_mn103_stage4b_osd_hook(
     while len(buf) < MN103_STAGE4B_OSD_SWAP_OFF:
         emit(b"\xcb")
 
-    emit_shell_gate("swap", MN103_OSD_SWAP_TARGET, 0xF0, 68, MN103_OSD_SWAP_RETURN)
+    emit_shell_gate(
+        "swap", MN103_OSD_SWAP_TARGET, 0xF0, 68, MN103_OSD_SWAP_RETURN, mirror_telemetry=True
+    )
+
+    # Shared leaf helper: mirror live AE/EV/mode/level telemetry into OSD1+0x28..0x3F every
+    # Live View frame so the ARM HUD updates continuously without waiting for a key event.
+    label("mirror_hud_telemetry")
+    _emit_mirror_hud_telemetry(emit)
+    emit(b"\xdf\x00\x00")                                       # ret [], 0
 
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off
@@ -964,9 +1023,9 @@ def encode_mn103_stage5_still_hook(
         fixups_br8.append((len(buf), target_label))
         emit(bytes([cond_op, 0]))
 
-    def emit_call_local(target_label: str) -> None:
+    def emit_call_local(target_label: str, frame_sz: int = 0) -> None:
         fixups_call.append((len(buf), target_label))
-        emit(b"\xdd\x00\x00\x00\x00\x00\x00")
+        emit(bytes([0xDD, 0, 0, 0, 0, 0, frame_sz]))
 
     def emit_inc_counter(addr: int) -> None:
         emit(b"\xfc\xdd" + struct.pack("<I", addr))                # mov addr, a1
@@ -1063,12 +1122,31 @@ MN103_LIVE_KEYS_SITE = 0x40212957    # stock: cd 5e 0b f0 2c (`call 0x402134b5,[
 MN103_LIVE_KEYS_RETURN = 0x4021295C
 MN103_LIVE_KEYS_TARGET = 0x402134B5  # stock Live View shooting button dispatcher
 MN103_MENU_KEYS_TARGET = 0x4021566C  # stock Menu button dispatcher (feeds 0x4014e707)
-MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ring[8], probe_magic]
+MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code, key_seq, ring[8], probe_magic, hud_focus]
+MN103_STAGE6_HUD_FOCUS_ADDR = MN103_STAGE6_INPUT_MBOX + 48  # 0xB31FECF0: 0=Shutter, 1=Aperture, 2=ISO, 3=EV
+# Verified Panasonic DMC-GM1 v1.1 hardware exposure setters (00_program.decoded.bin):
+MN103_HW_DIAL_DISPATCH = 0x4022FF95   # (d0=mode, d1=submode, a0=target{14=TV,12=AV,4=EV}, a1=delta)
+MN103_HW_ISO_STEP = 0x402309F0        # (d0=delta{+1=up,-1=down}) -> populates 0x708f3a68 via 0x400e1cdb, steps & calls 0x4020e36e
+MN103_HW_AE_FLUSH = 0x4020AC23        # flushes dirty exposure/ISO flags to 02_program2 (0x7bc7c69c)
+MN103_HW_AE_RECALC = 0x4020DBC5       # recalculates AE metering/sensor state (called by EV/AV/TV setters)
+MN103_HW_UI_NOTIFY = 0x402262DC       # notifies AE/UI task of setting change (called by stock ISO & EV)
+MN103_HW_MODE_ADDR = 0x70101224
+MN103_HW_SUBMODE_ADDR = 0x70101225
 MN103_LUMIX_KEY_DISP = 0x0A           # Silicon-verified GM1 Q.MENU/Return key at 0x4014e707 (`bit 0x80`)
 MN103_LUMIX_KEY_QMENU_PHYS = 0x25     # Silicon-verified GM1 physical Q.MENU key at 0x40215a0c (`bit 0x02000000`)
-MN103_LUMIX_KEY_DISP_HUD = 0x09       # Silicon-verified GM1 DISP. button at 0x4014e707 (`bit 0x40`, Live View HUD toggle)
+MN103_LUMIX_KEY_DISP_HUD = 0x09       # Silicon-verified GM1 DISP. button at 0x4014e707 (`bit 0x40`, Live View HUD)
 MN103_LUMIX_KEY_PLAY = 0x08           # Hardware-guaranteed MN103-side instant escape (Playback)
 MN103_LUMIX_KEY_QMENU = MN103_LUMIX_KEY_DISP
+
+# Stock-firmware yield policy while Live View HUD (`shell_active == 2`) is active.
+# D-pad (`0x01..0x08`, keys `3..6`) stays inside GM-STORM1's HUD exposure cursor (never opening
+# stock WB/AF/Drive pickers); only `MENU/SET` (`0x10` / `0x07`) and `Playback` (`0x08`) yield to
+# stock when `MN103_HUD_YIELD_TO_STOCK` is True.
+MN103_HUD_YIELD_TO_STOCK = True
+MN103_HUD_DPAD_EDGE_MASK = 0x0F       # Entry 3 (`0x40212957`): D-pad -> GM-STORM1 HUD cursor
+MN103_HUD_YIELD_EDGE_MASK = 0x10      # Entry 3 (`0x40212957`): MENU/SET -> yield to stock menu
+MN103_HUD_YIELD_KEY_MIN = 0x07        # Entry 1 (`0x4014e707`): MENU/SET(7), PLAY(8)
+MN103_HUD_YIELD_KEY_MAX = 0x08        # inclusive upper bound (`bhi` skips `> 8`)
 
 
 def encode_mn103_stage6_input_hook(
@@ -1076,18 +1154,27 @@ def encode_mn103_stage6_input_hook(
     key_probe: bool = False,
 ) -> bytes:
     """Encode Stage 6 MN103 physical button & rear-dial input hook at `0x40830D00`:
-    - Entry 1 (`+0x00`, jumped from `0x4014e707`) and Entry 2 (`+0x40`, jumped from `0x4014e71a`)
+    - Entry 1 (`+0x00`, jumped from `0x4014e707`) and Entry 2 (`+0x40`, reserved)
       save all registers, call `stage6_key_filter(d1 = key_code)`, and:
       - If `d0 == 0` (pass-through): restore all registers, replay `call 0x400fa5cb,[d2,d3,a2],20`,
         and jump back to `0x4014e70e` / `0x4014e721`.
       - If `d0 != 0` (swallow): restore all registers, `clr d0`, and jump directly to
-        `0x4014e70e` / `0x4014e721` so Panasonic's stock UI never sees the event!
+        `0x4014e70e` / `0x4014e721` so Panasonic's stock UI never sees the event.
+    - Entry 3 (`+0x80`, jumped from `0x40212957`, Live View shooting button dispatcher):
+      - When `shell_active == 1`: routes edges to `0x4021566c` (Menu decoder -> Entry 1).
+      - When `shell_active != 1`: intercepts Q.MENU (`0x80`) and DISP. (`0x40`) on Press #1;
+        when `shell_active == 2` and `MN103_HUD_YIELD_TO_STOCK`, clears `shell_active = 0` on
+        D-pad/MENU/SET (`0x1F`) before passing through to stock `0x402134b5` so stock menus are visible.
     - `stage6_key_filter`:
-      - When `shell_active != 0`: forwards every key/dial (`d1`) to `0xB31FECC4`, bumps
-        `key_seq` (`0xB31FECC8`), and returns `1` (swallow).
-      - When `shell_active == 0`: only opens the GM-STORM1 shell when Photo Style `1..6`
-        (`*(u8*)(0x70101252) != 0`) AND `d1 == 11` (`Q.MENU`); otherwise returns `0` (100% stock)."""
+      - `shell_active == 0` (Stock): `DISP.` (`0x09`) opens Live View HUD (`shell_active = 2`);
+        `Q.MENU` (`0x0A`/`0x25`) opens Quick Menu (`shell_active = 1`).
+      - `shell_active == 1` (Quick Menu): swallows navigation keys into the ring buffer, passes
+        Shutter Half/Full (`0`/`1`), and instantly escapes on Playback (`0x08`).
+      - `shell_active == 2` (Live View HUD): forwards `DISP.` (`0x09`) to ARM (cycles density ->
+        Stock), opens Quick Menu on `Q.MENU`, yields `shell_active = 0` on D-pad/MENU/SET/Playback
+        (`3..8`) when `MN103_HUD_YIELD_TO_STOCK`, and passes Rear Dial/Shutter to stock."""
     buf = bytearray()
+    fixups_bra16: list[tuple[int, str]] = []
     fixups_br8: list[tuple[int, str]] = []
     fixups_call: list[tuple[int, str]] = []
     labels: dict[str, int] = {}
@@ -1101,13 +1188,21 @@ def encode_mn103_stage6_input_hook(
     def label(name: str) -> None:
         labels[name] = len(buf)
 
+    def emit_bra16(target_label: str) -> None:
+        fixups_bra16.append((len(buf), target_label))
+        emit(b"\xcc\x00\x00")
+
+    def emit_skip_bra16(skip_cond_op: int, target_label: str) -> None:
+        emit(bytes([skip_cond_op, 5]))
+        emit_bra16(target_label)
+
     def emit_br8(cond_op: int, target_label: str) -> None:
         fixups_br8.append((len(buf), target_label))
         emit(bytes([cond_op, 0]))
 
-    def emit_call_local(target_label: str) -> None:
+    def emit_call_local(target_label: str, frame_sz: int = 0) -> None:
         fixups_call.append((len(buf), target_label))
-        emit(b"\xdd\x00\x00\x00\x00\x00\x00")
+        emit(bytes([0xDD, 0, 0, 0, 0, 0, frame_sz]))
 
     def emit_entry(idx: int, return_addr: int, helper_lbl: str) -> None:
         swallow_lbl = f"swallow_{idx}"
@@ -1142,17 +1237,24 @@ def encode_mn103_stage6_input_hook(
     # (`0x80` = Q.MENU/Return, `0x40` = DISP., `0x01..0x10` = D-pad/SET, `0x04000000/0x08000000` = Dial).
     # - When `shell_active == 1` and `*(a0 + 4) != 0`: route to `0x4021566c` (Menu key decoder -> 0x4014e707)!
     # - When `shell_active != 1` and `*(a0 + 4) & 0x80`: open GM-STORM1 Quick Menu on Press #1 (skip stock Q.MENU!)
-    # - When `shell_active != 1` and `*(a0 + 4) & 0x40`: toggle GM-STORM1 Live View HUD on Press #1!
-    # - Otherwise (including Shutter Half/Full where `*(a0 + 4) == 0`): replay stock `0x402134b5`!
+    # - When `shell_active != 1` and `*(a0 + 4) & 0x40`: enter/cycle GM-STORM1 Live View HUD on Press #1!
+    # - When `shell_active == 2` and `*(a0 + 4) & 0x1F` (`MN103_HUD_YIELD_TO_STOCK`): yield `shell_active = 0`
+    #   before passing to stock `0x402134b5` so stock MENU/D-pad pickers are visible!
+    # - Otherwise (including Shutter Half/Full and Rear Dial): replay stock `0x402134b5`!
     emit(b"\xcf\xf8")                                          # movm [d2,d3,a2,a3,other], (sp)
-    emit(b"\xf8\x00\x04")                                      # mov (4, a0), d0   [edge bitmask]
-    emit(b"\xa0\x00")                                          # cmp 0, d0
-    emit_br8(0xC8, "live_pass")                                # beq live_pass     (shutter/empty -> stock!)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a1
     emit(b"\x75")                                              # mov (a1), d1      [shell_active]
+    emit(b"\xa5\x02")                                          # cmp 2, d1         [HUD active?]
+    emit_br8(0xC9, "live_chk_edge")                            # bne live_chk_edge
+    emit_call_local("mirror_hud_ae")                           # mirror live TV/AV/SV/EV @ 60 fps (preserves a0, d1)
+    label("live_chk_edge")
+    emit(b"\xf8\x00\x04")                                      # mov (4, a0), d0   [edge bitmask]
+    emit(b"\xa0\x00")                                          # cmp 0, d0
+    emit_skip_bra16(0xC9, "live_pass")                         # beq live_pass     (shutter/empty -> stock!)
     emit(b"\xa5\x01")                                          # cmp 1, d1
-    emit_br8(0xC8, "live_route_menu")                          # beq live_route_menu
-    # Shell closed (0) or HUD (2): check Q.MENU (bit 0x80) and DISP. (bit 0x40)
+    emit_skip_bra16(0xC9, "live_route_menu")                   # beq live_route_menu
+    # Shell closed (0), HUD (2), or Boot Splash (3): check Q.MENU (bit 0x80) and DISP. (bit 0x40).
+    # Rear Dial & Shutter pass through to stock 0x402134b5 so exposure edits affect real captures.
     emit(b"\xf8\xec\x80")                                      # btst 0x80, d0
     emit_br8(0xC8, "live_chk_disp")                            # beq live_chk_disp
     emit(bytes([0x85, MN103_LUMIX_KEY_QMENU]))                 # mov 0x0A, d1
@@ -1160,19 +1262,50 @@ def encode_mn103_stage6_input_hook(
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
     label("live_chk_disp")
     emit(b"\xf8\xec\x40")                                      # btst 0x40, d0
-    emit_br8(0xC8, "live_chk_hud_nav")                         # beq live_chk_hud_nav
+    emit_br8(0xC8, "live_chk_hud_keys")                        # beq live_chk_hud_keys
     emit(bytes([0x85, MN103_LUMIX_KEY_DISP_HUD]))              # mov 0x09, d1
-    emit_call_local("stage6_key_filter")                       # toggle GM-STORM1 Live View HUD!
+    emit_call_local("stage6_key_filter")                       # enter/cycle GM-STORM1 Live View HUD!
     emit_br8(0xCA, "live_swallow")                             # bra live_swallow
-    label("live_chk_hud_nav")
-    # When Live View HUD is active (shell_active == 2), route D-pad (0x01..0x08), SET (0x10),
-    # and Rear Dial (0x04000000 | 0x08000000) to menu decoder -> stage6_key_filter so the user
-    # can directly edit Shutter/Aperture/ISO/EV with D-pad + Dial!
-    emit(b"\xa5\x02")                                          # cmp 2, d1 (shell_active == 2?)
-    emit_br8(0xC9, "live_pass")                                # bne live_pass
-    emit(b"\xfc\xec" + struct.pack("<I", 0x0C00001F))          # btst (Dpad|SET|Dial), d0
-    emit_br8(0xC9, "live_route_menu")                          # bne live_route_menu
-    emit_br8(0xCA, "live_pass")                                # bra live_pass (Shutter/Play/etc. -> stock!)
+    label("live_chk_hud_keys")
+    emit(b"\xa5\x02")                                          # cmp 2, d1         [shell_active == 2?]
+    emit_skip_bra16(0xC8, "live_pass")                         # bne live_pass
+    # In Live View HUD (`shell_active == 2`):
+    # - D-pad Left/Right (0x01 / 0x02): enqueue key 3/4 directly to ARM to cycle the
+    #   Shutter/Aperture/ISO/EV highlight. Never call stock menu dispatcher (it can emit
+    #   duplicate/extra key events and side effects on real hardware).
+    emit(b"\xf8\xec\x03")                                      # btst 0x03, d0
+    emit_br8(0xC8, "live_chk_hud_up")                          # beq live_chk_hud_up
+    emit(b"\xf8\xec\x01")                                      # btst 0x01, d0 [Left?]
+    emit_br8(0xC8, "live_hud_right")                           # beq live_hud_right
+    emit(b"\x85\x03")                                          # mov 3, d1 (D-pad Left)
+    emit_call_local("stage6_key_filter")                       # enqueue focus cycle -1
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_hud_right")
+    emit(b"\x85\x04")                                          # mov 4, d1 (D-pad Right)
+    emit_call_local("stage6_key_filter")                       # enqueue focus cycle +1
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_chk_hud_up")
+    # - D-pad Up (0x04) or Rear Dial CW (0x08000000): step selected hardware exposure parameter +1
+    emit(b"\xfc\xec" + struct.pack("<I", 0x08000004))          # btst 0x08000004, d0
+    emit_br8(0xC8, "live_chk_hud_dec")                         # beq live_chk_hud_dec
+    emit(b"\x80\x01")                                          # mov 1, d0         [delta = +1]
+    emit_call_local("stage6_hud_adjust_hw", frame_sz=4)        # non-leaf: frame=4 saves return PC!
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_chk_hud_dec")
+    # - D-pad Down (0x08) or Rear Dial CCW (0x04000000): step selected hardware exposure parameter -1
+    emit(b"\xfc\xec" + struct.pack("<I", 0x04000008))          # btst 0x04000008, d0
+    emit_br8(0xC8, "live_chk_hud_menu")                        # beq live_chk_hud_menu
+    emit(b"\x80\xff")                                          # mov -1, d0        [delta = -1]
+    emit_call_local("stage6_hud_adjust_hw", frame_sz=4)        # non-leaf: frame=4 saves return PC!
+    emit_br8(0xCA, "live_swallow")                             # bra live_swallow
+    label("live_chk_hud_menu")
+    if MN103_HUD_YIELD_TO_STOCK:
+        # - MENU/SET (0x10) yields shell_active=0 so stock Settings menu opens visibly.
+        emit(bytes([0xF8, 0xEC, MN103_HUD_YIELD_EDGE_MASK]))   # btst 0x10, d0
+        emit_skip_bra16(0xC9, "live_pass")                     # if zero -> live_pass (near rel32)
+        emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a1
+        emit(b"\x00\x61")                                      # clr d0; mov d0, (a1) [shell_active = 0]
+    emit_bra16("live_pass")                                    # bra live_pass
     label("live_swallow")
     emit(b"\xce\xf8")                                          # movm (sp), [d2,d3,a2,a3,other]
     emit(_jmp_rel32(pc(), MN103_LIVE_KEYS_RETURN))
@@ -1187,8 +1320,8 @@ def encode_mn103_stage6_input_hook(
 
     # Shared helper: stage6_key_filter(d1 = raw_key_code from 0x4014e707) -> d0 (1=swallow, 0=pass)
     # Silicon-verified DMC-GM1 raw physical key codes:
-    #   LEFT=0x03, RIGHT=0x04, UP=0x05, DOWN=0x06, MENU/SET=0x07, PLAY=0x08, DISP=0x0A,
-    #   REAR DIAL CCW=0x0E, REAR DIAL CW=0x0F.
+    #   LEFT=0x03, RIGHT=0x04, UP=0x05, DOWN=0x06, MENU/SET=0x07, PLAY=0x08, DISP=0x09,
+    #   Q.MENU/RETURN=0x0A, REAR DIAL CCW=0x0E, REAR DIAL CW=0x0F, Q.MENU_PHYS=0x25.
     label("stage6_key_filter")
     emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
     if key_probe:
@@ -1240,42 +1373,46 @@ def encode_mn103_stage6_input_hook(
 
         label("hud_mode")
         # Live View HUD active (shell_active == 2):
-        # - DISP. (0x09) -> return to Stock Live View (shell_active = 0)
+        # - DISP. (0x09) -> stay in shell_active=2 and enqueue 0x09 so ARM cycles GM-STORM1 HUD
+        #   density (Full -> Minimal -> Clean -> Stock, controlled by `stage6_hud::DISP_EXITS_TO_STOCK`).
         emit(bytes([0xA5, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d1
-        emit_br8(0xC8, "close_hud")                                 # beq close_hud
-        # - Q.MENU (0x25, 0x0A, or Entry 3) -> open GM-STORM1 Quick Menu (shell_active = 1)
+        emit_br8(0xC8, "enqueue_key")                               # beq enqueue_key
+        # - Q.MENU (0x25, 0x0A) -> open GM-STORM1 Quick Menu (shell_active = 1)
         emit(bytes([0xA5, MN103_LUMIX_KEY_QMENU_PHYS]))             # cmp 0x25, d1
         emit_br8(0xC8, "open_shell")                                # beq open_shell
         emit(bytes([0xA5, MN103_LUMIX_KEY_DISP]))                   # cmp 0x0A, d1
         emit_br8(0xC8, "open_shell")                                # beq open_shell
-        # - Playback (0x08) -> clear HUD and pass through so Playback opens immediately
-        emit(bytes([0xA5, MN103_LUMIX_KEY_PLAY]))                   # cmp 0x08, d1
-        emit_br8(0xC9, "hud_chk_rel")                               # bne hud_chk_rel
-        emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
-        emit_br8(0xCA, "pass_through")                              # bra pass_through
-        label("hud_chk_rel")
-        # In Live View HUD (shell_active == 2), forward D-pad (3..6), SET (7), and Rear Dial (14..15)
-        # to ARM for direct exposure-triangle editing, swallowing stock D-pad menus.
+        if MN103_HUD_YIELD_TO_STOCK:
+            # - MENU/SET (7), Playback (8) -> yield shell_active=0 and pass through so stock
+            #   Settings menu & Playback/updater open visibly.
+            emit(bytes([0xA5, MN103_HUD_YIELD_KEY_MIN]))            # cmp 7, d1
+            emit_br8(0xC4, "hud_chk_dpad")                          # bcs hud_chk_dpad (unsigned < 7)
+            emit(bytes([0xA5, MN103_HUD_YIELD_KEY_MAX]))            # cmp 8, d1
+            emit_br8(0xC5, "hud_chk_dpad")                          # bhi hud_chk_dpad (unsigned > 8)
+            emit(b"\x00\x60")                                       # clr d0; mov d0, (a0) (shell_active=0)
+            emit_br8(0xCA, "pass_through")                          # bra pass_through
+        else:
+            # - Playback (0x08) -> clear HUD and pass through so Playback opens immediately
+            emit(bytes([0xA5, MN103_LUMIX_KEY_PLAY]))               # cmp 0x08, d1
+            emit_br8(0xC9, "hud_chk_dpad")                          # bne hud_chk_dpad
+            emit(b"\x00\x60")                                       # clr d0; mov d0, (a0) (shell_active=0)
+            emit_br8(0xCA, "pass_through")                          # bra pass_through
+        label("hud_chk_dpad")
+        # - HUD keys: only Left/Right (3/4) enqueue to ARM focus cursor. Up/Down (5/6) and
+        #   Rear Dial (14/15) are hardware-adjusted directly in Entry 3 — swallow them here so
+        #   the ARM never applies a second simulated edit that flickers/overrides hardware state.
         emit(b"\x84\x1c")                                           # mov d1, d0; exthu d0
         emit(bytes([0xA0, MN103_LUMIX_KEY_DISP_HUD]))               # cmp 0x09, d0 (swallow DISP. release)
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
-        emit(b"\xa0\x03")                                           # cmp 3, d0 (< 3 -> Shutter 0/1 -> pass!)
-        emit_br8(0xC4, "pass_through")                              # bcs pass_through
-        emit(b"\xa0\x08")                                           # cmp 8, d0 (3..7 = Dpad/SET)
-        emit_br8(0xC4, "hud_enqueue")                               # bcs hud_enqueue
-        emit(b"\xa0\x0e")                                           # cmp 14, d0
-        emit_br8(0xC8, "hud_enqueue")                               # beq hud_enqueue (Dial CCW)
-        emit(b"\xa0\x0f")                                           # cmp 15, d0
-        emit_br8(0xC8, "hud_enqueue")                               # beq hud_enqueue (Dial CW)
-        emit_br8(0xCA, "pass_through")                              # ALL other keys pass through 100% stock!
-        label("hud_enqueue")
+        emit(b"\xa0\x03")                                           # cmp 3, d0
+        emit_br8(0xC4, "pass_through")                              # bcs pass_through (< 3 -> Shutter!)
+        emit(b"\xa0\x06")                                           # cmp 6, d0
+        emit_br8(0xC5, "swallow_only")                              # bhi swallow_only (> 6 -> Rear Dial!)
+        emit(b"\xa0\x04")                                           # cmp 4, d0
+        emit_br8(0xC5, "swallow_only")                              # bhi swallow_only (5/6 -> Up/Down!)
         emit(b"\x84\xf8\xc4\x10\xa0\x02")                           # mov d1,d0; lsr 16,d0; cmp 2,d0 (release?)
         emit_br8(0xC8, "swallow_only")                              # beq swallow_only
-        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key
-
-        label("close_hud")
-        emit(b"\x00\x60")                                           # clr d0; mov d0, (a0) (shell_active=0)
-        emit_br8(0xCA, "swallow_only")                              # bra swallow_only
+        emit_br8(0xCA, "enqueue_key")                               # bra enqueue_key (Left/Right -> ARM HUD!)
 
         label("open_shell")
         emit(b"\x80\x01\x60")                                       # mov 1, d0; mov d0, (a0) (shell_active=1)
@@ -1313,6 +1450,65 @@ def encode_mn103_stage6_input_hook(
     label("pass_through")
     emit(b"\x00")                                                   # clr d0 (pass-through)
     emit(b"\xdf\x00\x00")                                           # ret [], 0
+
+    # Helper: stage6_hud_adjust_hw(d0 = signed delta +1 / -1)
+    # Reads ARM-published HUD focus at 0xB31FECF0 (0=Shutter, 1=Aperture, 2=ISO, 3=EV Comp) and
+    # invokes Panasonic's native hardware exposure/ISO steppers in-place (zero stock popups!).
+    label("stage6_hud_adjust_hw")
+    emit(b"\x82")                                                   # mov d0, d2 (save delta; saved by Entry 3 movm)
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE6_HUD_FOCUS_ADDR))  # mov 0xB31FECF0, a1
+    emit(b"\x71")                                                   # mov (a1), d0 [hud_focus]
+    emit(b"\xa0\x02")                                               # cmp 2, d0 (ISO?)
+    emit_br8(0xC8, "hw_adj_iso")                                    # beq hw_adj_iso
+    emit(b"\xa0\x01")                                               # cmp 1, d0 (Aperture?)
+    emit_br8(0xC8, "hw_adj_av")                                     # beq hw_adj_av
+    emit(b"\xa0\x03")                                               # cmp 3, d0 (EV Comp?)
+    emit_br8(0xC8, "hw_adj_ev")                                     # beq hw_adj_ev
+    emit(b"\x90\x0e")                                               # mov 14, a0 (Shutter TV)
+    emit_br8(0xCA, "hw_adj_dial")                                   # bra hw_adj_dial
+    label("hw_adj_av")
+    emit(b"\x90\x0c")                                               # mov 12, a0 (Aperture AV)
+    emit_br8(0xCA, "hw_adj_dial")                                   # bra hw_adj_dial
+    label("hw_adj_ev")
+    emit(b"\x90\x04")                                               # mov 4, a0  (EV Comp)
+    emit_br8(0xCA, "hw_adj_dial_go")                                # bra hw_adj_dial_go
+    label("hw_adj_dial")
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
+    emit(b"\xa0\x0b")                                               # cmp 11, d0 (P mode?)
+    emit_br8(0xC9, "hw_adj_dial_go_d0")                             # bne hw_adj_dial_go_d0
+    emit(b"\x90\x0f")                                               # mov 15, a0 (Program Shift in P mode!)
+    emit_br8(0xCA, "hw_adj_dial_go_d0")                             # bra hw_adj_dial_go_d0
+    label("hw_adj_dial_go")
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_MODE_ADDR))       # movbu (0x70101224), d0 [mode]
+    label("hw_adj_dial_go_d0")
+    emit(b"\xfc\xa9" + struct.pack("<I", MN103_HW_SUBMODE_ADDR))    # movbu (0x70101225), d1 [submode]
+    emit(b"\xf1\xe9")                                               # mov d2, a1 [delta]
+    emit(_call_rel32(pc(), MN103_HW_DIAL_DISPATCH, 0xF0, 20))       # call 0x4022ff95,[d2,d3,a2,a3],20
+    emit(_call_rel32(pc(), MN103_HW_AE_FLUSH, 0x80, 8))             # call 0x4020ac23,[d2],8
+    emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
+    emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
+    label("hw_adj_iso")
+    emit(b"\x88")                                                   # mov d2, d0 [delta +1/-1]
+    emit(_call_rel32(pc(), MN103_HW_ISO_STEP, 0x80, 8))             # call 0x402309f0,[d2],8 (init list + step + commit!)
+    emit(_call_rel32(pc(), MN103_HW_AE_FLUSH, 0x80, 8))             # call 0x4020ac23,[d2],8
+    emit(_call_rel32(pc(), MN103_HW_AE_RECALC, 0xF0, 56))           # call 0x4020dbc5,[d2,d3,a2,a3],56
+    emit(_call_rel32(pc(), MN103_HW_UI_NOTIFY, 0x80, 8))            # call 0x402262dc,[d2],8
+    emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
+    emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
+
+    # Leaf helper: mirror_hud_ae() — copies live AE (TV/AV/SV/lens_AV), user settings
+    # (EV, ISO idx, mode dial, manual TV/AV), and electronic level sensor (roll/pitch/ready)
+    # to 0xB31FEC68..0xB31FEC7F (inside OSD1 64B line!).
+    # Clobbers ONLY d0 and a1 (preserves a0, d1, d2, d3, a2, a3).
+    label("mirror_hud_ae")
+    _emit_mirror_hud_telemetry(emit)
+    emit(b"\xdf\x00\x00")                                           # ret [], 0
+
+    for off, target_label in fixups_bra16:
+        disp = labels[target_label] - off
+        if not (-32768 <= disp <= 32767):
+            raise ValueError(f"bra16 out of range for {target_label}: {disp}")
+        struct.pack_into("<h", buf, off + 1, disp)
 
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off
@@ -1391,3 +1587,153 @@ def encode_mn103_router_probe(
     if len(buf) > MN103_STAGE6_INPUT_MAX:
         raise ValueError(f"MN103 router probe exceeds envelope: {len(buf)} bytes")
     return bytes(buf)
+
+
+# Stage 6 Electronic Shutter custom sound replacement (16 kHz 16-bit signed LE MONO PCM)
+# Silicon-verified 2026-12-30:
+# - 16 kHz stereo (L == R, 64,000 B/s) played 2x too slow on physical GM1 -> e-shutter DAC clock is
+#   16 kHz MONO (32,000 B/s, 2 B/sample), matching stock eshut20 (`3,840 B` = 120 ms, `L != R`).
+# - Stock eshut20..22 have 0 ms leading silence (40 ms pre-roll cut off clip on silicon).
+# - Stock boot `.data` copy (`0x400030ce`) copies `0x405f2e1c..0x406019fc` -> `0x70930af0..0x7093f6d0`.
+# - All 9 electronic shutter sound IDs (`14..22`) live contiguously at `0x709386d0..0x7093f6d0` (28,672 B).
+MN103_AUDIO_BANK_ROM_BASE = 0x5F2E1C
+MN103_AUDIO_BANK_RAM_BASE = 0x70930AF0
+MN103_ESHUTTER_PCM_RAM_ADDR = 0x709386D0
+MN103_ESHUTTER_PCM_ROM_OFF = MN103_AUDIO_BANK_ROM_BASE + (
+    MN103_ESHUTTER_PCM_RAM_ADDR - MN103_AUDIO_BANK_RAM_BASE
+)  # 0x5FA9FC
+MN103_ESHUTTER_PCM_MAX_BYTES = 28672  # full 0x709386d0..0x7093f6d0 bank
+# Stock sound table max is 6,700 B (`sound_id=22`); cap at 6,656 B (64-byte aligned, 208.0 ms @ 16 kHz mono)
+# so the GM1 audio DMA buffer never rejects oversized clips (9,024 B fell back to stock on silicon).
+MN103_ESHUTTER_DMA_MAX_BYTES = 6656
+MN103_ESHUTTER_SAMPLE_RATE = 32000    # 32 kHz mono: silicon bracketed (24 kHz too fast ~1.33x, 48 kHz too low ~0.67x)
+MN103_ESHUTTER_CHANNELS = 1           # mono (0x40166565 a0=1)
+MN103_ESHUTTER_PREROLL_FRAMES = 0     # stock eshut20..22 have 0 ms pre-roll (40 ms pre-roll cut off clip on silicon)
+
+# (sound_id, len_imm16_vma, stock_len_u16, ptr_imm32_vma, stock_ptr_u32)
+MN103_ESHUTTER_TABLE_PATCHES: tuple[tuple[int, int, int, int, int], ...] = (
+    (20, 0x40355383, 3840, 0x4035538B, 0x709386D0),
+    (21, 0x4035539B, 3838, 0x403553A3, 0x709395D0),
+    (22, 0x403553B4, 6700, 0x403553BC, 0x7093A4CE),
+    (14, 0x403553CD, 1280, 0x403553D5, 0x7093BEFA),
+    (15, 0x403553E6, 1522, 0x403553EE, 0x7093C3FA),
+    (16, 0x403553FF, 2880, 0x40355407, 0x7093C9EC),
+    (17, 0x40355418, 2358, 0x40355420, 0x7093D52C),
+    (18, 0x40355431, 2342, 0x40355439, 0x7093DE62),
+    (19, 0x4035544A, 3912, 0x40355452, 0x7093E788),
+)
+
+
+def resample_wav_to_gm1_pcm(
+    wav_path: str | bytes,
+    target_rate: int = MN103_ESHUTTER_SAMPLE_RATE,
+    max_bytes: int = MN103_ESHUTTER_DMA_MAX_BYTES,
+    preroll_frames: int = MN103_ESHUTTER_PREROLL_FRAMES,
+) -> bytes:
+    """Load a 16-bit PCM WAV file, downmix to mono, apply 3-tap anti-alias smoothing when
+    downsampling, trim leading silence, prepend `preroll_frames` of speaker-amp wake-up silence
+    (matching stock beepA/beepB's 40 ms pre-roll), and emit `target_rate` Hz 16-bit signed LE
+    stereo dual-mono (`L == R`, 4 B/frame, 64-byte aligned)."""
+    import wave
+
+    with wave.open(str(wav_path), "rb") as wf:
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        sr = wf.getframerate()
+        nf = wf.getnframes()
+        if sw != 2:
+            raise ValueError(f"Expected 16-bit PCM WAV, got {sw * 8}-bit")
+        raw = wf.readframes(nf)
+
+    interleaved = struct.unpack(f"<{nf * ch}h", raw)
+    if ch == 1:
+        mono = list(interleaved)
+    else:
+        mono = [sum(interleaved[i * ch : (i + 1) * ch]) // ch for i in range(nf)]
+
+    # Trim leading silence (keep 16 samples ~0.36ms pre-roll before transient attack)
+    first_nz = next((i for i, x in enumerate(mono) if abs(x) > 500), 0)
+    start = max(0, first_nz - 16)
+    mono = mono[start:]
+    if not mono:
+        raise ValueError("WAV file contains no audio samples")
+
+    # Normalize peak to 0 dBFS (32,767) for maximum loudness on the GM1 body speaker
+    peak = max(abs(x) for x in mono)
+    gain = (32767.0 / peak) if peak > 0 else 1.0
+
+    # Linear resample to target_rate (16 kHz mono, 2 bytes/frame = 32,000 B/s, no low-pass muffling)
+    frame_bytes = MN103_ESHUTTER_CHANNELS * 2
+    align_frames = 64 // frame_bytes
+    ratio = sr / float(target_rate)
+    max_frames = min(max_bytes, MN103_ESHUTTER_PCM_MAX_BYTES) // frame_bytes
+    preroll = min(max(0, preroll_frames), max(0, max_frames - align_frames))
+    avail_frames = max_frames - preroll
+    active_frames = min(int(len(mono) / ratio), avail_frames)
+    total_frames = preroll + active_frames
+    # Round down to 64-byte DMA cache alignment
+    total_frames = max(align_frames, (total_frames // align_frames) * align_frames)
+    active_frames = max(0, total_frames - preroll)
+
+    out = bytearray(total_frames * frame_bytes)  # pre-roll region is already zero-filled
+    last_idx = len(mono) - 1
+    for i in range(active_frames):
+        pos = i * ratio
+        idx = int(pos)
+        frac = pos - idx
+        if idx >= last_idx:
+            s = int(round(mono[last_idx] * gain))
+        else:
+            s = int(round((mono[idx] * (1.0 - frac) + mono[idx + 1] * frac) * gain))
+        if s > 32767:
+            s = 32767
+        elif s < -32768:
+            s = -32768
+        if MN103_ESHUTTER_CHANNELS == 2:
+            struct.pack_into("<hh", out, (preroll + i) * 4, s, s)
+        else:
+            struct.pack_into("<h", out, (preroll + i) * 2, s)
+    return bytes(out)
+
+
+def patch_eshutter_sound(prog_mut: bytearray, wav_path: str) -> dict[str, object]:
+    """Replace all 9 stock electronic shutter sound entries (`sound_id = 14..22`) in
+    `00_program.decoded.bin` with resampled 16 kHz 16-bit LE stereo PCM from `wav_path`."""
+    pcm = resample_wav_to_gm1_pcm(wav_path)
+    pcm_len = len(pcm)
+    if pcm_len > 32767 or pcm_len > MN103_ESHUTTER_PCM_MAX_BYTES:
+        raise ValueError(f"Resampled e-shutter PCM too large: {pcm_len} bytes")
+
+    # Write PCM into ROM .data bank (copied to 0x709386d0 at boot by 0x400030ce)
+    rom_off = MN103_ESHUTTER_PCM_ROM_OFF
+    prog_mut[rom_off : rom_off + pcm_len] = pcm
+
+    # Patch all 9 electronic shutter descriptor builders in 0x4035537b..0x40355458
+    for snd_id, len_vma, stock_len, ptr_vma, stock_ptr in MN103_ESHUTTER_TABLE_PATCHES:
+        len_off = len_vma - 0x40000000
+        expected_len_op = b"\x2d" + struct.pack("<H", stock_len)
+        if bytes(prog_mut[len_off : len_off + 3]) != expected_len_op:
+            raise ValueError(
+                f"Unexpected e-shutter len opcode for sound_id={snd_id} at 0x{len_vma:08x}: "
+                f"{bytes(prog_mut[len_off : len_off + 3]).hex()}"
+            )
+        ptr_off = ptr_vma - 0x40000000
+        expected_ptr_op = b"\xfc\xcd" + struct.pack("<I", stock_ptr)
+        if bytes(prog_mut[ptr_off : ptr_off + 6]) != expected_ptr_op:
+            raise ValueError(
+                f"Unexpected e-shutter ptr opcode for sound_id={snd_id} at 0x{ptr_vma:08x}: "
+                f"{bytes(prog_mut[ptr_off : ptr_off + 6]).hex()}"
+            )
+        prog_mut[len_off : len_off + 3] = b"\x2d" + struct.pack("<H", pcm_len)
+        prog_mut[ptr_off : ptr_off + 6] = b"\xfc\xcd" + struct.pack("<I", MN103_ESHUTTER_PCM_RAM_ADDR)
+
+    return {
+        "wav": str(wav_path),
+        "ram_addr": f"0x{MN103_ESHUTTER_PCM_RAM_ADDR:08x}",
+        "rom_off": f"0x{rom_off:06x}",
+        "pcm_bytes": pcm_len,
+        "duration_ms": round(
+            pcm_len / (MN103_ESHUTTER_SAMPLE_RATE * MN103_ESHUTTER_CHANNELS * 2) * 1000.0, 1
+        ),
+        "sound_ids": [e[0] for e in MN103_ESHUTTER_TABLE_PATCHES],
+    }

@@ -1702,23 +1702,26 @@ impl UiController {
 
     fn cycle_direct_focus(&mut self, direction: i8) {
         let fields = [
-            DirectControlFocus::ExposureComp,
+            DirectControlFocus::None,
             DirectControlFocus::Aperture,
             DirectControlFocus::Iso,
+            DirectControlFocus::ExposureComp,
         ];
-        let current = fields.iter().position(|field| *field == self.direct_focus);
-        let next = match (current, direction < 0) {
-            (None, true) => fields.len() - 1,
-            (None, false) => 0,
-            (Some(index), true) => (index + fields.len() - 1) % fields.len(),
-            (Some(index), false) => (index + 1) % fields.len(),
+        let current = fields
+            .iter()
+            .position(|field| *field == self.direct_focus)
+            .unwrap_or(0);
+        let next = if direction < 0 {
+            (current + fields.len() - 1) % fields.len()
+        } else {
+            (current + 1) % fields.len()
         };
         self.direct_focus = fields[next];
         self.status_toast = FixedName::new(match self.direct_focus {
-            DirectControlFocus::ExposureComp => "DIRECT EV COMP",
+            DirectControlFocus::None => "DIRECT SHUTTER",
             DirectControlFocus::Aperture => "DIRECT APERTURE",
             DirectControlFocus::Iso => "DIRECT ISO",
-            DirectControlFocus::None => "",
+            DirectControlFocus::ExposureComp => "DIRECT EV COMP",
         });
     }
 
@@ -2491,8 +2494,8 @@ mod tests {
         assert_eq!(ui.exposure.aperture_tenths, 28);
         assert_eq!(ui.exposure.ev_thirds, 0);
 
-        // Right selects EV, aperture, then ISO; up changes the selected value.
-        for _ in 0..3 {
+        // Right cycles Shutter (None) -> Aperture -> ISO -> EV Comp; up changes the selected value.
+        for _ in 0..2 {
             ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
         }
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
@@ -2504,8 +2507,11 @@ mod tests {
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown));
         assert_eq!(ui.exposure.aperture_tenths, 20);
 
-        // Left selects EV; up increases it by one third stop.
+        // Left selects shutter, left wraps to EV; up increases EV by one third stop.
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
+        assert_eq!(ui.direct_focus, DirectControlFocus::None);
+        ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
+        assert_eq!(ui.direct_focus, DirectControlFocus::ExposureComp);
         for _ in 0..3 {
             ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
         }
@@ -2799,8 +2805,8 @@ fn p0_back_retraces_full_chain_and_direct_routes_preserving_cursors_and_focus() 
     let mut ui = UiController::default();
     ui.set_catalog(&["STANDARD", "CLASSIC_NEG", "PORTRA_400"]);
 
-    // Select ISO direct control before entering tools.
-    for _ in 0..3 {
+    // Select ISO direct control before entering tools (None -> Aperture -> ISO).
+    for _ in 0..2 {
         ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
     }
     assert_eq!(ui.direct_focus, DirectControlFocus::Iso);
@@ -2868,7 +2874,7 @@ fn p0_back_retraces_full_chain_and_direct_routes_preserving_cursors_and_focus() 
 fn p0_shutter_half_press_dismisses_every_tool_preserves_edits_and_is_idempotent() {
     let mut ui = UiController::default();
     ui.set_catalog(&["STANDARD", "CLASSIC_NEG"]);
-    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight)); // EV Comp
+    ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft)); // EV Comp (wraps from Shutter)
 
     // Open QuickMenu -> Editor, modify Opacity without saving, then half-press shutter.
     ui.handle_event(HardwareEvent::ButtonPress(PhysicalButton::Fn2QMenu));

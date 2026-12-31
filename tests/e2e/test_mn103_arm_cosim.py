@@ -9,6 +9,7 @@ Skips cleanly if the local GNU AM33-2 simulator or decoded firmware images are n
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -214,13 +215,38 @@ class TestMn103ArmCosim(unittest.TestCase):
         self.assertEqual(res2["stop"], "swallowed_to_ret")
         self.assertEqual(struct.unpack("<5I", d2["mbox"]), (1, 6, 2, 0x0A, 6))
 
+        # 4. shell_active=2 (HUD): Left/Right (3/4) enqueue focus keys; Up/Down (5/6) and dial
+        #    (14/15) are hardware-handled in Entry 3 and must be swallowed without touching the ring.
+        for key, enqueues in ((3, True), (4, True), (5, False), (6, False), (14, False), (15, False)):
+            res, d = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {**key_regs, REG_D1: key},
+                key_stops,
+                mem_writes={
+                    0x70101252: b"\x01",
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<4I", 2, 0, 0, 0),
+                },
+                dumps={"mbox": (mn103_bridge.MN103_STAGE6_INPUT_MBOX, 16)},
+            )
+            self.assertEqual(res["stop"], "swallowed_to_ret", f"key={key}")
+            expected = (2, key, 1, key) if enqueues else (2, 0, 0, 0)
+            self.assertEqual(struct.unpack("<4I", d["mbox"]), expected, f"HUD Entry1 key={key}")
+
     def test_stage6_osd_draw_swap_flip_suppression_real_am33_cpu(self) -> None:
-        """Real AM33-2 execution proves:
-        - shell_active=0: draw (0x7bd25f9a) calls 0x7bd26058, swap (0x7bd25fb3) calls 0x7bd26e17,
-          and flip (0x7bd26e9f) updates OSD1.src_addr ONLY for plane 6 (not plane 18/19/20).
-        - shell_active=1: ALL THREE are skipped cleanly so stock UI cannot touch the LCD!"""
-        # A. Draw gate (0x7bd25f9a -> 0x7bd26058)
-        for shell_active, expected_stop in ((0, "stock_draw"), (1, "skipped_draw")):
+        """Real AM33-2 execution proves (including the `0x88a6488f` cold-boot guardrail):
+        - shell_active=0: draw (0x7bd25f9a), swap (0x7bd25fb3), SetGfxDisplaySource (0x7bd263d8),
+          and plane-6 flip (0x7bd26e9f) ALL pass through to stock AVIO so boot plane-6 init works,
+          while flip updates OSD1.src_addr ONLY for plane 6 (not plane 18/19/20).
+        - shell_active in {1, 2, 3} (Quick Menu, Live View HUD, Boot Splash): draw, swap, and
+          plane-6 flip are all skipped cleanly so stock UI cannot touch the LCD!"""
+        # A. Draw gate (0x7bd25f9a -> 0x7bd26058) across all shell_active states {0, 1, 2, 3}
+        for shell_active, expected_stop in (
+            (0, "stock_draw"),
+            (1, "skipped_draw"),
+            (2, "skipped_draw"),
+            (3, "skipped_draw"),
+        ):
             res, _ = run_am33_scenario(
                 self.prog_path,
                 self.prog2_path,
@@ -235,8 +261,13 @@ class TestMn103ArmCosim(unittest.TestCase):
             )
             self.assertEqual(res["stop"], expected_stop, f"draw gate shell_active={shell_active}")
 
-        # B. Swap gate (0x7bd25fb3 -> 0x7bd26e17)
-        for shell_active, expected_stop in ((0, "stock_swap"), (1, "skipped_swap")):
+        # B. Swap gate (0x7bd25fb3 -> 0x7bd26e17) across all shell_active states {0, 1, 2, 3}
+        for shell_active, expected_stop in (
+            (0, "stock_swap"),
+            (1, "skipped_swap"),
+            (2, "skipped_swap"),
+            (3, "skipped_swap"),
+        ):
             res, _ = run_am33_scenario(
                 self.prog_path,
                 self.prog2_path,
@@ -251,7 +282,30 @@ class TestMn103ArmCosim(unittest.TestCase):
             )
             self.assertEqual(res["stop"], expected_stop, f"swap gate shell_active={shell_active}")
 
-        # C. Flip gate (0x7bd26e9f -> 0x7bce19c2): plane 6 updates 0xB31FEC4C, plane 18 does NOT
+        # C. Cold-boot SetGfxDisplaySource (0x7bd263d8) non-suppression (`0x88a6488f` guardrail):
+        # First boot call with shell_active=0 MUST reach stock AVIO and publish OSD1!
+        desc_addr = 0x700F1000
+        desc_bytes = struct.pack("<8I", 0, 6, 0x14300000, 720 * 4, 0, 0, 720, 480)
+        res_boot, d_boot = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {REG_A0: desc_addr, REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_CALLER1_SITE},
+            {
+                mn103_bridge.MN103_AVIO_SET_GFX_SOURCE: "reached_avio",
+                mn103_bridge.MN103_OSD_CALLER1_RETURN: "suppressed_avio",
+            },
+            mem_writes={
+                desc_addr: desc_bytes,
+                mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", 0),
+                mn103_bridge.MN103_STAGE4B_OSD_DESC: bytes(40),
+            },
+            dumps={"osd1": (mn103_bridge.MN103_STAGE4B_OSD_DESC, 40)},
+        )
+        self.assertEqual(res_boot["stop"], "reached_avio", "Cold-boot SetGfxDisplaySource must never be suppressed")
+        self.assertEqual(struct.unpack_from("<I", d_boot["osd1"], 0)[0], mn103_bridge.STAGE4B_OSD_MAGIC)
+
+        # D. Flip gate (0x7bd26e9f -> 0x7bce19c2): plane 6 updates 0xB31FEC4C when shell_active=0,
+        # plane 18 does NOT, and shell_active in {1, 2, 3} suppresses plane-6 flips!
         res_p6, d_p6 = run_am33_scenario(
             self.prog_path,
             self.prog2_path,
@@ -274,6 +328,30 @@ class TestMn103ArmCosim(unittest.TestCase):
         )
         self.assertEqual(res_p6["stop"], "stock_flip")
         self.assertEqual(struct.unpack("<I", d_p6["src"])[0], 0x14400000)
+
+        for shell_active in (1, 2, 3):
+            res_sup, d_sup = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {
+                    REG_D0: 0,
+                    REG_D1: 6,
+                    REG_A1: 0x14460000,
+                    REG_SP: 0x700F0000,
+                    REG_PC: mn103_bridge.MN103_OSD_FLIP1_SITE,
+                },
+                {
+                    mn103_bridge.MN103_AVIO_CHANGE_GFX_ADDR: "stock_flip",
+                    mn103_bridge.MN103_OSD_FLIP1_RETURN: "skipped_flip",
+                },
+                mem_writes={
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", shell_active),
+                    mn103_bridge.MN103_STAGE4B_OSD_DESC + 12: struct.pack("<I", 0x14300000),
+                },
+                dumps={"src": (mn103_bridge.MN103_STAGE4B_OSD_DESC + 12, 4)},
+            )
+            self.assertEqual(res_sup["stop"], "skipped_flip", f"flip gate shell_active={shell_active}")
+            self.assertEqual(struct.unpack("<I", d_sup["src"])[0], 0x14300000)
 
         res_p18, d_p18 = run_am33_scenario(
             self.prog_path,
@@ -947,6 +1025,700 @@ class TestMn103ArmCosim(unittest.TestCase):
                     "stock_passthrough",
                     f"Shutter key {shutter_key} must pass through to stock while GM-STORM1 is open!",
                 )
+        finally:
+            mach.close()
+
+    def test_live_hud_disp_cycle_stock_yield_and_dial_passthrough(self) -> None:
+        """`DISP.` Live View HUD (`shell_active == 2`) key routing on both MN103 entry paths:
+        - `DISP.` cycles Full -> Minimal -> Clean -> Full inside GM-STORM1 (stock removed from cycle).
+        - D-pad (both paths) stays inside GM-STORM1 HUD exposure cursor (never opens stock WB/AF!).
+        - Rear Dial (both paths) passes through to stock (real exposure change) while HUD stays up.
+        - MENU/SET yields to stock (`shell_active = 0`) so stock Settings menu opens visibly.
+        - Legacy: Q.MENU shell (`shell_active == 1`) still swallows the D-pad."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            mach.photo_style = 1
+            mach.publish_osd_descriptor()
+
+            def fb_is_transparent() -> bool:
+                return mach.read_osd_fb() == bytes(mach.h * mach.stride)
+
+            def open_hud() -> dict:
+                step = mach.press_gpio("disp")
+                self.assertEqual(step["am33_stop"], "swallowed_by_gm_storm1")
+                self.assertEqual(step["shell_active"], 2)
+                self.assertGreater(step["arm_drawn"], 10000, "Full HUD must render on entry")
+                return step
+
+            # 1. Stock -> HUD (Full); stock draw/swap gated.
+            open_hud()
+            idle = mach.tick_vsync_idle()
+            self.assertEqual(idle["draw_stop"], "suppressed")
+
+            # 2. Direct hardware exposure setters on Entry 3 (D-pad Up/Down & Rear Dial CW/CCW):
+            #    Verify full 4-field cycle Shutter(0) -> Aperture(1) -> ISO(2) -> EV(3) -> Shutter(0)
+            #    dispatches to Panasonic's native 0x4022ff95 (TV=14, AV=12, EV=4) & ISO steppers!
+            def assert_dial_hw(edge: int, expected_stop: str, expected_a0: int | None = None, expected_a1: int | None = None) -> None:
+                step = mach.press_live_edge(edge)
+                self.assertEqual(step["am33_stop"], expected_stop, f"edge={edge:#x}")
+                self.assertEqual(step["shell_active"], 2)
+                if expected_a0 is not None:
+                    self.assertEqual(int(step["am33_regs"][REG_A0], 16), expected_a0)
+                if expected_a1 is not None:
+                    self.assertEqual(int(step["am33_regs"][REG_A1], 16), expected_a1 & 0xFFFFFFFF)
+
+            # Focus 0 (Shutter): Up/Dial CW -> 0x4022ff95(a0=14, a1=+1), Down/Dial CCW -> a1=-1
+            assert_dial_hw(0x08000000, "hw_dial_dispatch", expected_a0=14, expected_a1=1)
+            assert_dial_hw(0x00000008, "hw_dial_dispatch", expected_a0=14, expected_a1=-1)
+
+            # Focus 1 (Aperture): D-pad Right -> ARM publishes mbox[12]=1 -> 0x4022ff95(a0=12)
+            r1 = mach.press_gpio("right")
+            self.assertEqual(r1["am33_stop"], "swallowed_by_gm_storm1")
+            assert_dial_hw(0x00000004, "hw_dial_dispatch", expected_a0=12, expected_a1=1)
+
+            # Focus 2 (ISO): D-pad Right -> ARM publishes mbox[12]=2 -> 0x402309f0(d0=+1/-1)
+            mach.press_gpio("right")
+            step_iso_up = mach.press_live_edge(0x08000000)
+            self.assertEqual(step_iso_up["am33_stop"], "hw_iso_step")
+            self.assertEqual(int(step_iso_up["am33_regs"][REG_D0], 16), 1)
+            step_iso_dn = mach.press_live_edge(0x04000000)
+            self.assertEqual(step_iso_dn["am33_stop"], "hw_iso_step")
+            self.assertEqual(int(step_iso_dn["am33_regs"][REG_D0], 16), 0xFFFFFFFF)
+
+            # Focus 3 (EV Comp): D-pad Right -> ARM publishes mbox[12]=3 -> 0x4022ff95(a0=4)
+            mach.press_gpio("right")
+            assert_dial_hw(0x04000000, "hw_dial_dispatch", expected_a0=4, expected_a1=-1)
+
+            # Wrap back to Focus 0 (Shutter)!
+            mach.press_gpio("right")
+            assert_dial_hw(0x08000000, "hw_dial_dispatch", expected_a0=14, expected_a1=1)
+
+            # 3. DISP. cycles Full -> Minimal -> Clean -> Full (no stock in cycle).
+            minimal = mach.press_gpio("disp")
+            self.assertEqual(minimal["shell_active"], 2)
+            self.assertGreater(minimal["arm_drawn"], 0, "Minimal HUD must draw")
+            clean = mach.press_gpio("disp")
+            self.assertEqual(clean["shell_active"], 2)
+            self.assertTrue(fb_is_transparent(), "Clean HUD draws zero OSD pixels")
+            wrapped_full = mach.press_gpio("disp")
+            self.assertEqual(wrapped_full["am33_stop"], "swallowed_by_gm_storm1")
+            self.assertEqual(wrapped_full["shell_active"], 2, "4th DISP. wraps cleanly back to Full HUD")
+            self.assertGreater(wrapped_full["arm_drawn"], 10000, "Wrapped Full HUD must render")
+
+            # 4. D-pad Left/Right enqueues focus keys directly on Entry 3 & visibly updates HUD highlight!
+            fb_before_dpad = mach.read_osd_fb()
+            for edge, expected_focus in ((0x01, 3), (0x02, 0)):
+                step = mach.press_live_edge(edge)
+                self.assertEqual(step["am33_stop"], "swallowed_by_gm_storm1", hex(edge))
+                self.assertEqual(step["shell_active"], 2)
+                self.assertEqual(step["hud_focus"], expected_focus, hex(edge))
+            mach.press_gpio("right")
+            self.assertNotEqual(mach.read_osd_fb(), fb_before_dpad, "D-pad Right must visibly move HUD highlight")
+
+            # 5. MENU/SET yields to stock on both raw-key (0x4014e707) and live-edge (0x40212957) paths.
+            step_set = mach.press_gpio("set")
+            self.assertEqual(step_set["am33_stop"], "stock_passthrough")
+            self.assertEqual(step_set["shell_active"], 0, "MENU/SET must yield HUD to stock")
+            self.assertTrue(fb_is_transparent(), "HUD plane cleared on MENU/SET yield")
+            idle = mach.tick_vsync_idle()
+            self.assertEqual(idle["draw_stop"], "stock_draw", "Stock menu must be visible")
+
+            open_hud()
+            step_edge_set = mach.press_live_edge(0x10)
+            self.assertEqual(step_edge_set["am33_stop"], "stock_live_dispatch")
+            self.assertEqual(step_edge_set["shell_active"], 0, "edge 0x10 (MENU/SET) must yield HUD to stock")
+
+            # 6. Legacy: Q.MENU shell still owns the D-pad (swallowed, shell stays open).
+            q = mach.press_gpio("qmenu")
+            self.assertEqual(q["shell_active"], 1)
+            step = mach.press_gpio("down")
+            self.assertEqual(step["am33_stop"], "swallowed_by_gm_storm1")
+            self.assertEqual(step["shell_active"], 1)
+
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_p0_live_ae_ev_telemetry_roundtrip_and_eshutter_dma_cap_cosim(self) -> None:
+        """P0 validation without hardware flash:
+        1. Real AM33-2 Stage 3b bridge (`0x40830000`) mirrors live MN103 TV/AV/SV/EV globals
+           (`0x70267f84..88`, `0x70102afa`) into `0xB31FEC68..74` -> ARM `stage6_poll_step()`
+           decodes and visibly redraws the HUD on every single parameter change (TV, AV, SV, EV).
+        2. Tracked `assets/audio/codHitmarker.wav` resamples to 32 kHz / <= 6,656 B (stock DMA max)."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            mach.photo_style = 1
+            mach.publish_osd_descriptor()
+            self.assertEqual(mach.press_gpio("disp")["shell_active"], 2)
+
+            snapshots: list[bytes] = []
+            for tv, av, sv, ev in (
+                (0x0600, 0x0300, 0x0600, 15),  # 1/60, f/2.8, ISO 200, EV 0.0
+                (0x0800, 0x0300, 0x0600, 15),  # TV changed -> 1/250
+                (0x0800, 0x0500, 0x0600, 15),  # AV changed -> f/5.6
+                (0x0800, 0x0500, 0x0800, 15),  # SV changed -> ISO 800
+                (0x0800, 0x0500, 0x0800, 18),  # EV changed -> +1.0 EV
+            ):
+                ae = mach.publish_ae_telemetry(tv_apex=tv, av_apex=av, sv_apex=sv, ev_raw=ev)
+                self.assertEqual(ae["ev_encoded"], ev + 1)
+                mach.advance_idle_ticks(8)
+                fb = mach.read_osd_fb()
+                if snapshots:
+                    self.assertNotEqual(
+                        fb,
+                        snapshots[-1],
+                        f"HUD framebuffer did not visibly update for TV={tv:#x} AV={av:#x} SV={sv:#x} EV={ev}",
+                    )
+                snapshots.append(fb)
+
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+        wav_path = ROOT / "assets" / "audio" / "codHitmarker.wav"
+        pcm = mn103_bridge.resample_wav_to_gm1_pcm(str(wav_path))
+        self.assertGreater(len(pcm), 3840)
+        self.assertEqual(len(pcm) % 64, 0)
+        self.assertLessEqual(len(pcm), mn103_bridge.MN103_ESHUTTER_DMA_MAX_BYTES)
+        self.assertLessEqual(len(pcm), 6700)
+        samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+        self.assertGreater(max(abs(s) for s in samples), 5000, "Resampled PCM must have strong hitmarker peak")
+
+    def test_p3_startup_splash_gate_and_instant_dismiss_cosim(self) -> None:
+        """P3 validation: splash (`shell_active == 3`) gates stock draw/swap/flip cleanly AFTER
+        cold-boot AVIO init (`shell_active == 0`), and `DISP.` / `Q.MENU` instantly dismiss it."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            idle0 = mach.tick_vsync_idle()
+            self.assertEqual(idle0["draw_stop"], "stock_draw")
+            self.assertEqual(idle0["swap_stop"], "stock_swap")
+
+            mach.mu.mem_write(0x331FECC0, struct.pack("<I", 3))
+            mach.cache.mark_mn103_write(0x331FECC0, 4)
+            idle3 = mach.tick_vsync_idle()
+            self.assertEqual(idle3["draw_stop"], "suppressed")
+            self.assertEqual(idle3["swap_stop"], "suppressed")
+
+            step_disp = mach.press_live_edge(0x40)
+            self.assertEqual(step_disp["am33_stop"], "swallowed_by_gm_storm1")
+            self.assertEqual(step_disp["shell_active"], 2)
+
+            mach.mu.mem_write(0x331FECC0, struct.pack("<I", 3))
+            mach.cache.mark_mn103_write(0x331FECC0, 4)
+            step_q = mach.press_live_edge(0x80)
+            self.assertEqual(step_q["am33_stop"], "swallowed_by_gm_storm1")
+            self.assertEqual(step_q["shell_active"], 1)
+
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_p6_p7_all_6_styles_fx_glitch_editor_and_fuzz_playback_escape_cosim(self) -> None:
+        """P6 + P7 validation:
+        - All 6 Photo Styles (1..6) publish distinct 2,284 B 9x9x9 ISP LUT banks.
+        - Full interactive FX & Glitch Rack editor navigation renders cleanly with 0 cache violations.
+        - Rapid button-mashing followed by Playback (0x08) ALWAYS escapes cleanly to shell_active=0."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            bank_hashes = {mach.read_isp_bank(i) for i in range(6)}
+            self.assertEqual(len(bank_hashes), 6, "All 6 built-in ISP LUT banks must be distinct")
+
+            self.assertEqual(mach.press_gpio("qmenu")["shell_active"], 1)
+            self.assertEqual(mach.press_gpio("set")["shell_active"], 1)
+            self.assertEqual(mach.press_gpio("right")["shell_active"], 1)
+            for _ in range(6):
+                step = mach.press_gpio("down")
+                self.assertEqual(step["shell_active"], 1)
+                self.assertGreater(step["arm_drawn"], 10000)
+            self.assertEqual(mach.press_gpio("set")["shell_active"], 1)
+            self.assertGreater(mach.press_gpio("dial_cw")["arm_drawn"], 10000)
+            self.assertEqual(mach.press_gpio("qmenu")["shell_active"], 1)
+
+            for btn in ("down", "up", "dial_cw", "dial_ccw", "left", "right", "qmenu", "disp", "right", "right"):
+                mach.press_gpio(btn)
+            esc = mach.press_raw_key(mn103_bridge.MN103_LUMIX_KEY_PLAY)
+            self.assertEqual(esc["am33_stop"], "stock_passthrough")
+            self.assertEqual(esc["shell_active"], 0, "Playback (0x08) must ALWAYS escape to stock!")
+            self.assertEqual(mach.read_osd_fb(), bytes(mach.h * mach.stride), "OSD must clear on escape")
+            idle = mach.tick_vsync_idle()
+            self.assertEqual(idle["draw_stop"], "stock_draw")
+            self.assertEqual(idle["swap_stop"], "stock_swap")
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_stage6_hud_adjust_hw_non_leaf_return_and_stack_balance_am33(self) -> None:
+        """Regression guard for silicon freeze `CRC32=0x896eebb4`:
+        `stage6_hud_adjust_hw` is a NON-LEAF AM33-2 function (calls 0x4022ff95 / ISO steppers).
+        Calling it with `frame=0` failed to save MDR on stack, causing `ret [], 0` to spin forever!
+        Verifies all 4 focus modes (Shutter/Aperture/ISO+/-/EV) return cleanly to `0x4021295c`
+        with exact stack pointer balance (`sp == 0x700f0000`) when stock callees return."""
+        prog = bytearray(self.prog_path.read_bytes())
+        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_LIVE_KEYS_SITE,
+            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        )
+        # Stub stock callees with their exact AM33-2 `ret` opcodes so full return path executes.
+        for addr, ret_op in (
+            (mn103_bridge.MN103_HW_DIAL_DISPATCH, b"\xdf\xf0\x14"),  # ret [d2,d3,a2,a3], 20
+            (mn103_bridge.MN103_HW_ISO_STEP, b"\xdf\x80\x08"),       # ret [d2], 8
+            (mn103_bridge.MN103_HW_AE_FLUSH, b"\xdf\x80\x08"),       # ret [d2], 8
+            (mn103_bridge.MN103_HW_AE_RECALC, b"\xdf\xf0\x38"),      # ret [d2,d3,a2,a3], 56
+            (mn103_bridge.MN103_HW_UI_NOTIFY, b"\xdf\x80\x08"),      # ret [d2], 8
+        ):
+            off = addr - 0x40000000
+            prog[off : off + 3] = ret_op
+
+        with tempfile.TemporaryDirectory(prefix="gm1-am33-nonleaf-") as td:
+            stub_prog = Path(td) / "prog_stub.bin"
+            stub_prog.write_bytes(prog)
+            btn = 0x700F3000
+            for focus, edge in (
+                (0, 0x08000000),  # Shutter +1
+                (1, 0x00000004),  # Aperture +1
+                (2, 0x08000000),  # ISO +1
+                (2, 0x04000000),  # ISO -1
+                (3, 0x00000008),  # EV -1
+            ):
+                res, _ = run_am33_scenario(
+                    stub_prog,
+                    self.prog2_path,
+                    {
+                        REG_A0: btn,
+                        REG_SP: 0x700F0000,
+                        REG_PC: mn103_bridge.MN103_LIVE_KEYS_SITE,
+                    },
+                    {mn103_bridge.MN103_LIVE_KEYS_RETURN: "returned_cleanly"},
+                    mem_writes={
+                        btn: struct.pack("<II", 0, edge),
+                        mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", 2),
+                        mn103_bridge.MN103_STAGE6_HUD_FOCUS_ADDR: struct.pack("<I", focus),
+                    },
+                    budget=5000,
+                )
+                self.assertEqual(
+                    res["stop"],
+                    "returned_cleanly",
+                    f"Non-leaf return failed (possible MDR infinite loop!) for focus={focus} edge={edge:#x}",
+                )
+                self.assertEqual(
+                    int(res["registers"][REG_SP], 16),
+                    0x700F0000,
+                    f"Stack imbalance on return for focus={focus} edge={edge:#x}",
+                )
+
+    def test_stage6_hud_real_panasonic_exposure_setters_am33(self) -> None:
+        """Executes REAL Panasonic DMC-GM1 v1.1 `00_program.decoded.bin` + `.data` (`0x5AB54C..0x5F2D6C`)
+        through our `Entry 3 -> stage6_hud_adjust_hw -> 0x4022ff95 / 0x402309f0 -> mirror_hud_ae` path
+        on GNU AM33-2, proving all 4 HUD cells (Shutter, Aperture, ISO, EV Comp) mutate the real
+        hardware registers by ±1/3 stop, mirror live telemetry to `0xB31FEC68..0xB31FEC74`, and
+        return cleanly to `0x4021295c` with exact stack balance."""
+        prog_orig = PROG_BIN.read_bytes()[:0x880000]
+        data_sec = prog_orig[0x5AB54C:0x5F2D6C]
+        prog = bytearray(prog_orig)
+        s6 = mn103_bridge.encode_mn103_stage6_input_hook()
+        s6_off = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
+        prog[s6_off : s6_off + len(s6)] = s6
+        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_LIVE_KEYS_SITE,
+            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        )
+        # Stub ONLY leaf RTOS/IPC notification calls (keep all exposure/ISO stepping logic real!)
+        for addr, op in (
+            (0x4020AC23, b"\xdf\x80\x08"),  # AE IPC flush to 02_program2
+            (0x4020DBC5, b"\xdf\xf0\x38"),  # AE redraw/RTOS notify
+            (0x402262DC, b"\xdf\x80\x08"),  # stock UI dirty flag notify
+            (0x4022FDFC, b"\xdf\x00\x04"),  # stock popup timer
+            (0x4022FD8E, b"\xdf\x00\x04"),  # stock popup flag
+            (0x4020ACC7, b"\xdf\x00\x04"),  # TV/AV IPC flush
+            (0x40226C85, b"\xdf\x00\x04"),  # TV post-hook
+            (0x40232312, b"\xdf\x00\x04"),  # TV post-hook
+        ):
+            o = addr - 0x40000000
+            prog[o : o + len(op)] = op
+
+        with tempfile.TemporaryDirectory(prefix="gm1-am33-real-setters-") as td:
+            tmp = Path(td)
+            p1 = tmp / "prog.bin"
+            p1.write_bytes(prog)
+            ds = tmp / "data.bin"
+            ds.write_bytes(data_sec)
+            btn = 0x700F3000
+
+            def run_case(tag: str, focus: int, edge: int, extra_mem: dict[int, bytes]) -> tuple[dict, dict[str, bytes]]:
+                lines = [
+                    "MAP 0x40000000 0x00880000",
+                    f"LOAD 0x40000000 {p1}",
+                    "MAP 0x7BC00000 0x00360000",
+                    f"LOAD 0x7BC00000 {self.prog2_path}",
+                    "MAP 0x70000000 0x01000000",
+                    f"LOAD 0x708e9220 {ds}",
+                    "MAP 0xB31F0000 0x00010000",
+                ]
+                mem = {
+                    btn: struct.pack("<II", 0, edge),
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", 2),
+                    mn103_bridge.MN103_STAGE6_HUD_FOCUS_ADDR: struct.pack("<I", focus),
+                }
+                mem.update(extra_mem)
+                for addr, data in mem.items():
+                    lines.append(f"BYTES 0x{addr:08x} {data.hex()}")
+                lines.append(f"REG {REG_A0} 0x{btn:08x}")
+                lines.append(f"REG {REG_SP} 0x700f0000")
+                lines.append(f"REG {REG_PC} 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
+                lines.append(f"STOP 0x{mn103_bridge.MN103_LIVE_KEYS_RETURN:08x} returned_cleanly")
+                lines.append("MODE fast")
+                lines.append("BUDGET 20000")
+                lines.append("RUN")
+                dump_paths: dict[str, Path] = {}
+                for k, (addr, sz) in {
+                    "ev": (0x70102AFA, 4),
+                    "tv": (0x701012BE, 4),
+                    "av": (0x70102CE0, 4),
+                    "iso": (0x70102B1C, 4),
+                    "ae_mbox": (0xB31FEC68, 20),
+                }.items():
+                    dp = tmp / f"{tag}_{k}.bin"
+                    dump_paths[k] = dp
+                    lines.append(f"DUMP 0x{addr:08x} 0x{sz:x} {dp}")
+                proto = tmp / f"{tag}.txt"
+                proto.write_text("\n".join(lines) + "\n")
+                out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                res = json.loads(out.strip().splitlines()[-1])
+                self.assertEqual(res["stop"], "returned_cleanly", f"{tag}: {res}")
+                self.assertEqual(int(res["registers"][REG_SP], 16), 0x700F0000, f"{tag}: stack imbalance")
+                return res, {k: p.read_bytes() for k, p in dump_paths.items()}
+
+            # 1. Shutter TV +1 in M mode (18): 1/125 = 1792 -> 1/160 = 1878 (+1/3 stop)
+            _, d_tv = run_case("tv_up", 0, 0x08000000, {
+                0x70101224: bytes([18, 0]),
+                0x701012BE: struct.pack("<H", 1792),
+                0x70102CE2: struct.pack("<H", 1792),
+            })
+            self.assertEqual(struct.unpack("<H", d_tv["tv"][:2])[0], 1878)
+            ae_tv = struct.unpack("<5I", d_tv["ae_mbox"])
+            self.assertEqual((ae_tv[3] >> 16) & 0xFF, 18)
+            self.assertEqual(ae_tv[4] & 0xFFFF, 1878)
+
+            # 2. Aperture AV +1 / -1 in A mode (16): f/4.0 = 1024 -> f/4.5 = 1110 / f/3.5 = 938
+            av_base = {
+                0x70101224: bytes([16, 0]),
+                0x70902684: bytes([1, 0]),
+                0x70902688: struct.pack("<HH", 768, 2283),
+                0x709213F0: struct.pack("<HH", 2283, 768),
+                0x701012B8: struct.pack("<H", 1024),
+                0x70102CE0: struct.pack("<H", 1024),
+            }
+            _, d_av_up = run_case("av_up", 1, 0x08000000, av_base)
+            _, d_av_dn = run_case("av_dn", 1, 0x04000000, av_base)
+            self.assertEqual(struct.unpack("<H", d_av_up["av"][:2])[0], 1110)
+            self.assertEqual(struct.unpack("<H", d_av_dn["av"][:2])[0], 938)
+            self.assertEqual((struct.unpack("<5I", d_av_up["ae_mbox"])[4] >> 16) & 0xFFFF, 1110)
+
+            # 3. ISO +1 / -1 via 0x402309f0 in M mode (18): ISO 400 idx=11 -> 500 idx=12 / 320 idx=10
+            iso_base = {
+                0x70101224: bytes([18, 0]),
+                0x70102B1C: bytes([11]),
+                0x700FD4B0: struct.pack("<II", 1, 0),
+            }
+            _, d_iso_up = run_case("iso_up", 2, 0x08000000, iso_base)
+            _, d_iso_dn = run_case("iso_dn", 2, 0x04000000, iso_base)
+            self.assertEqual(d_iso_up["iso"][0], 12)
+            self.assertEqual(d_iso_dn["iso"][0], 10)
+            self.assertEqual((struct.unpack("<5I", d_iso_up["ae_mbox"])[3] >> 8) & 0xFF, 12)
+
+            # 4. EV Comp +1 / -1 in P mode (11): 15=0.0EV -> 16=+0.3EV / 14=-0.3EV + mirror_hud_ae!
+            ev_base = {
+                0x70101224: bytes([11, 0]),
+                0x70102AFA: bytes([15]),
+                0x700FD48E: bytes([0x10]),
+            }
+            _, d_ev_up = run_case("ev_up", 3, 0x08000000, ev_base)
+            _, d_ev_dn = run_case("ev_dn", 3, 0x04000000, ev_base)
+            self.assertEqual(d_ev_up["ev"][0], 16)
+            self.assertEqual(struct.unpack("<5I", d_ev_up["ae_mbox"])[3] & 0xFF, 17)
+            self.assertEqual(d_ev_dn["ev"][0], 14)
+            self.assertEqual(struct.unpack("<5I", d_ev_dn["ae_mbox"])[3] & 0xFF, 15)
+
+    def test_stage6_hud_full_dual_cpu_pasm_exposure_edit_loop_cosim(self) -> None:
+        """Full closed-loop dual-CPU pre-flash qualification test:
+        Boots real ARMv7-A `gm1-payload.bin` (Unicorn) + real Panasonic `00_program.decoded.bin`
+        with `.data` (GNU AM33-2), opens the `DISP.` Live View HUD, verifies static histogram &
+        fake battery are hidden, and proves all 4 HUD cells (M Shutter, M Aperture, M ISO, P EV)
+        visibly update the rendered ARM OSD framebuffer after real MN103 setter execution."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires compiled build/gm1-payload.bin")
+
+        # Prepare real Panasonic binary with Stage 6 Entry 3 + leaf RTOS/IPC stubs
+        prog_orig = PROG_BIN.read_bytes()[:0x880000]
+        data_sec = prog_orig[0x5AB54C:0x5F2D6C]
+        prog = bytearray(prog_orig)
+        s6 = mn103_bridge.encode_mn103_stage6_input_hook()
+        s6_off = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
+        prog[s6_off : s6_off + len(s6)] = s6
+        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_LIVE_KEYS_SITE,
+            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        )
+        for addr, op in (
+            (0x4020AC23, b"\xdf\x80\x08"),
+            (0x4020DBC5, b"\xdf\xf0\x38"),
+            (0x402262DC, b"\xdf\x80\x08"),
+            (0x4022FDFC, b"\xdf\x00\x04"),
+            (0x4022FD8E, b"\xdf\x00\x04"),
+            (0x4020ACC7, b"\xdf\x00\x04"),
+            (0x40226C85, b"\xdf\x00\x04"),
+            (0x40232312, b"\xdf\x00\x04"),
+        ):
+            prog[addr - 0x40000000 : addr - 0x40000000 + len(op)] = op
+
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            # Enter Live View HUD via DISP.
+            disp = mach.press_gpio("disp")
+            self.assertEqual(disp["shell_active"], 2)
+            # Verify unhooked static histogram & battery region (x=560..706, y=54..130) is 100% transparent!
+            fb = bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+            for y in range(54, 130):
+                row_slice = fb[y * 2944 + 560 * 4 : y * 2944 + 706 * 4]
+                self.assertTrue(
+                    all(b == 0 for b in row_slice),
+                    f"Unhooked histogram/battery area must be transparent at y={y}",
+                )
+
+            with tempfile.TemporaryDirectory(prefix="gm1-dual-pasm-") as td:
+                tmp = Path(td)
+                p1 = tmp / "prog.bin"
+                p1.write_bytes(prog)
+                ds = tmp / "data.bin"
+                ds.write_bytes(data_sec)
+                btn = 0x700F3000
+
+                def run_real_edit(tag: str, focus_expected: int, extra_mem: dict[int, bytes]) -> str:
+                    # Read ARM-published focus from Unicorn SDRAM (proving ARM->MN103 handoff!)
+                    arm_focus = struct.unpack("<I", bytes(mach.mu.mem_read(0x331FECF0, 4)))[0]
+                    self.assertEqual(arm_focus, focus_expected, f"{tag}: ARM mbox[12] focus mismatch")
+                    lines = [
+                        "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
+                        "MAP 0x7BC00000 0x00360000", f"LOAD 0x7BC00000 {self.prog2_path}",
+                        "MAP 0x70000000 0x01000000", f"LOAD 0x708e9220 {ds}",
+                        "MAP 0xB31F0000 0x00010000",
+                        f"BYTES 0x{btn:08x} {struct.pack('<II', 0, 0x04).hex()}",  # D-pad Up
+                        f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
+                        f"BYTES 0x{mn103_bridge.MN103_STAGE6_HUD_FOCUS_ADDR:08x} {struct.pack('<I', arm_focus).hex()}",
+                    ]
+                    for a, d in extra_mem.items():
+                        lines.append(f"BYTES 0x{a:08x} {d.hex()}")
+                    ae_dump = tmp / f"{tag}_ae.bin"
+                    lines += [
+                        f"REG {REG_A0} 0x{btn:08x}", "REG 8 0x700f0000",
+                        f"REG {REG_PC} 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}",
+                        f"STOP 0x{mn103_bridge.MN103_LIVE_KEYS_RETURN:08x} ok",
+                        "MODE fast", "BUDGET 20000", "RUN",
+                        f"DUMP 0xB31FEC68 0x14 {ae_dump}",
+                    ]
+                    proto = tmp / f"{tag}.txt"
+                    proto.write_text("\n".join(lines) + "\n")
+                    out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                    res = json.loads(out.strip().splitlines()[-1])
+                    self.assertEqual(res["stop"], "ok", f"{tag}: {res}")
+                    # Feed MN103's mirror_hud_ae SDRAM block straight into Unicorn ARM & poll!
+                    ae_bytes = ae_dump.read_bytes()
+                    mach.mu.mem_write(0x331FEC68, ae_bytes)
+                    mach.cache.mark_mn103_write(0x331FEC68, len(ae_bytes))
+                    before_hash = hashlib.sha256(
+                        bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+                    ).hexdigest()
+                    drawn = mach.call_arm(mach._ipc_dispatch_fn, 10, 0)
+                    after_hash = hashlib.sha256(
+                        bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+                    ).hexdigest()
+                    self.assertGreater(drawn, 0, f"{tag}: ARM must redraw HUD immediately on user edit")
+                    self.assertNotEqual(after_hash, before_hash, f"{tag}: HUD framebuffer pixels must visibly change!")
+                    return after_hash
+
+                # 1. Focus 0 (Shutter in M mode=18): 1/125 -> 1/160 visibly updates HUD!
+                run_real_edit("m_shutter", 0, {
+                    0x70101224: bytes([18, 0]),
+                    0x701012BE: struct.pack("<H", 1792),
+                    0x70102CE2: struct.pack("<H", 1792),
+                })
+                # 2. D-pad Right -> Focus 1 (Aperture in M mode=18): f/4.0 -> f/4.5 visibly updates HUD!
+                mach.press_gpio("right")
+                run_real_edit("m_aperture", 1, {
+                    0x70101224: bytes([18, 0]),
+                    0x70902684: bytes([1, 0]),
+                    0x70902688: struct.pack("<HH", 768, 2283),
+                    0x709213F0: struct.pack("<HH", 2283, 768),
+                    0x701012B8: struct.pack("<H", 1024),
+                    0x70102CE0: struct.pack("<H", 1024),
+                })
+                # 3. D-pad Right -> Focus 2 (ISO in M mode=18): ISO 400 -> 500 visibly updates HUD!
+                mach.press_gpio("right")
+                run_real_edit("m_iso", 2, {
+                    0x70101224: bytes([18, 0]),
+                    0x70102B1C: bytes([11]),
+                    0x700FD4B0: struct.pack("<II", 1, 0),
+                })
+                # 4. D-pad Right -> Focus 3 (EV Comp in P mode=11): 0.0 -> +0.3 EV visibly updates HUD!
+                mach.press_gpio("right")
+                run_real_edit("p_ev", 3, {
+                    0x70101224: bytes([11, 0]),
+                    0x70102AFA: bytes([15]),
+                    0x700FD48E: bytes([0x10]),
+                })
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_stage6_hud_real_electronic_level_sensor_cosim(self):
+        """End-to-end dual-CPU test of P1 real DMC-GM1 electronic level sensor (`0x7092DAA0`/`DAC8`).
+
+        Verifies:
+        1. Uninitialized sensor (`0x7092DAC8 == 0`) keeps the horizon gauge hidden (transparent center).
+        2. Ready sensor at `0.0 deg` draws a green horizontal bar at `(360, 240)`.
+        3. Tilting to `+15.0 deg` (`roll = +150`) draws an amber tilted bar AND clears old horizontal
+           pixels at `(320, 240)` to transparent (zero ghosting on in-place redraws).
+        4. Rotating to portrait (`+90.0 deg`, `roll = +900`) normalizes to `0.0 deg` green level.
+        """
+        if not self.prog_path.is_file() or not self.prog2_path.is_file():
+            self.skipTest("Decoded GM1 v1.1 binaries required")
+        if not SIM_BIN.is_file():
+            self.skipTest("GNU AM33-2 simulator required")
+        prog = bytearray(self.prog_path.read_bytes()[:0x880000])
+        stub = mn103_bridge.encode_mn103_stage6_input_hook()
+        off = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
+        prog[off : off + len(stub)] = stub
+        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_LIVE_KEYS_SITE,
+            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        )
+
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            disp = mach.press_gpio("disp")
+            self.assertEqual(disp["shell_active"], 2)
+
+            with tempfile.TemporaryDirectory(prefix="gm1-dual-level-") as td:
+                tmp = Path(td)
+                p1 = tmp / "prog.bin"
+                p1.write_bytes(prog)
+                btn = 0x700F3000
+
+                def step_level(tag: str, ready: int, roll_tenths: int, pitch_tenths: int) -> bytes:
+                    ae_dump = tmp / f"{tag}_ae.bin"
+                    lines = [
+                        "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
+                        "MAP 0x70000000 0x01000000",
+                        "MAP 0xB31F0000 0x00010000",
+                        f"BYTES 0x{btn:08x} {struct.pack('<II', 0, 0).hex()}",
+                        f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
+                        f"BYTES 0x7092DAC8 {bytes([ready]).hex()}",
+                        f"BYTES 0x7092DAA0 {struct.pack('<hh', roll_tenths, pitch_tenths).hex()}",
+                        f"REG {REG_A0} 0x{btn:08x}", "REG 8 0x700f0000",
+                        f"REG {REG_PC} 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}",
+                        f"STOP 0x{mn103_bridge.MN103_LIVE_KEYS_RETURN:08x} ok",
+                        "MODE fast", "BUDGET 5000", "RUN",
+                        f"DUMP 0xB31FEC68 0x18 {ae_dump}",
+                    ]
+                    proto = tmp / f"{tag}.txt"
+                    proto.write_text("\n".join(lines) + "\n")
+                    out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                    res = json.loads(out.strip().splitlines()[-1])
+                    self.assertEqual(res["stop"], "ok", f"{tag}: {res}")
+                    ae_bytes = ae_dump.read_bytes()
+                    mach.mu.mem_write(0x331FEC68, ae_bytes)
+                    mach.cache.mark_mn103_write(0x331FEC68, len(ae_bytes))
+                    mach.call_arm(mach._ipc_dispatch_fn, 10, 0)
+                    return bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+
+                # 1. Sensor not ready (0x7092DAC8 == 0): gauge hidden.
+                off_fb = step_level("level_off", 0, 0, 0)
+                # 2. Ready at 0.0 deg: gauge appears (frame differs from hidden frame).
+                level_fb = step_level("level_0", 1, 0, 0)
+                self.assertNotEqual(level_fb, off_fb, "ready sensor must draw the horizon gauge")
+                # 3. Tilt to +15.0 deg: bar changes.
+                tilt_fb = step_level("level_15", 1, 150, 50)
+                self.assertNotEqual(tilt_fb, level_fb)
+                # 4. Back to level: in-place redraw leaves zero ghost pixels.
+                back_fb = step_level("level_back", 1, 0, 0)
+                self.assertEqual(back_fb, level_fb, "returning to 0.0 deg must erase tilted bar (no ghosting)")
+                # 5. Portrait +90.0 deg normalizes to the same level gauge.
+                port_fb = step_level("level_90", 1, 900, 0)
+                self.assertEqual(port_fb, level_fb, "portrait +90.0 deg must match 0.0 deg gauge")
+
+                # 6. Continuous level updates: a per-frame OSD swap tick alone (no key event / Entry 3)
+                #    must mirror `0x7092DAA0`/`DAC8` into shared SDRAM and visibly redraw the ARM HUD.
+                current = bytes(mach.mu.mem_read(0x331FEC40, 64))
+                tick_ae = tmp / "level_vsync_ae.bin"
+                tick_lines = [
+                    "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
+                    "MAP 0x7BC00000 0x00360000", f"LOAD 0x7BC00000 {self.prog2_path}",
+                    "MAP 0x70000000 0x01000000",
+                    "MAP 0xB31F0000 0x00010000",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
+                    f"BYTES 0xB31FEC40 {current.hex()}",
+                    f"BYTES 0x7092DAC8 {bytes([1]).hex()}",
+                    f"BYTES 0x7092DAA0 {struct.pack('<hh', 180, -40).hex()}",
+                    "REG 8 0x700f0000",
+                    f"REG {REG_PC} 0x{mn103_bridge.MN103_OSD_SWAP_SITE:08x}",
+                    f"STOP 0x{mn103_bridge.MN103_OSD_SWAP_RETURN:08x} ok",
+                    "MODE fast", "BUDGET 5000", "RUN",
+                    f"DUMP 0xB31FEC40 0x40 {tick_ae}",
+                ]
+                tick_proto = tmp / "level_vsync.txt"
+                tick_proto.write_text("\n".join(tick_lines) + "\n")
+                tick_out = subprocess.check_output([str(SIM_BIN), str(tick_proto)], text=True)
+                tick_res = json.loads(tick_out.strip().splitlines()[-1])
+                self.assertEqual(tick_res["stop"], "ok", f"vsync tick: {tick_res}")
+                vsync_bytes = tick_ae.read_bytes()
+                self.assertEqual(vsync_bytes[0x37], 1, "swap tick must mirror level-ready flag")
+                self.assertEqual(struct.unpack_from("<h", vsync_bytes, 0x3C)[0], 180)
+                mach.mu.mem_write(0x331FEC40, vsync_bytes)
+                mach.cache.mark_mn103_write(0x331FEC40, len(vsync_bytes))
+                self.assertGreater(mach.call_arm(mach._ipc_dispatch_fn, 10, 0), 0)
+                vsync_fb = bytes(mach.mu.mem_read(mach.active_fb_arm, 480 * 2944))
+                self.assertNotEqual(
+                    vsync_fb,
+                    port_fb,
+                    "level change on a per-frame OSD tick must redraw HUD continuously (no key press)",
+                )
+            self.assertEqual(mach.cache.violations, [])
         finally:
             mach.close()
 

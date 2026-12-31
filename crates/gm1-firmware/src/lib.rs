@@ -13,6 +13,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 mod camera;
 pub mod gm1_isp_lut;
 mod peaking;
+pub mod stage6_hud;
 pub use camera::*;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -250,7 +251,7 @@ struct FirmwareRuntime {
     #[cfg(target_os = "none")]
     stage6_hud_last_style: u32,
     #[cfg(target_os = "none")]
-    stage6_hud_last_ae: [u32; 3],
+    stage6_level_auto_enabled: bool,
     #[cfg(target_os = "none")]
     stage6_last_seq: u32,
     #[cfg(target_os = "none")]
@@ -2190,6 +2191,12 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         }
         // Leave Slot 0 (Kodak2383) active (lazy-baked on first ModeB frame) and mark ready with STR1.
         rt.ui.config.active_slot = 0;
+        // Hide unhooked hardware telemetry widgets until real GM1 sensors are wired.
+        rt.ui.level_enabled = false;
+        rt.ui.focus_point.visible = false;
+        rt.ui.histogram_bins = [0; 16];
+        rt.ui.battery_pct = 0;
+        rt.ui.remaining_shots = 0;
         rt.slot_baked = false;
         rt.cached_17 = false;
         let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
@@ -2659,6 +2666,7 @@ unsafe fn stage6_poll_step() -> u32 {
             rt.stage6_was_open = false;
             rt.stage6_hud_mode = false;
             rt.stage6_hud_drawn = false;
+            rt.ui.hud_density = gm1_ui_core::HudDensity::Full;
             rt.ui.active_screen = ActiveScreen::LiveViewHud;
             if let Some((fb_arm, w, h, stride, bpp, _)) = read_live_osd_plane() {
                 gm1_ui_theme::clear_live_plane_transparent(
@@ -2678,25 +2686,47 @@ unsafe fn stage6_poll_step() -> u32 {
         return 0;
     };
 
-    // shell_active == 2: GM-STORM1 Live View HUD (`DISP.` toggle) — renders transparent-center
-    // Live View HUD (top film-recipe/slot/battery bar + bottom exposure triangle) while syncing
-    // live MN103 AE telemetry (`0x70267f84` TV, `0x70267f86` AV, `0x70267f88` SV) and supporting
-    // direct D-pad + Rear Dial editing of Shutter/Aperture/ISO/EV!
+    // shell_active == 2: GM-STORM1 Live View HUD (`DISP.` from stock Live View) — renders a
+    // transparent-center HUD (top film-recipe/slot/battery bar + bottom exposure triangle) that
+    // mirrors live MN103 AE telemetry (`0x70267f84` TV, `0x70267f86` AV, `0x70267f88` SV).
+    // Rear Dial/shutter go straight to stock (real exposure changes); MENU/SET and the D-pad are
+    // yielded to stock by the MN103 hook. Only `DISP.` (0x09) reaches this ring: it cycles density
+    // and, past `Clean`, hands Live View back to stock (see `stage6_hud::DISP_EXITS_TO_STOCK`).
     if shell_active == 2 {
         let ae_ptr = (STAGE4B_OSD_DESC_ARM_BASE + 40) as usize as *const u32;
         let ae_tv_av = core::ptr::read_volatile(ae_ptr);
         let ae_sv = core::ptr::read_volatile(ae_ptr.add(1));
         let ae_lens_av = core::ptr::read_volatile(ae_ptr.add(2));
-        let ae_now = [ae_tv_av, ae_sv, ae_lens_av];
-        let ae_changed = ae_now != rt.stage6_hud_last_ae
-            && (ae_tv_av != 0 || ae_sv != 0 || ae_lens_av != 0)
-            && (rt.stage6_redraw_tick & 0x0F) == 0;
-        rt.stage6_redraw_tick = rt.stage6_redraw_tick.wrapping_add(1);
-        let full_clear =
+        let ae_meta = core::ptr::read_volatile(ae_ptr.add(3));
+        let ae_manual_tv_av = core::ptr::read_volatile(ae_ptr.add(4));
+        let ae_level = core::ptr::read_volatile(ae_ptr.add(5));
+        let mut level_changed = false;
+        let mut level_roll_next = rt.ui.roll_tenths_deg;
+        if let Some(roll) = stage6_hud::decode_level_roll_tenths(ae_meta, ae_level) {
+            if !rt.stage6_level_auto_enabled {
+                rt.stage6_level_auto_enabled = true;
+                rt.ui.level_enabled = true;
+                level_roll_next = roll;
+                level_changed = true;
+            } else if rt.ui.level_enabled
+                && stage6_hud::level_redraw_needed(rt.ui.roll_tenths_deg, roll)
+            {
+                level_roll_next = roll;
+                level_changed = true;
+            }
+        }
+        let mut full_clear =
             !rt.stage6_hud_drawn || rt.stage6_was_open || rt.stage6_hud_last_style != photo_style;
         let mut hud_key_handled = false;
+        let mut exit_to_stock = false;
+        let mut publish_focus = false;
         if full_clear {
             rt.stage6_last_seq = key_seq;
+            if !rt.stage6_hud_drawn {
+                // Fresh HUD entry: start on Shutter (None) and publish focus=0 to MN103.
+                rt.ui.direct_focus = gm1_ui_core::DirectControlFocus::None;
+                publish_focus = true;
+            }
         } else if key_seq != rt.stage6_last_seq {
             let pending = key_seq.wrapping_sub(rt.stage6_last_seq).min(8);
             let start_seq = key_seq.wrapping_sub(pending);
@@ -2710,76 +2740,122 @@ unsafe fn stage6_poll_step() -> u32 {
                 if (raw_code >> 16) == 2 {
                     continue;
                 }
-                let ev = match raw_code & 0xFFFF {
-                    3 => Some(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft)),
-                    4 => Some(HardwareEvent::ButtonPress(PhysicalButton::DpadRight)),
-                    5 => Some(HardwareEvent::ButtonPress(PhysicalButton::DpadUp)),
-                    6 => Some(HardwareEvent::ButtonPress(PhysicalButton::DpadDown)),
-                    7 => Some(HardwareEvent::ButtonPress(PhysicalButton::MenuSet)),
-                    14 => Some(HardwareEvent::RearDial(-1)),
-                    15 => Some(HardwareEvent::RearDial(1)),
-                    _ => None,
-                };
-                if let Some(event) = ev {
-                    let _ = rt.ui.handle_event(event);
-                    hud_key_handled = true;
+                match raw_code & 0xFFFF {
+                    9 => match stage6_hud::disp_next_density(rt.ui.hud_density) {
+                        Some(next) => {
+                            rt.ui.hud_density = next;
+                            hud_key_handled = true;
+                            full_clear = true;
+                        }
+                        None => {
+                            exit_to_stock = true;
+                            break;
+                        }
+                    },
+                    3 => {
+                        let _ = rt
+                            .ui
+                            .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadLeft));
+                        hud_key_handled = true;
+                        publish_focus = true;
+                    }
+                    4 => {
+                        let _ = rt
+                            .ui
+                            .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadRight));
+                        hud_key_handled = true;
+                        publish_focus = true;
+                    }
+                    5 => {
+                        let _ = rt
+                            .ui
+                            .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadUp));
+                        hud_key_handled = true;
+                    }
+                    6 => {
+                        let _ = rt
+                            .ui
+                            .handle_event(HardwareEvent::ButtonPress(PhysicalButton::DpadDown));
+                        hud_key_handled = true;
+                    }
+                    _ => {}
                 }
             }
         }
-        let hud_needs_draw = full_clear || ae_changed || hud_key_handled;
+        if publish_focus {
+            core::ptr::write_volatile(mbox.add(12), stage6_hud::focus_to_mbox(rt.ui.direct_focus));
+            flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
+        }
+        if exit_to_stock {
+            core::ptr::write_volatile(mbox, 0);
+            flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
+            rt.stage6_hud_mode = false;
+            rt.stage6_hud_drawn = false;
+            rt.ui.hud_density = gm1_ui_core::HudDensity::Full;
+            gm1_ui_theme::clear_live_plane_transparent(
+                fb_arm as usize as *mut u8,
+                w,
+                h,
+                stride,
+                bpp,
+            );
+            flush_l1_l2_sdram(fb_arm, (h * stride) as u32);
+            return 0;
+        }
+        // Apply the resolved hardware exposure readouts unconditionally and redraw only when a
+        // displayed value actually changes. Raw live AE meter jitter (e.g. in manual mode) must
+        // never cause idle full-HUD redraws or drop an update when focus changes on the same tick.
+        let (ss_opt, ap_opt, iso_opt, ev_opt) =
+            stage6_hud::resolve_hud_exposure(ae_tv_av, ae_sv, ae_lens_av, ae_meta, ae_manual_tv_av);
+        let mut exposure_changed = false;
+        if let Some(ss) = ss_opt {
+            if rt.ui.exposure.shutter_denom != ss {
+                exposure_changed = true;
+            }
+            rt.ui.exposure.shutter_denom = ss;
+        }
+        if let Some(ap) = ap_opt {
+            if rt.ui.exposure.aperture_tenths != ap {
+                exposure_changed = true;
+            }
+            rt.ui.exposure.aperture_tenths = ap;
+        }
+        if let Some(iso) = iso_opt {
+            if rt.ui.exposure.iso != iso {
+                exposure_changed = true;
+            }
+            rt.ui.exposure.iso = iso;
+        }
+        if let Some(ev) = ev_opt {
+            if rt.ui.exposure.ev_thirds != ev {
+                exposure_changed = true;
+            }
+            rt.ui.exposure.ev_thirds = ev;
+        }
+        let hud_needs_draw = full_clear || exposure_changed || level_changed || hud_key_handled;
         rt.stage6_hud_mode = true;
         rt.stage6_was_open = false;
         if hud_needs_draw {
             rt.stage6_hud_drawn = true;
             rt.stage6_hud_last_style = photo_style;
-            rt.stage6_hud_last_ae = ae_now;
+            if level_changed || full_clear {
+                rt.ui.roll_tenths_deg = level_roll_next;
+            }
             if (1..=5).contains(&photo_style) {
                 rt.ui.config.active_slot = (photo_style - 1) as u8;
-            }
-            if !hud_key_handled && rt.ui.direct_focus == gm1_ui_core::DirectControlFocus::None {
-                // Decode Panasonic 1/256-stop APEX TV/AV/SV using exact 02_program2 lookup tables.
-                const SS_TABLE: [u16; 43] = [
-                    1, 1, 2, 2, 3, 4, 5, 6, 8, 10, 13, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125,
-                    160, 200, 250, 320, 400, 500, 640, 800, 1000, 1300, 1600, 2000, 2500, 3200,
-                    4000, 5000, 6400, 8000, 10000, 13000, 16000, 16000,
-                ];
-                const AP_TABLE: [u16; 28] = [
-                    10, 11, 12, 14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56, 63, 71, 80, 90,
-                    100, 110, 130, 140, 160, 180, 200, 220,
-                ];
-                const ISO_TABLE: [u16; 25] = [
-                    100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500,
-                    3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600,
-                ];
-                let tv_raw = (ae_tv_av & 0xFFFF) as i16 as i32;
-                let av_raw = ((ae_tv_av >> 16) & 0xFFFF) as i16 as i32;
-                let av_use = if av_raw > 0 {
-                    av_raw
-                } else {
-                    (ae_lens_av & 0xFFFF) as i16 as i32
-                };
-                let sv_raw = (ae_sv & 0xFFFF) as i16 as i32;
-                if tv_raw > 0 && tv_raw < 4096 {
-                    let idx = ((tv_raw + 42) / 85).clamp(0, (SS_TABLE.len() - 1) as i32) as usize;
-                    rt.ui.exposure.shutter_denom = SS_TABLE[idx];
-                }
-                if av_use > 0 && av_use < 3072 {
-                    let idx = ((av_use + 42) / 85).clamp(0, (AP_TABLE.len() - 1) as i32) as usize;
-                    rt.ui.exposure.aperture_tenths = AP_TABLE[idx];
-                }
-                if sv_raw > 0 && sv_raw < 4096 {
-                    let idx = ((sv_raw + 42) / 85)
-                        .saturating_sub(10)
-                        .clamp(0, (ISO_TABLE.len() - 1) as i32)
-                        as usize;
-                    rt.ui.exposure.iso = ISO_TABLE[idx];
-                }
             }
             rt.ui.shell_mode = ShellMode::CustomShellActive;
             rt.ui.active_screen = ActiveScreen::LiveViewHud;
             let fb_ptr = fb_arm as usize as *mut u8;
             if full_clear {
                 gm1_ui_theme::clear_live_plane_transparent(fb_ptr, w, h, stride, bpp);
+            } else if level_changed && w >= 436 && h >= 286 {
+                // Clear only the center horizon gauge bounding box (286..434, 196..284) to
+                // transparent so tilted bar segments never leave ghost trails on in-place redraws.
+                for row in 196..286usize {
+                    let row_ptr = fb_ptr.add(row * stride + 286 * bpp);
+                    core::ptr::write_bytes(row_ptr, 0, (434 - 286) * bpp);
+                }
             }
             let mut target = OsdArgb8888Target {
                 fb: &mut [],

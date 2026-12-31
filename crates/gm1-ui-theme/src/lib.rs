@@ -744,32 +744,36 @@ impl ThemeColors {
         // Actionable shutter-blocked or non-blocking post-shot "SAVING STILL..." banner
         self.draw_capture_state_banner(target, vm)?;
 
-        // Live 16-bin histogram in top-right below status bar
+        // Live 16-bin histogram in top-right below status bar (hidden when unhooked / all-zero)
         let hx = 560;
         let hy = 54;
-        Self::draw_box(target, hx, hy, 146, 54, self.bg_bar, Some(self.border))?;
-        for (i, &bin) in vm.histogram_bins.iter().enumerate() {
-            let bh = ((bin as u32) * 44 / 64).clamp(2, 44);
-            let bar_color = if i == 0 && vm.shadow_clipping {
-                self.clip_blue
-            } else if i == 15 && vm.highlight_clipping {
-                self.clip_red
-            } else {
-                self.text_white
-            };
-            Self::draw_box(
-                target,
-                hx + 8 + (i as i32) * 8,
-                hy + 48 - bh as i32,
-                6,
-                bh,
-                bar_color,
-                None,
-            )?;
+        if vm.histogram_bins.iter().any(|&b| b > 0) {
+            Self::draw_box(target, hx, hy, 146, 54, self.bg_bar, Some(self.border))?;
+            for (i, &bin) in vm.histogram_bins.iter().enumerate() {
+                let bh = ((bin as u32) * 44 / 64).clamp(2, 44);
+                let bar_color = if i == 0 && vm.shadow_clipping {
+                    self.clip_blue
+                } else if i == 15 && vm.highlight_clipping {
+                    self.clip_red
+                } else {
+                    self.text_white
+                };
+                Self::draw_box(
+                    target,
+                    hx + 8 + (i as i32) * 8,
+                    hy + 48 - bh as i32,
+                    6,
+                    bh,
+                    bar_color,
+                    None,
+                )?;
+            }
         }
 
-        // Compact Battery % + Remaining Shots strip directly below the live histogram
-        self.draw_battery_strip(target, hx, hy + 58, vm.battery_pct, vm.remaining_shots)?;
+        // Compact Battery % + Remaining Shots strip (hidden when unhooked / both 0)
+        if vm.battery_pct > 0 || vm.remaining_shots > 0 {
+            self.draw_battery_strip(target, hx, hy + 58, vm.battery_pct, vm.remaining_shots)?;
+        }
 
         // Bottom exposure triangle bar (1-button direct controls)
         Self::draw_box(target, 0, 422, OSD_WIDTH, 58, self.bg_bar, None)?;
@@ -1432,14 +1436,20 @@ impl ThemeColors {
         Self::draw_box(target, cx - 72, cy - 1, 14, 2, self.text_muted, None)?;
         Self::draw_box(target, cx + 58, cy - 1, 14, 2, self.text_muted, None)?;
 
-        // Tilted center bar rendered in 8px segments (low pixel count for fast ARM OSD budget)
-        // slope ≈ tan(deg) ≈ roll_tenths * 0.001745 ≈ (roll_tenths * 18) >> 10
-        let slope_q10 = clamped * 18;
+        // Tilted center bar rendered in 8px segments (low pixel count for fast ARM OSD budget).
+        // A perfectly level horizon is a crisp 1-pixel line; tilted segments stay 2px high so
+        // the slope remains visible without stair-stepping artifacts.
+        // slope ≈ tan(deg) ≈ roll_tenths * (pi / 1800) ≈ (roll_tenths * 29) >> 14
+        let slope_q14 = clamped * 29;
         let mut dx = -48i32;
         while dx < 48 {
-            let mid = dx + 4;
-            let dy = (mid * slope_q10) >> 10;
-            Self::draw_box(target, cx + dx, cy + dy - 1, 8, 2, bar_c, None)?;
+            if clamped == 0 {
+                Self::draw_box(target, cx + dx, cy, 8, 1, bar_c, None)?;
+            } else {
+                let mid = dx + 4;
+                let dy = (mid * slope_q14) >> 14;
+                Self::draw_box(target, cx + dx, cy + dy - 1, 8, 2, bar_c, None)?;
+            }
             dx += 8;
         }
         Ok(())

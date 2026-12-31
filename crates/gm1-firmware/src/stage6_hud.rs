@@ -1,0 +1,332 @@
+//! Pure, host-testable policy for the Stage 6 `DISP.` Live View HUD (`shell_active == 2`).
+//!
+//! Kept separate from the MMIO/IPC plumbing in `stage6_poll_step()` so the stock-firmware
+//! coupling lives in one place and can be deleted once GM-STORM1 owns Live View outright.
+use gm1_ui_core::{DirectControlFocus, HudDensity};
+
+/// Whether `DISP.` past `Clean` hands Live View back to Panasonic's stock overlays.
+///
+/// Disabled (`false`): `DISP.` cycles `Full -> Minimal -> Clean -> Full` entirely inside
+/// GM-STORM1 (Playback and MENU/SET still yield to stock when needed).
+pub const DISP_EXITS_TO_STOCK: bool = false;
+
+/// Next HUD density for one `DISP.` press, or `None` to return to stock Live View.
+pub fn disp_next_density(density: HudDensity) -> Option<HudDensity> {
+    match density {
+        HudDensity::Full => Some(HudDensity::Minimal),
+        HudDensity::Minimal => Some(HudDensity::Clean),
+        HudDensity::Clean if DISP_EXITS_TO_STOCK => None,
+        HudDensity::Clean => Some(HudDensity::Full),
+    }
+}
+
+/// Panasonic APEX values are 1/256 stop; the UI steps in thirds (`256 / 3 = 85.333...`).
+/// Using `(raw * 3 + 128) / 256` avoids cumulative drift at high shutter speeds / apertures.
+fn third_stop_index(raw: i32) -> i32 {
+    (raw * 3 + 128) / 256
+}
+
+/// Shutter denominators in 1/3 stops from 1 s (TV = 0) to 1/16000 (TV = 14 stops), using
+/// Panasonic's display labels (`1/1300`, `1/13000`). Sub-1/4 s entries are rounded denominators.
+const SHUTTER_DENOMS: [u16; 43] = [
+    1, 1, 2, 2, 3, 3, 4, 5, 6, 8, 10, 13, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 160, 200, 250,
+    320, 400, 500, 640, 800, 1000, 1300, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000,
+    13000, 16000,
+];
+
+/// Aperture in tenths of an f-stop, 1/3 stops from f/1.0 (AV = 0) to f/22.
+const APERTURE_TENTHS: [u16; 28] = [
+    10, 11, 12, 14, 16, 18, 20, 22, 25, 28, 32, 35, 40, 45, 50, 56, 63, 71, 80, 90, 100, 110, 130,
+    140, 160, 180, 200, 220,
+];
+
+/// ISO in 1/3 stops from ISO 100 (SV index 10 in Panasonic's scale) to ISO 25600.
+const ISO_VALUES: [u16; 25] = [
+    100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000,
+    5000, 6400, 8000, 10000, 12800, 16000, 20000, 25600,
+];
+const ISO_SV_INDEX_OFFSET: i32 = 10;
+
+fn lookup(table: &[u16], idx: i32) -> u16 {
+    table[idx.clamp(0, table.len() as i32 - 1) as usize]
+}
+
+/// Decodes MN103 live TV (1/256 stop, `0x70267f84`) to a `1/N` shutter denominator.
+pub fn shutter_denom(tv_raw: i32) -> Option<u16> {
+    (tv_raw > 0 && tv_raw < 4096).then(|| lookup(&SHUTTER_DENOMS, third_stop_index(tv_raw)))
+}
+
+/// Decodes MN103 live AV (1/256 stop) to aperture tenths (`56` = f/5.6).
+pub fn aperture_tenths(av_raw: i32) -> Option<u16> {
+    (av_raw > 0 && av_raw < 3072).then(|| lookup(&APERTURE_TENTHS, third_stop_index(av_raw)))
+}
+
+/// Decodes MN103 live SV (1/256 stop, `0x70267f88`) to ISO.
+pub fn iso(sv_raw: i32) -> Option<u16> {
+    (sv_raw > 0 && sv_raw < 4096)
+        .then(|| lookup(&ISO_VALUES, third_stop_index(sv_raw) - ISO_SV_INDEX_OFFSET))
+}
+
+/// Decodes MN103 live EV Comp (`*(u8*)(0x70102afa) + 1`, in low byte of `0xB31FEC74`, where
+/// `16` = 0.0 EV, `0` = uninitialized) to signed 1/3-stop EV steps (`-15..=+15`).
+pub fn ev_thirds(ev_meta: u32) -> Option<i8> {
+    let ev_raw = ev_meta & 0xFF;
+    (1..=31)
+        .contains(&ev_raw)
+        .then(|| (ev_raw as i32 - 16) as i8)
+}
+
+/// Decodes Panasonic GM1 `*(u8*)(0x70102b1c)` ISO index (`0x708f3a68` option table) to ISO.
+/// Returns `None` for `0` (AUTO) and `1` (iISO) so the HUD falls back to live AE `SV`.
+pub fn iso_from_idx(idx: u32) -> Option<u16> {
+    match idx {
+        6 => Some(125),
+        7 => Some(160),
+        8 => Some(200),
+        9 => Some(250),
+        10 => Some(320),
+        11 => Some(400),
+        12 => Some(500),
+        13 => Some(640),
+        14 => Some(800),
+        15 => Some(1000),
+        16 => Some(1250),
+        17 => Some(1600),
+        18 => Some(2000),
+        19 => Some(2500),
+        20 => Some(3200),
+        21 => Some(4000),
+        22 => Some(5000),
+        23 => Some(6400),
+        24 => Some(8000),
+        25 | 26 => Some(12800),
+        27 | 28 => Some(16000),
+        29 => Some(20000),
+        30 | 31 => Some(25600),
+        _ => None,
+    }
+}
+
+/// Resolves the 4 HUD exposure readouts `(shutter_denom, aperture_tenths, iso, ev_thirds)` from
+/// MN103's `0xB31FEC68..0xB31FEC7B` telemetry block:
+/// - In `S` (`17`) or `M` (`18`) mode, prefers manual `0x70102ce2` TV over live AE TV.
+/// - In `A` (`16`) or `M` (`18`) mode, prefers manual `0x70102ce0` AV over live AE/lens AV.
+/// - When `iso_idx >= 6` (manual ISO at `0x70102b1c`), prefers manual ISO over live AE `SV`.
+pub fn resolve_hud_exposure(
+    ae_tv_av: u32,
+    ae_sv: u32,
+    ae_lens_av: u32,
+    ae_meta: u32,
+    ae_manual_tv_av: u32,
+) -> (Option<u16>, Option<u16>, Option<u16>, Option<i8>) {
+    let mode = (ae_meta >> 16) & 0xFF;
+    let iso_idx = (ae_meta >> 8) & 0xFF;
+    let manual_tv = (ae_manual_tv_av & 0xFFFF) as i16 as i32;
+    let manual_av = ((ae_manual_tv_av >> 16) & 0xFFFF) as i16 as i32;
+    let live_tv = (ae_tv_av & 0xFFFF) as i16 as i32;
+    let live_av = ((ae_tv_av >> 16) & 0xFFFF) as i16 as i32;
+    let live_sv = (ae_sv & 0xFFFF) as i16 as i32;
+
+    let tv_raw = if (mode == 17 || mode == 18) && manual_tv > 0 {
+        manual_tv
+    } else {
+        live_tv
+    };
+    let av_raw = if (mode == 16 || mode == 18) && manual_av > 0 {
+        manual_av
+    } else if live_av > 0 {
+        live_av
+    } else {
+        (ae_lens_av & 0xFFFF) as i16 as i32
+    };
+    let iso_out = iso_from_idx(iso_idx).or_else(|| iso(live_sv));
+    (
+        shutter_denom(tv_raw),
+        aperture_tenths(av_raw),
+        iso_out,
+        ev_thirds(ae_meta),
+    )
+}
+
+/// Decodes MN103 electronic level sensor telemetry (`0xB31FEC77` ready flag in top byte of
+/// `ae_meta`, `0xB31FEC7C` = `roll_i16 | (pitch_i16 << 16)` from `0x7092DAA0` in tenths of a
+/// degree, `-1800..=+1800`).
+///
+/// Normalizes roll modulo 90° into `[-450, +450]` so both landscape (`0°`) and portrait (`±90°`)
+/// shooting show a live horizon bar centered at `0°`. Returns `None` if the sensor is not ready
+/// (`ready == 0`) or out of range.
+pub fn decode_level_roll_tenths(ae_meta: u32, level_word: u32) -> Option<i16> {
+    if ((ae_meta >> 24) & 0xFF) == 0 {
+        return None;
+    }
+    let raw = (level_word & 0xFFFF) as i16;
+    if !(-1800..=1800).contains(&raw) {
+        return None;
+    }
+    let norm = if raw > 1350 {
+        raw - 1800
+    } else if raw > 450 {
+        raw - 900
+    } else if raw < -1350 {
+        raw + 1800
+    } else if raw < -450 {
+        raw + 900
+    } else {
+        raw
+    };
+    Some(norm)
+}
+
+/// Returns `true` when the level angle changed enough to warrant redrawing the horizon bar
+/// (`>= 0.5°` delta or crossing the `±1.0°` green/amber snap threshold).
+pub const fn level_redraw_needed(prev_tenths: i16, next_tenths: i16) -> bool {
+    let delta = (next_tenths as i32 - prev_tenths as i32).abs();
+    let prev_level = prev_tenths.abs() <= 10;
+    let next_level = next_tenths.abs() <= 10;
+    delta >= 5 || prev_level != next_level
+}
+
+/// Encodes GM-STORM1's active HUD focus for MN103 (`mbox[12]` at `0xB31FECF0`):
+/// `0` = Shutter (TV), `1` = Aperture (AV), `2` = ISO (SV), `3` = EV Comp.
+pub const fn focus_to_mbox(focus: DirectControlFocus) -> u32 {
+    match focus {
+        DirectControlFocus::None => 0,
+        DirectControlFocus::Aperture => 1,
+        DirectControlFocus::Iso => 2,
+        DirectControlFocus::ExposureComp => 3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disp_cycle_visits_every_density_and_wraps_to_full() {
+        let mut d = HudDensity::Full;
+        let mut seen = [d; 3];
+        for slot in seen.iter_mut().skip(1) {
+            d = disp_next_density(d).expect("density step");
+            *slot = d;
+        }
+        assert_eq!(
+            seen,
+            [HudDensity::Full, HudDensity::Minimal, HudDensity::Clean]
+        );
+        assert_eq!(disp_next_density(HudDensity::Clean), Some(HudDensity::Full));
+    }
+
+    #[test]
+    fn shutter_full_stops_land_on_standard_labels() {
+        // 1/256-stop APEX: TV = stops * 256.
+        let at = |stops: i32| shutter_denom(stops * 256).unwrap();
+        assert_eq!(at(1), 2);
+        assert_eq!(at(2), 4);
+        assert_eq!(at(3), 8);
+        assert_eq!(at(6), 60);
+        assert_eq!(at(7), 125);
+        assert_eq!(at(8), 250);
+        assert_eq!(at(10), 1000);
+        assert_eq!(at(12), 4000);
+        assert_eq!(at(13), 8000);
+        assert_eq!(at(14), 16000);
+        // Thirds between 1/60 and 1/125.
+        assert_eq!(shutter_denom(6 * 256 + 85), Some(80));
+        assert_eq!(shutter_denom(6 * 256 + 171), Some(100));
+        assert_eq!(shutter_denom(0), None);
+    }
+
+    #[test]
+    fn aperture_and_iso_full_stops() {
+        let av = |stops: i32| aperture_tenths(stops * 256).unwrap();
+        assert_eq!(av(1), 14);
+        assert_eq!(av(2), 20);
+        assert_eq!(av(3), 28);
+        assert_eq!(av(5), 56);
+        assert_eq!(av(6), 80);
+        assert_eq!(av(8), 160);
+        assert_eq!(iso(10 * 85 + 1), Some(100));
+        assert_eq!(iso(13 * 85 + 1), Some(200));
+        assert_eq!(iso(-1), None);
+    }
+
+    #[test]
+    fn ev_thirds_and_focus_encoding_match_mn103_contract() {
+        assert_eq!(ev_thirds(0), None);
+        assert_eq!(ev_thirds(1), Some(-15));
+        assert_eq!(ev_thirds(16), Some(0));
+        assert_eq!(ev_thirds(19), Some(3));
+        assert_eq!(ev_thirds(31), Some(15));
+        assert_eq!(ev_thirds(32), None);
+        assert_eq!(focus_to_mbox(DirectControlFocus::None), 0);
+        assert_eq!(focus_to_mbox(DirectControlFocus::Aperture), 1);
+        assert_eq!(focus_to_mbox(DirectControlFocus::Iso), 2);
+        assert_eq!(focus_to_mbox(DirectControlFocus::ExposureComp), 3);
+        // Packed ae_meta (ev | iso_idx<<8 | mode<<16) + manual TV/AV resolution
+        assert_eq!(iso_from_idx(0), None);
+        assert_eq!(iso_from_idx(1), None);
+        assert_eq!(iso_from_idx(6), Some(125));
+        assert_eq!(iso_from_idx(11), Some(400));
+        assert_eq!(iso_from_idx(12), Some(500));
+        assert_eq!(iso_from_idx(31), Some(25600));
+        let meta_m = 16u32 | (12u32 << 8) | (18u32 << 16); // M mode, ISO 500, 0.0 EV
+        let manual = 1878u32 | (1110u32 << 16); // 1/160, f/4.5
+        let live_tv_av = 1536u32 | (768u32 << 16); // live AE 1/60, f/2.8
+        let (ss, ap, iso_v, ev) = resolve_hud_exposure(live_tv_av, 13 * 85 + 1, 0, meta_m, manual);
+        assert_eq!(
+            (ss, ap, iso_v, ev),
+            (Some(160), Some(45), Some(500), Some(0))
+        );
+        // P mode (11) with AUTO ISO (0) uses live AE TV/AV/SV + user EV (+0.3 EV = 17)
+        let meta_p = 17u32 | (11u32 << 16);
+        let (ss_p, ap_p, iso_p, ev_p) =
+            resolve_hud_exposure(live_tv_av, 13 * 85 + 1, 0, meta_p, manual);
+        assert_eq!(
+            (ss_p, ap_p, iso_p, ev_p),
+            (Some(60), Some(28), Some(200), Some(1))
+        );
+    }
+
+    #[test]
+    fn electronic_level_decoding_and_hysteresis() {
+        let ready = 1u32 << 24;
+        // Not ready -> None even for 0.0 deg
+        assert_eq!(decode_level_roll_tenths(0, 0), None);
+        // Out of range sentinel -> None
+        assert_eq!(decode_level_roll_tenths(ready, 0x7FFF), None);
+        // Landscape angles
+        assert_eq!(decode_level_roll_tenths(ready, 0), Some(0));
+        assert_eq!(decode_level_roll_tenths(ready, 150), Some(150));
+        assert_eq!(
+            decode_level_roll_tenths(ready, (-225i16 as u16) as u32),
+            Some(-225)
+        );
+        // Portrait (+90° = 900, -90° = -900) normalizes to 0° horizon
+        assert_eq!(decode_level_roll_tenths(ready, 900), Some(0));
+        assert_eq!(decode_level_roll_tenths(ready, 885), Some(-15));
+        assert_eq!(
+            decode_level_roll_tenths(ready, (-900i16 as u16) as u32),
+            Some(0)
+        );
+        // Upside-down (+180° = 1800, -180° = -1800) normalizes to 0°
+        assert_eq!(decode_level_roll_tenths(ready, 1800), Some(0));
+        assert_eq!(
+            decode_level_roll_tenths(ready, (-1780i16 as u16) as u32),
+            Some(20)
+        );
+        // Hysteresis: <0.5° inside same level band does not trigger redraw
+        assert!(!level_redraw_needed(0, 4));
+        assert!(level_redraw_needed(0, 5));
+        // Crossing ±1.0° green/amber snap threshold always triggers redraw
+        assert!(level_redraw_needed(9, 11));
+        assert!(level_redraw_needed(-11, -10));
+    }
+
+    #[test]
+    fn tables_are_strictly_ordered_thirds() {
+        assert_eq!(SHUTTER_DENOMS.len(), 14 * 3 + 1);
+        assert!(SHUTTER_DENOMS.windows(2).all(|w| w[0] <= w[1]));
+        assert!(APERTURE_TENTHS.windows(2).all(|w| w[0] < w[1]));
+        assert!(ISO_VALUES.windows(2).all(|w| w[0] < w[1]));
+    }
+}
