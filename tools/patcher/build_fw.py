@@ -820,6 +820,13 @@ STAGE_PRESETS: dict[str, dict] = {
     },
 }
 
+LATEST_STAGE = "6"
+
+
+def resolve_stage(stage: str | None) -> str | None:
+    """Resolve user-facing `--stage` aliases (e.g. `latest` -> `LATEST_STAGE`)."""
+    return LATEST_STAGE if stage == "latest" else stage
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build GM-STORM1 GM1__V11.bin firmware package")
@@ -827,9 +834,9 @@ def main() -> int:
     parser.add_argument("--skip-cargo-build", action="store_true")
     parser.add_argument(
         "--stage",
-        choices=tuple(STAGE_PRESETS.keys()),
+        choices=tuple(STAGE_PRESETS.keys()) + ("latest",),
         default=None,
-        help="Phase-C staged bring-up preset (0a, 0b, 1, 2); overrides --arm-only/--hooks",
+        help=f"Staged bring-up preset (or 'latest' -> {LATEST_STAGE}); overrides --arm-only/--hooks",
     )
     parser.add_argument(
         "--patch-hooks",
@@ -870,6 +877,7 @@ def main() -> int:
         help="Optional override WAV path for the Stage 6 custom electronic shutter sound (defaults to assets/audio/codHitmarker.wav)",
     )
     args = parser.parse_args()
+    args.stage = resolve_stage(args.stage)
     if args.stage is not None:
         preset = STAGE_PRESETS[args.stage]
         selected_hooks = list(preset["hook_names"]) if preset["hook_names"] else None
