@@ -1033,6 +1033,30 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
             self.assertIn((y_arm, stride5 * h5), cln_calls)
             self.assertIn((uv_arm, stride5 * h5), cln_calls)
 
+        # 5c. Photo Style 2 (Slot 1, no FX active) while active_slot == 0 (Slot 0 has PinMatrix):
+        #     proves photo_style slot routing AND the 0 ms zero-FX fast path (0 Y/UV cache cleans).
+        mu.mem_write(y_arm, raw_y)
+        mu.mem_write(uv_arm, raw_uv)
+        mu.mem_write(
+            0x331FED00,
+            struct.pack(
+                "<14I",
+                0x59433531, y_mn103, stride5, w5, h5, 57, 2, 0, 0, 0, 0, 0, uv_mn103, stride5,
+            ),
+        )
+        inv_calls.clear()
+        cln_calls.clear()
+        sleep_calls.clear()
+        mu.reg_write(UC_ARM_REG_SP, sp_top - 8)
+        mu.mem_write(sp_top - 8, struct.pack("<II", 0x11223344, SENTINEL_THUMB_LR))
+        mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FED00, 4))[0], 0)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FED1C, 4))[0], 0x53545231)
+        self.assertEqual(bytes(mu.mem_read(y_arm, stride5 * h5)), raw_y)
+        self.assertEqual(bytes(mu.mem_read(uv_arm, stride5 * h5)), raw_uv)
+        self.assertNotIn((y_arm, stride5 * h5), cln_calls)
+        self.assertNotIn((uv_arm, stride5 * h5), cln_calls)
+
 
 if __name__ == "__main__":
     unittest.main()
