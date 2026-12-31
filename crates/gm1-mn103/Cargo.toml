@@ -1,0 +1,9 @@
+[package]
+name = "gm1-mn103"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Host AM33-2 (MN103) hook emitter sharing gm1-hal::ipc_layout with gm1-firmware"
+
+[dependencies]
+gm1-hal = { workspace = true }

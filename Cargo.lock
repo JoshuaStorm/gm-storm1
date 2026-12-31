@@ -341,6 +341,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gm1-mn103"
+version = "0.1.0"
+dependencies = [
+ "gm1-hal",
+]
+
+[[package]]
 name = "gm1-sim"
 version = "0.1.0"
 dependencies = [

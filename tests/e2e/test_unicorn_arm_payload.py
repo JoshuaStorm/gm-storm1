@@ -1429,7 +1429,7 @@ class TestUnicornArmPayload(unittest.TestCase):
             ae_meta=ready | (11 << 8) | (18 << 16),  # M mode, manual ISO index 11 (400)
             level_tenths=0,
             tv_av=1536 | (768 << 16),  # live preview 1/60, f/2.8
-            sv=1365,
+            sv=400 | (((-9) & 0xFFFF) << 16),  # direct ISO 400 + real 0x700FC718 -3.0 EV meter
             manual_tv_av=(12 * 256) | (1024 << 16),  # manual 1/4000, f/4.0
         )
         self.assertGreater(poll(), 0)

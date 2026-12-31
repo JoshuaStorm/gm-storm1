@@ -2,6 +2,8 @@
 
 //! Hardware Abstraction Layer traits for Panasonic Lumix DMC-GM1 (OSD, ISP, Input, Storage, Cache).
 
+pub mod ipc_layout;
+
 /// Cache maintenance operations required before/after ISP DMA transfers.
 pub trait CacheControl {
     /// Clean data cache lines covering `[addr, addr + len)` (ARMv7 `DCCMVAC` + `DSB` + `ISB`).
