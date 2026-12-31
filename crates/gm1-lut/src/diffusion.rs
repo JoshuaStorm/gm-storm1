@@ -976,6 +976,138 @@ pub fn apply_diffusion_yuyv(
     }
 }
 
+/// Applies a Package 15 diffusion/halation personality and grade in-place on an NV16 frame.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn apply_diffusion_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    profile: DiffusionProfile,
+    grade: DiffusionGrade,
+) {
+    if grade == DiffusionGrade::Off
+        || width < 4
+        || height < 4
+        || !width.is_multiple_of(2)
+        || y_stride < width
+        || uv_stride < width
+        || y.len() < y_stride * height
+        || uv.len() < uv_stride * height
+    {
+        return;
+    }
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    let spec = profile_spec(profile);
+    let gain_q8 = grade.gain_q8();
+    let sc = unsafe { lease.view::<DiffScratch>() };
+    let thresh = u32::from(spec.threshold);
+    let span = (255 - thresh).max(1);
+    let inv_span = inv_span_q16(span);
+    let mut min_y = FH;
+    let mut max_y = 0usize;
+    for fy in 0..FH {
+        let y0 = fy * height / FH;
+        let y1 = ((fy + 1) * height / FH).max(y0 + 1).min(height);
+        let mut row_any = false;
+        for fx in 0..FW {
+            let x0 = fx * width / FW;
+            let x1 = ((fx + 1) * width / FW).max(x0 + 1).min(width);
+            let mut max_ex = 0u32;
+            let mut sum_ex = 0u32;
+            let mut cnt = 0u32;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let yv = u32::from(y[sy * y_stride + sx]);
+                    let ex = yv.saturating_sub(thresh);
+                    max_ex = max_ex.max(ex);
+                    sum_ex += ex;
+                    cnt += 1;
+                }
+            }
+            let val = if max_ex == 0 {
+                0
+            } else {
+                let combined = (max_ex * 3 + sum_ex / cnt.max(1)) >> 2;
+                row_any = true;
+                scale_by_span(combined, inv_span)
+            };
+            sc.raw[fy * FW + fx] = val;
+        }
+        if row_any {
+            if min_y == FH {
+                min_y = fy;
+            }
+            max_y = fy;
+        }
+    }
+    if min_y > max_y {
+        return;
+    }
+    prepare_scatter_fields(sc, spec, min_y, max_y);
+    let in_k = [
+        u32::from(spec.inner_w) * u32::from(spec.inner_tint_q8[0]),
+        u32::from(spec.inner_w) * u32::from(spec.inner_tint_q8[1]),
+        u32::from(spec.inner_w) * u32::from(spec.inner_tint_q8[2]),
+    ];
+    let out_k = [
+        u32::from(spec.outer_w) * u32::from(spec.outer_tint_q8[0]),
+        u32::from(spec.outer_w) * u32::from(spec.outer_tint_q8[1]),
+        u32::from(spec.outer_w) * u32::from(spec.outer_tint_q8[2]),
+    ];
+    let max_in_k = in_k[0].max(in_k[1]).max(in_k[2]).max(1);
+    let max_out_k = out_k[0].max(out_k[1]).max(out_k[2]).max(1);
+    let params = BlendParams {
+        in_k,
+        out_k,
+        gain_q8,
+        min_in: (1u32 << 20).div_ceil(max_in_k),
+        min_out: (1u32 << 20).div_ceil(max_out_k),
+        preserve_blacks: spec.preserve_blacks,
+    };
+    for row in 0..height {
+        let fy = field_coord(row, height, FH);
+        for p in 0..width / 2 {
+            let x = p * 2;
+            let fx0 = field_coord(x, width, FW);
+            let fx1 = field_coord(x + 1, width, FW);
+            let inn0 = sample_bilinear(&sc.inner, fx0, fy);
+            let out0 = sample_bilinear(&sc.outer, fx0, fy);
+            let inn1 = sample_bilinear(&sc.inner, fx1, fy);
+            let out1 = sample_bilinear(&sc.outer, fx1, fy);
+            if inn0 >= params.min_in
+                || out0 >= params.min_out
+                || inn1 >= params.min_in
+                || out1 >= params.min_out
+            {
+                let yi = row * y_stride + x;
+                let ci = row * uv_stride + x;
+                let u = uv[ci];
+                let v = uv[ci + 1];
+                let (y0, u0, v0) = if inn0 >= params.min_in || out0 >= params.min_out {
+                    blend_rgb_pixel(y[yi], u, v, inn0, out0, &params)
+                } else {
+                    (y[yi], u, v)
+                };
+                let (y1, u1, v1) = if inn1 >= params.min_in || out1 >= params.min_out {
+                    blend_rgb_pixel(y[yi + 1], u, v, inn1, out1, &params)
+                } else {
+                    (y[yi + 1], u, v)
+                };
+                y[yi] = y0;
+                y[yi + 1] = y1;
+                uv[ci] = u0.midpoint(u1);
+                uv[ci + 1] = v0.midpoint(v1);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;

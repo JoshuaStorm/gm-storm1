@@ -469,6 +469,96 @@ pub fn apply_date_stamp_yuyv(
     }
 }
 
+/// Applies the nostalgic 1990s `5×7` quartz-date stamp with red-orange halation to an NV16 frame.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_date_stamp_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    mode: DateStampMode,
+    dt: StampDate,
+) {
+    if mode == DateStampMode::Off
+        || width < 64
+        || height < 48
+        || !width.is_multiple_of(2)
+        || y_stride < width
+        || uv_stride < width
+        || y.len() < y_stride * height
+        || uv.len() < uv_stride * height
+    {
+        return;
+    }
+    let mut chars = [b' '; 12];
+    let len = format_stamp(mode, dt, &mut chars);
+    if len == 0 {
+        return;
+    }
+    let (digit_w, digit_h, advance, origin_x, origin_y, roi_x0_raw, roi_y0, roi_x1_raw, roi_y1) =
+        stamp_layout(width, height, len);
+    let roi_x0 = roi_x0_raw & !1;
+    let roi_x1 = (roi_x1_raw + 1).min(width) & !1;
+    let inv_dw = (76u32 << 12) / digit_w.max(1) as u32;
+    let inv_dh = (108u32 << 12) / digit_h.max(1) as u32;
+    let eval_at = |x: usize, row: usize, gy: i32| -> (u32, u32, u32) {
+        let rel_x = x as i32 - origin_x as i32;
+        let approx_idx = (rel_x / advance as i32).clamp(0, len as i32 - 1) as usize;
+        let c_start = approx_idx.saturating_sub(1);
+        let c_end = (approx_idx + 1).min(len - 1);
+        let mut e_core = 0u32;
+        let mut e_mid = 0u32;
+        let mut e_wide = 0u32;
+        for (ci, &ch) in chars.iter().enumerate().take(c_end + 1).skip(c_start) {
+            if ch == b' ' {
+                continue;
+            }
+            let cx = rel_x - (ci * advance) as i32;
+            let gx = ((cx * inv_dw as i32) >> 12).clamp(-64, 140);
+            accumulate_glyph_energy(ch, ci, gx, gy, &mut e_core, &mut e_mid, &mut e_wide);
+        }
+        eval_film_emulsion_rgb(e_core, e_mid, e_wide, x, row)
+    };
+    for row in roi_y0..roi_y1 {
+        let gy = (((row as i32 - origin_y as i32) * inv_dh as i32) >> 12).clamp(-64, 172);
+        let mut x = roi_x0;
+        while x + 1 < roi_x1 {
+            let (r0, g0, b0) = eval_at(x, row, gy);
+            let (r1, g1, b1) = eval_at(x + 1, row, gy);
+            if r0 > 0 || r1 > 0 {
+                let yi = row * y_stride + x;
+                let ci = row * uv_stride + x;
+                let y0 = y[yi] as i32;
+                let u = uv[ci] as i32 - 128;
+                let y1 = y[yi + 1] as i32;
+                let v = uv[ci + 1] as i32 - 128;
+                let dr0 = (y0 + ((359 * v) >> 8)).clamp(0, 255) as u8;
+                let dg0 = (y0 - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
+                let db0 = (y0 + ((454 * u) >> 8)).clamp(0, 255) as u8;
+                let dr1 = (y1 + ((359 * v) >> 8)).clamp(0, 255) as u8;
+                let dg1 = (y1 - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
+                let db1 = (y1 + ((454 * u) >> 8)).clamp(0, 255) as u8;
+                let nr0 = screen_u8(dr0, r0) as i32;
+                let ng0 = screen_u8(dg0, g0) as i32;
+                let nb0 = screen_u8(db0, b0) as i32;
+                let nr1 = screen_u8(dr1, r1) as i32;
+                let ng1 = screen_u8(dg1, g1) as i32;
+                let nb1 = screen_u8(db1, b1) as i32;
+                y[yi] = ((77 * nr0 + 150 * ng0 + 29 * nb0) >> 8).clamp(0, 255) as u8;
+                y[yi + 1] = ((77 * nr1 + 150 * ng1 + 29 * nb1) >> 8).clamp(0, 255) as u8;
+                let ar = (nr0 + nr1) >> 1;
+                let ag = (ng0 + ng1) >> 1;
+                let ab = (nb0 + nb1) >> 1;
+                uv[ci] = (((-43 * ar - 85 * ag + 128 * ab) >> 8) + 128).clamp(0, 255) as u8;
+                uv[ci + 1] = (((128 * ar - 107 * ag - 21 * ab) >> 8) + 128).clamp(0, 255) as u8;
+            }
+            x += 2;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

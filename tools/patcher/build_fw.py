@@ -814,9 +814,9 @@ STAGE_PRESETS: dict[str, dict] = {
         "mn103_slot": -1,
         "mn103_stage4a_sd_loader": True,
         "mn103_stage4b_osd_hook": True,
-        "mn103_stage5_still_hook": False,
+        "mn103_stage5_still_hook": True,
         "mn103_stage6_input_hook": True,
-        "description": "Stage 6: Full interactive GM-STORM1 shell (Q.MENU button/dial hook 0x4014e707/1a -> 0x40830d00 + live 16-bit ARGB4444 UI + live ISP LUT re-bake)",
+        "description": "Stage 6: Full interactive GM-STORM1 shell + Stage 5 NV16 full-res still FX/GlitchRack + SD config save + live 60fps hardware ISP LUT",
     },
 }
 

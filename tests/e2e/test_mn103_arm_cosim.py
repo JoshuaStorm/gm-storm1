@@ -1271,6 +1271,64 @@ class TestMn103ArmCosim(unittest.TestCase):
         finally:
             mach.close()
 
+    def test_stage6_ui_save_publishes_storm1_cfg_and_save_request_cosim(self) -> None:
+        """Stage 6 Save button -> ARM encodes 512 B STORM1.CFG at 0x331FEA00 and posts
+        `SV51` to the Stage 6 mailbox word 13 for MN103 Stage 4b SD persistence."""
+        payload_bin = ROOT / "build" / "gm1-payload.bin"
+        if not payload_bin.is_file():
+            self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            self.assertEqual(mach.press_gpio("qmenu")["shell_active"], 1)
+            self.assertEqual(mach.press_gpio("set")["shell_active"], 1)
+            # Editor opens on BaseLut; DpadDown x12 reaches SaveCustomSlot.
+            for _ in range(12):
+                step = mach.press_gpio("down")
+                self.assertEqual(step["shell_active"], 1)
+            self.assertEqual(mach.press_gpio("set")["shell_active"], 1)
+            mbox = struct.unpack("<16I", bytes(mach.mu.mem_read(0x331FECC0, 64)))
+            self.assertEqual(mbox[13], 0x31355653, "ARM must post SV51 save request in mbox word 13")
+            cfg = bytes(mach.mu.mem_read(0x331FEA00, 512))
+            self.assertEqual(cfg[:4], b"STM1")
+            self.assertEqual(
+                struct.unpack_from("<I", cfg, 508)[0],
+                0xFFFFFFFF & __import__("zlib").crc32(cfg[:508]),
+            )
+        finally:
+            mach.close()
+
+    def test_stage4b_save_request_opens_cfg_wb_am33(self) -> None:
+        """MN103 Stage 4b swap gate handles ARM's `SV51` request by calling
+        native_file_open("A:\\STORM1.CFG", "wb") before FS_Write + close."""
+        swap_entry = mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_SWAP_OFF
+        mbox = bytearray(64)
+        struct.pack_into("<I", mbox, 13 * 4, mn103_bridge.MN103_STAGE6_SAVE_REQ_MAGIC)
+        res, d = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {REG_SP: 0x700F0000, REG_PC: swap_entry},
+            {mn103_bridge.MN103_NATIVE_FILE_OPEN: "open_cfg"},
+            mem_writes={mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(mbox)},
+            dumps={"stub": (mn103_bridge.MN103_STAGE4B_OSD_ADDR, 0x400)},
+        )
+        self.assertEqual(res["stop"], "open_cfg")
+        a0 = int(res["registers"][REG_A0], 16)
+        a1 = int(res["registers"][REG_A1], 16)
+        stub_base = mn103_bridge.MN103_STAGE4B_OSD_ADDR
+        stub = d["stub"]
+
+        def cstr(addr: int) -> bytes:
+            off = addr - stub_base
+            self.assertGreaterEqual(off, 0)
+            self.assertLess(off, len(stub))
+            return stub[off : stub.index(0, off)]
+
+        self.assertEqual(cstr(a0), b"A:\\STORM1.CFG")
+        self.assertEqual(cstr(a1), b"wb")
+
     def test_stage6_hud_adjust_hw_non_leaf_return_and_stack_balance_am33(self) -> None:
         """Regression guard for silicon freeze `CRC32=0x896eebb4`:
         `stage6_hud_adjust_hw` is a NON-LEAF AM33-2 function (calls 0x4022ff95 / ISO steppers).

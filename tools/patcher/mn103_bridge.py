@@ -716,6 +716,9 @@ MN103_OSD_SWAP_TARGET = 0x7BD26E17
 MN103_OSD_SWAP_SITE = 0x7BD25FB3     # stock: cd 64 0e f0 44 (`call 0x7bd26e17,[d2,d3,a2,a3],68`)
 MN103_OSD_SWAP_RETURN = 0x7BD25FB8
 MN103_STAGE4B_OSD_DESC = 0xB31FEC40  # 40 B: ["OSD1", output, plane, src, stride, x, y, w, h, style]
+MN103_STAGE6_SAVE_REQ_MAGIC = 0x31355653  # "SV51" at Stage 6 mbox word 13
+MN103_STAGE6_SAVE_ACK_OK = 0x4B4F5653     # "SVOK" at Stage 6 mbox word 14
+MN103_STAGE6_SAVE_ACK_ERR = 0x52455653    # "SVER"
 MN103_SDRAM_CMD_MBOX = 0xB31FF024    # 16 B: [cmd, arg, reply_mn103, req_seq]
 MN103_SDRAM_CMD_REPLY = 0xB31FF010
 IPC_CMD_RENDER_OSD_BUFFER = 9
@@ -765,6 +768,7 @@ def encode_mn103_stage4b_osd_hook(
     buf = bytearray()
     fixups_br8: list[tuple[int, str]] = []
     fixups_call: list[tuple[int, str]] = []
+    fixups_abs32: list[tuple[int, str]] = []
     labels: dict[str, int] = {}
 
     def emit(b: bytes) -> None:
@@ -783,6 +787,11 @@ def encode_mn103_stage4b_osd_hook(
     def emit_call_local(target_label: str, frame_sz: int = 0) -> None:
         fixups_call.append((len(buf), target_label))
         emit(bytes([0xDD, 0, 0, 0, 0, 0, frame_sz]))
+
+    def emit_mov_abs32_a(prefix: bytes, target_label: str) -> None:
+        emit(prefix)
+        fixups_abs32.append((len(buf), target_label))
+        emit(b"\x00\x00\x00\x00")
 
     def emit_entry(idx: int, return_addr: int) -> None:
         skip_lbl = f"skip_avio_{idx}"
@@ -923,6 +932,13 @@ def encode_mn103_stage4b_osd_hook(
         emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # mov 0xB31FECC0, a0
         if mirror_telemetry:
             no_mirror_lbl = f"no_mirror_{name}"
+            # Service Stage 6 UI save request (mbox word 13) from any open shell (Quick Menu/Editor/HUD).
+            emit(b"\xf8\x00\x34")                                     # mov (52,a0), d0 [save_req]
+            emit(b"\xfc\xc8" + struct.pack("<I", MN103_STAGE6_SAVE_REQ_MAGIC))
+            emit_br8(0xC9, "no_save_req")                          # bne no_save_req
+            emit_call_local("save_storm1_cfg", frame_sz=4)          # write A:\STORM1.CFG to SD
+            label("no_save_req")
+            emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))  # restore a0 = mbox
             emit(b"\x70")                                         # mov (a0), d0 [shell_active]
             emit(b"\xa0\x02")                                     # cmp 2, d0 (Live View HUD?)
             emit_br8(0xC9, no_mirror_lbl)                          # bne no_mirror
@@ -956,6 +972,54 @@ def encode_mn103_stage4b_osd_hook(
     label("mirror_hud_telemetry")
     _emit_mirror_hud_telemetry(emit)
     emit(b"\xdf\x00\x00")                                       # ret [], 0
+
+    # SD writer for STORM1_CFG.BIN (save request from Stage 6 UI via mbox word 13 -> ack word 14).
+    label("save_storm1_cfg")
+    emit(b"\xfa\xfe" + struct.pack("<h", -32))                    # add -32, sp (locals for FS_Write)
+    emit_mov_abs32_a(b"\xfc\xdc", "str_cfg_path")
+    emit_mov_abs32_a(b"\xfc\xdd", "str_wb")
+    emit(_call_rel32(pc(), MN103_NATIVE_FILE_OPEN, 0xC0, 32))
+    emit(b"\xf1\xd3")                                             # mov a0, d3 (handle)
+    emit(b"\xaf\x00")                                             # cmp 0, d3
+    emit_br8(0xC8, "save_fail")                                    # beq save_fail (handle == 0)
+    emit(b"\x3c\xfa\xd0" + struct.pack("<h", 24))                # a0 = sp + 24 (&written)
+    emit(b"\x43\x04")                                             # mov a0, (4, sp)
+    emit(b"\x00\x42\x08")                                         # clr d0; mov d0, (8, sp)
+    emit(b"\xf1\xec")                                             # mov d3, a0 (handle)
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4A_CFG_BUF))  # mov 0xB31FEA00, a1 (src)
+    emit(b"\x2c\x00\x02\x04")                                    # mov 512, d0; clr d1
+    emit(_call_rel32(pc(), MN103_NATIVE_FS_WRITE, 0xA0, 84))
+    emit(b"\xf1\xec")                                             # mov d3, a0
+    emit(_call_rel32(pc(), MN103_NATIVE_FILE_CLOSE, 0x80, 8))
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))
+    emit(b"\x00")                                                 # clr d0
+    emit(b"\xf8\x10\x34")                                        # mov d0,(52,a0) [save_req=0]
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_STAGE6_SAVE_ACK_OK))
+    emit(b"\xf8\x10\x38")                                        # mov d0,(56,a0) [ack=SVOK]
+    emit_br8(0xCA, "save_done")
+    label("save_fail")
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_STAGE6_INPUT_MBOX))
+    emit(b"\x00\xf8\x10\x34")                                    # clr d0; mov d0,(52,a0)
+    emit(b"\xfc\xcc" + struct.pack("<I", MN103_STAGE6_SAVE_ACK_ERR))
+    emit(b"\xf8\x10\x38")                                        # mov d0,(56,a0) [ack=SVER]
+    label("save_done")
+    emit(b"\xfa\xfe" + struct.pack("<h", 32))                     # add 32, sp
+    emit(b"\xdf\x00\x04")                                       # ret [], 4
+
+    # 8.3 string table for persistent STORM1.CFG writes
+    while len(buf) & 3:
+        emit(b"\x00")
+    label("str_cfg_path")
+    emit(b"A:\\STORM1.CFG\x00")
+    while len(buf) & 3:
+        emit(b"\x00")
+    label("str_wb")
+    emit(b"wb\x00")
+    while len(buf) & 3:
+        emit(b"\x00")
+
+    for off, target_label in fixups_abs32:
+        struct.pack_into("<I", buf, off, base_addr + labels[target_label])
 
     for off, target_label in fixups_br8:
         disp = labels[target_label] - off
@@ -1077,6 +1141,12 @@ def encode_mn103_stage5_still_hook(
     for field_off in (36, 28, 52, 56, 16):
         emit(bytes([0xF8, 0x00, field_off]))                       # mov (field_off, a0), d0
         emit(b"\x61\x21\x04")                                      # mov d0, (a1); add 4, a1
+    # 3b. Copy NV16 UV plane pointer (+40) & UV stride (+28) into free words 12/13
+    emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 48))
+    emit(b"\xf8\x00\x28")                                          # mov (40,a0), d0 [src_uv]
+    emit(b"\x61\x21\x04")
+    emit(b"\xf8\x00\x1c")                                          # mov (28,a0), d0 [uv_stride]
+    emit(b"\x61")
     # 4. Publish "YC51" magic LAST at 0xB31FEC80 (release-order!)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC))
     emit(b"\xfc\xcc" + struct.pack("<I", STAGE5_STILL_MAGIC))      # mov "YC51", d0

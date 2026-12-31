@@ -1426,25 +1426,6 @@ unsafe fn process_frame(
         stages |= 1 << 11;
     }
     // 3. Retro hardware dithering (auto-detected from recipe name)
-    let retro = if slot.lut_name.as_str() == "MAC_1984_1BIT" {
-        RetroDitherMode::Mac1984Atkinson
-    } else if slot.lut_name.as_str() == "GAMEBOY_1998" {
-        RetroDitherMode::GameBoy1998
-    } else {
-        RetroDitherMode::Off
-    };
-    if retro != RetroDitherMode::Off {
-        apply_retro_dither_yuyv(buf, width, height, retro);
-        stages |= 1 << 3;
-    }
-
-    // 4. Isolated spatial Neural Look (when enabled)
-    if params.neural_look != NeuralLookMode::Off {
-        apply_neural_look_yuyv(buf, width, height, params.neural_look);
-        stages |= 1 << 4;
-    }
-
-    // 5. Film grain (calibrated texture takes precedence over legacy grain; modulated by Virtual Darkroom dev)
     if ext.grain_texture_strength != GrainStrength::Off {
         gm1_lut::grain_textures::apply_grain_texture_yuyv(
             buf,
@@ -2227,6 +2208,13 @@ const IPC_INVALID: u32 = u32::MAX;
 /// strictly on its own 64 B cache line disjoint from Stage 4b (`0x331F_EC40`) and Stage 5 (`0x331F_EC80`):
 /// `[shell_active: u32, key_code: u32, key_seq: u32, swallow_scratch: u32]`.
 pub const STAGE6_INPUT_MBOX_ARM_BASE: u32 = 0x331F_ECC0;
+/// Stage 6 mbox word 13/14 handshake for in-UI `A:\STORM1.CFG` persistence.
+#[cfg(target_os = "none")]
+const STAGE6_SAVE_REQ_MAGIC: u32 = 0x3135_5653; // "SV51"
+#[cfg(target_os = "none")]
+const STAGE6_SAVE_ACK_OK: u32 = 0x4B4F_5653; // "SVOK"
+#[cfg(target_os = "none")]
+const STAGE6_SAVE_ACK_ERR: u32 = 0x5245_5653; // "SVER"
 /// Dedicated 512-byte Stage 4a `STORM1_CFG.BIN` staging buffer strictly above the 6-recipe bank
 /// (`0x331F_B000..0x331F_E600`) and strictly below the IPC mailbox (`0x331F_F000..0x3320_0000`).
 pub const STAGE4A_CFG_ARM_BASE: u32 = 0x331F_EA00;
@@ -2361,6 +2349,159 @@ pub const STAGE5_STILL_DESC_ARM_BASE: u32 = 0x331F_EC80;
 #[cfg(target_os = "none")]
 const STAGE5_STILL_DESC_MAGIC: u32 = 0x5943_3531; // "YC51"
 
+#[cfg(target_os = "none")]
+unsafe fn invalidate_range_chunks(mut addr: u32, mut len: u32) {
+    while len > 0 {
+        let chunk = len.min(1 << 20);
+        invalidate_l1_l2_sdram(addr, chunk);
+        addr = addr.wrapping_add(chunk);
+        len -= chunk;
+    }
+}
+
+#[cfg(target_os = "none")]
+unsafe fn flush_range_chunks(mut addr: u32, mut len: u32) {
+    while len > 0 {
+        let chunk = len.min(1 << 20);
+        flush_l1_l2_sdram(addr, chunk);
+        addr = addr.wrapping_add(chunk);
+        len -= chunk;
+    }
+}
+
+/// Full-resolution NV16 still effect pipeline (Y plane + interleaved UV plane).
+/// Hardware ISP already applied the active Photo Style `9x9x9` color LUT before JPEG unpack.
+#[cfg(target_os = "none")]
+unsafe fn stage5_apply_nv16_pipeline(
+    y_arm: u32,
+    uv_arm: u32,
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    seed: u32,
+) -> u32 {
+    let rt = runtime_mut();
+    let slot = *rt.ui.active_slot();
+    let params = slot.params;
+    let ext = *rt.ui.ext();
+    let y_len = (y_stride.saturating_mul(height)) as u32;
+    let uv_len = (uv_stride.saturating_mul(height)) as u32;
+    invalidate_range_chunks(y_arm, y_len);
+    invalidate_range_chunks(uv_arm, uv_len);
+    let y_base = y_arm as usize as *mut u8;
+    let uv_base = uv_arm as usize as *mut u8;
+    let mut y = core::slice::from_raw_parts_mut(y_base, y_len as usize);
+    let mut uv = core::slice::from_raw_parts_mut(uv_base, uv_len as usize);
+    let mut stages = 0u32;
+
+    if params.halation != HalationMode::Off {
+        gm1_lut::halation::apply_halation_nv16_tuned(
+            &mut y,
+            &mut uv,
+            y_stride,
+            uv_stride,
+            width,
+            height,
+            params.halation,
+            gm1_lut::HalationTuning::from_studio(&rt.ui.studio().0),
+        );
+        stages |= 1 << 0;
+    }
+    if ext.diffusion_grade != gm1_lut::diffusion::DiffusionGrade::Off {
+        gm1_lut::diffusion::apply_diffusion_nv16(
+            &mut y,
+            &mut uv,
+            y_stride,
+            uv_stride,
+            width,
+            height,
+            ext.diffusion_profile,
+            ext.diffusion_grade,
+        );
+        stages |= 1 << 16;
+    }
+    if ext.lens_profile != gm1_lut::lens::LensProfile::Off {
+        gm1_lut::lens::apply_lens_profile_nv16(
+            &mut y,
+            &mut uv,
+            y_stride,
+            uv_stride,
+            width,
+            height,
+            ext.lens_config(rt.ui.exposure.aperture_tenths),
+        );
+        stages |= 1 << 17;
+    }
+    if ext.grain_texture_strength != GrainStrength::Off {
+        let cfg = ext.grain_texture_config_with_dev(
+            gm1_lut::motion_seed(&rt.ui.studio().0, seed),
+            rt.ui.exposure.iso,
+        );
+        gm1_lut::grain_textures::apply_grain_texture_nv16(
+            &mut y, &mut uv, y_stride, uv_stride, width, height, cfg,
+        );
+        stages |= 1 << 5;
+    } else if params.grain_strength != GrainStrength::Off {
+        gm1_lut::grain::apply_grain_nv16(
+            &mut y,
+            &mut uv,
+            y_stride,
+            uv_stride,
+            width,
+            height,
+            GrainConfig {
+                algo: params.grain_algo,
+                strength: params.grain_strength,
+                size: params.grain_size,
+                seed: gm1_lut::motion_seed(&rt.ui.studio().0, seed),
+            },
+        );
+        stages |= 1 << 5;
+    }
+    if params.light_leak != LightLeakMode::Off {
+        gm1_lut::light_leak::apply_light_leak_nv16(
+            &mut y,
+            &mut uv,
+            y_stride,
+            uv_stride,
+            width,
+            height,
+            params.light_leak,
+            seed,
+        );
+        stages |= 1 << 6;
+    }
+    if params.glitch_rack.is_active() {
+        gm1_lut::nv16::apply_glitch_rack_nv16(
+            &mut y,
+            &mut uv,
+            y_stride,
+            uv_stride,
+            width,
+            height,
+            params.glitch_rack,
+        );
+        stages |= 1 << 7;
+    }
+    if params.date_stamp != DateStampMode::Off {
+        gm1_lut::date_stamp::apply_date_stamp_nv16(
+            &mut y,
+            &mut uv,
+            y_stride,
+            uv_stride,
+            width,
+            height,
+            params.date_stamp,
+            rt.rtc_date,
+        );
+        stages |= 1 << 8;
+    }
+    flush_range_chunks(y_arm, y_len);
+    flush_range_chunks(uv_arm, uv_len);
+    stages
+}
+
 /// Applies organic midtone-weighted 35mm luma film grain and a crisp bottom-right `'26 12 28`
 /// film date stamp directly in-place onto Panasonic's full-res 8-bit luma `Y` plane before
 /// hardware JPEG compression (`0x7bd554ca` -> `0x7bd2eb49`).
@@ -2376,7 +2517,10 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
     let y_stride = core::ptr::read_volatile(d.add(2)) as usize;
     let width = core::ptr::read_volatile(d.add(3)) as usize;
     let height = core::ptr::read_volatile(d.add(4)) as usize;
+    let format = core::ptr::read_volatile(d.add(5));
     let photo_style = core::ptr::read_volatile(d.add(6));
+    let src_uv = core::ptr::read_volatile(d.add(12));
+    let uv_stride = core::ptr::read_volatile(d.add(13)) as usize;
 
     let finish = |status: u32| {
         core::ptr::write_volatile(d, 0);
@@ -2410,6 +2554,27 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
     let rt = runtime_mut();
     rt.shot_counter = rt.shot_counter.wrapping_add(1);
     let seed = rt.shot_counter.wrapping_mul(0x9E37_79B9) ^ (photo_style << 16);
+
+    // Full NV16 still pipeline when the Job descriptor carries a valid UV plane
+    // (format 57 = NV16 semi-planar 4:2:2). Otherwise keep the safe luma-only fallback.
+    if format == 57 && src_uv != 0 && uv_stride >= width && uv_stride <= 8192 && (src_uv & 1) == 0 {
+        if let Some(uv_arm) = translate_osd_fb_addr(src_uv) {
+            let Some(uv_total) = uv_stride.checked_mul(height) else {
+                return finish(3);
+            };
+            let y_total = match y_stride.checked_mul(height) {
+                Some(n) => n,
+                None => return finish(3),
+            };
+            if (uv_arm as u64) + (uv_total as u64) <= 0x4000_0000
+                && (y_arm as u64) + (y_total as u64) <= 0x4000_0000
+                && disjoint(y_arm as usize, y_total, uv_arm as usize, uv_total)
+            {
+                stage5_apply_nv16_pipeline(y_arm, uv_arm, y_stride, uv_stride, width, height, seed);
+                return finish(0);
+            }
+        }
+    }
 
     let y_base = y_arm as usize as *mut u8;
 
@@ -2591,6 +2756,18 @@ unsafe fn stage6_commit_isp_bank(rt: &mut FirmwareRuntime, target_bank: usize, s
     );
 }
 
+#[cfg(target_os = "none")]
+unsafe fn stage6_request_config_save(rt: &mut FirmwareRuntime) {
+    let encoded = rt.ui.config.encode();
+    let dst = STAGE4A_CFG_ARM_ADDR as usize as *mut u8;
+    core::ptr::copy_nonoverlapping(encoded.as_ptr(), dst, STORM_CFG_BYTES);
+    flush_l1_l2_sdram(STAGE4A_CFG_ARM_ADDR, STORM_CFG_BYTES as u32);
+    let mbox = STAGE6_INPUT_MBOX_ARM_BASE as *mut u32;
+    core::ptr::write_volatile(mbox.add(13), STAGE6_SAVE_REQ_MAGIC);
+    flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
+    rt.ui.status_toast = gm1_ui_core::FixedName::new("SAVE REQUESTED");
+}
+
 /// Stage 6 interactive shell step: consumes physical button/dial events from MN103's Stage 6
 /// input mailbox (`0x331F_ECC0`), drives `UiController`, live-rebakes the active `9×9×9` GM1
 /// hardware ISP LUT bank (`< 0.05 ms` cached / debounced), and renders `MinimalHighContrastTheme`
@@ -2603,11 +2780,20 @@ unsafe fn stage6_poll_step() -> u32 {
     let shell_active = core::ptr::read_volatile(mbox);
     let key_code = core::ptr::read_volatile(mbox.add(1));
     let key_seq = core::ptr::read_volatile(mbox.add(2));
+    let save_ack = core::ptr::read_volatile(mbox.add(14));
 
     let Some(_lease) = RuntimeLease::acquire() else {
         return BUSY;
     };
     let rt = runtime_mut();
+    let mut save_ack_changed = false;
+    if save_ack == STAGE6_SAVE_ACK_OK || save_ack == STAGE6_SAVE_ACK_ERR {
+        let ok = save_ack == STAGE6_SAVE_ACK_OK;
+        rt.ui.mark_save_result(rt.ui.config.active_slot, ok);
+        core::ptr::write_volatile(mbox.add(14), 0);
+        flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
+        save_ack_changed = true;
+    }
 
     if shell_active == 0 {
         // Pass-through hardware key-code probe (`--key-probe` writes "PROB" at mbox[11]):
@@ -2832,7 +3018,8 @@ unsafe fn stage6_poll_step() -> u32 {
             }
             rt.ui.exposure.ev_thirds = ev;
         }
-        let hud_needs_draw = full_clear || exposure_changed || level_changed || hud_key_handled;
+        let hud_needs_draw =
+            full_clear || exposure_changed || level_changed || hud_key_handled || save_ack_changed;
         rt.stage6_hud_mode = true;
         rt.stage6_was_open = false;
         if hud_needs_draw {
@@ -2967,6 +3154,9 @@ unsafe fn stage6_poll_step() -> u32 {
                 };
                 if let Some(event) = ev {
                     let eff = rt.ui.handle_event(event);
+                    if matches!(eff, UiSideEffect::SaveCustomLutAndConfig { .. }) {
+                        stage6_request_config_save(rt);
+                    }
                     if rt.ui.active_screen == ActiveScreen::LiveViewHud {
                         if rt.stage6_pending_bake_ticks > 0 {
                             rt.stage6_pending_bake_ticks = 0;
@@ -3025,6 +3215,9 @@ unsafe fn stage6_poll_step() -> u32 {
     }
 
     rt.stage6_redraw_tick = rt.stage6_redraw_tick.wrapping_add(1);
+    if save_ack_changed {
+        need_render = true;
+    }
 
     if need_render {
         let fb_ptr = fb_arm as usize as *mut u8;

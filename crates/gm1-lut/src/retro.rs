@@ -260,6 +260,135 @@ fn apply_gameboy_yuyv(yuyv: &mut [u8], width: usize, height: usize) {
     }
 }
 
+/// Applies retro hardware dithering in-place to an NV16 frame.
+pub fn apply_retro_dither_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    mode: RetroDitherMode,
+) {
+    if mode == RetroDitherMode::Off
+        || width < 2
+        || height < 2
+        || !width.is_multiple_of(2)
+        || y_stride < width
+        || uv_stride < width
+        || y.len() < y_stride * height
+        || uv.len() < uv_stride * height
+    {
+        return;
+    }
+    match mode {
+        RetroDitherMode::Off => {}
+        RetroDitherMode::Mac1984Atkinson => {
+            apply_atkinson_nv16(y, uv, y_stride, uv_stride, width, height)
+        }
+        RetroDitherMode::GameBoy1998 => {
+            apply_gameboy_nv16(y, uv, y_stride, uv_stride, width, height)
+        }
+    }
+}
+
+fn apply_atkinson_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    width: usize,
+    height: usize,
+) {
+    let w = width.min(MAX_DITHER_W) & !1;
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    let ring = unsafe { lease.view::<[[i16; MAX_DITHER_W]; 3]>() };
+    for row in ring.iter_mut() {
+        row[..w].fill(0);
+    }
+    for row in 0..height {
+        let r0 = row % 3;
+        let r1 = (row + 1) % 3;
+        let r2 = (row + 2) % 3;
+        ring[r2][..w].fill(0);
+        for x in 0..w {
+            let yi = row * ys + x;
+            let lum = y[yi] as i32 + (ring[r0][x] as i32 >> 4);
+            let on = lum >= 122;
+            let new_v = if on { 255i32 } else { 0i32 };
+            let q = ((lum - new_v) * 2) as i16;
+            y[yi] = if on { 238 } else { 22 };
+            if x & 1 == 0 {
+                let ci = row * cs + x;
+                uv[ci] = 128;
+                uv[ci + 1] = 128;
+            }
+            if x + 1 < w {
+                ring[r0][x + 1] = ring[r0][x + 1].saturating_add(q);
+                ring[r1][x + 1] = ring[r1][x + 1].saturating_add(q);
+            }
+            if x + 2 < w {
+                ring[r0][x + 2] = ring[r0][x + 2].saturating_add(q);
+            }
+            if x > 0 {
+                ring[r1][x - 1] = ring[r1][x - 1].saturating_add(q);
+            }
+            ring[r1][x] = ring[r1][x].saturating_add(q);
+            ring[r2][x] = ring[r2][x].saturating_add(q);
+        }
+    }
+}
+
+fn apply_gameboy_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    width: usize,
+    height: usize,
+) {
+    let block = ((width / 240).clamp(2, 12) + 1) & !1;
+    let block = block.max(2);
+    let mut row0 = 0usize;
+    while row0 < height {
+        let bh = block.min(height - row0);
+        let mut x0 = 0usize;
+        while x0 < width {
+            let bw = block.min(width - x0);
+            let mut sum = 0u32;
+            let mut cnt = 0u32;
+            for dy in 0..bh {
+                let row = row0 + dy;
+                for dx in 0..bw.min(width - x0) {
+                    sum += y[row * ys + x0 + dx] as u32;
+                    cnt += 1;
+                }
+            }
+            let lum = (sum / cnt.max(1)) as i32;
+            let threshold = (BAYER4[(row0 / block) & 3][(x0 / block) & 3] - 8) * 5;
+            let q = (((lum + threshold).clamp(0, 255) * 3 + 127) / 255).clamp(0, 3) as usize;
+            let col = GB_PALETTE_YUV[q];
+            for dy in 0..bh {
+                let row = row0 + dy;
+                let mut dx = 0usize;
+                while dx + 1 < bw && x0 + dx + 1 < width {
+                    let yi = row * ys + x0 + dx;
+                    let ci = row * cs + x0 + dx;
+                    y[yi] = col[0];
+                    y[yi + 1] = col[0];
+                    uv[ci] = col[1];
+                    uv[ci + 1] = col[2];
+                    dx += 2;
+                }
+            }
+            x0 += block;
+        }
+        row0 += block;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;

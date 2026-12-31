@@ -282,6 +282,63 @@ pub fn apply_lens_profile_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg
     }
 }
 
+/// Applies an optical `LensConfig` in-place on an NV16 frame.
+pub fn apply_lens_profile_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    cfg: LensConfig,
+) {
+    if cfg.profile == LensProfile::Off
+        || cfg.strength_pct == 0
+        || width < 4
+        || height < 4
+        || !width.is_multiple_of(2)
+        || width > 8192
+        || y_stride < width
+        || uv_stride < width
+        || y.len() < y_stride * height
+        || uv.len() < uv_stride * height
+    {
+        return;
+    }
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    let spec = lens_spec(cfg.profile);
+    let scale_q8 = aperture_scale_q8(cfg.aperture_f10, cfg.strength_pct);
+    #[repr(C)]
+    struct DualRow {
+        src: [[u8; 3]; 8192],
+        dst: [[u8; 3]; 8192],
+    }
+    let sc = unsafe { lease.view::<DualRow>() };
+    for row in 0..height {
+        let yr = &y[row * y_stride..row * y_stride + width];
+        let cr = &uv[row * uv_stride..row * uv_stride + width];
+        for p in 0..width / 2 {
+            let x = p * 2;
+            sc.src[x] = yuv_to_rgb_u8(yr[x], cr[x], cr[x + 1]).into();
+            sc.src[x + 1] = yuv_to_rgb_u8(yr[x + 1], cr[x], cr[x + 1]).into();
+        }
+        process_row(&sc.src, &mut sc.dst, row, width, height, &spec, scale_q8);
+        let yr = &mut y[row * y_stride..row * y_stride + width];
+        let cr = &mut uv[row * uv_stride..row * uv_stride + width];
+        for p in 0..width / 2 {
+            let x = p * 2;
+            let (y0, u0, v0) = rgb_to_yuv_u8(sc.dst[x][0], sc.dst[x][1], sc.dst[x][2]);
+            let (y1, u1, v1) = rgb_to_yuv_u8(sc.dst[x + 1][0], sc.dst[x + 1][1], sc.dst[x + 1][2]);
+            yr[x] = y0;
+            yr[x + 1] = y1;
+            cr[x] = u0.midpoint(u1);
+            cr[x + 1] = v0.midpoint(v1);
+        }
+    }
+}
+
 /// Three common still aspect ratios (Phase 23 scope: 4:3, 3:2, 1:1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]

@@ -630,6 +630,91 @@ pub fn apply_neural_look_yuyv(yuyv: &mut [u8], width: usize, height: usize, mode
     }
 }
 
+/// Applies the selected HDRnet `int8` spatial neural look in-place to an NV16 frame.
+pub fn apply_neural_look_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    mode: NeuralLookMode,
+) {
+    if mode == NeuralLookMode::Off
+        || width < 4
+        || height < 4
+        || !width.is_multiple_of(2)
+        || y_stride < width
+        || uv_stride < width
+        || y.len() < y_stride * height
+        || uv.len() < uv_stride * height
+    {
+        return;
+    }
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    let scratch = unsafe { lease.view::<NeuralScratch>() };
+    for gy in 0..GH {
+        let row = (gy * (height - 1)) / (GH - 1);
+        for gx in 0..GW {
+            let sx = ((gx * (width - 1)) / (GW - 1)) & !1;
+            let yi = row * y_stride + sx;
+            let ci = row * uv_stride + sx;
+            let yv = y[yi] as i32;
+            let u = uv[ci] as i32 - 128;
+            let v = uv[ci + 1] as i32 - 128;
+            scratch.grid_rgb[gy * GW + gx] = [
+                (yv + ((359 * v + 128) >> 8)).clamp(0, 255) as u8,
+                (yv - ((88 * u + 183 * v + 128) >> 8)).clamp(0, 255) as u8,
+                (yv + ((454 * u + 128) >> 8)).clamp(0, 255) as u8,
+            ];
+        }
+    }
+    evaluate_grid_coeffs(scratch, mode);
+    let pairs = width / 2;
+    let x_step_q16 = (((GW - 1) as u32) << 16) / (pairs - 1).max(1) as u32;
+    let y_step_q16 = (((GH - 1) as u32) << 16) / (height - 1).max(1) as u32;
+    let mut fy_q16 = 0u32;
+    for row in 0..height {
+        let gy = ((fy_q16 >> 16) as usize).min(GH - 1);
+        fy_q16 = fy_q16.wrapping_add(y_step_q16);
+        let row_c = gy * GW;
+        let mut fx_q16 = 0u32;
+        for p in 0..pairs {
+            let gx = ((fx_q16 >> 16) as usize).min(GW - 1);
+            fx_q16 = fx_q16.wrapping_add(x_step_q16);
+            let c = &scratch.coeffs[row_c + gx];
+            let yi = row * y_stride + p * 2;
+            let ci = row * uv_stride + p * 2;
+            let u = uv[ci] as i32 - 128;
+            let v = uv[ci + 1] as i32 - 128;
+            let rv = (359 * v + 128) >> 8;
+            let guv = (88 * u + 183 * v + 128) >> 8;
+            let bu = (454 * u + 128) >> 8;
+            let mut out_u = 0i32;
+            let mut out_v = 0i32;
+            for k in 0..2 {
+                let yy = y[yi + k] as i32;
+                let r = (yy + rv).clamp(0, 255);
+                let g = (yy - guv).clamp(0, 255);
+                let b = (yy + bu).clamp(0, 255);
+                let nr = (((c[0] * r + c[1] * g + c[2] * b + 512) >> 10) + ((c[9] * 255) >> 10))
+                    .clamp(0, 255);
+                let ng = (((c[3] * r + c[4] * g + c[5] * b + 512) >> 10) + ((c[10] * 255) >> 10))
+                    .clamp(0, 255);
+                let nb = (((c[6] * r + c[7] * g + c[8] * b + 512) >> 10) + ((c[11] * 255) >> 10))
+                    .clamp(0, 255);
+                y[yi + k] = ((77 * nr + 150 * ng + 29 * nb + 128) >> 8).clamp(0, 255) as u8;
+                out_u += (((-43 * nr - 85 * ng + 128 * nb + 128) >> 8) + 128).clamp(0, 255);
+                out_v += (((128 * nr - 107 * ng - 21 * nb + 128) >> 8) + 128).clamp(0, 255);
+            }
+            uv[ci] = (out_u >> 1) as u8;
+            uv[ci + 1] = (out_v >> 1) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;

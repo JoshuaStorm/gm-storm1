@@ -443,14 +443,16 @@ class TestFirmwarePatcher(unittest.TestCase):
         self.assertLessEqual(len(code), mn103_bridge.MN103_STAGE4B_OSD_MAX)
         self.assertIn("4b", build_fw.STAGE_PRESETS)
 
-        # 1. If official GNU binutils-2.42 AM33-2 decoder is built, verify EVERY instruction!
+        # 1. If official GNU binutils-2.42 AM33-2 decoder is built, verify EVERY executable instruction!
         mn103_dis = ROOT / "build" / "toolchain" / "mn10300" / "mn103-dis"
+        data_off = code.index(b"A:\\STORM1.CFG")
+        self.assertEqual(code[data_off - 1 : data_off], b"\x00")
         if mn103_dis.is_file():
             with tempfile.NamedTemporaryFile(suffix=".bin") as tf:
-                tf.write(code)
+                tf.write(code[:data_off])
                 tf.flush()
                 dis_out = subprocess.check_output(
-                    [str(mn103_dis), tf.name, hex(base), hex(base), hex(base + len(code)), "am33-2"],
+                    [str(mn103_dis), tf.name, hex(base), hex(base), hex(base + data_off), "am33-2"],
                     text=True,
                 )
             for required in (

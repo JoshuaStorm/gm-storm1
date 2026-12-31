@@ -818,26 +818,36 @@ fn build_host_tiles(algo: GrainAlgorithm, size: GrainSize, seed: u32) -> HostGra
         chroma_v: [[0; MAX_TILE_LEN]; 2],
     };
     let mut sc = GrainTileScratch::zeroed();
-    build_grain_tile_into(37, algo, size, seed ^ LUMA_SALTS[0], &mut sc);
+    fill_host_tiles_into(&mut out, &mut sc, algo, size, seed);
+    out
+}
+
+fn fill_host_tiles_into(
+    out: &mut HostGrainTiles,
+    sc: &mut GrainTileScratch,
+    algo: GrainAlgorithm,
+    size: GrainSize,
+    seed: u32,
+) {
+    build_grain_tile_into(37, algo, size, seed ^ LUMA_SALTS[0], sc);
     out.luma[0][..LUMA_LENS[0]].copy_from_slice(&sc.out[..LUMA_LENS[0]]);
-    build_grain_tile_into(47, algo, size, seed ^ LUMA_SALTS[1], &mut sc);
+    build_grain_tile_into(47, algo, size, seed ^ LUMA_SALTS[1], sc);
     out.luma[1][..LUMA_LENS[1]].copy_from_slice(&sc.out[..LUMA_LENS[1]]);
-    build_grain_tile_into(53, algo, size, seed ^ LUMA_SALTS[2], &mut sc);
+    build_grain_tile_into(53, algo, size, seed ^ LUMA_SALTS[2], sc);
     out.luma[2][..LUMA_LENS[2]].copy_from_slice(&sc.out[..LUMA_LENS[2]]);
-    build_grain_tile_into(61, algo, size, seed ^ LUMA_SALTS[3], &mut sc);
+    build_grain_tile_into(61, algo, size, seed ^ LUMA_SALTS[3], sc);
     out.luma[3][..LUMA_LENS[3]].copy_from_slice(&sc.out[..LUMA_LENS[3]]);
     if uses_chroma_tiles(algo) {
         let (u_passes, v_passes) = chroma_blur_passes(algo);
-        build_dye_chroma_into(41, size, u_passes, seed ^ CHROMA_U_SALTS[0], &mut sc);
+        build_dye_chroma_into(41, size, u_passes, seed ^ CHROMA_U_SALTS[0], sc);
         out.chroma_u[0][..CHROMA_U_LENS[0]].copy_from_slice(&sc.out[..CHROMA_U_LENS[0]]);
-        build_dye_chroma_into(59, size, u_passes, seed ^ CHROMA_U_SALTS[1], &mut sc);
+        build_dye_chroma_into(59, size, u_passes, seed ^ CHROMA_U_SALTS[1], sc);
         out.chroma_u[1][..CHROMA_U_LENS[1]].copy_from_slice(&sc.out[..CHROMA_U_LENS[1]]);
-        build_dye_chroma_into(43, size, v_passes, seed ^ CHROMA_V_SALTS[0], &mut sc);
+        build_dye_chroma_into(43, size, v_passes, seed ^ CHROMA_V_SALTS[0], sc);
         out.chroma_v[0][..CHROMA_V_LENS[0]].copy_from_slice(&sc.out[..CHROMA_V_LENS[0]]);
-        build_dye_chroma_into(61, size, v_passes, seed ^ CHROMA_V_SALTS[1], &mut sc);
+        build_dye_chroma_into(61, size, v_passes, seed ^ CHROMA_V_SALTS[1], sc);
         out.chroma_v[1][..CHROMA_V_LENS[1]].copy_from_slice(&sc.out[..CHROMA_V_LENS[1]]);
     }
-    out
 }
 
 /// The curve used by `HalideCoprime`, `ColorDyeCloud`, `PoissonBoolean`, and `TripackCmy`
@@ -2046,6 +2056,122 @@ pub fn apply_grain_yuyv(yuyv: &mut [u8], width: usize, height: usize, cfg: Grain
     #[cfg(not(all(target_arch = "arm", target_os = "none")))]
     {
         apply_grain_yuyv_host(yuyv, width, height, cfg, amp_luma);
+    }
+}
+
+#[repr(C)]
+struct Nv16GrainScratch {
+    tiles: HostGrainTiles,
+    build: GrainTileScratch,
+}
+const _: () = assert!(core::mem::size_of::<Nv16GrainScratch>() <= crate::scratch::BYTES);
+
+/// Applies film grain in-place to an NV16 frame (`Y` plane + interleaved `UV` plane).
+pub fn apply_grain_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    cfg: GrainConfig,
+) {
+    let amp = cfg.strength.amplitude();
+    if cfg.algo == GrainAlgorithm::Off
+        || amp == 0
+        || width < 2
+        || height == 0
+        || !width.is_multiple_of(2)
+        || y_stride < width
+        || uv_stride < width
+        || y.len() < y_stride * height
+        || uv.len() < uv_stride * height
+    {
+        return;
+    }
+    let amp_luma = quad_amplitude(cfg.algo, amp);
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: all fields are padding-free integer arrays initialized before reading.
+    let holder = unsafe { lease.view::<Nv16GrainScratch>() };
+    fill_host_tiles_into(
+        &mut holder.tiles,
+        &mut holder.build,
+        cfg.algo,
+        cfg.size,
+        cfg.seed,
+    );
+    let tiles = &holder.tiles;
+    let asym = uses_asymmetric_curve(cfg.algo);
+    let scale_y = if cfg.algo == GrainAlgorithm::FujiXTrans {
+        build_fuji_plateau_lut(amp_luma)
+    } else if asym {
+        build_asymmetric_film_lut(amp_luma)
+    } else {
+        build_luma_scale_lut(amp_luma)
+    };
+    let is_dye = uses_chroma_tiles(cfg.algo);
+    let amp_chroma = ((cfg.strength.amplitude().max(8) >> 2) * 11) >> 3;
+    let scale_c = build_asymmetric_film_lut(amp_chroma.max(2));
+    let pairs = width / 2;
+    for row in 0..height {
+        let r0 = &tiles.luma[0][(row % LUMA_DIMS[0]) * LUMA_DIMS[0]..][..LUMA_DIMS[0]];
+        let r1 = &tiles.luma[1][(row % LUMA_DIMS[1]) * LUMA_DIMS[1]..][..LUMA_DIMS[1]];
+        let r2 = &tiles.luma[2][(row % LUMA_DIMS[2]) * LUMA_DIMS[2]..][..LUMA_DIMS[2]];
+        let r3 = &tiles.luma[3][(row % LUMA_DIMS[3]) * LUMA_DIMS[3]..][..LUMA_DIMS[3]];
+        let ru0 =
+            &tiles.chroma_u[0][(row % CHROMA_U_DIMS[0]) * CHROMA_U_DIMS[0]..][..CHROMA_U_DIMS[0]];
+        let ru1 =
+            &tiles.chroma_u[1][(row % CHROMA_U_DIMS[1]) * CHROMA_U_DIMS[1]..][..CHROMA_U_DIMS[1]];
+        let rv0 =
+            &tiles.chroma_v[0][(row % CHROMA_V_DIMS[0]) * CHROMA_V_DIMS[0]..][..CHROMA_V_DIMS[0]];
+        let rv1 =
+            &tiles.chroma_v[1][(row % CHROMA_V_DIMS[1]) * CHROMA_V_DIMS[1]..][..CHROMA_V_DIMS[1]];
+        let mut tx0 = 0usize;
+        let mut tx1 = 0usize;
+        let mut tx2 = 0usize;
+        let mut tx3 = 0usize;
+        let mut txu0 = 0usize;
+        let mut txu1 = 0usize;
+        let mut txv0 = 0usize;
+        let mut txv1 = 0usize;
+        for p in 0..pairs {
+            let yi = row * y_stride + p * 2;
+            let ci = row * uv_stride + p * 2;
+            let y0 = y[yi];
+            let y1 = y[yi + 1];
+            let g0 = quad_avg(
+                r0[tx0] as i32,
+                r1[tx1] as i32,
+                r2[tx2] as i32,
+                r3[tx3] as i32,
+            );
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+            let g1 = quad_avg(
+                r0[tx0] as i32,
+                r1[tx1] as i32,
+                r2[tx2] as i32,
+                r3[tx3] as i32,
+            );
+            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
+            let sy0 = scale_y[y0 as usize] as i32;
+            let sy1 = scale_y[y1 as usize] as i32;
+            y[yi] = (y0 as i32 + ((g0 * sy0) >> 11)).clamp(0, 255) as u8;
+            y[yi + 1] = (y1 as i32 + ((g1 * sy1) >> 11)).clamp(0, 255) as u8;
+            if is_dye {
+                let u = pair_avg(ru0[txu0] as i32, ru1[txu1] as i32);
+                let v = pair_avg(rv0[txv0] as i32, rv1[txv1] as i32);
+                let cu = (u * scale_c[y0 as usize] as i32) >> 11;
+                let cv = (v * scale_c[y1 as usize] as i32) >> 11;
+                uv[ci] = (uv[ci] as i32 + cu).clamp(0, 255) as u8;
+                uv[ci + 1] = (uv[ci + 1] as i32 + cv).clamp(0, 255) as u8;
+                step_tx(&mut txu0, 1, CHROMA_U_DIMS[0]);
+                step_tx(&mut txu1, 1, CHROMA_U_DIMS[1]);
+                step_tx(&mut txv0, 1, CHROMA_V_DIMS[0]);
+                step_tx(&mut txv1, 1, CHROMA_V_DIMS[1]);
+            }
+        }
     }
 }
 

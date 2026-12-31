@@ -330,6 +330,61 @@ pub fn apply_grain_texture_yuyv(
     }
 }
 
+/// Applies one of the 8 density-responsive grain textures in-place on an NV16 frame.
+pub fn apply_grain_texture_nv16(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    cfg: GrainTextureConfig,
+) {
+    if cfg.strength == GrainStrength::Off
+        || width < 2
+        || height == 0
+        || !width.is_multiple_of(2)
+        || y_stride < width
+        || uv_stride < width
+        || y.len() < y_stride * height
+        || uv.len() < uv_stride * height
+    {
+        return;
+    }
+    for row in 0..height {
+        let mut prev_l = 128i32;
+        for p in 0..width / 2 {
+            let x = p * 2;
+            let yi = row * y_stride + x;
+            let ci = row * uv_stride + x;
+            let (u, v) = (uv[ci], uv[ci + 1]);
+            let p0: [u8; 3] = yuv_to_rgb_u8(y[yi], u, v).into();
+            let p1: [u8; 3] = yuv_to_rgb_u8(y[yi + 1], u, v).into();
+            let e0 = i32::from(y[yi]) - prev_l;
+            let e1 = i32::from(y[yi + 1]) - i32::from(y[yi]);
+            prev_l = i32::from(y[yi + 1]);
+            let d0 = eval_texture_delta(cfg, x, row, width, p0, e0);
+            let d1 = eval_texture_delta(cfg, x + 1, row, width, p1, e1);
+            let q0 = [
+                (i32::from(p0[0]) + d0[0]).clamp(0, 255) as u8,
+                (i32::from(p0[1]) + d0[1]).clamp(0, 255) as u8,
+                (i32::from(p0[2]) + d0[2]).clamp(0, 255) as u8,
+            ];
+            let q1 = [
+                (i32::from(p1[0]) + d1[0]).clamp(0, 255) as u8,
+                (i32::from(p1[1]) + d1[1]).clamp(0, 255) as u8,
+                (i32::from(p1[2]) + d1[2]).clamp(0, 255) as u8,
+            ];
+            let (ny0, nu0, nv0) = rgb_to_yuv_u8(q0[0], q0[1], q0[2]);
+            let (ny1, nu1, nv1) = rgb_to_yuv_u8(q1[0], q1[1], q1[2]);
+            y[yi] = ny0;
+            y[yi + 1] = ny1;
+            uv[ci] = nu0.midpoint(nu1);
+            uv[ci + 1] = nv0.midpoint(nv1);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;

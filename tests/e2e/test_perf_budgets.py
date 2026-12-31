@@ -50,9 +50,10 @@ class TestArmPerfBudgets(unittest.TestCase):
         self.assertGreater(metrics["workflow_mode_b17_l1_est"]["insns"], 720 * 480)
         self.assertLess(metrics["workflow_mode_b17_l1_est"]["insns"], 58_000_000)
 
-        # Code-cave footprint ceiling (440 KiB = 450,560 B hardware cave; keeps >75 KiB headroom)
-        # Soft budget leaves > 40 KiB headroom inside the 450,560 B CODE_CAVE (Stage 4a/4b+5 added ~11 KiB).
-        self.assertLess(metrics["payload_size_bytes"]["bytes"], 410_000)
+        # Code-cave footprint ceiling: the IPC registration bridge stub sits at 0x0033fe40, so the
+        # usable payload ceiling inside the 440 KiB CODE_CAVE is 450,112 B. Stage 7 adds the NV16
+        # full-res still FX/GlitchRack adapters (~37 KiB); guard against growing into the bridge stub.
+        self.assertLess(metrics["payload_size_bytes"]["bytes"], 450_000)
 
         # Tightened post-optimization regression ceilings (ARMv7-A instruction counts)
         self.assertLess(metrics["workflow_1btn_iso_dial_tick"]["insns"], 10_000)

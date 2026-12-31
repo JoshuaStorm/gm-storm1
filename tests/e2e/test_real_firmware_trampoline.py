@@ -824,6 +824,8 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         )
         self.assertEqual(len(records), 2)
         mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        mu.reg_write(UC_ARM_REG_C1_C0_2, mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
+        mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         mu.mem_map(0x00000000, 0x00600000)
         mu.mem_map(0x33100000, 0x00100000)
         mu.mem_map(0x93F00000, 0x00010000)
@@ -966,6 +968,64 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         self.assertNotEqual(graded_y, raw_y, "Stage 5 must apply grain + date stamp to Y plane")
         self.assertGreaterEqual(max(graded_y[stride5 * (h5 - 20) :]), 232, "Bottom-right '26 12 28 date stamp must be drawn")
         self.assertTrue(any(addr >= y_arm and addr < y_arm + stride5 * h5 for addr, _ in cln_calls))
+
+        # 5b. Stage 5 NV16 full FX pipeline: enable GlitchRack PinMatrix on Slot 0 and confirm BOTH
+        #     the Y plane and interleaved UV plane are graded + cleaned via the poller.
+        import zlib
+        cfg_glitch = bytearray(cfg_bytes)
+        p0 = 16 + 2 + 24
+        cfg_glitch[p0 + 15] = 0x20  # enable GlitchLayer::PinMatrix (bit 5)
+        cfg_glitch[p0 + 16] = 0x00
+        struct.pack_into("<I", cfg_glitch, 508, zlib.crc32(cfg_glitch[:508]) & 0xFFFFFFFF)
+        mu.mem_write(0x331FEA00, bytes(cfg_glitch))
+        mu.reg_write(UC_ARM_REG_R0, 0x331FEA00)
+        mu.reg_write(UC_ARM_REG_R1, 512)
+        mu.reg_write(UC_ARM_REG_SP, sp_top)
+        mu.reg_write(UC_ARM_REG_LR, SENTINEL_THUMB_LR & ~1)
+        mu.emu_start(words[21], SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(mu.reg_read(UC_ARM_REG_R0), 0)
+
+        uv_arm = 0x34900000
+        uv_mn103 = 0x14900000
+        mu.mem_map(uv_arm, 0x100000)
+        raw_y = bytes(((i * 7) ^ (i >> 3)) & 0xFF for i in range(stride5 * h5))
+        raw_uv = bytes(((i * 13 + 64) ^ (i >> 2)) & 0xFF for i in range(stride5 * h5))
+        mu.mem_write(y_arm, raw_y)
+        mu.mem_write(uv_arm, raw_uv)
+        mu.mem_write(
+            0x331FEC80,
+            struct.pack(
+                "<14I",
+                0x59433531,
+                y_mn103,
+                stride5,
+                w5,
+                h5,
+                57,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                uv_mn103,
+                stride5,
+            ),
+        )
+        inv_calls.clear()
+        cln_calls.clear()
+        sleep_calls.clear()
+        mu.reg_write(UC_ARM_REG_SP, sp_top - 8)
+        mu.mem_write(sp_top - 8, struct.pack("<II", 0x11223344, SENTINEL_THUMB_LR))
+        mu.emu_start(0x00007FB0 | 1, SENTINEL_THUMB_LR & ~1)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FEC80, 4))[0], 0)
+        self.assertEqual(struct.unpack("<I", mu.mem_read(0x331FEC9C, 4))[0], 0x53545231)
+        graded_nv_y = bytes(mu.mem_read(y_arm, stride5 * h5))
+        graded_nv_uv = bytes(mu.mem_read(uv_arm, stride5 * h5))
+        self.assertNotEqual(graded_nv_y, raw_y, "NV16 glitch must modify Y plane")
+        self.assertNotEqual(graded_nv_uv, raw_uv, "NV16 glitch must modify interleaved UV plane")
+        self.assertIn((y_arm, stride5 * h5), cln_calls)
+        self.assertIn((uv_arm, stride5 * h5), cln_calls)
 
 
 if __name__ == "__main__":

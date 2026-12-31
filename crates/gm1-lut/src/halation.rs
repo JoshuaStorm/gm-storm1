@@ -1427,6 +1427,212 @@ pub fn apply_halation_yuyv_tuned(
     }
 }
 
+/// Applies tuned dual-scale exponential IIR halation in-place to an NV16 still frame.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_halation_nv16_tuned(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    mode: HalationMode,
+    tuning: HalationTuning,
+) {
+    if mode == HalationMode::Off
+        || tuning.gain == 0
+        || width < 2
+        || height < 2
+        || !width.is_multiple_of(2)
+        || y_stride < width
+        || uv_stride < width
+        || y.len() < y_stride * height
+        || uv.len() < uv_stride * height
+    {
+        return;
+    }
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    let field = unsafe { lease.view::<ScatterScratch>() };
+    let ScatterScratch {
+        field: hal_field,
+        rows,
+        energy,
+        blend_lut,
+    } = field;
+    let (thresh, inner_gain, outer_gain) = tuning.gains_u8(mode);
+    let red_trigger = mode.is_red_backscatter();
+    for (i, e) in energy.iter_mut().enumerate() {
+        *e = highlight_energy(i as u8, thresh);
+    }
+    if red_trigger {
+        extract_field(hal_field, width, height, |i| {
+            let row = i / width;
+            let x = (i % width) & !1;
+            let yv = y[row * y_stride + x] as i32;
+            let v = uv[row * uv_stride + x + 1] as i32;
+            let eff = (yv + (((v - 128) * 3) >> 3)).clamp(0, 255) as usize;
+            energy[eff]
+        });
+    } else {
+        extract_field(hal_field, width, height, |i| {
+            let row = i / width;
+            let x = i % width;
+            energy[y[row * y_stride + x] as usize]
+        });
+    }
+    if hal_field.inner.iter().all(|&v| v == 0) {
+        return;
+    }
+    solve_dual_scale_field(hal_field, mode, tuning);
+    let (tin, tout) = tuning.tint_q8(mode);
+    let in_gain = u32::from(inner_gain);
+    let out_gain = u32::from(outer_gain);
+    let mut outer_lut = [(0u8, 0i8, 0i8); 256];
+    for (h, slot) in outer_lut.iter_mut().enumerate().skip(1) {
+        let h_out = h as u32;
+        let hr = ((h_out * tout[0]) >> 8).min(255) as i32;
+        let hg = ((h_out * tout[1]) >> 8).min(255) as i32;
+        let hb = ((h_out * tout[2]) >> 8).min(255) as i32;
+        *slot = (
+            ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8,
+            ((-43 * hr - 85 * hg + 128 * hb) >> 8) as i8,
+            ((128 * hr - 107 * hg - 21 * hb) >> 8) as i8,
+        );
+    }
+    let blend_pair = |y0: u8, y1: u8, u: u8, v: u8, inner: u32, outer: u32| -> (u8, u8, u8, u8) {
+        let h_in = (inner * in_gain) >> 16;
+        let h_out = (outer * out_gain) >> 16;
+        let (dy, du_raw, dv_raw) = if h_in == 0 {
+            if h_out == 0 {
+                return (y0, y1, u, v);
+            }
+            let (d, du, dv) = outer_lut[h_out.min(255) as usize];
+            (d as u32, du as i32, dv as i32)
+        } else {
+            let hr = ((h_in * tin[0] + h_out * tout[0]) >> 8).min(255) as i32;
+            let hg = ((h_in * tin[1] + h_out * tout[1]) >> 8).min(255) as i32;
+            let hb = ((h_in * tin[2] + h_out * tout[2]) >> 8).min(255) as i32;
+            (
+                ((77 * hr + 150 * hg + 29 * hb) >> 8) as u32,
+                (-43 * hr - 85 * hg + 128 * hb) >> 8,
+                (128 * hr - 107 * hg - 21 * hb) >> 8,
+            )
+        };
+        let ny0 = (y0 as u32 + (((255 - y0 as u32) * dy + 128) >> 8)) as u8;
+        let ny1 = (y1 as u32 + (((255 - y1 as u32) * dy + 128) >> 8)) as u8;
+        let y_avg = (y0 as u32 + y1 as u32) >> 1;
+        let atten = (255 - ((y_avg * 245) >> 8)) as i32;
+        let mut nu = u;
+        let mut nv = v;
+        if du_raw != 0 {
+            nu = (u as i32 + ((du_raw * atten) >> 8).clamp(-127, 127)).clamp(0, 255) as u8;
+        }
+        if dv_raw != 0 {
+            nv = (v as i32 + ((dv_raw * atten) >> 8).clamp(-127, 127)).clamp(0, 255) as u8;
+        }
+        (ny0, ny1, nu, nv)
+    };
+    let horizontal = FieldAxis::new(FIELD_W, width);
+    let vertical = FieldAxis::new(FIELD_H, height);
+    let pairs = width / 2;
+    let use_cache = height > FIELD_H && pairs <= MAX_PAIRS;
+    let exact_2x = pairs == FIELD_W * 2 && horizontal.0 == 16384;
+    let mut row_bounds = [(FIELD_W as u16, 0u16); FIELD_H];
+    let in_min: u16 = if in_gain == 0 {
+        u16::MAX
+    } else {
+        65536_u32.div_ceil(in_gain).min(u16::MAX as u32) as u16
+    };
+    let out_min: u16 = if out_gain == 0 {
+        u16::MAX
+    } else {
+        65536_u32.div_ceil(out_gain).min(u16::MAX as u32) as u16
+    };
+    if use_cache {
+        for (fy, bounds) in row_bounds.iter_mut().enumerate() {
+            let base = fy * FIELD_W;
+            let in_r = &hal_field.inner[base..base + FIELD_W];
+            let out_r = &hal_field.outer[base..base + FIELD_W];
+            let mut lo = FIELD_W;
+            let mut hi = 0usize;
+            for (fx, (&iv, &ov)) in in_r.iter().zip(out_r.iter()).enumerate() {
+                if iv >= in_min || ov >= out_min {
+                    if lo == FIELD_W {
+                        lo = fx;
+                    }
+                    hi = fx;
+                }
+            }
+            *bounds = (lo as u16, hi as u16);
+        }
+    }
+    let mut cached = [usize::MAX; 2];
+    for row in 0..height {
+        let fy_q8 = vertical.q8(row, 1);
+        if use_cache {
+            let top = (fy_q8 >> 8).min(FIELD_H - 1);
+            let bottom = (top + 1).min(FIELD_H - 1);
+            let (t_lo, t_hi) = row_bounds[top];
+            let (b_lo, b_hi) = row_bounds[bottom];
+            if t_lo > t_hi && b_lo > b_hi {
+                continue;
+            }
+            for fy in [top, bottom] {
+                let slot = fy & 1;
+                if cached[slot] != fy {
+                    expand_row(hal_field, fy, horizontal, &mut rows[slot][..pairs]);
+                    cached[slot] = fy;
+                }
+            }
+            let (p_lo, p_hi) = if exact_2x {
+                let fx_lo = t_lo.min(b_lo) as usize;
+                let fx_hi = t_hi.max(b_hi) as usize;
+                ((fx_lo * 2).saturating_sub(1), (fx_hi * 2 + 3).min(pairs))
+            } else {
+                (0, pairs)
+            };
+            let f = (fy_q8 & 0xFF) as u32;
+            let inv_f = 256 - f;
+            let row_a = &rows[top & 1][p_lo..p_hi];
+            let row_b = &rows[bottom & 1][p_lo..p_hi];
+            for p in p_lo..p_hi {
+                let a = row_a[p];
+                let b = row_b[p];
+                if a[0] < in_min && b[0] < in_min && a[1] < out_min && b[1] < out_min {
+                    continue;
+                }
+                let inner = (u32::from(a[0]) * inv_f + u32::from(b[0]) * f) >> 8;
+                let outer = (u32::from(a[1]) * inv_f + u32::from(b[1]) * f) >> 8;
+                let yi = row * y_stride + p * 2;
+                let ci = row * uv_stride + p * 2;
+                let (ny0, ny1, nu, nv) =
+                    blend_pair(y[yi], y[yi + 1], uv[ci], uv[ci + 1], inner, outer);
+                y[yi] = ny0;
+                y[yi + 1] = ny1;
+                uv[ci] = nu;
+                uv[ci + 1] = nv;
+            }
+        } else {
+            for p in 0..pairs {
+                let fx = horizontal.q8(p * 2, 2);
+                let inner = u32::from(sample_field_q8(&hal_field.inner, fx, fy_q8));
+                let outer = u32::from(sample_field_q8(&hal_field.outer, fx, fy_q8));
+                let yi = row * y_stride + p * 2;
+                let ci = row * uv_stride + p * 2;
+                let (ny0, ny1, nu, nv) =
+                    blend_pair(y[yi], y[yi + 1], uv[ci], uv[ci + 1], inner, outer);
+                y[yi] = ny0;
+                y[yi + 1] = ny1;
+                uv[ci] = nu;
+                uv[ci + 1] = nv;
+            }
+        }
+    }
+    let _ = blend_lut;
+}
+
 /// Applies dual-scale exponential IIR halation in-place to an RGB888 buffer (for `gm1-sim`
 /// JPEG/PNG live preview and export).
 pub fn apply_halation_rgb8(rgb: &mut [u8], width: usize, height: usize, mode: HalationMode) {
