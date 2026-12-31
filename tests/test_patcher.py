@@ -647,7 +647,7 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "mov\t(28,a0),d0",
                 "mov\t(52,a0),d0",
                 "mov\t(56,a0),d0",
-                "mov\t(16,a0),d0",
+                "movhu\t(16,a0),d0",
                 "cmp\t1398034993,d0",
                 "ret\t[],0",
             ):

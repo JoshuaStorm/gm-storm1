@@ -339,13 +339,18 @@ def encode_mn103_stage3b_photo_style_bridge(
     label("parent_valid")
     # 3. Read global GM1 Photo Style byte *(u8*)(0x70101252) (verified from 0x4020F4EB &
     #    gm1_lut_fixed_style.S: 0=Standard -> stock, 1..6 -> ARM-baked GM-STORM1 recipes!)
-    #    Mirror photo_style to 0xB31FEC64 and live AE triangle (TV=0x70267f84, AV=0x70267f86,
-    #    SV=0x70267f88, lens_AV=0x70264f00) to 0xB31FEC68..0xB31FEC74 (same 128B L2 line!).
+    #    Mirror photo_style to 0xB31FEC64 and real live AE telemetry from 00_program's
+    #    0x700fc70c AE packet (0x700fc710=TV, 0x700fc70e=AV, 0x700fc724=ISO, 0x700fc718=M-meter,
+    #    0x70264f00=lens_AV, 0x70102afa=EV) to 0xB31FEC68..0xB31FEC74 (same 128B L2 line!).
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
-    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))                   # mov (0x70267f84), d0 [TV|AV]
-    emit(b"\xf8\x11\x04")                                               # mov d0, (4, a1)  [0xB31FEC68]
-    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))                   # movhu (0x70267f88), d0 [SV]
-    emit(b"\xf8\x11\x08")                                               # mov d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC710))                   # movhu (0x700fc710), d0 [live TV]
+    emit(b"\xf8\x71\x04")                                               # movhu d0, (4, a1) [0xB31FEC68]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC70E))                   # movhu (0x700fc70e), d0 [live AV]
+    emit(b"\xf8\x71\x06")                                               # movhu d0, (6, a1) [0xB31FEC6A]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC724))                   # movhu (0x700fc724), d0 [live ISO]
+    emit(b"\xf8\x71\x08")                                               # movhu d0, (8, a1) [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC718))                   # movhu (0x700fc718), d0 [M-meter i16]
+    emit(b"\xf8\x71\x0a")                                               # movhu d0, (10, a1) [0xB31FEC6E]
     emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))                   # movhu (0x70264f00), d0 [lens AV]
     emit(b"\xf8\x11\x0c")                                               # mov d0, (12, a1) [0xB31FEC70]
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))                   # movbu (0x70102afa), d0 [EV 0..30]
@@ -728,14 +733,20 @@ STAGE4B_OSD_MAGIC = 0x4F534431       # "OSD1"
 def _emit_mirror_hud_telemetry(emit) -> None:
     """Emit the leaf MN103 -> shared SDRAM HUD telemetry copy (clobbers only d0 and a1).
 
-    Copies live APEX TV/AV/SV, lens AV, EV thirds, ISO index, shooting mode, manual TV/AV,
-    and the electronic level roll/pitch + ready flag into `0xB31FEC68..0xB31FEC7F`.
+    Copies real 00_program live AE telemetry (`0x700fc710` TV, `0x700fc70e` AV, `0x700fc724` ISO,
+    `0x700fc718` signed M-mode exposure meter delta in 1/3-stop steps), lens AV, EV thirds, ISO
+    index, shooting mode, manual TV/AV, and the electronic level roll/pitch + ready flag into
+    `0xB31FEC68..0xB31FEC7F`.
     """
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE4B_OSD_DESC + 36))  # mov 0xB31FEC64, a1
-    emit(b"\xfc\xa4" + struct.pack("<I", 0x70267F84))               # mov (0x70267f84), d0 [live TV|AV]
-    emit(b"\xf8\x11\x04")                                           # mov d0, (4, a1)  [0xB31FEC68]
-    emit(b"\xfc\xac" + struct.pack("<I", 0x70267F88))               # movhu (0x70267f88), d0 [live SV]
-    emit(b"\xf8\x11\x08")                                           # mov d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC710))               # movhu (0x700fc710), d0 [live TV]
+    emit(b"\xf8\x71\x04")                                           # movhu d0, (4, a1)  [0xB31FEC68]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC70E))               # movhu (0x700fc70e), d0 [live AV]
+    emit(b"\xf8\x71\x06")                                           # movhu d0, (6, a1)  [0xB31FEC6A]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC724))               # movhu (0x700fc724), d0 [live ISO]
+    emit(b"\xf8\x71\x08")                                           # movhu d0, (8, a1)  [0xB31FEC6C]
+    emit(b"\xfc\xac" + struct.pack("<I", 0x700FC718))               # movhu (0x700fc718), d0 [M-meter i16]
+    emit(b"\xf8\x71\x0a")                                           # movhu d0, (10, a1) [0xB31FEC6E]
     emit(b"\xfc\xac" + struct.pack("<I", 0x70264F00))               # movhu (0x70264f00), d0 [lens AV]
     emit(b"\xf8\x11\x0c")                                           # mov d0, (12, a1) [0xB31FEC70]
     emit(b"\xfc\xa8" + struct.pack("<I", 0x70102AFA))               # movbu (0x70102afa), d0 [EV 0..30]
@@ -1050,10 +1061,10 @@ MN103_STILL_21090_CALL_RETURN = 0x7BD2E9F4
 MN103_NATIVE_JPEG_UNPACK_1SLOT = 0x7BD2F055
 MN103_STILL_1SLOT_CALL_SITE = 0x7BD2EBB7   # stock: cd 9e 04 f0 14 (`call 0x7bd2f055, [d2,d3,a2,a3], 20`)
 MN103_STILL_1SLOT_CALL_RETURN = 0x7BD2EBBC
-MN103_STAGE5_STILL_DESC = 0xB31FEC80       # 32 B: ["YC51", src_y, y_stride, w, h, fmt, style, done_magic]
-MN103_STAGE5_CNT_90 = 0xB31FECA0           # u32 hit counter for 0xF8060090 (`0x7bd2eaeb`)
-MN103_STAGE5_CNT_21090 = 0xB31FECA4        # u32 hit counter for 0x00021090 (`0x7bd2e9ef`)
-MN103_STAGE5_CNT_91 = 0xB31FECA8           # u32 hit counter for 0xF8060091 (`0x7bd2ebb7`)
+MN103_STAGE5_STILL_DESC = 0xB31FED00       # own 128 B L2 line (disjoint from Stage 6 0xB31FECC0!): ["YC51", src_y, y_stride, w, h, fmt, style, done_magic]
+MN103_STAGE5_CNT_90 = 0xB31FED20           # u32 hit counter for 0xF8060090 (`0x7bd2eaeb`)
+MN103_STAGE5_CNT_21090 = 0xB31FED24        # u32 hit counter for 0x00021090 (`0x7bd2e9ef`)
+MN103_STAGE5_CNT_91 = 0xB31FED28           # u32 hit counter for 0xF8060091 (`0x7bd2ebb7`)
 STAGE5_STILL_MAGIC = 0x59433531            # "YC51"
 STAGE5_DONE_MAGIC = 0x53545231             # "STR1"
 STAGE5_WAIT_ITERS = 0x08000000             # bounded safety timeout for 16MP full-res FX (never hangs)
@@ -1135,12 +1146,14 @@ def encode_mn103_stage5_still_hook(
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 24))
     emit(b"\x61")                                                  # mov d0, (a1)
     emit(b"\x21\x04\x00\x61")                                      # add 4, a1; clr d0; mov d0, (a1)
-    # 3. Copy GNU-verified fields from a0 (80-byte 0xF8060091 job desc) to 0xB31FEC84..94:
-    #    +36=src_y, +28=y_stride, +52=width, +56=height, +16=format (verified from 0x7bd2f055!)
+    # 3. Copy GNU-verified fields from a0 (80-byte 0xF8060091 job desc) to 0xB31FED04..14:
+    #    +36=src_y, +28=y_stride, +52=width, +56=height (u32), +16=format (u16! verified at 0x7bd2f0aa!)
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 4))
-    for field_off in (36, 28, 52, 56, 16):
+    for field_off in (36, 28, 52, 56):
         emit(bytes([0xF8, 0x00, field_off]))                       # mov (field_off, a0), d0
         emit(b"\x61\x21\x04")                                      # mov d0, (a1); add 4, a1
+    emit(b"\xf8\x60\x10")                                          # movhu (16, a0), d0 [u16 format]
+    emit(b"\x61\x21\x04")                                          # mov d0, (a1); add 4, a1
     # 3b. Copy NV16 UV plane pointer (+40) & UV stride (+28) into free words 12/13
     emit(b"\xfc\xdd" + struct.pack("<I", MN103_STAGE5_STILL_DESC + 48))
     emit(b"\xf8\x00\x28")                                          # mov (40,a0), d0 [src_uv]

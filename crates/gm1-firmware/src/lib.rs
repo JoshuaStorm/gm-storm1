@@ -2344,11 +2344,11 @@ const fn translate_osd_fb_addr(raw_addr: u32) -> Option<u32> {
     Some(arm_addr)
 }
 
-/// Dedicated 32-byte Stage 5 pre-JPEG full-res still descriptor staging buffer (`0x331F_EC80`,
-/// MN103 `0xB31F_EC80`), strictly on its own 64 B cache line disjoint from Stage 4a (`0x331F_F020`)
-/// and Stage 4b (`0x331F_EC40`):
-/// `[magic="YC51", src_y_addr, y_stride, width, height, format, photo_style, done_magic]`.
-pub const STAGE5_STILL_DESC_ARM_BASE: u32 = 0x331F_EC80;
+/// Dedicated Stage 5 pre-JPEG full-res still descriptor staging buffer (`0x331F_ED00`,
+/// MN103 `0xB31F_ED00`), strictly on its own 128 B UniPhier SSC L2 cache line disjoint from
+/// Stage 4b (`0x331F_EC40`), Stage 6 (`0x331F_ECC0`), and Stage 4a (`0x331F_F020`):
+/// `[magic="YC51", src_y_addr, y_stride, width, height, format_u16, photo_style, done_magic]`.
+pub const STAGE5_STILL_DESC_ARM_BASE: u32 = 0x331F_ED00;
 #[cfg(target_os = "none")]
 const STAGE5_STILL_DESC_MAGIC: u32 = 0x5943_3531; // "YC51"
 
@@ -2382,12 +2382,28 @@ unsafe fn stage5_apply_nv16_pipeline(
     uv_stride: usize,
     width: usize,
     height: usize,
+    photo_style: u32,
     seed: u32,
 ) -> u32 {
     let rt = runtime_mut();
-    let slot = *rt.ui.active_slot();
+    let slot = if (1..=5).contains(&photo_style) {
+        rt.ui.config.slots[(photo_style - 1) as usize]
+    } else {
+        *rt.ui.active_slot()
+    };
     let params = slot.params;
     let ext = *rt.ui.ext();
+    let any_fx = params.halation != HalationMode::Off
+        || ext.diffusion_grade != gm1_lut::diffusion::DiffusionGrade::Off
+        || ext.lens_profile != gm1_lut::lens::LensProfile::Off
+        || ext.grain_texture_strength != GrainStrength::Off
+        || params.grain_strength != GrainStrength::Off
+        || params.light_leak != LightLeakMode::Off
+        || params.glitch_rack.is_active()
+        || params.date_stamp != DateStampMode::Off;
+    if !any_fx {
+        return 0;
+    }
     let y_len = (y_stride.saturating_mul(height)) as u32;
     let uv_len = (uv_stride.saturating_mul(height)) as u32;
     invalidate_range_chunks(y_arm, y_len);
@@ -2520,7 +2536,7 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
     let y_stride = core::ptr::read_volatile(d.add(2)) as usize;
     let width = core::ptr::read_volatile(d.add(3)) as usize;
     let height = core::ptr::read_volatile(d.add(4)) as usize;
-    let format = core::ptr::read_volatile(d.add(5));
+    let format = core::ptr::read_volatile(d.add(5)) & 0xFFFF;
     let photo_style = core::ptr::read_volatile(d.add(6));
     let src_uv = core::ptr::read_volatile(d.add(12));
     let uv_stride = core::ptr::read_volatile(d.add(13)) as usize;
@@ -2579,7 +2595,16 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
                 && (y_arm as u64) + (y_total as u64) <= 0x4000_0000
                 && disjoint(y_arm as usize, y_total, uv_arm as usize, uv_total)
             {
-                stage5_apply_nv16_pipeline(y_arm, uv_arm, y_stride, uv_stride, width, height, seed);
+                stage5_apply_nv16_pipeline(
+                    y_arm,
+                    uv_arm,
+                    y_stride,
+                    uv_stride,
+                    width,
+                    height,
+                    photo_style,
+                    seed,
+                );
                 return finish(0);
             }
         }

@@ -542,10 +542,11 @@ class Gm1DualCpuMachine:
         sv_apex: int = 0x0600,
         ev_raw: int = 15,
         lens_av: int = 0,
+        meter_thirds: int = 0,
     ) -> dict:
         """Execute Panasonic's real Stage 3b bridge (`0x40830000`) on AM33-2 with live MN103 AE/EV
-        globals (`0x70267f84` TV, `0x70267f86` AV, `0x70267f88` SV, `0x70102afa` EV Comp `0..30`,
-        `0x70101252` `photo_style`) and mirror the resulting 64 B `OSD1`+AE line into ARM."""
+        globals (`0x700fc710` TV, `0x700fc70e` AV, `0x700fc724` ISO/SV, `0x700fc718` M-mode meter,
+        `0x70102afa` EV Comp `0..30`, `0x70101252` `photo_style`) and mirror into ARM."""
         parent = 0x700F4000
         ctx = 0x700F5000
         sp = 0x700F0000
@@ -556,8 +557,9 @@ class Gm1DualCpuMachine:
             parent + 0xAA4: struct.pack("<I", 1),
             parent + 0xA8C: struct.pack("<H", 0x0080),
             mn103_bridge.MN103_MBOX_REPLY: struct.pack("<II", 0, mn103_bridge.IPC_MAGIC_STR1),
-            0x70267F84: struct.pack("<HH", tv_apex & 0xFFFF, av_apex & 0xFFFF),
-            0x70267F88: struct.pack("<H", sv_apex & 0xFFFF),
+            0x700FC70E: struct.pack("<HH", av_apex & 0xFFFF, tv_apex & 0xFFFF),
+            0x700FC718: struct.pack("<h", meter_thirds),
+            0x700FC724: struct.pack("<H", sv_apex & 0xFFFF),
             0x70264F00: struct.pack("<H", lens_av & 0xFFFF),
             0x70102AFA: bytes([ev_raw & 0xFF]),
         }
