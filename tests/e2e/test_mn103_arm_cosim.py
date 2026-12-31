@@ -1082,14 +1082,23 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(r1["am33_stop"], "swallowed_by_gm_storm1")
             assert_dial_hw(0x00000004, "hw_dial_dispatch", expected_a0=12, expected_a1=1)
 
-            # Focus 2 (ISO): D-pad Right -> ARM publishes mbox[12]=2 -> 0x402309f0(d0=+1/-1)
+            # Focus 2 (ISO): D-pad Right -> ARM publishes mbox[12]=2 -> direct stock ISO
+            # option-list step (0x4014d972 / 0x4014d9b4 with d1=1) then 0x4020e36e commit.
             mach.press_gpio("right")
             step_iso_up = mach.press_live_edge(0x08000000)
-            self.assertEqual(step_iso_up["am33_stop"], "hw_iso_step")
-            self.assertEqual(int(step_iso_up["am33_regs"][REG_D0], 16), 1)
+            self.assertEqual(step_iso_up["am33_stop"], "hw_iso_next")
+            self.assertEqual(int(step_iso_up["am33_regs"][REG_D1], 16), 1)
+            self.assertEqual(
+                int(step_iso_up["am33_regs"][REG_A0], 16),
+                mn103_bridge.MN103_HW_ISO_TABLE,
+            )
             step_iso_dn = mach.press_live_edge(0x04000000)
-            self.assertEqual(step_iso_dn["am33_stop"], "hw_iso_step")
-            self.assertEqual(int(step_iso_dn["am33_regs"][REG_D0], 16), 0xFFFFFFFF)
+            self.assertEqual(step_iso_dn["am33_stop"], "hw_iso_prev")
+            self.assertEqual(int(step_iso_dn["am33_regs"][REG_D1], 16), 1)
+            self.assertEqual(
+                int(step_iso_dn["am33_regs"][REG_A0], 16),
+                mn103_bridge.MN103_HW_ISO_TABLE,
+            )
 
             # Focus 3 (EV Comp): D-pad Right -> ARM publishes mbox[12]=3 -> 0x4022ff95(a0=4)
             mach.press_gpio("right")
@@ -1344,7 +1353,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         # Stub stock callees with their exact AM33-2 `ret` opcodes so full return path executes.
         for addr, ret_op in (
             (mn103_bridge.MN103_HW_DIAL_DISPATCH, b"\xdf\xf0\x14"),  # ret [d2,d3,a2,a3], 20
-            (mn103_bridge.MN103_HW_ISO_STEP, b"\xdf\x80\x08"),       # ret [d2], 8
+            (mn103_bridge.MN103_HW_ISO_NEXT, b"\xdf\xe0\x10"),       # ret [d2,d3,a2], 16
+            (mn103_bridge.MN103_HW_ISO_PREV, b"\xdf\xf0\x14"),       # ret [d2,d3,a2,a3], 20
+            (mn103_bridge.MN103_HW_ISO_COMMIT, b"\xdf\x80\x08"),     # ret [d2], 8
             (mn103_bridge.MN103_HW_AE_FLUSH, b"\xdf\x80\x08"),       # ret [d2], 8
             (mn103_bridge.MN103_HW_AE_RECALC, b"\xdf\xf0\x38"),      # ret [d2,d3,a2,a3], 56
             (mn103_bridge.MN103_HW_UI_NOTIFY, b"\xdf\x80\x08"),      # ret [d2], 8
@@ -1392,7 +1403,7 @@ class TestMn103ArmCosim(unittest.TestCase):
 
     def test_stage6_hud_real_panasonic_exposure_setters_am33(self) -> None:
         """Executes REAL Panasonic DMC-GM1 v1.1 `00_program.decoded.bin` + `.data` (`0x5AB54C..0x5F2D6C`)
-        through our `Entry 3 -> stage6_hud_adjust_hw -> 0x4022ff95 / 0x402309f0 -> mirror_hud_ae` path
+        through our `Entry 3 -> stage6_hud_adjust_hw -> 0x4022ff95 / 0x4014d972/d9b4 -> 0x4020e36e -> mirror_hud_ae` path
         on GNU AM33-2, proving all 4 HUD cells (Shutter, Aperture, ISO, EV Comp) mutate the real
         hardware registers by ±1/3 stop, mirror live telemetry to `0xB31FEC68..0xB31FEC74`, and
         return cleanly to `0x4021295c` with exact stack balance."""
@@ -1499,7 +1510,7 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(struct.unpack("<H", d_av_dn["av"][:2])[0], 938)
             self.assertEqual((struct.unpack("<5I", d_av_up["ae_mbox"])[4] >> 16) & 0xFFFF, 1110)
 
-            # 3. ISO +1 / -1 via 0x402309f0 in M mode (18): ISO 400 idx=11 -> 500 idx=12 / 320 idx=10
+            # 3. ISO +1 / -1 via direct stock option-list step in M mode (18): ISO 400 idx=11 -> 500 idx=12 / 320 idx=10
             iso_base = {
                 0x70101224: bytes([18, 0]),
                 0x70102B1C: bytes([11]),

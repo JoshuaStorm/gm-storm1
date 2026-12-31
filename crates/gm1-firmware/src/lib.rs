@@ -262,6 +262,9 @@ struct FirmwareRuntime {
     stage6_pending_bake_bank: u8,
     #[cfg(target_os = "none")]
     stage6_pending_bake_slot: u8,
+    /// Last M-mode translucent preview exposure tint (`VG_sRGBA_8888`; 0 = transparent/none).
+    #[cfg(target_os = "none")]
+    stage6_preview_tint: u32,
     #[cfg(target_os = "none")]
     isp_recipe_cached_mask: u16,
 }
@@ -2555,9 +2558,15 @@ unsafe fn stage5_grade_still_luma(desc_arm: u32) -> u32 {
     rt.shot_counter = rt.shot_counter.wrapping_add(1);
     let seed = rt.shot_counter.wrapping_mul(0x9E37_79B9) ^ (photo_style << 16);
 
-    // Full NV16 still pipeline when the Job descriptor carries a valid UV plane
-    // (format 57 = NV16 semi-planar 4:2:2). Otherwise keep the safe luma-only fallback.
-    if format == 57 && src_uv != 0 && uv_stride >= width && uv_stride <= 8192 && (src_uv & 1) == 0 {
+    // 0x7bd2f055 accepts all three GM1 YC semi-planar job formats (17/49/57) with the same
+    // two-plane pointer/stride layout (Y + interleaved UV). Accept all three so config-driven
+    // FX/GlitchRack works regardless of which YC flavor the capture pipeline selected.
+    if matches!(format, 17 | 49 | 57)
+        && src_uv != 0
+        && uv_stride >= width
+        && uv_stride <= 8192
+        && (src_uv & 1) == 0
+    {
         if let Some(uv_arm) = translate_osd_fb_addr(src_uv) {
             let Some(uv_total) = uv_stride.checked_mul(height) else {
                 return finish(3);
@@ -2756,6 +2765,53 @@ unsafe fn stage6_commit_isp_bank(rt: &mut FirmwareRuntime, target_bank: usize, s
     );
 }
 
+/// Fills `[x0..x1) × [y0..y1)` of a live OSD plane with a `VG_sRGBA_8888` word (or clears
+/// transparent on 16-bit A8I8 planes). Used for M-mode preview exposure tinting and gauge clears.
+#[cfg(target_os = "none")]
+unsafe fn fill_live_rect_argb(
+    fb_ptr: *mut u8,
+    w: usize,
+    h: usize,
+    stride: usize,
+    bpp: usize,
+    mut x0: usize,
+    mut y0: usize,
+    mut x1: usize,
+    mut y1: usize,
+    argb: u32,
+) {
+    if fb_ptr.is_null() || (bpp != 2 && bpp != 4) || stride < w * bpp {
+        return;
+    }
+    x0 = x0.min(w);
+    x1 = x1.min(w);
+    y0 = y0.min(h);
+    y1 = y1.min(h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    if bpp == 4 {
+        let aligned4 = (fb_ptr as usize & 3) == 0 && (stride & 3) == 0;
+        for y in y0..y1 {
+            let row = fb_ptr.add(y * stride);
+            if aligned4 && (x0 & 3) == 0 && (x1 & 3) == 0 {
+                let slice = core::slice::from_raw_parts_mut(row.add(x0 * 4).cast::<u32>(), x1 - x0);
+                slice.fill(argb);
+            } else {
+                for x in x0..x1 {
+                    core::ptr::write_unaligned(row.add(x * 4).cast::<u32>(), argb);
+                }
+            }
+        }
+    } else if argb == 0 {
+        for y in y0..y1 {
+            fb_ptr
+                .add(y * stride + x0 * 2)
+                .write_bytes(0, (x1 - x0) * 2);
+        }
+    }
+}
+
 #[cfg(target_os = "none")]
 unsafe fn stage6_request_config_save(rt: &mut FirmwareRuntime) {
     let encoded = rt.ui.config.encode();
@@ -2852,6 +2908,7 @@ unsafe fn stage6_poll_step() -> u32 {
             rt.stage6_was_open = false;
             rt.stage6_hud_mode = false;
             rt.stage6_hud_drawn = false;
+            rt.stage6_preview_tint = 0;
             rt.ui.hud_density = gm1_ui_core::HudDensity::Full;
             rt.ui.active_screen = ActiveScreen::LiveViewHud;
             if let Some((fb_arm, w, h, stride, bpp, _)) = read_live_osd_plane() {
@@ -2977,6 +3034,7 @@ unsafe fn stage6_poll_step() -> u32 {
             flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
             rt.stage6_hud_mode = false;
             rt.stage6_hud_drawn = false;
+            rt.stage6_preview_tint = 0;
             rt.ui.hud_density = gm1_ui_core::HudDensity::Full;
             gm1_ui_theme::clear_live_plane_transparent(
                 fb_arm as usize as *mut u8,
@@ -3018,8 +3076,25 @@ unsafe fn stage6_poll_step() -> u32 {
             }
             rt.ui.exposure.ev_thirds = ev;
         }
-        let hud_needs_draw =
-            full_clear || exposure_changed || level_changed || hud_key_handled || save_ack_changed;
+        let raw_tint = if bpp == 4 {
+            stage6_hud::m_mode_preview_tint(ae_tv_av, ae_sv, ae_meta, ae_manual_tv_av)
+        } else {
+            0
+        };
+        let tint_changed = if full_clear || exposure_changed || hud_key_handled {
+            raw_tint != rt.stage6_preview_tint
+        } else {
+            stage6_hud::preview_tint_changed(rt.stage6_preview_tint, raw_tint)
+        };
+        if tint_changed {
+            rt.stage6_preview_tint = raw_tint;
+        }
+        let hud_needs_draw = full_clear
+            || exposure_changed
+            || level_changed
+            || hud_key_handled
+            || save_ack_changed
+            || tint_changed;
         rt.stage6_hud_mode = true;
         rt.stage6_was_open = false;
         if hud_needs_draw {
@@ -3034,15 +3109,12 @@ unsafe fn stage6_poll_step() -> u32 {
             rt.ui.shell_mode = ShellMode::CustomShellActive;
             rt.ui.active_screen = ActiveScreen::LiveViewHud;
             let fb_ptr = fb_arm as usize as *mut u8;
-            if full_clear {
-                gm1_ui_theme::clear_live_plane_transparent(fb_ptr, w, h, stride, bpp);
+            if full_clear || tint_changed {
+                fill_live_rect_argb(fb_ptr, w, h, stride, bpp, 0, 0, w, h, raw_tint);
             } else if level_changed && w >= 436 && h >= 286 {
-                // Clear only the center horizon gauge bounding box (286..434, 196..284) to
-                // transparent so tilted bar segments never leave ghost trails on in-place redraws.
-                for row in 196..286usize {
-                    let row_ptr = fb_ptr.add(row * stride + 286 * bpp);
-                    core::ptr::write_bytes(row_ptr, 0, (434 - 286) * bpp);
-                }
+                // Clear only the center horizon gauge bounding box (286..434, 196..284) to the
+                // current preview tint (transparent normally) so tilted bar segments never ghost.
+                fill_live_rect_argb(fb_ptr, w, h, stride, bpp, 286, 196, 434, 286, raw_tint);
             }
             let mut target = OsdArgb8888Target {
                 fb: &mut [],
@@ -3119,6 +3191,7 @@ unsafe fn stage6_poll_step() -> u32 {
                 let next_mode = if key == 8 || !rt.stage6_hud_mode {
                     rt.stage6_hud_mode = false;
                     rt.stage6_hud_drawn = false;
+                    rt.stage6_preview_tint = 0;
                     0u32
                 } else {
                     rt.stage6_hud_drawn = false;
@@ -3169,6 +3242,7 @@ unsafe fn stage6_poll_step() -> u32 {
                         core::ptr::write_volatile(mbox, 0);
                         flush_l1_l2_sdram(STAGE6_INPUT_MBOX_ARM_BASE, 64);
                         rt.stage6_was_open = false;
+                        rt.stage6_preview_tint = 0;
                         gm1_ui_theme::clear_live_plane_transparent(
                             fb_arm as usize as *mut u8,
                             w,

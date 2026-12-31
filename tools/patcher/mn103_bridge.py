@@ -1056,7 +1056,7 @@ MN103_STAGE5_CNT_21090 = 0xB31FECA4        # u32 hit counter for 0x00021090 (`0x
 MN103_STAGE5_CNT_91 = 0xB31FECA8           # u32 hit counter for 0xF8060091 (`0x7bd2ebb7`)
 STAGE5_STILL_MAGIC = 0x59433531            # "YC51"
 STAGE5_DONE_MAGIC = 0x53545231             # "STR1"
-STAGE5_WAIT_ITERS = 0x02000000             # bounded safety timeout (~5 s on MN103, never hangs)
+STAGE5_WAIT_ITERS = 0x08000000             # bounded safety timeout for 16MP full-res FX (never hangs)
 
 
 def encode_mn103_stage5_still_hook(
@@ -1196,7 +1196,13 @@ MN103_STAGE6_INPUT_MBOX = 0xB31FECC0  # 64 B cache line: [shell_active, key_code
 MN103_STAGE6_HUD_FOCUS_ADDR = MN103_STAGE6_INPUT_MBOX + 48  # 0xB31FECF0: 0=Shutter, 1=Aperture, 2=ISO, 3=EV
 # Verified Panasonic DMC-GM1 v1.1 hardware exposure setters (00_program.decoded.bin):
 MN103_HW_DIAL_DISPATCH = 0x4022FF95   # (d0=mode, d1=submode, a0=target{14=TV,12=AV,4=EV}, a1=delta)
-MN103_HW_ISO_STEP = 0x402309F0        # (d0=delta{+1=up,-1=down}) -> populates 0x708f3a68 via 0x400e1cdb, steps & calls 0x4020e36e
+# Stock direct Live-View ISO step (GNU-verified from 00_program 0x401026ab):
+# reads current id from 0x70102b1c, steps 0x708f3a68 with Next(prev, d1=1), commits via 0x4020e36e.
+MN103_HW_ISO_NEXT = 0x4014D972        # ret [d2,d3,a2],16  (d0=current id, d1=wrap=1, a0=option list -> next id)
+MN103_HW_ISO_PREV = 0x4014D9B4        # ret [d2,d3,a2,a3],20 (d0=current id, d1=wrap=1, a0=option list -> prev id)
+MN103_HW_ISO_COMMIT = 0x4020E36E      # ret [d2],8 (d0=new ISO id -> writes 0x70102b1c & 0x7000d570)
+MN103_HW_ISO_TABLE = 0x708F3A68       # live ISO option list (ID 0=AUTO,1=iISO,6=125..31=25600)
+MN103_HW_ISO_IDX = 0x70102B1C         # current ISO option-list id (u8)
 MN103_HW_AE_FLUSH = 0x4020AC23        # flushes dirty exposure/ISO flags to 02_program2 (0x7bc7c69c)
 MN103_HW_AE_RECALC = 0x4020DBC5       # recalculates AE metering/sensor state (called by EV/AV/TV setters)
 MN103_HW_UI_NOTIFY = 0x402262DC       # notifies AE/UI task of setting change (called by stock ISO & EV)
@@ -1558,10 +1564,19 @@ def encode_mn103_stage6_input_hook(
     emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
     emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)
     label("hw_adj_iso")
-    emit(b"\x88")                                                   # mov d2, d0 [delta +1/-1]
-    emit(_call_rel32(pc(), MN103_HW_ISO_STEP, 0x80, 8))             # call 0x402309f0,[d2],8 (init list + step + commit!)
+    # Match stock direct Live-View ISO path (0x401026ab): no list rebuild, d1=1 wrap, no AE recalc.
+    emit(b"\xfc\xa8" + struct.pack("<I", MN103_HW_ISO_IDX))       # movbu (0x70102b1c), d0 [current ISO id]
+    emit(b"\xfc\xdc" + struct.pack("<I", MN103_HW_ISO_TABLE))     # mov 0x708f3a68, a0 [ISO option list]
+    emit(b"\x85\x01")                                             # mov 1, d1 (wrap/search enabled)
+    emit(b"\xaa\x00")                                             # cmp 0, d2 [delta +1/-1]
+    emit_br8(0xC3, "hw_iso_down")                                   # ble hw_iso_down
+    emit(_call_rel32(pc(), MN103_HW_ISO_NEXT, 0xE0, 16))            # call 0x4014d972,[d2,d3,a2],16 -> next id
+    emit_br8(0xCA, "hw_iso_commit")                                 # bra hw_iso_commit
+    label("hw_iso_down")
+    emit(_call_rel32(pc(), MN103_HW_ISO_PREV, 0xF0, 20))            # call 0x4014d9b4,[d2,d3,a2,a3],20 -> prev id
+    label("hw_iso_commit")
+    emit(_call_rel32(pc(), MN103_HW_ISO_COMMIT, 0x80, 8))           # call 0x4020e36e,[d2],8 (commit ISO id)
     emit(_call_rel32(pc(), MN103_HW_AE_FLUSH, 0x80, 8))             # call 0x4020ac23,[d2],8
-    emit(_call_rel32(pc(), MN103_HW_AE_RECALC, 0xF0, 56))           # call 0x4020dbc5,[d2,d3,a2,a3],56
     emit(_call_rel32(pc(), MN103_HW_UI_NOTIFY, 0x80, 8))            # call 0x402262dc,[d2],8
     emit_call_local("mirror_hud_ae")                                # refresh 0xB31FEC68..74 immediately!
     emit(b"\xdf\x00\x04")                                           # ret [], 4 (pops saved return PC!)

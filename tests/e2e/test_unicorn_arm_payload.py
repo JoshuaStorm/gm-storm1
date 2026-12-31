@@ -1421,6 +1421,28 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(poll(), 0)
         self.assertTrue(all(b == 0 for b in framebuffer()[:stride * 4]))
 
+        # 10. M-mode exposure preview simulation: fast manual shutter (1/4000, f/4, ISO 400)
+        #     against a bright auto-metered preview (1/60, f/2.8) draws a translucent black
+        #     full-frame tint behind the HUD so the preview darkens like the actual shot.
+        write_state(
+            shell_active=2,
+            ae_meta=ready | (11 << 8) | (18 << 16),  # M mode, manual ISO index 11 (400)
+            level_tenths=0,
+            tv_av=1536 | (768 << 16),  # live preview 1/60, f/2.8
+            sv=1365,
+            manual_tv_av=(12 * 256) | (1024 << 16),  # manual 1/4000, f/4.0
+        )
+        self.assertGreater(poll(), 0)
+        tint_fb = framebuffer()
+        tint_px = struct.unpack_from("<I", tint_fb, (120 * stride) + 100 * 4)[0]
+        self.assertEqual(tint_px & 0xFFFF_FF00, 0, f"expected black RGB tint, got {tint_px:#010x}")
+        self.assertGreater(tint_px & 0xFF, 128, f"fast shutter tint too weak: {tint_px:#010x}")
+
+        # Leaving HUD again clears the preview tint back to fully transparent.
+        write_state(shell_active=0, ae_meta=0, level_tenths=0)
+        self.assertEqual(poll(), 0)
+        self.assertTrue(all(b == 0 for b in framebuffer()[:stride * 4]))
+
     def test_new_fx_hooks_mode_b17_halation_light_leak_and_glitch_rack(self) -> None:
         from unicorn.arm_const import UC_ARM_REG_R3  # noqa: F401 (imported at top)
 
