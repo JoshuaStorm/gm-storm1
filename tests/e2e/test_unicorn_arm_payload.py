@@ -1396,6 +1396,26 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertGreater(poll(), 0)
         self.assertEqual(framebuffer(), focus_edit_fb)
 
+        # 8b. Any green-snapped level value (±1.0° = ±10 tenths) renders a crisp 1px line at y=240,
+        #     so physical sensor jitter of 0.1–0.9° never appears 2px tall.
+        green = 0x739670FF
+        for non_zero_level in (1, 4, 9):
+            write_state(shell_active=0, ae_meta=0, level_tenths=0)
+            self.assertEqual(poll(), 0)
+            write_state(shell_active=2, ae_meta=ready, level_tenths=non_zero_level)
+            self.assertGreater(poll(), 0)
+            snap_fb = framebuffer()
+            snap_rows = []
+            for y in range(200, 280):
+                row = snap_fb[y * stride : (y + 1) * stride]
+                if any(struct.unpack_from("<I", row, x * 4)[0] == green for x in range(312, 408)):
+                    snap_rows.append(y)
+            self.assertEqual(
+                snap_rows,
+                [240],
+                f"level snap roll={non_zero_level} tenths must be exactly 1px high",
+            )
+
         # 9. Leaving HUD (shell_active == 0) clears the live plane back to transparent.
         write_state(shell_active=0, ae_meta=0, level_tenths=0)
         self.assertEqual(poll(), 0)

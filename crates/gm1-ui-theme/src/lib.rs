@@ -1437,13 +1437,14 @@ impl ThemeColors {
         Self::draw_box(target, cx + 58, cy - 1, 14, 2, self.text_muted, None)?;
 
         // Tilted center bar rendered in 8px segments (low pixel count for fast ARM OSD budget).
-        // A perfectly level horizon is a crisp 1-pixel line; tilted segments stay 2px high so
-        // the slope remains visible without stair-stepping artifacts.
+        // Within the green "level" snap band (±1.0°), always draw a crisp 1-pixel horizontal line
+        // so live sensor jitter of 0.1–0.9° cannot make the centered bar look 2px tall on silicon.
+        // Out-of-level segments stay 2px high so the slope remains visible without stair-stepping.
         // slope ≈ tan(deg) ≈ roll_tenths * (pi / 1800) ≈ (roll_tenths * 29) >> 14
         let slope_q14 = clamped * 29;
         let mut dx = -48i32;
         while dx < 48 {
-            if clamped == 0 {
+            if is_level {
                 Self::draw_box(target, cx + dx, cy, 8, 1, bar_c, None)?;
             } else {
                 let mid = dx + 4;
