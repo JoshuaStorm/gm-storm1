@@ -4,6 +4,7 @@
 
 ## Establish a baseline
 
+0. Download Panasonic's official **DMC-GM1 v1.1** firmware (`GM1__V11.bin`, not GM1S) from Panasonic's official support page (or extract it from the official updater archive) and place it at `firmware/official-gm1-v11/GM1__V11.bin` (gitignored).
 1. Record the exact DMC-GM1 body, region, installed version 1.1, service state and battery condition. Exclude GM1S. Keep the original card and personal files separate. Record stock boot, playback, autofocus, single shot, burst and video behavior. Capture the stock measurement run below.
 2. Run the following offline first. The dry runs list commands without contacting a device.
 
