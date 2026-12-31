@@ -109,7 +109,7 @@ cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
   .venv/bin/python tools/bringup/gm1_bringup.py preflight --fw build/dist/GM1__V11.bin
   ```
 - **Stage to SD:** copy `build/dist/GM1__V11.bin` to the SD root alongside `GM1.upd`, verify SHA-256 readback, remove macOS `._*` files, eject cleanly, and run the camera's firmware updater by hitting `Playback` once and it should prompt to update (note you must have near-full-charge on the battery).
-- **Contributing:** please avoid duplicating active tasks in `notes/`, as those are already in progress. We track scoped tasks open for external contributors via GitHub Issues labeled [`good first issue`](https://github.com/JoshuaStorm/gm-storm1/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) — see [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), and run `./tools/ci.sh` before opening a PR.
+- **Contributing:** we track scoped tasks open for external contributors via GitHub Issues labeled [`good first issue`](https://github.com/JoshuaStorm/gm-storm1/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) — see [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), and run `./tools/ci.sh` before opening a PR.
 
 ## Documentation
 - [docs/lut-accuracy/README.md](docs/lut-accuracy/README.md) — `ModeA` (`0 ms`) vs `17³` L1-cache vs `33³` LUT error analysis & `AutoHybrid` rationale
