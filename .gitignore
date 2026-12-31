@@ -5,7 +5,8 @@
 **/*.rs.bk
 
 # Vendor upstream reference & downloaded official firmware
-/vendor/
+/vendor/*
+!/vendor/lumix-firmware-research
 /firmware/
 /tests/raw/
 *.ARW

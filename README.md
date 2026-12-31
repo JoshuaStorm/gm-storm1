@@ -96,7 +96,7 @@ cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
 ## Flashing (AT YOUR OWN RISK) & Contributing
 > **AT YOUR OWN RISK:** Flashing modified firmware can permanently brick a camera. Keep a verified stock `GM1.upd` recovery image on the SD card root at all times and review [docs/BRINGUP.md](docs/BRINGUP.md) first.
 
-- **Local-only prerequisites (gitignored):** place your own stock Panasonic `GM1__V11.bin` at `firmware/official-gm1-v11/GM1__V11.bin` and clone [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research) into `vendor/lumix-firmware-research`.
+- **Prerequisites:** pull the `lumix-firmware-research` submodule (`git submodule update --init vendor/lumix-firmware-research`) and place your own stock Panasonic `GM1__V11.bin` at `firmware/official-gm1-v11/GM1__V11.bin` (gitignored).
 - **Build & preflight:**
   ```sh
   .venv/bin/python tools/patcher/build_fw.py --stage 6 --out build/dist_stage6

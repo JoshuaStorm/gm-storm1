@@ -1,0 +1,3 @@
+[submodule "vendor/lumix-firmware-research"]
+	path = vendor/lumix-firmware-research
+	url = https://github.com/JoshuaStorm/lumix-firmware-research.git
