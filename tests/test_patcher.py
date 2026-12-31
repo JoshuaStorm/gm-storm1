@@ -753,6 +753,12 @@ class TestFirmwarePatcher(unittest.TestCase):
                     b"\xfc\xcd" + struct.pack("<I", mn103_bridge.MN103_ESHUTTER_PCM_RAM_ADDR),
                 )
 
+    def test_stage_latest_alias(self) -> None:
+        self.assertIn(build_fw.LATEST_STAGE, build_fw.STAGE_PRESETS)
+        self.assertEqual(build_fw.resolve_stage("latest"), build_fw.LATEST_STAGE)
+        self.assertEqual(build_fw.resolve_stage("6"), "6")
+        self.assertIsNone(build_fw.resolve_stage(None))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -791,6 +791,13 @@ STAGE_PRESETS: dict[str, dict] = {
     },
 }
 
+LATEST_STAGE = "6"
+
+
+def resolve_stage(stage: str | None) -> str | None:
+    """Resolve user-facing `--stage` aliases (e.g. `latest` -> `LATEST_STAGE`)."""
+    return LATEST_STAGE if stage == "latest" else stage
+
 
 LATEST_STAGE = "6"
 
