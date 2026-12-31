@@ -23,7 +23,9 @@
    ```
 
    Use absolute capture directory paths. Archive the JSON, captures and official image in two independent locations. Verify both copies. These reads omit other flash contents, including device-specific state.
-5. **Recovery gate.** Before a write, establish an independently accessible service recovery method for this body revision, including a complete device-specific backup or qualified service support. Rehearse stock restoration on a matching test body. Verify a cold boot without the update card, version, settings, preserved calibration, both component readbacks and the stock behavior checklist. Record operator, method, hashes and results. No verified recovery writer is supplied here. If recovery cannot be demonstrated, remain at read-only testing.
+5. **Recovery gate & `GM1.upd` startup recovery.** Before a write, keep a known-good stock `GM1__V11.bin` (or verified 4-component exact-body stock restore) copied to the root of the SD card as **`GM1.upd`** (exact filename — not `GM1.upd.bin`).
+   - **How to trigger `GM1.upd` recovery on a DMC-GM1:** with a near-full battery (3/3 bars), **hold `Q.MENU/DELETE (trash) + UP + PLAYBACK (▶)` while switching power ON**. The green status LED blinks while stock firmware is written back, and the camera reboots automatically when finished.
+   - **Scope & limits:** Startup `GM1.upd` recovery has been verified on physical hardware to recover stalled ARM `CODE_CAVE` builds and hung MN103 tasks, provided the primary startup bank (`0x40000000`), SD reader, and unsigned-update policy remain intact. It **cannot** recover a corrupted primary startup bank; full bare-flash recovery still requires an external NOR programmer or service support.
 
 ## Incremental integration
 

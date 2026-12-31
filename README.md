@@ -2,7 +2,7 @@
 
 Custom firmware for the **Panasonic Lumix DMC-GM1** (`GM1__V11.bin`) adding real-time in-camera film LUTs, analog film effects, a modular circuit-bend Glitch Rack, and a fast camera UI — built on [`lumix-firmware-research`](https://github.com/flickering-star/lumix-firmware-research).
 
-> **Status:** Actively iterating on a flashed camera. We have confirmed we can successfully flash and recover on physical hardware, and are actively debugging and fixing gaps where software emulation did not match real hardware. See [`notes/`](notes/) (`notes/<date>.md`) for dated progress logs (beware: unedited AI-written prose).
+> **Status: FLASHED but VERY BUGGY -** Actively iterating on a flashed camera. We have confirmed we can successfully flash and recover on physical hardware, and are actively debugging and fixing gaps where software emulation did not match real hardware. See [`notes/`](notes/) (`notes/<date>.md`) for dated progress logs (beware: unedited AI-written prose).
 > **Warning — Flash AT YOUR OWN RISK:** Custom camera firmware can brick hardware. Always keep a verified stock `GM1.upd` recovery file on the SD card root and read [bring-up and recovery](docs/BRINGUP.md) before flashing.
 
 ## Simulator Demo & Visual Showcase
@@ -99,11 +99,11 @@ cargo run -p gm1-sim --release -- --image tests/testImage.jpeg
 - **Prerequisites:** pull the `lumix-firmware-research` submodule (`git submodule update --init vendor/lumix-firmware-research`) and place your own stock Panasonic `GM1__V11.bin` at `firmware/official-gm1-v11/GM1__V11.bin` (gitignored; see [docs/BRINGUP.md](docs/BRINGUP.md#establish-a-baseline)).
 - **Build & preflight:**
   ```sh
-  .venv/bin/python tools/patcher/build_fw.py --stage 6 --out build/dist_stage6
-  .venv/bin/python tools/bringup/gm1_bringup.py preflight --fw build/dist_stage6/GM1__V11.bin
+  .venv/bin/python tools/patcher/build_fw.py --stage latest
+  .venv/bin/python tools/bringup/gm1_bringup.py preflight --fw build/dist/GM1__V11.bin
   ```
-- **Stage to SD:** copy `build/dist_stage6/GM1__V11.bin` to the SD root alongside `GM1.upd`, verify SHA-256 readback, remove macOS `._*` files, eject cleanly, and run the camera's firmware updater by hitting `Playback` once and it should prompt to update (note you must have near-full-charge on the battery).
-- **Contributing:** please avoid duplicating active tasks in `notes/`, as those are already in progress. We track scoped tasks open for external contributors via GitHub Issues labeled [`contributor-task`](https://github.com/JoshuaStorm/gm-storm1/issues?q=is%3Aissue+is%3Aopen+label%3Acontributor-task) — see [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), and run `./tools/ci.sh` before opening a PR.
+- **Stage to SD:** copy `build/dist/GM1__V11.bin` to the SD root alongside `GM1.upd`, verify SHA-256 readback, remove macOS `._*` files, eject cleanly, and run the camera's firmware updater by hitting `Playback` once and it should prompt to update (note you must have near-full-charge on the battery).
+- **Contributing:** please avoid duplicating active tasks in `notes/`, as those are already in progress. We track scoped tasks open for external contributors via GitHub Issues labeled [`good first issue`](https://github.com/JoshuaStorm/gm-storm1/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) — see [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), and run `./tools/ci.sh` before opening a PR.
 
 ## Documentation
 - [docs/lut-accuracy/README.md](docs/lut-accuracy/README.md) — `ModeA` (`0 ms`) vs `17³` L1-cache vs `33³` LUT error analysis & `AutoHybrid` rationale

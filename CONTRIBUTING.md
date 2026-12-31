@@ -8,7 +8,7 @@ Thank you for contributing! Please keep all issues and pull requests **succinct,
 
 ## Picking Up Tasks
 
-Please **do not duplicate active work listed in `notes/`** — those dated logs track items we are already actively implementing and testing. For tasks open to external contributors, check GitHub Issues labeled **[`contributor-task`](https://github.com/JoshuaStorm/gm-storm1/issues?q=is%3Aissue+is%3Aopen+label%3Acontributor-task)** (or comment on an issue first to coordinate).
+Please **do not duplicate active work listed in `notes/`** — those dated logs track items we are already actively implementing and testing. For tasks open to external contributors, check GitHub Issues labeled **[`good first issue`](https://github.com/JoshuaStorm/gm-storm1/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)** (or comment on an issue first to coordinate).
 
 ---
 
