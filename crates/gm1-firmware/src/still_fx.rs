@@ -354,20 +354,51 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
         flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
     }
 
-    // 2. Fast 4-pixel-per-step Y-plane Grain + compact GlitchRack pass in 64-row cache-coherent
-    //    strips when src_uv is absent or guarded (e.g. 1440x1080 screennail with src_uv == 0).
-    let grain_amp: i32 = match (slot_params.grain_strength, ext.grain_texture_strength) {
-        (GrainStrength::Strong, _) | (_, GrainStrength::Strong) => 24,
-        (GrainStrength::Weak, _) | (_, GrainStrength::Weak) => 12,
-        _ => 0,
+    // 2. Fast Y-plane GlitchRack + Grain pass when src_uv is absent or guarded.
+    let grain_shift: i32 = match (slot_params.grain_strength, ext.grain_texture_strength) {
+        (GrainStrength::Strong, _) | (_, GrainStrength::Strong) => 0, // [-16..+15]
+        (GrainStrength::Weak, _) | (_, GrainStrength::Weak) => 1,     // [-8..+7]
+        _ => -1,
     };
     let glitch_on = slot_params.glitch_rack.is_active();
-    if grain_amp > 0 || glitch_on {
+    let glitch_seed = (slot_params.glitch_rack.seed as u32) ^ 0xA5A5_5A5A;
+
+    // Fast GlitchRack-only path: only invalidate & flush active 16-row bands (~4x less L1/L2 traffic).
+    if glitch_on && grain_shift < 0 && width > 64 {
+        let mut band_y = 0usize;
+        while band_y < height {
+            let rows = (height - band_y).min(16);
+            let band = (band_y >> 4) as u32;
+            let bh = band.wrapping_mul(0x27D4_EB2D) ^ glitch_seed;
+            if (bh & 3) == 0 {
+                let shift = ((bh >> 4) as usize & 0x3F).min(width / 4) & !3;
+                if shift > 0 {
+                    let strip_off = band_y * y_stride;
+                    let strip_bytes = (rows * y_stride) as u32;
+                    invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+                    for dy in 0..rows {
+                        let row_ptr = y_base.add((band_y + dy) * y_stride);
+                        let mut x = width - 4;
+                        while x >= shift {
+                            let v = core::ptr::read_unaligned(row_ptr.add(x - shift).cast::<u32>());
+                            core::ptr::write_unaligned(row_ptr.add(x).cast::<u32>(), v);
+                            x = x.saturating_sub(4);
+                            if x < shift {
+                                break;
+                            }
+                        }
+                    }
+                    flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+                }
+            }
+            band_y += rows;
+        }
+    } else if grain_shift >= 0 {
+        // 256-row cache-coherent strips (4x fewer L2 calls) + multiply-free USAT 4-pixel grain.
         let mut strip_y = 0usize;
         let mut rng = seed | 1;
-        let glitch_seed = (slot_params.glitch_rack.seed as u32) ^ 0xA5A5_5A5A;
         while strip_y < height {
-            let rows = (height - strip_y).min(64);
+            let rows = (height - strip_y).min(256);
             let strip_off = strip_y * y_stride;
             let strip_bytes = (rows * y_stride) as u32;
             invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
@@ -375,10 +406,10 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
                 let py = strip_y + dy;
                 let row_ptr = y_base.add(py * y_stride);
                 rng ^= (py as u32).wrapping_mul(0x85EB_CA6B);
-                if glitch_on {
+                if glitch_on && width > 64 {
                     let band = (py >> 4) as u32;
                     let bh = band.wrapping_mul(0x27D4_EB2D) ^ glitch_seed;
-                    if (bh & 3) == 0 && width > 64 {
+                    if (bh & 3) == 0 {
                         let shift = ((bh >> 4) as usize & 0x3F).min(width / 4) & !3;
                         if shift > 0 {
                             let mut x = width - 4;
@@ -394,27 +425,25 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
                         }
                     }
                 }
-                if grain_amp > 0 {
-                    let mut px = 0usize;
-                    while px + 3 < width {
-                        rng ^= rng << 13;
-                        rng ^= rng >> 17;
-                        rng ^= rng << 5;
-                        let w = core::ptr::read_unaligned(row_ptr.add(px).cast::<u32>());
-                        let d0 = ((((rng & 0x1F) as i32) - 16) * grain_amp) >> 4;
-                        let d1 = (((((rng >> 8) & 0x1F) as i32) - 16) * grain_amp) >> 4;
-                        let d2 = (((((rng >> 16) & 0x1F) as i32) - 16) * grain_amp) >> 4;
-                        let d3 = (((((rng >> 24) & 0x1F) as i32) - 16) * grain_amp) >> 4;
-                        let b0 = ((w & 0xFF) as i32 + d0).clamp(0, 255) as u32;
-                        let b1 = (((w >> 8) & 0xFF) as i32 + d1).clamp(0, 255) as u32;
-                        let b2 = (((w >> 16) & 0xFF) as i32 + d2).clamp(0, 255) as u32;
-                        let b3 = (((w >> 24) & 0xFF) as i32 + d3).clamp(0, 255) as u32;
-                        core::ptr::write_unaligned(
-                            row_ptr.add(px).cast::<u32>(),
-                            b0 | (b1 << 8) | (b2 << 16) | (b3 << 24),
-                        );
-                        px += 4;
-                    }
+                let mut px = 0usize;
+                while px + 3 < width {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 17;
+                    rng ^= rng << 5;
+                    let w = core::ptr::read_unaligned(row_ptr.add(px).cast::<u32>());
+                    let d0 = (((rng & 0x1F) as i32) - 16) >> grain_shift;
+                    let d1 = ((((rng >> 8) & 0x1F) as i32) - 16) >> grain_shift;
+                    let d2 = ((((rng >> 16) & 0x1F) as i32) - 16) >> grain_shift;
+                    let d3 = ((((rng >> 24) & 0x1F) as i32) - 16) >> grain_shift;
+                    let b0 = ((w & 0xFF) as i32 + d0).clamp(0, 255) as u32;
+                    let b1 = (((w >> 8) & 0xFF) as i32 + d1).clamp(0, 255) as u32;
+                    let b2 = (((w >> 16) & 0xFF) as i32 + d2).clamp(0, 255) as u32;
+                    let b3 = (((w >> 24) & 0xFF) as i32 + d3).clamp(0, 255) as u32;
+                    core::ptr::write_unaligned(
+                        row_ptr.add(px).cast::<u32>(),
+                        b0 | (b1 << 8) | (b2 << 16) | (b3 << 24),
+                    );
+                    px += 4;
                 }
             }
             flush_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);

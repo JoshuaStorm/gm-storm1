@@ -491,9 +491,9 @@ unsafe fn task1_mailbox_loop() -> u32 {
     let mut splash_active = false;
     let mut splash_done = false;
 
-    // Poll immediately (~20 ms after cold boot) so the GM-STORM1 startup splash appears right
-    // as the LCD backlight turns on, before Live View pops up.
-    if sleep_ms(20) != 0 {
+    // Poll almost immediately (~5 ms after cold boot) and at 2 ms cadence until the first
+    // OSD1 plane appears so the GM-STORM1 startup splash covers the LCD before Live View pops up.
+    if sleep_ms(5) != 0 {
         return 0;
     }
 
@@ -596,6 +596,8 @@ unsafe fn task1_mailbox_loop() -> u32 {
 
         if sleep_ms(if splash_active {
             25
+        } else if !splash_done {
+            2
         } else if s6_drawn > 0 {
             10
         } else {

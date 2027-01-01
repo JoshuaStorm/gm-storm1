@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "patcher"))
@@ -274,7 +275,8 @@ class TestMn103ArmCosim(unittest.TestCase):
                 {REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_SWAP_SITE},
                 {
                     mn103_bridge.MN103_OSD_SWAP_TARGET: "stock_swap",
-                    mn103_bridge.MN103_OSD_SWAP_RETURN: "skipped_swap",
+                    mn103_bridge.MN103_OSD_SWAP_RETURN: "stock_swap_ret",
+                    mn103_bridge.MN103_OSD_SWAP_SKIP_RETURN: "skipped_swap",
                 },
                 mem_writes={
                     mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", shell_active),
@@ -749,6 +751,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import gm1_cosim  # type: ignore
 
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
         try:
             # 1. While closed, stock plane-6 flip moves display to Buffer B (0x14460000),
@@ -1041,6 +1046,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import gm1_cosim  # type: ignore
 
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
         try:
             mach.photo_style = 1
@@ -1166,6 +1174,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import gm1_cosim  # type: ignore
 
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
         try:
             mach.photo_style = 1
@@ -1214,6 +1225,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import gm1_cosim  # type: ignore
 
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
         try:
             idle0 = mach.tick_vsync_idle()
@@ -1248,6 +1262,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         payload_bin = ROOT / "build" / "gm1-payload.bin"
         if not payload_bin.is_file():
             self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import gm1_cosim  # type: ignore
 
@@ -1286,6 +1303,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         payload_bin = ROOT / "build" / "gm1-payload.bin"
         if not payload_bin.is_file():
             self.skipTest("Requires build/gm1-payload.bin")
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import gm1_cosim  # type: ignore
 
@@ -1572,6 +1592,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import gm1_cosim  # type: ignore
 
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
         try:
             # Enter Live View HUD via DISP.
@@ -1698,6 +1721,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import gm1_cosim  # type: ignore
 
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
         try:
             disp = mach.press_gpio("disp")
@@ -1766,7 +1792,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     f"BYTES 0x7092DAA0 {struct.pack('<hh', 180, -40).hex()}",
                     "REG 8 0x700f0000",
                     f"REG {REG_PC} 0x{mn103_bridge.MN103_OSD_SWAP_SITE:08x}",
-                    f"STOP 0x{mn103_bridge.MN103_OSD_SWAP_RETURN:08x} ok",
+                    f"STOP 0x{mn103_bridge.MN103_OSD_SWAP_SKIP_RETURN:08x} ok",
                     "MODE fast", "BUDGET 5000", "RUN",
                     f"DUMP 0xB31FEC40 0x40 {tick_ae}",
                 ]
@@ -1840,7 +1866,9 @@ class TestMn103ArmCosim(unittest.TestCase):
                     "MAP 0x40000000 0x00880000",
                     f"LOAD 0x40000000 {p1}",
                     "MAP 0x70000000 0x01000000",
+                    "MAP 0xB0000000 0x01000000",
                     "MAP 0xB31F0000 0x00010000",
+                    "MAP 0x9C02A000 0x00001000",
                     f"BYTES 0x{msg_addr:08x} {msg.hex()}",
                     f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
                     f"BYTES 0x70101252 {bytes([0]).hex()}",
@@ -1851,7 +1879,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     f"REG {REG_PC} 0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
                     f"STOP 0x{stop_addr:08x} {stop_name}",
                     "MODE fast",
-                    "BUDGET 2000",
+                    "BUDGET 40000",
                     "RUN",
                     f"DUMP 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} 0x40 {s5_dump}",
                     f"DUMP 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} 0x40 {s6_dump}",
@@ -1963,6 +1991,9 @@ class TestMn103ArmCosim(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import gm1_cosim  # type: ignore
 
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
         try:
             disp = mach.press_gpio("disp")
@@ -1996,7 +2027,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                         f"BYTES 0x70102CE0 {struct.pack('<HH', 1024, 1792).hex()}",  # manual AV/TV
                         f"REG {REG_SP} 0x700f0000",
                         f"REG {REG_PC} 0x{mn103_bridge.MN103_OSD_SWAP_SITE:08x}",
-                        f"STOP 0x{mn103_bridge.MN103_OSD_SWAP_RETURN:08x} ok",
+                        f"STOP 0x{mn103_bridge.MN103_OSD_SWAP_SKIP_RETURN:08x} ok",
                         "MODE fast", "BUDGET 5000", "RUN",
                         f"DUMP 0xB31FEC40 0x40 {ae_dump}",
                     ]
@@ -2066,9 +2097,11 @@ class TestMn103ArmCosim(unittest.TestCase):
         struct.pack_into("<I", job, 48, 3)  # NV16
         struct.pack_into("<I", job, 52, stride)
 
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
         mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
         try:
-            mach.mu.mem_map(y_arm, 0x200000)
             mach.mu.mem_write(y_arm, raw_y)
             mach.mu.mem_write(uv_arm, raw_uv)
             # Enable Grain + GlitchRack + Date Stamp on Slot 0 in ARM runtime config.
@@ -2099,7 +2132,8 @@ class TestMn103ArmCosim(unittest.TestCase):
                 proto1 = tmp / "p1.txt"
                 proto1.write_text("\n".join([
                     "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
-                    "MAP 0x70000000 0x01000000", "MAP 0xB31F0000 0x00010000",
+                    "MAP 0x70000000 0x01000000", "MAP 0xB0000000 0x01000000",
+                    "MAP 0xB31F0000 0x00010000", "MAP 0x9C02A000 0x00001000",
                     f"BYTES 0x{msg_addr:08x} {msg.hex()}",
                     f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', 0).hex()}",
@@ -2107,7 +2141,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     f"REG {REG_SP} 0x700f0000",
                     f"REG {REG_PC} 0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
                     f"STOP 0x{stop_after_publish:08x} published",
-                    "MODE fast", "BUDGET 2000", "RUN",
+                    "MODE fast", "BUDGET 40000", "RUN",
                     f"DUMP 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} 0x40 {s5_dump}",
                 ]) + "\n")
                 res1 = json.loads(subprocess.check_output([str(SIM_BIN), str(proto1)], text=True).strip().splitlines()[-1])
@@ -2131,26 +2165,204 @@ class TestMn103ArmCosim(unittest.TestCase):
                 proto2 = tmp / "p2.txt"
                 proto2.write_text("\n".join([
                     "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
-                    "MAP 0x70000000 0x01000000", "MAP 0xB31F0000 0x00010000",
+                    "MAP 0x70000000 0x01000000", "MAP 0xB0000000 0x01000000",
+                    "MAP 0xB31F0000 0x00010000", "MAP 0x9C02A000 0x00001000",
                     f"BYTES 0x{msg_addr:08x} {msg.hex()}",
                     f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} {reply_desc.hex()}",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', 0).hex()}",
                     # Pre-populate STR1 so wait_loop exits on first iteration, simulating ARM reply.
                     f"REG {REG_A0} 0x{msg_addr:08x}",
-                    f"REG {REG_SP} 0x700f0000",
+                    f"REG {REG_A1} 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x}",
+                    f"REG {REG_D2} 0x{y_mn103:08x}",
+                    f"REG {REG_D3} 0x00200000",
+                    f"REG {REG_A2} 0x{uv_mn103:08x}",
                     f"REG {REG_PC} 0x{stop_after_publish:08x}",
-                    # Push return address of stage5_jpeg40_grade (0x40830C09) + movm frame
-                    f"BYTES 0x700efffc {struct.pack('<I', mn103_bridge.MN103_STAGE5_STILL_ADDR + 0x09).hex()}",
+                    # On AM33-2, `call ..., [], 4` stores MDR at (sp + 4) and `ret [], 4` pops MDR from (sp + 4).
+                    f"BYTES 0x700f0000 {struct.pack('<I', mn103_bridge.MN103_STAGE5_STILL_ADDR + 0x09).hex()}",
                     f"REG {REG_SP} 0x700efffc",
                     f"STOP 0x{replay_call:08x} replayed",
-                    "MODE fast", "BUDGET 2000", "RUN",
+                    "MODE fast", "BUDGET 40000", "RUN",
                 ]) + "\n")
                 res2 = json.loads(subprocess.check_output([str(SIM_BIN), str(proto2)], text=True).strip().splitlines()[-1])
                 self.assertEqual(res2["stop"], "replayed", f"AM33-2 resume failed: {res2}")
             self.assertEqual(mach.cache.violations, [])
         finally:
             mach.close()
+
+    def test_stage5_uniphier_memprot_firewall_blocks_without_unlock_and_passes_with_am33_hook(self) -> None:
+        """1:1 UniPhier `0x9C02_A000` 2 MiB SDRAM hardware firewall co-sim (reproduces physical silicon!).
+
+        1. Negative case (`bypass_mn103_unlock=True`): reproduces the exact `S0 F03 GFE 9380` silicon
+           failure where `0x9C02_A000` is locked (`0x5489` / bit 8 = 1) — ARM writes trigger
+           `memprot_write_locked` violations and are silently dropped (`changed_bytes == 0`).
+        2. Positive case (`bypass_mn103_unlock=False`): executes real `0x7bd2e505` -> `0x4083_0C00` ->
+           real Panasonic `0x4028c5d0` (unlock -> `0x5963`) -> `"YC51"` -> ARM `grade_still_nv16` ->
+           `"STR1"` -> real Panasonic `0x4028c5c2` (re-lock -> `0x5489`) -> `0x7bd30807` on BOTH:
+           - `1440×256` screennail (`0x93800000`, bank 9 page 28)
+           - `2048×128` full-res (`0x92000040`, bank 9 pages 16..23)
+           asserting zero firewall violations, zero cache violations, real pixel modification,
+           full re-lock before JPEG DMA, and zero touch to `pool10` (page 24 = `0x93000000`).
+        """
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            # Enable Strong Grain + GlitchRack + Date Stamp on Slot 0
+            save_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 22 * 4, 4))[0]
+            load_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 21 * 4, 4))[0]
+            cfg_addr = 0x331FEA00
+            self.assertEqual(mach.call_arm(save_cfg, cfg_addr, 512), 512)
+            cfg = bytearray(mach.mu.mem_read(cfg_addr, 512))
+            p0 = 16 + 2 + 24
+            cfg[p0 + 12] = 1                               # SilverHalide grain
+            cfg[p0 + 13] = 2                               # Strong
+            struct.pack_into("<H", cfg, p0 + 15, 0x0001)   # PixelSort GlitchRack
+            cfg[p0 + 33] = 1                               # Quartz90s Date Stamp
+            struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+            mach.mu.mem_write(cfg_addr, bytes(cfg))
+            self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+
+            # 1. Negative test: without MN103 0x4028c5d0 unlock, hardware firewall drops all writes!
+            neg = mach.capture_still_stage5(
+                src_y_mn103=0x93800000,
+                y_stride=1472,
+                width=1440,
+                height=128,
+                fmt=3,
+                bypass_mn103_unlock=True,
+            )
+            self.assertEqual(neg["arm_status"], 0)
+            self.assertEqual(neg["changed_bytes"], 0, "locked 2 MiB page must drop all ARM writes")
+            self.assertGreater(len(neg["memprot_violations"]), 0, "must detect locked SDRAM write")
+            self.assertEqual(neg["memprot_violations"][0]["page_2mb"], 28)
+            mach.memprot.violations.clear()
+
+            # 2. Positive test A: 1440x256 screennail at 0x93800000 (bank 9 page 28)
+            pos_sn = mach.capture_still_stage5(
+                src_y_mn103=0x93800000,
+                y_stride=1472,
+                width=1440,
+                height=256,
+                fmt=3,
+            )
+            self.assertEqual(pos_sn["arm_status"], 0)
+            self.assertEqual(pos_sn["done_magic"], "0x53545231")
+            self.assertEqual(pos_sn["stages"], 0xFE)
+            self.assertEqual(pos_sn["memprot_violations"], [], f"firewall violations: {pos_sn['memprot_violations']}")
+            self.assertEqual(pos_sn["unlock_report"]["unlocked_pages"], [28])
+            self.assertEqual(pos_sn["unlock_report"]["unlock_key"], "0x8114")
+            self.assertEqual(pos_sn["unlock_report"]["commit_key"], "0x1991")
+            self.assertEqual(pos_sn["relock_report"]["locked_pages"], [28])
+            self.assertEqual(pos_sn["phase3_stop"], "reached_jpeg_dma")
+            self.assertTrue(pos_sn["y_locked_after"], "must re-lock page 28 before hardware JPEG DMA")
+            self.assertTrue(pos_sn["pool10_still_locked"], "pool10 page 24 must never be unlocked")
+            self.assertGreater(pos_sn["changed_bytes"], 100_000, "Y plane must be visibly graded")
+
+            # 3. Positive test B: full-res width >= 2000 at 0x92000040 (bank 9 pages 16..23)
+            pos_fr = mach.capture_still_stage5(
+                src_y_mn103=0x92000040,
+                y_stride=2048,
+                width=2048,
+                height=128,
+                fmt=3,
+            )
+            self.assertEqual(pos_fr["arm_status"], 0)
+            self.assertEqual(pos_fr["memprot_violations"], [])
+            self.assertEqual(pos_fr["unlock_report"]["unlocked_pages"], list(range(16, 24)))
+            self.assertEqual(pos_fr["relock_report"]["locked_pages"], list(range(16, 24)))
+            self.assertEqual(pos_fr["phase3_stop"], "reached_jpeg_dma")
+            self.assertTrue(pos_fr["y_locked_after"])
+            self.assertTrue(pos_fr["pool10_still_locked"], "0x00FA0000 must stop strictly below pool10 (0x93000000)")
+            self.assertGreater(pos_fr["changed_bytes"], 100_000)
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_stage5_armv7_perf_budget_y_plane_fx(self) -> None:
+        """Enforce tight ARMv7-A instruction-count budgets on Stage 5 Y-plane FX so 16 MP stays snappy."""
+        from unicorn import UC_HOOK_CODE
+
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            insn_count = [0]
+
+            def _count_insn(_uc, _addr, _size, _ud):
+                insn_count[0] += 1
+
+            h_code = mach.mu.hook_add(UC_HOOK_CODE, _count_insn)
+            w, h, stride = 1440, 128, 1472
+            y_init = bytes([128] * (stride * h))
+            mach.mu.mem_write(0x33800000, y_init)
+
+            # 1. Clean slot (all FX Off): must exit in < 2,000 ARM instructions!
+            desc = bytearray(64)
+            struct.pack_into("<7I", desc, 0, 0x59433531, 0x93800000, stride, w, h, 3, 1)
+            mach.mu.mem_write(0x331FED00, bytes(desc))
+            mach.cache.mark_mn103_write(0x331FED00, 64)
+            insn_count[0] = 0
+            self.assertEqual(mach.call_arm(mach._ipc_dispatch_fn, 11, 0), 0)
+            clean_insns = insn_count[0]
+            self.assertLess(clean_insns, 2_000, f"clean slot pass-through too slow: {clean_insns} insns")
+
+            # 2. Enable Date Stamp + GlitchRack + Strong Grain on Slot 0
+            save_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 22 * 4, 4))[0]
+            load_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 21 * 4, 4))[0]
+            cfg_addr = 0x331FEA00
+            self.assertEqual(mach.call_arm(save_cfg, cfg_addr, 512), 512)
+            cfg = bytearray(mach.mu.mem_read(cfg_addr, 512))
+            p0 = 16 + 2 + 24
+            cfg[p0 + 12] = 1
+            cfg[p0 + 13] = 2
+            struct.pack_into("<H", cfg, p0 + 15, 0x0001)
+            cfg[p0 + 33] = 1
+            struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+            mach.mu.mem_write(cfg_addr, bytes(cfg))
+            self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+
+            mach.mu.mem_write(0x331FED00, bytes(desc))
+            mach.cache.mark_mn103_write(0x331FED00, 64)
+            insn_count[0] = 0
+            self.assertEqual(mach.call_arm(mach._ipc_dispatch_fn, 11, 0), 0)
+            fx_insns = insn_count[0]
+            mach.mu.hook_del(h_code)
+            insns_per_px = fx_insns / float(w * h)
+            # Budget: <= 18 ARM instructions/pixel (well under 500 ms at 16 MP on 600 MHz Cortex-A9)
+            self.assertLessEqual(
+                insns_per_px,
+                18.0,
+                f"Stage 5 Y-plane FX exceeded perf budget: {insns_per_px:.2f} insns/px ({fx_insns:,} total)",
+            )
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_osd_swap_skip_bypasses_layer1_histogram(self) -> None:
+        """Verify `skip_swap` jumps to `0x7bd2600e` (past Layer 1 histogram draw `0x7bd25fcb` / swap
+        `0x7bd25fe9`) for Splash/HUD/Q.MENU (`shell_active != 0`), while stock Live View
+        (`shell_active == 0`) still enters `0x7bd26e17` and preserves the stock histogram."""
+        for shell_active, expected in (
+            (0, "stock_swap"),
+            (1, "bypassed_layer1_histogram"),
+            (2, "bypassed_layer1_histogram"),
+            (3, "bypassed_layer1_histogram"),
+        ):
+            res, _ = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_SWAP_SITE},
+                {
+                    mn103_bridge.MN103_OSD_SWAP_TARGET: "stock_swap",
+                    mn103_bridge.MN103_OSD_SWAP_SKIP_RETURN: "bypassed_layer1_histogram",
+                    0x7BD25FCB: "hit_layer1_histogram_draw",
+                },
+                mem_writes={mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", shell_active)},
+            )
+            self.assertEqual(res["stop"], expected, f"shell_active={shell_active}: {res}")
 
 
 if __name__ == "__main__":

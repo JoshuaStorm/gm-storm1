@@ -338,6 +338,112 @@ class CacheCoherencyMonitor:
             )
 
 
+class UniPhierMemprotFirewall:
+    """1:1 model of Panasonic UniPhier's 2 MiB SDRAM hardware firewall (`0x9C02_A000..0x9C02_A244`).
+
+    Disassembled from GM1 v1.1 `00_program` (`0x4028c5c2` lock, `0x4028c5d0` unlock, `0x400df7ef`,
+    `0x400df836`, `0x400eb694`, `0x400eb6d2`):
+    - `0x9C02_A200` (u16): bank selector (`addr >> 28`, 0..15; e.g. `9` for `0x92000040`/`0x93800000`).
+    - `0x9C02_A000 + page*2` (u16): 2 MiB page (`(addr & 0x0FE00000) >> 21`, 0..127).
+      - Hardware readback bit 8 (`0x0100`) == 1 -> LOCKED (DMA-owned; CPU writes are dropped).
+      - Hardware readback bit 8 (`0x0100`) == 0 -> UNLOCKED (CPU read/write permitted).
+    - `0x9C02_A242 = 0x8114` (unlock key), `0x9C02_A240 = 0x1991` (commit key).
+    - Writing command `0x5963` (`0x4028c5d0` -> `0x400df836`) transitions a locked page -> UNLOCKED.
+    - Writing command `0x5489` (`0x4028c5c2` -> `0x400df7ef`) transitions an unlocked page -> LOCKED.
+    """
+
+    MMIO_BASE = 0x9C02A000
+    MMIO_SIZE = 0x1000
+    CMD_LOCK = 0x5489
+    CMD_UNLOCK = 0x5963
+    KEY_UNLOCK = 0x8114
+    KEY_COMMIT = 0x1991
+    PAGE_SHIFT = 21  # 2 MiB per firewall entry
+
+    def __init__(self) -> None:
+        # Maps (bank, page_2mb) -> locked: bool. Unregistered pages default to UNLOCKED;
+        # ISP/JPEG DMA buffers (e.g. bank 9 pages 16..23 & 28) are registered LOCKED.
+        self.locked_pages: dict[tuple[int, int], bool] = {}
+        self.violations: list[dict] = []
+        self.unlock_events: list[tuple[int, int]] = []
+        self.lock_events: list[tuple[int, int]] = []
+
+    @classmethod
+    def addr_to_bank_page(cls, addr: int, default_bank: int = 9) -> tuple[int, int]:
+        # ARM cached SDRAM 0x3xxxxxxx maps to physical offset (addr & 0x0FFFFFFF) in bank `default_bank`
+        top = (addr >> 28) & 0xF
+        bank = default_bank if top == 3 else top
+        page = (addr & 0x0FE00000) >> cls.PAGE_SHIFT
+        return bank, page
+
+    def set_range_locked(self, addr: int, size: int, locked: bool) -> None:
+        if size <= 0:
+            return
+        bank = (addr >> 28) & 0xF
+        if bank == 3:
+            bank = 9
+        p_start = (addr & 0x0FE00000) >> self.PAGE_SHIFT
+        p_end = ((addr + size - 1) & 0x0FE00000) >> self.PAGE_SHIFT
+        for p in range(p_start, p_end + 1):
+            self.locked_pages[(bank, p)] = locked
+
+    def is_locked(self, addr: int, default_bank: int = 9) -> bool:
+        return self.locked_pages.get(self.addr_to_bank_page(addr, default_bank), False)
+
+    def export_am33_mmio_page(self, bank: int = 9) -> bytes:
+        """Build the 4 KiB `0x9C02_A000` MMIO snapshot for AM33-2 reflecting current bit-8 status."""
+        buf = bytearray(self.MMIO_SIZE)
+        for p in range(128):
+            status = 0x0100 if self.locked_pages.get((bank, p), False) else 0x0000
+            struct.pack_into("<H", buf, p * 2, status)
+        return bytes(buf)
+
+    def apply_am33_mmio_dump(self, mmio: bytes, expected_bank: int = 9) -> dict:
+        """Consume a post-AM33 `0x9C02_A000` dump and commit any `0x5963`/`0x5489` page transitions."""
+        unlock_key = struct.unpack_from("<H", mmio, 0x242)[0]
+        commit_key = struct.unpack_from("<H", mmio, 0x240)[0]
+        bank = struct.unpack_from("<H", mmio, 0x200)[0]
+        unlocked_now: list[int] = []
+        locked_now: list[int] = []
+        if unlock_key == self.KEY_UNLOCK and commit_key == self.KEY_COMMIT:
+            use_bank = bank if bank != 0 else expected_bank
+            for p in range(128):
+                val = struct.unpack_from("<H", mmio, p * 2)[0]
+                if val == self.CMD_UNLOCK:
+                    self.locked_pages[(use_bank, p)] = False
+                    self.unlock_events.append((use_bank, p))
+                    unlocked_now.append(p)
+                elif val == self.CMD_LOCK:
+                    self.locked_pages[(use_bank, p)] = True
+                    self.lock_events.append((use_bank, p))
+                    locked_now.append(p)
+        return {
+            "bank": bank,
+            "unlock_key": f"0x{unlock_key:04x}",
+            "commit_key": f"0x{commit_key:04x}",
+            "unlocked_pages": unlocked_now,
+            "locked_pages": locked_now,
+        }
+
+    def check_arm_write(self, addr: int, size: int, pc: int) -> bool:
+        """Returns True if allowed, False if blocked by a locked 2 MiB firewall page."""
+        if self.is_locked(addr):
+            bank, page = self.addr_to_bank_page(addr)
+            if len(self.violations) < 32:
+                self.violations.append(
+                    {
+                        "kind": "memprot_write_locked",
+                        "addr": f"0x{addr:08x}",
+                        "bank": bank,
+                        "page_2mb": page,
+                        "size": size,
+                        "pc": f"0x{pc:08x}",
+                    }
+                )
+            return False
+        return True
+
+
 class Gm1DualCpuMachine:
     """Stateful 1:1 GM1 Dual-CPU Co-Simulator (GNU AM33-2 + Unicorn ARMv7-A)."""
 
@@ -384,6 +490,15 @@ class Gm1DualCpuMachine:
             off = site - 0x7BC00000
             prog2[off : off + 5] = mn103_bridge.encode_mn103_jmp5(site, target)
 
+        s5_stub = mn103_bridge.encode_mn103_stage5_still_hook()
+        off_s5 = mn103_bridge.MN103_STAGE5_STILL_ADDR - 0x40000000
+        prog[off_s5 : off_s5 + len(s5_stub)] = s5_stub
+        j40_off = mn103_bridge.MN103_STILL_JPEG40_CALL_SITE - 0x7BC00000
+        prog2[j40_off : j40_off + 5] = mn103_bridge.encode_mn103_jmp5(
+            mn103_bridge.MN103_STILL_JPEG40_CALL_SITE,
+            mn103_bridge.MN103_STAGE5_STILL_ADDR,
+        )
+
         s6_stub = mn103_bridge.encode_mn103_stage6_input_hook()
         off_s6 = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
         prog[off_s6 : off_s6 + len(s6_stub)] = s6_stub
@@ -428,10 +543,14 @@ class Gm1DualCpuMachine:
 
         self._regs = (UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1)
         self.cache = CacheCoherencyMonitor()
+        self.memprot = UniPhierMemprotFirewall()
+        self.drop_locked_writes = True
         payload = PAYLOAD_BIN.read_bytes()
         self.mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.mu.mem_map(0x00000000, 0x00400000)
+        self.mu.mem_map(0x32000000, 0x00200000)  # Full-res still Y buffer window (0x92000040 -> 0x32000040)
         self.mu.mem_map(0x33100000, 0x00100000)
+        self.mu.mem_map(0x33800000, 0x00200000)  # Screennail still Y buffer window (0x93800000 -> 0x33800000)
         self.mu.mem_map(0x34300000, 0x00400000)
         self.mu.mem_map(0x00400000, 0x00020000)
         self.mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
@@ -460,6 +579,18 @@ class Gm1DualCpuMachine:
         for lo, hi in CacheCoherencyMonitor.TRACKED_RANGES:
             self.mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, _on_mem, begin=lo, end=hi - 1)
 
+        # Install UniPhier 2 MiB SDRAM hardware firewall write monitor on still buffers
+        self._locked_write_restore: list[tuple[int, bytes]] = []
+
+        def _on_still_write(uc: Uc, _access: int, addr: int, size: int, _val: int, _ud: object) -> None:
+            if not self.memprot.check_arm_write(addr, size, uc.reg_read(UC_ARM_REG_PC)):
+                if self.drop_locked_writes:
+                    # Capture pre-write bytes (hook fires BEFORE Unicorn commits the write)
+                    self._locked_write_restore.append((addr, bytes(uc.mem_read(addr, size))))
+
+        for lo, hi in ((0x32000000, 0x32200000), (0x33800000, 0x33A00000)):
+            self.mu.hook_add(UC_HOOK_MEM_WRITE, _on_still_write, begin=lo, end=hi - 1)
+
         self._cold_start_fn = struct.unpack_from("<I", payload, 30 * 4)[0]
         self._ipc_dispatch_fn = struct.unpack_from("<I", payload, 44 * 4)[0]
         self._sentinel = 0x003FFFF0
@@ -473,11 +604,18 @@ class Gm1DualCpuMachine:
 
     def call_arm(self, fn_addr: int, r0: int = 0, r1: int = 0) -> int:
         sp_reg, lr_reg, r0_reg, r1_reg = self._regs
+        self._locked_write_restore.clear()
         self.mu.reg_write(sp_reg, 0x0041F000)
         self.mu.reg_write(lr_reg, self._sentinel)
         self.mu.reg_write(r0_reg, r0)
         self.mu.reg_write(r1_reg, r1)
         self.mu.emu_start(fn_addr, self._sentinel)
+        if self._locked_write_restore:
+            # Replay pre-write bytes in reverse order so locked 2 MiB SDRAM writes are dropped
+            # (matching UniPhier's 0x9C02_A000 0x5489 hardware firewall on physical silicon).
+            for addr, prev_bytes in reversed(self._locked_write_restore):
+                self.mu.mem_write(addr, prev_bytes)
+            self._locked_write_restore.clear()
         return self.mu.reg_read(r0_reg)
 
     def _run_am33(
@@ -703,7 +841,11 @@ class Gm1DualCpuMachine:
         )
         res_swap, _ = self._run_am33(
             {REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_OSD_SWAP_SITE},
-            {mn103_bridge.MN103_OSD_SWAP_TARGET: "stock_swap", mn103_bridge.MN103_OSD_SWAP_RETURN: "suppressed"},
+            {
+                mn103_bridge.MN103_OSD_SWAP_TARGET: "stock_swap",
+                mn103_bridge.MN103_OSD_SWAP_RETURN: "stock_swap_ret",
+                mn103_bridge.MN103_OSD_SWAP_SKIP_RETURN: "suppressed",
+            },
         )
         arm_ret = self.call_arm(self._ipc_dispatch_fn, 10, 0)
         fb_after = self.read_osd_fb()
@@ -796,6 +938,203 @@ class Gm1DualCpuMachine:
         addr = 0x331FB000 + slot_idx * 0x900
         self.cache.check_dma_read(f"isp_lut_bank_{slot_idx}", addr, 2284)
         return bytes(self.mu.mem_read(addr, 2284))
+
+    def capture_still_stage5(
+        self,
+        *,
+        src_y_mn103: int = 0x93800000,
+        y_stride: int = 1472,
+        width: int = 1440,
+        height: int = 256,
+        fmt: int = 3,
+        src_uv_mn103: int = 0,
+        uv_stride: int = 0,
+        y_init: bytes | None = None,
+        msg_id: int = 0xF8060040,
+        bypass_mn103_unlock: bool = False,
+    ) -> dict:
+        """Full dual-CPU Stage 5 pre-JPEG still capture through `0x7bd2e505` -> `0x4083_0C00` ->
+        real Panasonic `0x4028c5d0` (2 MiB SDRAM firewall unlock) -> `"YC51"` -> Unicorn ARMv7-A
+        `grade_still_nv16` -> `"STR1"` -> real Panasonic `0x4028c5c2` (re-lock) -> `0x7bd30807`.
+
+        When `bypass_mn103_unlock=True`, skips MN103's `0x4028c5d0` unlock (reproducing the exact
+        `S0 F03 GFE 9380` physical-silicon hardware firewall drop!).
+        """
+        y_arm = 0x30000000 + (src_y_mn103 & 0x0FFFFFFF)
+        y_bytes_len = y_stride * height
+        if y_init is None:
+            y_init = bytes(((r * 3 + c) & 0xFF) for r in range(height) for c in range(y_stride))
+        assert len(y_init) == y_bytes_len
+        self.mu.mem_write(y_arm, y_init)
+        self.cache.mark_mn103_write(y_arm, y_bytes_len)
+
+        # Lock the still buffer's 2 MiB pages in UniPhier's 0x9C02_A000 firewall (matching
+        # Panasonic's 0x40265f00 / 0x4028c5c2 pre-DMA lock before 0x7bd2e505).
+        unlock_len = 0x00FA0000 if width >= 2000 else 0x00200000
+        self.memprot.set_range_locked(src_y_mn103, unlock_len, True)
+        if src_uv_mn103:
+            self.memprot.set_range_locked(src_uv_mn103, unlock_len, True)
+
+        # Also lock pool10 (0x93000000, bank 9 page 24) to verify MN103 NEVER touches pool10!
+        self.memprot.set_range_locked(0x93000000, 0x00200000, True)
+
+        msg_addr = 0x700F6000
+        job_addr = 0x700F6100
+        job = bytearray(64)
+        struct.pack_into("<I", job, 12, src_y_mn103)
+        struct.pack_into("<I", job, 16, src_uv_mn103)
+        struct.pack_into("<I", job, 24, width)
+        struct.pack_into("<I", job, 28, height)
+        struct.pack_into("<I", job, 40, y_stride)
+        struct.pack_into("<I", job, 48, fmt)
+        struct.pack_into("<I", job, 52, uv_stride)
+        msg = struct.pack("<3I", 0, msg_id, job_addr)
+
+        # Read active_bank from ARM's flushed IPC mailbox (0x331FF01C -> 0xB31FF01C)
+        active_bank_bytes = bytes(self.mu.mem_read(0x331FF01C, 4))
+
+        # Phase 1: AM33-2 runs 0x7bd2e505 -> 0x4083_0C00 -> real 0x4028c5d0 -> publishes "YC51"
+        # and stops at wait_loop (when "YC51" is visible).
+        # Compute wait_loop address inside 0x4083_0C00 by locating MAGIC_YC51 store + loop.
+        s5_blob = mn103_bridge.encode_mn103_stage5_still_hook()
+        wait_pc = mn103_bridge.MN103_STAGE5_STILL_ADDR + s5_blob.index(b"\xf8\x01\x1c")
+        relock_pc = mn103_bridge.MN103_STAGE5_STILL_ADDR + s5_blob.index(b"\x88\x8d", wait_pc - mn103_bridge.MN103_STAGE5_STILL_ADDR)
+
+        def _am33_stage5_step(
+            start_pc: int,
+            regs_in: dict[int, int],
+            stops_in: dict[int, str],
+            still_desc_in: bytes,
+            mmio_in: bytes,
+            stack_extra: dict[int, bytes] | None = None,
+        ) -> tuple[dict, dict[str, bytes]]:
+            with tempfile.TemporaryDirectory(prefix="gm1-am33-s5-") as td:
+                tmp = Path(td)
+                lines = [
+                    "MAP 0x40000000 0x00880000",
+                    f"LOAD 0x40000000 {self.prog_path}",
+                    "MAP 0x7BC00000 0x00360000",
+                    f"LOAD 0x7BC00000 {self.prog2_path}",
+                    "MAP 0x70000000 0x01000000",
+                    "MAP 0xB0000000 0x01000000",  # 0x400df8c5 SDRAM write-buffer drain reads
+                    "MAP 0xB31F0000 0x00010000",
+                    f"MAP 0x{UniPhierMemprotFirewall.MMIO_BASE:08x} 0x{UniPhierMemprotFirewall.MMIO_SIZE:08x}",
+                    f"BYTES 0x{UniPhierMemprotFirewall.MMIO_BASE:08x} {mmio_in.hex()}",
+                    f"BYTES 0xB31FF01C {active_bank_bytes.hex()}",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} {still_desc_in.hex()}",
+                    f"BYTES 0x{msg_addr:08x} {msg.hex()}",
+                    f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
+                ]
+                for addr, data in (stack_extra or {}).items():
+                    lines.append(f"BYTES 0x{addr:08x} {data.hex()}")
+                for idx, val in regs_in.items():
+                    lines.append(f"REG {idx} 0x{val:08x}")
+                lines.append(f"REG {REG_PC} 0x{start_pc:08x}")
+                for pc_addr, label in stops_in.items():
+                    lines.append(f"STOP 0x{pc_addr:08x} {label}")
+                lines.extend(["MODE fast", "BUDGET 40000", "RUN"])
+                dumps = {
+                    "desc": (mn103_bridge.MN103_STAGE5_STILL_DESC, 64),
+                    "mmio": (UniPhierMemprotFirewall.MMIO_BASE, UniPhierMemprotFirewall.MMIO_SIZE),
+                    "stack": (0x700EFF80, 0x100),
+                }
+                dump_paths: dict[str, Path] = {}
+                for name, (addr, size) in dumps.items():
+                    dp = tmp / f"{name}.bin"
+                    dump_paths[name] = dp
+                    lines.append(f"DUMP 0x{addr:08x} 0x{size:x} {dp}")
+                proto = tmp / "s5.txt"
+                proto.write_text("\n".join(lines) + "\n")
+                out = subprocess.check_output([str(SIM_BIN), str(proto)], text=True)
+                res = json.loads(out.strip().splitlines()[-1])
+                return res, {k: p.read_bytes() for k, p in dump_paths.items()}
+
+        unlock_report: dict = {}
+        relock_report: dict = {}
+        if not bypass_mn103_unlock:
+            res1, d1 = _am33_stage5_step(
+                mn103_bridge.MN103_STILL_JPEG40_CALL_SITE,
+                {REG_A0: msg_addr, REG_SP: 0x700F0000},
+                {wait_pc: "wait_yc51", mn103_bridge.MN103_TASK27_SEND_MSG: "bypassed_arm"},
+                bytes(64),
+                self.memprot.export_am33_mmio_page(bank=9),
+            )
+            if res1["stop"] == "bypassed_arm":
+                return {
+                    "am33_phase1_stop": res1["stop"],
+                    "arm_status": None,
+                    "changed_bytes": 0,
+                    "memprot_violations": list(self.memprot.violations),
+                }
+            assert res1["stop"] == "wait_yc51", f"Unexpected Phase 1 stop: {res1}"
+            unlock_report = self.memprot.apply_am33_mmio_dump(d1["mmio"], expected_bank=9)
+            desc_bytes = d1["desc"]
+            saved_regs = res1["registers"]
+            saved_stack = d1["stack"]
+        else:
+            # Synthesize YC51 directly WITHOUT running MN103's 0x4028c5d0 unlock!
+            desc_bytes = bytearray(64)
+            struct.pack_into(
+                "<7I",
+                desc_bytes,
+                0,
+                0x59433531,  # "YC51"
+                src_y_mn103,
+                y_stride,
+                width,
+                height,
+                fmt,
+                1,
+            )
+            struct.pack_into("<2I", desc_bytes, 48, src_uv_mn103, uv_stride)
+            desc_bytes = bytes(desc_bytes)
+            saved_regs = []
+            saved_stack = b""
+
+        # Phase 2: Unicorn ARMv7-A executes grade_still_nv16 (IPC_CMD_STAGE5_GRADE_STILL = 11)
+        self.mu.mem_write(0x331FED00, desc_bytes)
+        self.cache.mark_mn103_write(0x331FED00, 64)
+        arm_status = self.call_arm(self._ipc_dispatch_fn, 11, 0)
+        self.cache.check_dma_read("mn103_still_desc", 0x331FED00, 64)
+        desc_after_arm = bytes(self.mu.mem_read(0x331FED00, 64))
+        done_magic = struct.unpack_from("<I", desc_after_arm, 28)[0]
+        stages = struct.unpack_from("<I", desc_after_arm, 56)[0]
+
+        # Phase 3: AM33-2 sees "STR1", runs real 0x4028c5c2 (re-lock), restores regs, calls 0x7bd30807
+        phase3_stop = "skipped"
+        if not bypass_mn103_unlock:
+            # Restore AM33-2's live register state + stack at wait_loop and continue to 0x7bd30807
+            resume_regs = {
+                idx: (int(saved_regs[idx], 16) if isinstance(saved_regs[idx], str) else int(saved_regs[idx]))
+                for idx in range(9)
+            }
+            # Set MDR (not in 0..8) by resuming inside wait_loop -> relock -> ret [],4 (which pops MDR from stack!)
+            res3, d3 = _am33_stage5_step(
+                wait_pc,
+                resume_regs,
+                {mn103_bridge.MN103_TASK27_SEND_MSG: "reached_jpeg_dma"},
+                desc_after_arm,
+                self.memprot.export_am33_mmio_page(bank=9),
+                stack_extra={0x700EFF80: saved_stack},
+            )
+            phase3_stop = res3["stop"]
+            relock_report = self.memprot.apply_am33_mmio_dump(d3["mmio"], expected_bank=9)
+
+        y_after = bytes(self.mu.mem_read(y_arm, y_bytes_len))
+        changed = sum(1 for a, b in zip(y_init, y_after) if a != b)
+        return {
+            "arm_status": arm_status,
+            "done_magic": f"0x{done_magic:08x}",
+            "stages": stages,
+            "changed_bytes": changed,
+            "unlock_report": unlock_report,
+            "relock_report": relock_report,
+            "phase3_stop": phase3_stop,
+            "y_locked_after": self.memprot.is_locked(src_y_mn103),
+            "pool10_still_locked": self.memprot.is_locked(0x93000000),
+            "memprot_violations": list(self.memprot.violations),
+            "y_after": y_after,
+        }
 
     def render_frame_png(self, out_path: Path, base_scene_rgb: bytes) -> list[str]:
         if 1 <= self.photo_style <= 6:
