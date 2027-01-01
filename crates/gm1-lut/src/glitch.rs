@@ -1965,7 +1965,7 @@ fn glitch_sludge_fold_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed
 // 14. RUTT ETRA — 1973 Analog CRT Scanline Luminance Z-Extrusion Synthesizer
 // ============================================================================
 
-const RUTT_MAX_H: usize = 4096;
+pub(crate) const RUTT_MAX_H: usize = 4096;
 
 #[inline(always)]
 fn rutt_phosphor_color(r: u8, g: u8, b: u8, luma: u8) -> [u8; 3] {
@@ -2201,7 +2201,7 @@ const JPEG_Q_LUMA: [[i32; 8]; 8] = [
 
 /// Runs an in-place integer 8×8 forward DCT -> JPEG quantization -> inverse DCT on `block` (`-128..127`).
 #[inline(never)]
-fn dct8x8_quantize_roundtrip(block: &mut [[i32; 8]; 8], q_scale_q4: i32, rot_seed: u32) {
+pub(crate) fn dct8x8_quantize_roundtrip(block: &mut [[i32; 8]; 8], q_scale_q4: i32, rot_seed: u32) {
     let mut tmp = [[0i32; 8]; 8];
     let mut freq = [[0i32; 8]; 8];
 
@@ -2452,9 +2452,9 @@ fn glitch_trinitron_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize) {
 // 17. CRT ECHO (FEEDBACK) — Camcorder-at-TV Recursive Zoomed Feedback Tunnel
 // ============================================================================
 
-const FDBK_W: usize = 180;
-const FDBK_H: usize = 120;
-const FDBK_LEN: usize = FDBK_W * FDBK_H * 3;
+pub(crate) const FDBK_W: usize = 180;
+pub(crate) const FDBK_H: usize = 120;
+pub(crate) const FDBK_LEN: usize = FDBK_W * FDBK_H * 3;
 
 fn feedback_rgb8_with_buf(
     rgb: &mut [u8],
@@ -2658,7 +2658,7 @@ fn glitch_feedback_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u
 // ============================================================================
 
 /// Neon analog video-synth contour palette (electric cyan, acid magenta, solar gold, toxic lime).
-const CONTOUR_PALETTE: [[u8; 3]; 8] = [
+pub(crate) const CONTOUR_PALETTE: [[u8; 3]; 8] = [
     [32, 230, 255],  // electric cyan
     [255, 48, 210],  // acid magenta
     [255, 198, 28],  // solar gold
@@ -2846,7 +2846,7 @@ fn glitch_ripple_yuyv(yuyv: &mut [u8], w: usize, h: usize, amt: usize, seed: u32
     }
 }
 
-const WARP_SIN_Q8: [i32; 32] = [
+pub(crate) const WARP_SIN_Q8: [i32; 32] = [
     0, 50, 98, 142, 181, 213, 237, 251, 256, 251, 237, 213, 181, 142, 98, 50, 0, -50, -98, -142,
     -181, -213, -237, -251, -256, -251, -237, -213, -181, -142, -98, -50,
 ];

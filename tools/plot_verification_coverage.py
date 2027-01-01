@@ -100,10 +100,13 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         (
             "test_stage5_end_to_end_am33_to_arm_still_grading_cosim",
             "test_stage5_uniphier_memprot_firewall_blocks_without_unlock_and_passes_with_am33_hook",
+            "test_p2_stage5_zero_lag_bypass_when_fx_off_and_active_when_fx_on_cosim",
+            "test_p2_stage5_format1_line_interleaved_yuv422_and_signed_chroma_cosim",
+            "test_p2_stage5_pass1_4592_pool10_guard_and_no_blocking_rtos_calls_am33",
         ),
         ("STAGE5_CAPTURE_PROFILES", "MEMPROT_SILICON_DEFAULTS"),
         "partial",
-        "Wait-loop fix next",
+        "Zero-lag + fmt1 ready",
     ),
     (
         "Live Histogram Layering & Startup Splash",
@@ -111,10 +114,11 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         (
             "test_p3_startup_splash_gate_and_instant_dismiss_cosim",
             "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
+            "test_p2_osd_swap_gate_never_writes_raw_avio_mmio_am33",
         ),
         ("AVIO_MMIO_PROFILES", "AVIO_HISTO_ENABLE_BIT"),
         "partial",
-        "AVIO bit mapped",
+        "Safe RAM toggle next",
     ),
     (
         "Autofocus Box & Capacitive Touchscreen",

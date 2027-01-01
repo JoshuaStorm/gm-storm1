@@ -333,6 +333,10 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
         &mut rt.base_hybrid,
     );
     rt.ui.set_auto_recommend_l1_17(fit.recommend_l1_17);
+    #[cfg(target_os = "none")]
+    unsafe {
+        still_fx::sync_still_fx_active_flag(rt);
+    }
 }
 
 /// ARMv7-A hardware cache controller using `DCCMVAC` + `DSB` + `ISB`.

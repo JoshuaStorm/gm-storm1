@@ -51,6 +51,7 @@ def run_am33_scenario(
             "MAP 0x7BC00000 0x00360000",
             f"LOAD 0x7BC00000 {prog2_path}",
             "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000",
             "MAP 0xB31F0000 0x00010000",
         ]
         for addr, data in (mem_writes or {}).items():
@@ -1467,6 +1468,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     "MAP 0x7BC00000 0x00360000",
                     f"LOAD 0x7BC00000 {self.prog2_path}",
                     "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000",
                     f"LOAD 0x708e9220 {ds}",
                     "MAP 0xB31F0000 0x00010000",
                 ]
@@ -1624,7 +1626,8 @@ class TestMn103ArmCosim(unittest.TestCase):
                     lines = [
                         "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
                         "MAP 0x7BC00000 0x00360000", f"LOAD 0x7BC00000 {self.prog2_path}",
-                        "MAP 0x70000000 0x01000000", f"LOAD 0x708e9220 {ds}",
+                        "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000", f"LOAD 0x708e9220 {ds}",
                         "MAP 0xB31F0000 0x00010000",
                         f"BYTES 0x{btn:08x} {struct.pack('<II', 0, 0x04).hex()}",  # D-pad Up
                         f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
@@ -1740,6 +1743,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     lines = [
                         "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
                         "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000",
                         "MAP 0xB31F0000 0x00010000",
                         f"BYTES 0x{btn:08x} {struct.pack('<II', 0, 0).hex()}",
                         f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
@@ -1785,6 +1789,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
                     "MAP 0x7BC00000 0x00360000", f"LOAD 0x7BC00000 {self.prog2_path}",
                     "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000",
                     "MAP 0xB31F0000 0x00010000",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
                     f"BYTES 0xB31FEC40 {current.hex()}",
@@ -1866,6 +1871,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     "MAP 0x40000000 0x00880000",
                     f"LOAD 0x40000000 {p1}",
                     "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000",
                     "MAP 0xB0000000 0x01000000",
                     "MAP 0xB31F0000 0x00010000",
                     "MAP 0x9C02A000 0x00001000",
@@ -1873,6 +1879,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
                     f"BYTES 0x70101252 {bytes([0]).hex()}",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', active_bank).hex()}",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE5_STILL_DESC + 60:08x} {struct.pack('<I', 1).hex()}",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {stage6_sentinel.hex()}",
                     f"REG {REG_A0} 0x{msg_addr:08x}",
                     f"REG {REG_SP} 0x700f0000",
@@ -1959,6 +1966,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                     "MAP 0x40000000 0x00880000",
                     f"LOAD 0x40000000 {p1}",
                     "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000",
                     f"BYTES 0x70101224 {bytes([mode_byte]).hex()}",
                     f"BYTES 0x7010156c {bytes([init_cp]).hex()}",
                     f"BYTES 0x700fc960 {bytes([0]).hex()}",
@@ -2016,6 +2024,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                         "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
                         "MAP 0x7BC00000 0x00360000", f"LOAD 0x7BC00000 {self.prog2_path}",
                         "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000",
                         "MAP 0xB31F0000 0x00010000",
                         f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {struct.pack('<I', 2).hex()}",
                         f"BYTES 0xB31FEC40 {current.hex()}",
@@ -2132,11 +2141,13 @@ class TestMn103ArmCosim(unittest.TestCase):
                 proto1 = tmp / "p1.txt"
                 proto1.write_text("\n".join([
                     "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
-                    "MAP 0x70000000 0x01000000", "MAP 0xB0000000 0x01000000",
+                    "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000", "MAP 0xB0000000 0x01000000",
                     "MAP 0xB31F0000 0x00010000", "MAP 0x9C02A000 0x00001000",
                     f"BYTES 0x{msg_addr:08x} {msg.hex()}",
                     f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', 0).hex()}",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE5_STILL_DESC + 60:08x} {struct.pack('<I', 1).hex()}",
                     f"REG {REG_A0} 0x{msg_addr:08x}",
                     f"REG {REG_SP} 0x700f0000",
                     f"REG {REG_PC} 0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
@@ -2165,12 +2176,14 @@ class TestMn103ArmCosim(unittest.TestCase):
                 proto2 = tmp / "p2.txt"
                 proto2.write_text("\n".join([
                     "MAP 0x40000000 0x00880000", f"LOAD 0x40000000 {p1}",
-                    "MAP 0x70000000 0x01000000", "MAP 0xB0000000 0x01000000",
+                    "MAP 0x70000000 0x01000000",
+            "MAP 0x9C010000 0x00010000", "MAP 0xB0000000 0x01000000",
                     "MAP 0xB31F0000 0x00010000", "MAP 0x9C02A000 0x00001000",
                     f"BYTES 0x{msg_addr:08x} {msg.hex()}",
                     f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} {reply_desc.hex()}",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE3B_ACTIVE_BANK:08x} {struct.pack('<I', 0).hex()}",
+                    f"BYTES 0x{mn103_bridge.MN103_STAGE5_STILL_DESC + 60:08x} {struct.pack('<I', 1).hex()}",
                     # Pre-populate STR1 so wait_loop exits on first iteration, simulating ARM reply.
                     f"REG {REG_A0} 0x{msg_addr:08x}",
                     f"REG {REG_A1} 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x}",
@@ -2617,6 +2630,264 @@ class TestMn103ArmCosim(unittest.TestCase):
                 bytes(mach.mu.mem_read(0x32000040, len(still_guard))),
                 still_guard,
                 "Video recording hook must never touch Stage 5 still SDRAM buffer",
+            )
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_p2_osd_swap_gate_never_writes_raw_avio_mmio_am33(self) -> None:
+        """P2-A safety guard: Real AM33-2 Swap gate skips Layer 1 when shell_active != 0,
+        passes in stock Live View, and NEVER mutates raw AVIO MMIO 0x9C01_6EAC directly."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import hw_profiles  # type: ignore
+
+        swap_pc = mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_SWAP_OFF
+        cases = [
+            ("qmenu_skip", 1, 0xFFFFFFFF, 1, 0x23930000, "swap_skip"),
+            ("quick_hud_skip", 2, 0xFFFFFFFF, 1, 0x23930000, "swap_skip"),
+            ("splash_skip", 3, 0xFFFFFFFF, 1, 0x23930000, "swap_skip"),
+            ("live_histo_on_pass", 0, 0xFFFFFFFF, 1, 0x23930000, "swap_pass"),
+            ("live_histo_off_pass", 0, 0xFFFFFFFF, 0, 0x03930000, "swap_pass"),
+            ("playback_guard", 1, 1, 1, 0x23930000, "swap_skip"),
+            ("video_bit26_guard", 0, 0xFFFFFFFF, 1, 0x07930000, "swap_pass"),
+        ]
+        for label, shell, pb, hset, init_reg, exp_stop in cases:
+            res, dumps = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {REG_SP: 0x700F0000, REG_PC: swap_pc},
+                {
+                    mn103_bridge.MN103_OSD_SWAP_TARGET: "swap_pass",
+                    mn103_bridge.MN103_OSD_SWAP_SKIP_RETURN: "swap_skip",
+                },
+                mem_writes={
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", shell),
+                    hw_profiles.MN103_LAYER1_ENABLE_ADDR: struct.pack("<I", pb),
+                    hw_profiles.MN103_HISTO_SETTING_ADDR: bytes([hset]),
+                    hw_profiles.AVIO_REG_PLANE_MASK: struct.pack("<I", init_reg),
+                },
+                dumps={"avio": (hw_profiles.AVIO_REG_PLANE_MASK, 4)},
+            )
+            self.assertEqual(res["stop"], exp_stop, f"{label}: {res}")
+            got_reg = struct.unpack("<I", dumps["avio"])[0]
+            self.assertEqual(
+                got_reg,
+                init_reg,
+                f"{label}: raw AVIO 0x9C01_6EAC must not be mutated (got 0x{got_reg:08x})",
+            )
+
+    def test_p2_stage5_zero_lag_bypass_when_fx_off_and_active_when_fx_on_cosim(self) -> None:
+        """P2-B: MN103 Stage 5 skips YC51 + wait_loop completely (0ms lag) when STILL_FX_ACTIVE == 0,
+        and executes full dual-CPU still grading when ARM sets STILL_FX_ACTIVE == 1."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            # 1. Default slot has all still FX Off -> ARM must publish STILL_FX_ACTIVE == 0
+            fx_flag_off = struct.unpack("<I", mach.mu.mem_read(0x331FED3C, 4))[0]
+            self.assertEqual(fx_flag_off, 0, "Default neutral slot must set STILL_FX_ACTIVE=0")
+
+            # Run real AM33-2 Stage 5 hook with STILL_FX_ACTIVE == 0: must bypass YC51 & wait_loop!
+            msg_ptr = 0x700F4000
+            job_ptr = 0x700F4100
+            job_bytes = bytearray(64)
+            struct.pack_into("<I", job_bytes, 12, 0x92000040)
+            struct.pack_into("<I", job_bytes, 24, 4592)
+            struct.pack_into("<I", job_bytes, 28, 3448)
+            struct.pack_into("<I", job_bytes, 40, 4736)
+            struct.pack_into("<I", job_bytes, 48, 3)
+            res, dumps = mach._run_am33(
+                {REG_A0: msg_ptr, REG_SP: 0x700F0000, REG_PC: mn103_bridge.MN103_STAGE5_STILL_ADDR},
+                {mn103_bridge.MN103_TASK27_SEND_MSG: "reached_jpeg_dma"},
+                extra_mem={
+                    msg_ptr: struct.pack("<III", 0, 0xF8060040, job_ptr),
+                    job_ptr: bytes(job_bytes),
+                    0xB31FF01C: struct.pack("<I", 0),
+                    0xB31FED00: bytes(64),  # magic=0, STILL_FX_ACTIVE (+60)=0
+                },
+                dumps={"desc": (0xB31FED00, 64)},
+            )
+            self.assertEqual(res["stop"], "reached_jpeg_dma", f"bypass: {res}")
+            self.assertEqual(struct.unpack_from("<I", dumps["desc"], 0)[0], 0, "Must NOT publish YC51 when FX Off")
+            self.assertLess(res["steps"], 60, f"Bypass must exit in <60 steps (zero lag), took {res['steps']}")
+
+            # 2. Enable Date Stamp on Slot 0 -> ARM must flip STILL_FX_ACTIVE to 1 and grade still!
+            save_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 22 * 4, 4))[0]
+            load_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 21 * 4, 4))[0]
+            cfg_addr = 0x331FEA00
+            self.assertEqual(mach.call_arm(save_cfg, cfg_addr, 512), 512)
+            cfg = bytearray(mach.mu.mem_read(cfg_addr, 512))
+            cfg[16 + 2 + 24 + 33] = 1  # DateStampMode::Quartz90s
+            struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+            mach.mu.mem_write(cfg_addr, bytes(cfg))
+            self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+            fx_flag_on = struct.unpack("<I", mach.mu.mem_read(0x331FED3C, 4))[0]
+            self.assertEqual(fx_flag_on, 1, "Enabling Date Stamp must set STILL_FX_ACTIVE=1")
+
+            st_res = mach.capture_still_stage5(
+                src_y_mn103=0x93800000, y_stride=1472, width=1440, height=128, fmt=1
+            )
+            self.assertEqual(st_res["arm_status"], 0, f"FX On: {st_res}")
+            self.assertEqual(st_res["done_magic"], "0x53545231")
+            self.assertGreater(st_res["changed_bytes"], 500, "Date stamp must modify still Y plane")
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_p2_stage5_format1_line_interleaved_yuv422_and_signed_chroma_cosim(self) -> None:
+        """P2-C: Verifies Panasonic format==1 (src_uv==0) line-interleaved YUV 4:2:2
+        (`[Y row: y_stride][signed-i8 CbCr row: y_stride]`) runs full NV16 FX (DateStamp,
+        Grain, Halation, GlitchRack DctCrush/IsoContour/Trinitron) with exact signed-i8 chroma
+        round-trip and zero row-pitch corruption."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            save_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 22 * 4, 4))[0]
+            load_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 21 * 4, 4))[0]
+            cfg_addr = 0x331FEA00
+            self.assertEqual(mach.call_arm(save_cfg, cfg_addr, 512), 512)
+            cfg = bytearray(mach.mu.mem_read(cfg_addr, 512))
+            # Slot 0 params start at offset 16 + 2 + 24 = 42
+            # date_stamp (+33) = Quartz90s (1) only first: untouched top rows MUST stay exact!
+            cfg[42 + 33] = 1
+            struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+            mach.mu.mem_write(cfg_addr, bytes(cfg))
+            self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+
+            w, h, stride = 1024, 128, 1024
+            # Build neutral grey Panasonic format==1 frame (Y=128, signed-i8 CbCr=0x00)
+            y_init = bytearray(stride * h * 2)
+            for r in range(h):
+                y_off = (r * 2) * stride
+                y_init[y_off : y_off + w] = bytes([128] * w)
+                # Odd row stays 0x00 (Panasonic signed-i8 neutral grey!)
+
+            st1 = mach.capture_still_stage5(
+                src_y_mn103=0x93800000,
+                y_stride=stride,
+                width=w,
+                height=h,
+                fmt=1,
+                y_init=bytes(y_init),
+            )
+            self.assertEqual(st1["arm_status"], 0, f"format=1 DateStamp: {st1}")
+            self.assertEqual(st1["stages"], 1 << 8, f"Expected DateStamp bit (0x100), got 0x{st1['stages']:x}")
+            after = st1["y_after"]
+            # Top 32 rows (both Y and signed-i8 CbCr) must be 100% untouched (proves exact deinterleave/reinterleave + ^0x80 round-trip)
+            self.assertEqual(
+                after[: 32 * 2 * stride],
+                bytes(y_init[: 32 * 2 * stride]),
+                "Top rows (Y + signed-i8 CbCr) must remain bit-exact after DateStamp round-trip",
+            )
+            # Bottom 32 rows must contain the orange date stamp in BOTH Y and signed-i8 CbCr rows!
+            bot_y_changed = sum(
+                1
+                for r in range(h - 32, h)
+                for x in range(w)
+                if after[(r * 2) * stride + x] != y_init[(r * 2) * stride + x]
+            )
+            bot_uv_changed = sum(
+                1
+                for r in range(h - 32, h)
+                for x in range(w)
+                if after[(r * 2 + 1) * stride + x] != y_init[(r * 2 + 1) * stride + x]
+            )
+            self.assertGreater(bot_y_changed, 100, "Date stamp must modify bottom-right Y rows")
+            self.assertGreater(bot_uv_changed, 100, "Date stamp must modify bottom-right signed-i8 CbCr rows")
+
+            # Now enable Halation (Cine800T) + Grain (Strong) + GlitchRack (DctCrush = bit 14)
+            cfg[42 + 13] = 2  # grain_strength = Strong (low nibble)
+            cfg[42 + 14] = 1  # halation = Cine800T
+            cfg[42 + 36] = 1  # halation extended byte = Cine800T
+            struct.pack_into("<H", cfg, 42 + 15, 1 << 14)  # GlitchLayer::DctCrush (index 14)
+            struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+            mach.mu.mem_write(cfg_addr, bytes(cfg))
+            self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+
+            st2 = mach.capture_still_stage5(
+                src_y_mn103=0x93800000,
+                y_stride=stride,
+                width=w,
+                height=h,
+                fmt=1,
+            )
+            self.assertEqual(st2["arm_status"], 0, f"format=1 full FX: {st2}")
+            # Must run Halation (1<<0) + Grain (1<<5) + GlitchRack (1<<7) + DateStamp (1<<8)
+            expected_mask = (1 << 0) | (1 << 5) | (1 << 7) | (1 << 8)
+            self.assertEqual(
+                st2["stages"] & expected_mask,
+                expected_mask,
+                f"Expected stages mask 0x{expected_mask:x}, got 0x{st2['stages']:x}",
+            )
+            self.assertGreater(st2["changed_bytes"], 20000)
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_p2_stage5_pass1_4592_pool10_guard_and_no_blocking_rtos_calls_am33(self) -> None:
+        """P2-D regression guards from physical GM1 Service-USB captures:
+        1. `encode_still_hook` must NEVER call blocking µITRON kernel functions (0x7BDF_xxxx,
+           which hung Task 27 on real silicon) and must wait long enough (>= 0x0400_0000 iters).
+        2. Pass 1 (`4592x3448`, `format == 3`, `src_y = 0x9200_0040`, `src_uv = 0x9300_0000`)
+           must protect `pool10` (`0x3300_0000..0x3320_0000`) 100% untouched while cleanly grading Y."""
+        # 1. Static binary audit of emitted AM33-2 Stage 5 hook
+        blob = mn103_bridge.encode_mn103_stage5_still_hook()
+        base = mn103_bridge.MN103_STAGE5_STILL_ADDR
+        for off in range(len(blob) - 5):
+            if blob[off] == 0xDD:  # call rel32
+                rel = struct.unpack_from("<i", blob, off + 1)[0]
+                tgt = (base + off + rel) & 0xFFFFFFFF
+                self.assertFalse(
+                    0x7BDF0000 <= tgt < 0x7BE00000,
+                    f"encode_still_hook must never call blocking uITRON kernel 0x{tgt:08x} inside Task 27",
+                )
+        # Verify wait_loop watchdog constant >= 0x0400_0000 (never regress to 80ms 0x0040_0000 timeout)
+        idx_d1 = blob.find(b"\xfc\xcd")
+        self.assertGreaterEqual(idx_d1, 0, "Expected mov imm32, d1 watchdog in encode_still_hook")
+        wait_iters = struct.unpack_from("<I", blob, idx_d1 + 2)[0]
+        self.assertGreaterEqual(
+            wait_iters,
+            0x0400_0000,
+            f"STILL_WAIT_ITERS=0x{wait_iters:08x} is too short for 16MP grading",
+        )
+
+        # 2. Live dual-CPU co-sim of Pass 1 (`src_y=0x9200_0040`, `src_uv=0x9300_0000`, `format=3`)
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            save_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 22 * 4, 4))[0]
+            load_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 21 * 4, 4))[0]
+            cfg_addr = 0x331FEA00
+            self.assertEqual(mach.call_arm(save_cfg, cfg_addr, 512), 512)
+            cfg = bytearray(mach.mu.mem_read(cfg_addr, 512))
+            cfg[42 + 33] = 1  # DateStampMode::Quartz90s
+            struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+            mach.mu.mem_write(cfg_addr, bytes(cfg))
+            self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+
+            lut_arena_guard = bytes(mach.mu.mem_read(0x33100000, 4096))
+            st = mach.capture_still_stage5(
+                src_y_mn103=0x92000040,
+                src_uv_mn103=0x93000000,
+                y_stride=4736,
+                uv_stride=4736,
+                width=4592,
+                height=64,
+                fmt=3,
+            )
+            self.assertEqual(st["arm_status"], 0, f"Pass 1 pool10 guard: {st}")
+            self.assertEqual(st["done_magic"], "0x53545231")
+            self.assertEqual(st["stages"], 0xFE, "Pass 1 with src_uv=0x9300_0000 must take safe Y-only path")
+            self.assertGreater(st["changed_bytes"], 500, "Pass 1 Y-only date stamp must modify Y plane")
+            self.assertEqual(
+                bytes(mach.mu.mem_read(0x33100000, 4096)),
+                lut_arena_guard,
+                "LUT_ARENA (0x3310_0000) in pool10 must remain 100% untouched!",
             )
             self.assertEqual(mach.cache.violations, [])
         finally:

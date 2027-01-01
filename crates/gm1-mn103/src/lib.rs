@@ -75,7 +75,8 @@ pub const MN103_STILL_21090_CALL_RETURN: u32 = 0x7BD2_E9F4;
 pub const MN103_NATIVE_JPEG_UNPACK_1SLOT: u32 = 0x7BD2_F055;
 pub const MN103_STILL_1SLOT_CALL_SITE: u32 = 0x7BD2_EBB7;
 pub const MN103_STILL_1SLOT_CALL_RETURN: u32 = 0x7BD2_EBBC;
-pub const STILL_WAIT_ITERS: u32 = 0x0040_0000;
+/// Stage 5 spin-wait watchdog (~1.5-2.0 s on AM33-2; exits immediately on `"STR1"`, skipped completely when FX Off).
+pub const STILL_WAIT_ITERS: u32 = 0x0800_0000;
 pub const MN103_HW_CONST_PREVIEW_ADDR: u32 = 0x7010_156C;
 pub const MN103_HW_CONST_PREVIEW_APPLY: u32 = 0x700F_C960;
 
@@ -449,8 +450,7 @@ pub fn encode_osd_hook(base_addr: u32) -> Vec<u8> {
     e.jmp_rel32(MN103_OSD_SWAP_RETURN);
     e.label("skip_swap");
     e.emit(b"\xce\xf8");
-    // Jump past Layer 1 (0x7bd25fb8..0x7bd2600d, live histogram overlay) straight to 0x7bd2600e
-    // so Panasonic's stock histogram never overlaps the startup splash, Quick HUD, or Q.MENU.
+    // Jump past Layer 1 (0x7bd25fb8..0x7bd2600d) straight to 0x7bd2600e when our UI is active.
     e.jmp_rel32(MN103_OSD_SWAP_SKIP_RETURN);
 
     e.label("mirror_hud_telemetry");
@@ -534,6 +534,11 @@ pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     e.emit_with_u32(b"\xfc\xa4", ipc_layout::ACTIVE_BANK_MN103_ADDR);
     e.emit(b"\xa0\x06");
     e.br8(0xC6, "done_early");
+    // Zero-lag bypass when no Stage 5 still FX are enabled in the active slot (0xB31F_ED3C == 0).
+    e.emit_with_u32(b"\xfc\xa4", ipc_layout::STILL_FX_ACTIVE_MN103_ADDR);
+    e.emit(b"\xa0\x00");
+    e.br8(0xC8, "done_early");
+    e.emit_with_u32(b"\xfc\xa4", ipc_layout::ACTIVE_BANK_MN103_ADDR);
     e.emit(b"\x28\x01"); // photo_style = active_bank + 1
                          // Populate STILL_DESC_MN103_BASE via a1 base pointer (compact 3-byte stores)
     e.emit_with_u32(b"\xfc\xdd", ipc_layout::STILL_DESC_MN103_BASE);

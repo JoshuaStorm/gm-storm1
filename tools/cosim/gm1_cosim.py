@@ -641,6 +641,7 @@ class Gm1DualCpuMachine:
                 "MAP 0x7BC00000 0x00360000",
                 f"LOAD 0x7BC00000 {self.prog2_path}",
                 "MAP 0x70000000 0x01000000",
+                "MAP 0x9C010000 0x00010000",
                 "MAP 0xB31F0000 0x00010000",
                 f"BYTES 0x70101252 {bytes([self.photo_style]).hex()}",
                 f"BYTES 0x{mn103_bridge.MN103_STAGE4B_OSD_DESC:08x} {osd1.hex()}",
@@ -965,9 +966,19 @@ class Gm1DualCpuMachine:
         to test hardware firewall write-drop detection.
         """
         y_arm = 0x30000000 + (src_y_mn103 & 0x0FFFFFFF)
-        y_bytes_len = y_stride * height
+        is_line_yuv422 = fmt == 1 and src_uv_mn103 == 0
+        y_bytes_len = y_stride * height * (2 if is_line_yuv422 else 1)
         if y_init is None:
-            y_init = bytes(((r * 3 + c) & 0xFF) for r in range(height) for c in range(y_stride))
+            if is_line_yuv422:
+                # Panasonic format==1: line-interleaved [Y row: y_stride][signed-i8 CbCr row: y_stride]
+                buf = bytearray(y_bytes_len)
+                for r in range(height):
+                    y_off = (r * 2) * y_stride
+                    buf[y_off : y_off + y_stride] = bytes(((r * 3 + c) & 0xFF) for c in range(y_stride))
+                    # Odd rows are signed i8 CbCr (0x00 = neutral grey)
+                y_init = bytes(buf)
+            else:
+                y_init = bytes(((r * 3 + c) & 0xFF) for r in range(height) for c in range(y_stride))
         assert len(y_init) == y_bytes_len
         self.mu.mem_write(y_arm, y_init)
         self.cache.mark_mn103_write(y_arm, y_bytes_len)
@@ -1017,6 +1028,7 @@ class Gm1DualCpuMachine:
                     "MAP 0x7BC00000 0x00360000",
                     f"LOAD 0x7BC00000 {self.prog2_path}",
                     "MAP 0x70000000 0x01000000",
+                "MAP 0x9C010000 0x00010000",
                     "MAP 0xB0000000 0x01000000",  # 0x400df8c5 SDRAM write-buffer drain reads
                     "MAP 0xB31F0000 0x00010000",
                     f"MAP 0x{UniPhierMemprotFirewall.MMIO_BASE:08x} 0x{UniPhierMemprotFirewall.MMIO_SIZE:08x}",
@@ -1053,11 +1065,12 @@ class Gm1DualCpuMachine:
         unlock_report: dict = {}
         relock_report: dict = {}
         if not bypass_mn103_unlock:
+            still_desc_init = bytes(60) + bytes(self.mu.mem_read(0x331FED3C, 4))
             res1, d1 = _am33_stage5_step(
                 mn103_bridge.MN103_STILL_JPEG40_CALL_SITE,
                 {REG_A0: msg_addr, REG_SP: 0x700F0000},
                 {wait_pc: "wait_yc51", mn103_bridge.MN103_TASK27_SEND_MSG: "bypassed_arm"},
-                bytes(64),
+                still_desc_init,
                 self.memprot.export_am33_mmio_page(bank=9),
             )
             if res1["stop"] == "bypassed_arm":
@@ -1088,6 +1101,8 @@ class Gm1DualCpuMachine:
                 1,
             )
             struct.pack_into("<2I", desc_bytes, 48, src_uv_mn103, uv_stride)
+            # Preserve ARM's STILL_FX_ACTIVE flag at +60 (0x331FED3C).
+            desc_bytes[60:64] = bytes(self.mu.mem_read(0x331FED3C, 4))
             desc_bytes = bytes(desc_bytes)
             saved_regs = []
             saved_stack = b""

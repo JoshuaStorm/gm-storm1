@@ -6,7 +6,9 @@ use crate::{
     RuntimeLease, DISPATCH_MAGIC, IPC_INVALID, STAGE5_STILL_DESC_MAGIC,
 };
 #[cfg(target_os = "none")]
-use gm1_lut::{DateStampMode, GrainConfig, GrainStrength, HalationMode, LightLeakMode};
+use gm1_lut::{
+    DateStampMode, GrainConfig, GrainStrength, HalationMode, LightLeakMode, RetroDitherMode,
+};
 
 /// Fast bulk L1+L2 invalidate for multi-megabyte still buffers (calls stock `0x0003_0AC9` directly
 /// without the redundant per-32B-line `DCIMVAC` loop that is only needed for 64 B IPC mailboxes).
@@ -48,43 +50,58 @@ unsafe fn flush_range_chunks(mut addr: u32, mut len: u32) {
     }
 }
 
-/// Full-resolution NV16 still effect pipeline (Y plane + interleaved UV plane).
-/// Hardware ISP already applied the active Photo Style `9x9x9` color LUT before JPEG unpack.
+/// Returns `true` when the active slot has any Stage 5 post-ISP still FX enabled.
 #[cfg(target_os = "none")]
-unsafe fn stage5_apply_nv16_pipeline(
-    y_arm: u32,
-    uv_arm: u32,
-    y_stride: usize,
-    uv_stride: usize,
-    width: usize,
-    height: usize,
-    photo_style: u32,
-    seed: u32,
-) -> u32 {
-    let rt = runtime_mut();
-    let _ = photo_style;
-    // Always grade using GM-STORM1's own active slot (decoupled from Panasonic's stock Photo Style).
-    let slot = *rt.ui.active_slot();
+pub(crate) fn slot_has_still_fx(rt: &crate::FirmwareRuntime) -> bool {
+    let slot = rt.ui.active_slot();
     let params = slot.params;
     let ext = *rt.ui.ext();
-    let any_fx = params.halation != HalationMode::Off
+    let retro = RetroDitherMode::from_recipe_name(slot.lut_name.as_str());
+    params.halation != HalationMode::Off
         || ext.diffusion_grade != gm1_lut::diffusion::DiffusionGrade::Off
+        || retro != RetroDitherMode::Off
         || ext.grain_texture_strength != GrainStrength::Off
         || params.grain_strength != GrainStrength::Off
         || params.light_leak != LightLeakMode::Off
         || params.glitch_rack.is_active()
-        || params.date_stamp != DateStampMode::Off;
-    if !any_fx {
+        || params.date_stamp != DateStampMode::Off
+}
+
+/// Publishes `STILL_FX_ACTIVE` (`1` = FX active, `0` = zero-lag bypass) to shared SDRAM
+/// `0x331F_ED3C` (`0xB31F_ED3C` on MN103) so MN103 skips `wait_loop` when no still FX are enabled.
+#[cfg(target_os = "none")]
+pub(crate) unsafe fn sync_still_fx_active_flag(rt: &crate::FirmwareRuntime) {
+    let flag = u32::from(slot_has_still_fx(rt));
+    let ptr = gm1_hal::ipc_layout::STILL_FX_ACTIVE_ARM_ADDR as usize as *mut u32;
+    if core::ptr::read_volatile(ptr) != flag {
+        core::ptr::write_volatile(ptr, flag);
+        flush_l1_l2_sdram(gm1_hal::ipc_layout::STILL_FX_ACTIVE_ARM_ADDR, 4);
+    }
+}
+
+/// Full-resolution NV16 still effect pipeline on disjoint `Y` and Panasonic signed-`i8` `CbCr` slices.
+/// Hardware ISP already applied the active Photo Style `9x9x9` color LUT before JPEG unpack.
+#[cfg(target_os = "none")]
+unsafe fn stage5_apply_nv16_slices(
+    mut y: &mut [u8],
+    mut uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    seed: u32,
+) -> u32 {
+    let rt = runtime_mut();
+    // Always grade using GM-STORM1's own active slot (decoupled from Panasonic's stock Photo Style).
+    let slot = *rt.ui.active_slot();
+    let params = slot.params;
+    let ext = *rt.ui.ext();
+    if !slot_has_still_fx(rt) {
         return 0;
     }
-    let y_len = (y_stride.saturating_mul(height)) as u32;
-    let uv_len = (uv_stride.saturating_mul(height)) as u32;
-    invalidate_range_chunks(y_arm, y_len);
-    invalidate_range_chunks(uv_arm, uv_len);
-    let y_base = y_arm as usize as *mut u8;
-    let uv_base = uv_arm as usize as *mut u8;
-    let mut y = core::slice::from_raw_parts_mut(y_base, y_len as usize);
-    let mut uv = core::slice::from_raw_parts_mut(uv_base, uv_len as usize);
+    // Panasonic UniPhier hardware ISP/JPEG stores signed i8 CbCr (0x00 = neutral); convert to
+    // standard unsigned u8 (0x80 = neutral) for gm1-lut and flip back before hardware JPEG DMA.
+    gm1_lut::nv16::xor_chroma_sign_bit(uv, uv_stride, width, height);
     let mut stages = 0u32;
 
     if params.halation != HalationMode::Off {
@@ -112,6 +129,13 @@ unsafe fn stage5_apply_nv16_pipeline(
             ext.diffusion_grade,
         );
         stages |= 1 << 16;
+    }
+    let retro = RetroDitherMode::from_recipe_name(slot.lut_name.as_str());
+    if retro != RetroDitherMode::Off {
+        gm1_lut::retro::apply_retro_dither_nv16(
+            &mut y, &mut uv, y_stride, uv_stride, width, height, retro,
+        );
+        stages |= 1 << 2;
     }
     if ext.grain_texture_strength != GrainStrength::Off {
         let cfg = ext.grain_texture_config_with_dev(
@@ -177,6 +201,33 @@ unsafe fn stage5_apply_nv16_pipeline(
         );
         stages |= 1 << 8;
     }
+    gm1_lut::nv16::xor_chroma_sign_bit(uv, uv_stride, width, height);
+    stages
+}
+
+/// Separate-plane NV16 wrapper (`format == 3` / `src_uv != 0`).
+#[cfg(target_os = "none")]
+unsafe fn stage5_apply_nv16_pipeline(
+    y_arm: u32,
+    uv_arm: u32,
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    height: usize,
+    photo_style: u32,
+    seed: u32,
+) -> u32 {
+    let _ = photo_style;
+    if !slot_has_still_fx(runtime_mut()) {
+        return 0;
+    }
+    let y_len = (y_stride.saturating_mul(height)) as u32;
+    let uv_len = (uv_stride.saturating_mul(height)) as u32;
+    invalidate_range_chunks(y_arm, y_len);
+    invalidate_range_chunks(uv_arm, uv_len);
+    let y = core::slice::from_raw_parts_mut(y_arm as usize as *mut u8, y_len as usize);
+    let uv = core::slice::from_raw_parts_mut(uv_arm as usize as *mut u8, uv_len as usize);
+    let stages = stage5_apply_nv16_slices(y, uv, y_stride, uv_stride, width, height, seed);
     flush_range_chunks(y_arm, y_len);
     flush_range_chunks(uv_arm, uv_len);
     stages
@@ -279,6 +330,40 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
                     photo_style,
                     seed,
                 );
+                core::ptr::write_volatile(d.add(14), stages);
+                return finish(0);
+            }
+        }
+    }
+
+    // Panasonic 0x7bd2e505 format == 1 (`in_buf+64 == 2`, `src_uv == 0`): line-interleaved
+    // YUV 4:2:2 (`[Y_0, CbCr_0, Y_1, CbCr_1, ...]`, row pitch = 2 * y_stride, signed i8 CbCr).
+    // Deinterleave in-place to contiguous NV16, run full FX pipeline, and reinterleave back.
+    if format == 1 && src_uv == 0 {
+        if !slot_has_still_fx(rt) {
+            core::ptr::write_volatile(d.add(14), 0);
+            return finish(0);
+        }
+        if let Some(packed_bytes) = total_bytes.checked_mul(2) {
+            if (y_arm as u64) + (packed_bytes as u64) <= 0x4000_0000
+                && disjoint(
+                    y_arm as usize,
+                    packed_bytes,
+                    POOL10_GUARD_BASE,
+                    POOL10_GUARD_LEN,
+                )
+            {
+                invalidate_range_chunks(y_arm, packed_bytes as u32);
+                let buf = core::slice::from_raw_parts_mut(y_arm as usize as *mut u8, packed_bytes);
+                let mut stages = 0u32;
+                if gm1_lut::nv16::deinterleave_line_yuv422_in_place(buf, y_stride, height) {
+                    let (y_plane, uv_plane) = buf.split_at_mut(total_bytes);
+                    stages = stage5_apply_nv16_slices(
+                        y_plane, uv_plane, y_stride, y_stride, width, height, seed,
+                    );
+                    let _ = gm1_lut::nv16::reinterleave_line_yuv422_in_place(buf, y_stride, height);
+                }
+                flush_range_chunks(y_arm, packed_bytes as u32);
                 core::ptr::write_volatile(d.add(14), stages);
                 return finish(0);
             }

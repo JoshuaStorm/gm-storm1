@@ -53,6 +53,9 @@ pub const STILL_DESC_MN103_BASE: u32 = arm_to_mn103(STILL_DESC_ARM_BASE);
 pub const STILL_CNT_90_MN103_ADDR: u32 = STILL_DESC_MN103_BASE + 32;
 pub const STILL_CNT_21090_MN103_ADDR: u32 = STILL_DESC_MN103_BASE + 36;
 pub const STILL_CNT_91_MN103_ADDR: u32 = STILL_DESC_MN103_BASE + 40;
+/// `1` when any Stage 5 still FX is enabled in the active slot, `0` for zero-lag bypass.
+pub const STILL_FX_ACTIVE_ARM_ADDR: u32 = STILL_DESC_ARM_BASE + 60;
+pub const STILL_FX_ACTIVE_MN103_ADDR: u32 = STILL_DESC_MN103_BASE + 60;
 
 /// `64 B` IPC reply & control mailbox (`0x331F_F000..0x331F_F040`):
 /// - `+0x00`: reply status (`0` = OK)

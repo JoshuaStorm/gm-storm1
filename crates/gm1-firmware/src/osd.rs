@@ -533,6 +533,7 @@ pub(crate) unsafe fn stage6_poll_step() -> u32 {
         return BUSY;
     };
     let rt = runtime_mut();
+    crate::still_fx::sync_still_fx_active_flag(rt);
     let mut save_ack_changed = false;
     if save_ack == STAGE6_SAVE_ACK_OK || save_ack == STAGE6_SAVE_ACK_ERR {
         let ok = save_ack == STAGE6_SAVE_ACK_OK;
