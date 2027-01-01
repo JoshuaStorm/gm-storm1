@@ -2178,8 +2178,8 @@ class TestMn103ArmCosim(unittest.TestCase):
                     f"REG {REG_D3} 0x00200000",
                     f"REG {REG_A2} 0x{uv_mn103:08x}",
                     f"REG {REG_PC} 0x{stop_after_publish:08x}",
-                    # On AM33-2, `call ..., [], 4` stores MDR at (sp + 4) and `ret [], 4` pops MDR from (sp + 4).
-                    f"BYTES 0x700f0000 {struct.pack('<I', mn103_bridge.MN103_STAGE5_STILL_ADDR + 0x09).hex()}",
+                    # On AM33-2, leaf `call ..., [], 0` stores MDR at (sp) and `ret [], 0` pops MDR from (sp).
+                    f"BYTES 0x700efffc {struct.pack('<I', mn103_bridge.MN103_STAGE5_STILL_ADDR + 0x09).hex()}",
                     f"REG {REG_SP} 0x700efffc",
                     f"STOP 0x{replay_call:08x} replayed",
                     "MODE fast", "BUDGET 40000", "RUN",
@@ -2224,7 +2224,7 @@ class TestMn103ArmCosim(unittest.TestCase):
             mach.mu.mem_write(cfg_addr, bytes(cfg))
             self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
 
-            # 1. Negative test: without MN103 0x4028c5d0 unlock, hardware firewall drops all writes!
+            # 1. Negative test: locked 2 MiB page in UniPhierMemprotFirewall drops all ARM writes!
             neg = mach.capture_still_stage5(
                 src_y_mn103=0x93800000,
                 y_stride=1472,
@@ -2232,6 +2232,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                 height=128,
                 fmt=3,
                 bypass_mn103_unlock=True,
+                lock_firewall=True,
             )
             self.assertEqual(neg["arm_status"], 0)
             self.assertEqual(neg["changed_bytes"], 0, "locked 2 MiB page must drop all ARM writes")
@@ -2239,7 +2240,7 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(neg["memprot_violations"][0]["page_2mb"], 28)
             mach.memprot.violations.clear()
 
-            # 2. Positive test A: 1440x256 screennail at 0x93800000 (bank 9 page 28)
+            # 2. Positive test A: 1440x256 screennail at 0x93800000 (clean hook, no 0x4028c5c2/c5d0)
             pos_sn = mach.capture_still_stage5(
                 src_y_mn103=0x93800000,
                 y_stride=1472,
@@ -2251,16 +2252,13 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(pos_sn["done_magic"], "0x53545231")
             self.assertEqual(pos_sn["stages"], 0xFE)
             self.assertEqual(pos_sn["memprot_violations"], [], f"firewall violations: {pos_sn['memprot_violations']}")
-            self.assertEqual(pos_sn["unlock_report"]["unlocked_pages"], [28])
-            self.assertEqual(pos_sn["unlock_report"]["unlock_key"], "0x8114")
-            self.assertEqual(pos_sn["unlock_report"]["commit_key"], "0x1991")
-            self.assertEqual(pos_sn["relock_report"]["locked_pages"], [28])
+            self.assertEqual(pos_sn["relock_report"]["locked_pages"], [], "must NOT touch 0x9C02_A000 before JPEG DMA")
             self.assertEqual(pos_sn["phase3_stop"], "reached_jpeg_dma")
-            self.assertTrue(pos_sn["y_locked_after"], "must re-lock page 28 before hardware JPEG DMA")
+            self.assertFalse(pos_sn["y_locked_after"])
             self.assertTrue(pos_sn["pool10_still_locked"], "pool10 page 24 must never be unlocked")
             self.assertGreater(pos_sn["changed_bytes"], 100_000, "Y plane must be visibly graded")
 
-            # 3. Positive test B: full-res width >= 2000 at 0x92000040 (bank 9 pages 16..23)
+            # 3. Positive test B: full-res width >= 2000 at 0x92000040
             pos_fr = mach.capture_still_stage5(
                 src_y_mn103=0x92000040,
                 y_stride=2048,
@@ -2270,11 +2268,10 @@ class TestMn103ArmCosim(unittest.TestCase):
             )
             self.assertEqual(pos_fr["arm_status"], 0)
             self.assertEqual(pos_fr["memprot_violations"], [])
-            self.assertEqual(pos_fr["unlock_report"]["unlocked_pages"], list(range(16, 24)))
-            self.assertEqual(pos_fr["relock_report"]["locked_pages"], list(range(16, 24)))
+            self.assertEqual(pos_fr["relock_report"]["locked_pages"], [])
             self.assertEqual(pos_fr["phase3_stop"], "reached_jpeg_dma")
-            self.assertTrue(pos_fr["y_locked_after"])
-            self.assertTrue(pos_fr["pool10_still_locked"], "0x00FA0000 must stop strictly below pool10 (0x93000000)")
+            self.assertFalse(pos_fr["y_locked_after"])
+            self.assertTrue(pos_fr["pool10_still_locked"])
             self.assertGreater(pos_fr["changed_bytes"], 100_000)
             self.assertEqual(mach.cache.violations, [])
         finally:

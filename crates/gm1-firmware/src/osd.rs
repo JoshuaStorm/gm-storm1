@@ -790,62 +790,6 @@ pub(crate) unsafe fn stage6_poll_step() -> u32 {
             rt.stage6_preview_tint = raw_tint;
             rt.stage6_tint_cooldown = 15;
         }
-        let mut save_ack_changed = save_ack_changed;
-        invalidate_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
-        let s5 = STAGE5_STILL_DESC_ARM_BASE as *const u32;
-        let s5_c90 = core::ptr::read_volatile(s5.add(8));
-        let s5_c21 = core::ptr::read_volatile(s5.add(9));
-        let s5_c91 = core::ptr::read_volatile(s5.add(10));
-        let s5_total = s5_c90.wrapping_add(s5_c21).wrapping_add(s5_c91);
-        if full_clear || s5_total != rt.stage5_last_cnt91 {
-            rt.stage5_last_cnt91 = s5_total;
-            const HEX: &[u8; 16] = b"0123456789ABCDEF";
-            let msg: [u8; 15] = if s5_c91 != 0 {
-                let st = core::ptr::read_volatile(s5.add(11)) & 0xF;
-                let fmt = core::ptr::read_volatile(s5.add(5)) & 0xFF;
-                let stg = core::ptr::read_volatile(s5.add(14)) & 0xFF;
-                let yhi = (core::ptr::read_volatile(s5.add(1)) >> 16) & 0xFFFF;
-                [
-                    b'S',
-                    HEX[st as usize],
-                    b' ',
-                    b'F',
-                    HEX[((fmt >> 4) & 0xF) as usize],
-                    HEX[(fmt & 0xF) as usize],
-                    b' ',
-                    b'G',
-                    HEX[((stg >> 4) & 0xF) as usize],
-                    HEX[(stg & 0xF) as usize],
-                    b' ',
-                    HEX[((yhi >> 12) & 0xF) as usize],
-                    HEX[((yhi >> 8) & 0xF) as usize],
-                    HEX[((yhi >> 4) & 0xF) as usize],
-                    HEX[(yhi & 0xF) as usize],
-                ]
-            } else {
-                [
-                    b'9',
-                    b'0',
-                    b':',
-                    HEX[(s5_c90 & 0xF) as usize],
-                    b' ',
-                    b'2',
-                    b'1',
-                    b':',
-                    HEX[(s5_c21 & 0xF) as usize],
-                    b' ',
-                    b'9',
-                    b'1',
-                    b':',
-                    HEX[(s5_c91 & 0xF) as usize],
-                    b' ',
-                ]
-            };
-            if let Ok(s) = core::str::from_utf8(&msg) {
-                rt.ui.status_toast = gm1_ui_core::FixedName::new(s);
-                save_ack_changed = true;
-            }
-        }
         let hud_needs_draw = full_clear
             || exposure_changed
             || level_changed

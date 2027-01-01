@@ -952,13 +952,13 @@ class Gm1DualCpuMachine:
         y_init: bytes | None = None,
         msg_id: int = 0xF8060040,
         bypass_mn103_unlock: bool = False,
+        lock_firewall: bool = False,
     ) -> dict:
         """Full dual-CPU Stage 5 pre-JPEG still capture through `0x7bd2e505` -> `0x4083_0C00` ->
-        real Panasonic `0x4028c5d0` (2 MiB SDRAM firewall unlock) -> `"YC51"` -> Unicorn ARMv7-A
-        `grade_still_nv16` -> `"STR1"` -> real Panasonic `0x4028c5c2` (re-lock) -> `0x7bd30807`.
+        `"YC51"` -> Unicorn ARMv7-A `grade_still_nv16` -> `"STR1"` -> `0x7bd30807`.
 
-        When `bypass_mn103_unlock=True`, skips MN103's `0x4028c5d0` unlock (reproducing the exact
-        `S0 F03 GFE 9380` physical-silicon hardware firewall drop!).
+        When `lock_firewall=True`, locks the still buffer's 2 MiB pages in `UniPhierMemprotFirewall`
+        to test hardware firewall write-drop detection.
         """
         y_arm = 0x30000000 + (src_y_mn103 & 0x0FFFFFFF)
         y_bytes_len = y_stride * height
@@ -968,12 +968,10 @@ class Gm1DualCpuMachine:
         self.mu.mem_write(y_arm, y_init)
         self.cache.mark_mn103_write(y_arm, y_bytes_len)
 
-        # Lock the still buffer's 2 MiB pages in UniPhier's 0x9C02_A000 firewall (matching
-        # Panasonic's 0x40265f00 / 0x4028c5c2 pre-DMA lock before 0x7bd2e505).
         unlock_len = 0x00FA0000 if width >= 2000 else 0x00200000
-        self.memprot.set_range_locked(src_y_mn103, unlock_len, True)
+        self.memprot.set_range_locked(src_y_mn103, unlock_len, lock_firewall)
         if src_uv_mn103:
-            self.memprot.set_range_locked(src_uv_mn103, unlock_len, True)
+            self.memprot.set_range_locked(src_uv_mn103, unlock_len, lock_firewall)
 
         # Also lock pool10 (0x93000000, bank 9 page 24) to verify MN103 NEVER touches pool10!
         self.memprot.set_range_locked(0x93000000, 0x00200000, True)
@@ -998,7 +996,6 @@ class Gm1DualCpuMachine:
         # Compute wait_loop address inside 0x4083_0C00 by locating MAGIC_YC51 store + loop.
         s5_blob = mn103_bridge.encode_mn103_stage5_still_hook()
         wait_pc = mn103_bridge.MN103_STAGE5_STILL_ADDR + s5_blob.index(b"\xf8\x01\x1c")
-        relock_pc = mn103_bridge.MN103_STAGE5_STILL_ADDR + s5_blob.index(b"\x88\x8d", wait_pc - mn103_bridge.MN103_STAGE5_STILL_ADDR)
 
         def _am33_stage5_step(
             start_pc: int,

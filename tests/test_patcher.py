@@ -649,10 +649,8 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "mov\t(48,a0),d0",
                 "mov\t(16,a0),d0",
                 "mov\t(52,a0),d0",
-                "call\t0x4028c5d0,[d2],8",
-                "call\t0x4028c5c2,[d2],8",
                 "cmp\t1398034993,d0",
-                "ret\t[],4",
+                "ret\t[],0",
             ):
                 self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
             for forbidden in (".byte", "unknown", "inc\t"):

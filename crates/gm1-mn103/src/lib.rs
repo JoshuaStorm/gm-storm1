@@ -75,7 +75,7 @@ pub const MN103_STILL_21090_CALL_RETURN: u32 = 0x7BD2_E9F4;
 pub const MN103_NATIVE_JPEG_UNPACK_1SLOT: u32 = 0x7BD2_F055;
 pub const MN103_STILL_1SLOT_CALL_SITE: u32 = 0x7BD2_EBB7;
 pub const MN103_STILL_1SLOT_CALL_RETURN: u32 = 0x7BD2_EBBC;
-pub const STILL_WAIT_ITERS: u32 = 0x0800_0000;
+pub const STILL_WAIT_ITERS: u32 = 0x0040_0000;
 pub const MN103_HW_CONST_PREVIEW_ADDR: u32 = 0x7010_156C;
 pub const MN103_HW_CONST_PREVIEW_APPLY: u32 = 0x700F_C960;
 
@@ -499,11 +499,6 @@ pub fn encode_osd_hook(base_addr: u32) -> Vec<u8> {
 }
 
 /// Encode live still-capture JPEG (`0x7bd2e505`, `0xF8060040`/`0xF8060042`) hook (`0x4083_0C00`).
-///
-/// Unlocks Panasonic's UniPhier 2 MiB SDRAM hardware firewall (`0x9C02_A000`) via stock
-/// `0x4028c5d0` before publishing `"YC51"` to ARMv7-A, waits for `"STR1"`, and re-locks via
-/// stock `0x4028c5c2` before replaying `call 0x7bd30807,[d2],8` so hardware JPEG DMA sees its
-/// expected `0x5489` locked state.
 pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     let mut e = Am33Emitter::new(base_addr, MN103_STILL_HOOK_MAX);
     let inc_counter = |e: &mut Am33Emitter, addr: u32| {
@@ -512,18 +507,16 @@ pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     };
 
     // Entry A (+0x00, 0x7bd2e505 — Task 27 0xF8060040/42/43/44 JPEG submitter)
-    // Uses frame=4 so MDR is preserved across nested 0x4028c5d0 / 0x4028c5c2 calls.
     e.emit(b"\xcf\xf8");
-    e.call_local("stage5_jpeg40_grade", 0, 4);
+    e.call_local("stage5_jpeg40_grade", 0, 0);
     e.emit(b"\xce\xf8");
     e.call_rel32(MN103_TASK27_SEND_MSG, 0x80, 8);
     e.jmp_rel32(MN103_STILL_JPEG40_CALL_RETURN);
     e.label("done_early");
-    e.emit(b"\xdf\x00\x04");
+    e.emit(b"\xdf\x00\x00");
 
     // Helper: count all 0x7bd2e505 calls in cnt_90, and on 0xF8060040/0xF8060042
-    // JPEG encodes with width >= 1000, unlock 2 MiB SDRAM pages, publish "YC51" to ARM Task 1,
-    // wait for "STR1", and re-lock pages before hardware JPEG DMA starts.
+    // JPEG encodes with width >= 1000, publish "YC51" to ARM Task 1 and wait for "STR1".
     e.label("stage5_jpeg40_grade");
     inc_counter(&mut e, ipc_layout::STILL_CNT_90_MN103_ADDR);
     e.emit(b"\xf8\x04\x04"); // mov (4, a0), d1  [msg_id]
@@ -536,14 +529,6 @@ pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     e.emit(b"\xf8\x00\x18"); // mov (24, a0), d0 [width]
     e.emit(b"\xfa\xc8\xe8\x03"); // cmp 1000, d0
     e.br8(0xC4, "done_early"); // bcs done_early (skip 160x120 thumbnails)
-                               // Compute safe 2 MiB firewall unlock size in d3:
-                               // - 1440x1080 screennail (width < 2000): 0x0020_0000 (1 x 2 MiB page, e.g. 0x93800000)
-                               // - 4592x3448 full-res (width >= 2000):  0x00FA_0000 (8 x 2 MiB pages, 0x92000000..0x92FFFFFF)
-    e.emit_with_u32(b"\xfc\xcf", 0x0020_0000); // mov 0x00200000, d3
-    e.emit(b"\xfa\xc8\xd0\x07"); // cmp 2000, d0
-    e.br8(0xC4, "len_ready"); // bcs len_ready
-    e.emit_with_u32(b"\xfc\xcf", 0x00FA_0000); // mov 0x00FA0000, d3
-    e.label("len_ready");
     inc_counter(&mut e, ipc_layout::STILL_CNT_91_MN103_ADDR);
     // Bypass ARM grading in StockFallbackMode (ACTIVE_BANK >= 6)
     e.emit_with_u32(b"\xfc\xa4", ipc_layout::ACTIVE_BANK_MN103_ADDR);
@@ -564,38 +549,18 @@ pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     ] {
         e.emit(&[0xF8, 0x00, src_off, 0xF8, 0x11, dst_off]);
     }
-    // Preserve src_y in d2 and src_uv in a2 across 0x4028c5d0 / 0x4028c5c2 calls
-    e.emit(b"\xf8\x08\x0c"); // mov (12, a0), d2 [src_y]
-    e.emit(b"\xf8\x28\x10"); // mov (16, a0), a2 [src_uv]
-                             // Unlock Y plane (and UV plane if non-zero) in UniPhier 0x9C02_A000 SDRAM firewall
-    e.emit(b"\x88\x8d"); // mov d2, d0; mov d3, d1
-    e.call_rel32(MN103_MEMPROT_UNLOCK, 0x80, 8);
-    e.emit(b"\xba\x00"); // cmp 0, a2
-    e.br8(0xC8, "uv_unlocked");
-    e.emit(b"\xf1\xd8\x8d"); // mov a2, d0; mov d3, d1
-    e.call_rel32(MN103_MEMPROT_UNLOCK, 0x80, 8);
-    e.label("uv_unlocked");
-    // Publish "YC51" magic LAST (release-order) and wait for ARM "STR1"
-    e.emit_with_u32(b"\xfc\xdd", ipc_layout::STILL_DESC_MN103_BASE);
+    // Publish "YC51" magic LAST (release-order) and wait for ARM "STR1".
     e.emit_with_u32(b"\xfc\xcc", ipc_layout::MAGIC_YC51);
     e.emit(b"\x61");
     e.emit_with_u32(b"\xfc\xcd", STILL_WAIT_ITERS);
     e.label("wait_loop");
     e.emit(b"\xf8\x01\x1c"); // mov (28, a1), d0
     e.emit_with_u32(b"\xfc\xc8", ipc_layout::MAGIC_STR1);
-    e.br8(0xC8, "relock");
+    e.br8(0xC8, "done");
     e.emit(b"\x29\xff");
     e.br8(0xC9, "wait_loop");
-    // Re-lock Y plane (and UV plane if non-zero) for hardware JPEG DMA (0x5489)
-    e.label("relock");
-    e.emit(b"\x88\x8d"); // mov d2, d0; mov d3, d1
-    e.call_rel32(MN103_MEMPROT_LOCK, 0x80, 8);
-    e.emit(b"\xba\x00"); // cmp 0, a2
-    e.br8(0xC8, "done");
-    e.emit(b"\xf1\xd8\x8d"); // mov a2, d0; mov d3, d1
-    e.call_rel32(MN103_MEMPROT_LOCK, 0x80, 8);
     e.label("done");
-    e.emit(b"\xdf\x00\x04");
+    e.emit(b"\xdf\x00\x00");
     e.finish("encode_still_hook")
 }
 

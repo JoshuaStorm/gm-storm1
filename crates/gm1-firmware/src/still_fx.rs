@@ -8,11 +8,31 @@ use crate::{
 #[cfg(target_os = "none")]
 use gm1_lut::{DateStampMode, GrainConfig, GrainStrength, HalationMode, LightLeakMode};
 
+/// Fast bulk L1+L2 invalidate for multi-megabyte still buffers (calls stock `0x0003_0AC9` directly
+/// without the redundant per-32B-line `DCIMVAC` loop that is only needed for 64 B IPC mailboxes).
+#[cfg(target_os = "none")]
+#[inline(never)]
+unsafe fn invalidate_still_bulk(addr: u32, len: u32) {
+    if len == 0 {
+        return;
+    }
+    const UNIPHIER_L2_LINE: u32 = gm1_hal::ipc_layout::UNIPHIER_L2_LINE_BYTES;
+    const GM1_STOCK_L1_L2_INV_THUMB: usize = 0x0003_0AC9;
+    let l2_start = addr & !(UNIPHIER_L2_LINE - 1);
+    let l2_end = addr
+        .saturating_add(len)
+        .saturating_add(UNIPHIER_L2_LINE - 1)
+        & !(UNIPHIER_L2_LINE - 1);
+    let l2_len = l2_end.saturating_sub(l2_start);
+    let f: unsafe extern "C" fn(u32, u32) = core::mem::transmute(GM1_STOCK_L1_L2_INV_THUMB);
+    f(l2_start, l2_len);
+}
+
 #[cfg(target_os = "none")]
 unsafe fn invalidate_range_chunks(mut addr: u32, mut len: u32) {
     while len > 0 {
         let chunk = len.min(1 << 20);
-        invalidate_l1_l2_sdram(addr, chunk);
+        invalidate_still_bulk(addr, chunk);
         addr = addr.wrapping_add(chunk);
         len -= chunk;
     }
@@ -306,7 +326,7 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
         let box_h = stamp_h + 2 * pad;
         let strip_off = box_y0 * y_stride;
         let strip_bytes = (box_h * y_stride) as u32;
-        invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+        invalidate_still_bulk(y_arm + strip_off as u32, strip_bytes);
         for by in box_y0..(box_y0 + box_h) {
             let row_ptr = y_base.add(by * y_stride + (sx0 - pad));
             for bx in 0..(stamp_w + 2 * pad) {
@@ -375,7 +395,7 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
                 if shift > 0 {
                     let strip_off = band_y * y_stride;
                     let strip_bytes = (rows * y_stride) as u32;
-                    invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+                    invalidate_still_bulk(y_arm + strip_off as u32, strip_bytes);
                     for dy in 0..rows {
                         let row_ptr = y_base.add((band_y + dy) * y_stride);
                         let mut x = width - 4;
@@ -401,7 +421,7 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
             let rows = (height - strip_y).min(256);
             let strip_off = strip_y * y_stride;
             let strip_bytes = (rows * y_stride) as u32;
-            invalidate_l1_l2_sdram(y_arm + strip_off as u32, strip_bytes);
+            invalidate_still_bulk(y_arm + strip_off as u32, strip_bytes);
             for dy in 0..rows {
                 let py = strip_y + dy;
                 let row_ptr = y_base.add(py * y_stride);
