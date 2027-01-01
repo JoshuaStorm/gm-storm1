@@ -9,7 +9,6 @@ use gm1_lut::glitch_fx::{
 };
 use gm1_lut::grain::{GrainSize, GrainStrength};
 use gm1_lut::grain_textures::{apply_grain_texture_rgb8, GrainTexture, GrainTextureConfig};
-use gm1_lut::lens::{apply_lens_profile_rgb8, LensConfig, LensProfile};
 use gm1_lut::{Lut3DQ12, WORKING_LUT_ENTRIES, WORKING_LUT_SIZE};
 use gm1_sim::scenes::{generate_scene_rgb, PhotoScene};
 use image::{ImageBuffer, Rgb};
@@ -78,17 +77,7 @@ fn main() {
     let portra = bake_and_apply_stock(&skin, FilmStock::Portra400);
     let cine800t = bake_and_apply_stock(&mixed, FilmStock::Cinestill800T);
     let velvia = bake_and_apply_stock(&daylight, FilmStock::Velvia50);
-    let mut helios = skin.clone();
-    apply_lens_profile_rgb8(
-        &mut helios,
-        TW,
-        TH,
-        LensConfig {
-            profile: LensProfile::Helios58,
-            aperture_f10: 17,
-            strength_pct: 100,
-        },
-    );
+    let trix = bake_and_apply_stock(&contrast, FilmStock::TriX400);
     save_grid(
         &media_dir.join("gemini_photographic_pipeline.png"),
         4,
@@ -101,7 +90,7 @@ fn main() {
             portra,
             cine800t,
             velvia,
-            helios,
+            trix,
         ],
     );
 

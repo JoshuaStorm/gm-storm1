@@ -137,21 +137,3 @@ fn exclusive_and_reusable() {
     drop(lease);
     assert!(Lease::acquire().is_some());
 }
-
-#[cfg(all(test, feature = "neural-look"))]
-#[test]
-fn neural_grid_overwrites_prior_workspace() {
-    let mut source = [0u8; 32 * 24 * 3];
-    for (i, v) in source.iter_mut().enumerate() {
-        *v = i.wrapping_mul(73) as u8;
-    }
-    let render = |pattern| {
-        let mut lease = Lease::acquire().unwrap();
-        unsafe { lease.view::<[u32; WORDS]>() }.fill(pattern);
-        drop(lease);
-        let mut rgb = source;
-        crate::apply_neural_look_rgb8(&mut rgb, 32, 24, crate::NeuralLookMode::GoldenHour);
-        rgb
-    };
-    assert_eq!(render(0), render(u32::MAX));
-}

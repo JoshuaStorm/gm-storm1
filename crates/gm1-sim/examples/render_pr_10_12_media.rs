@@ -5,7 +5,7 @@
 //! Usage: `cargo run -p gm1-sim --release --example render_pr_10_12_media`
 
 use gm1_lut::film_stock::FilmStock;
-use gm1_lut::lens::{AspectRatio, LensProfile};
+use gm1_lut::lens::AspectRatio;
 use gm1_sim::harness::{SimHarness, VirtualSdCard};
 use gm1_sim::scenes::{generate_scene_rgb, PhotoScene};
 use gm1_ui_core::FixedName;
@@ -21,7 +21,7 @@ fn select_neutral_color_base(sim: &mut SimHarness) {
 fn main() {
     let scene = generate_scene_rgb(PhotoScene::Daylight, 360, 240);
 
-    let capture = |stock: FilmStock, lens: LensProfile, f10: u16| -> Vec<u8> {
+    let capture = |stock: FilmStock, push: i8| -> Vec<u8> {
         let mut sim = SimHarness::new_with_fullres_rgb(
             360,
             240,
@@ -30,18 +30,17 @@ fn main() {
         );
         select_neutral_color_base(&mut sim);
         sim.ui.ext_mut().film_stock = stock;
-        sim.ui.ext_mut().lens_profile = lens;
-        sim.ui.exposure.aperture_tenths = f10;
+        sim.ui.ext_mut().film_push_pull = push;
         sim.rebake_lut();
         sim.shot_counter = 7;
         assert!(sim.trigger_shutter_capture());
         sim.last_capture.as_ref().unwrap().rgb.clone()
     };
 
-    let p0 = capture(FilmStock::Off, LensProfile::Off, 20);
-    let p1 = capture(FilmStock::Portra400, LensProfile::Off, 20);
-    let p2 = capture(FilmStock::Off, LensProfile::Helios58, 17);
-    let p3 = capture(FilmStock::Portra400, LensProfile::Helios58, 17);
+    let p0 = capture(FilmStock::Off, 0);
+    let p1 = capture(FilmStock::Portra400, 0);
+    let p2 = capture(FilmStock::Cinestill800T, 0);
+    let p3 = capture(FilmStock::Portra400, 2);
 
     let gap = 6u32;
     let mut sheet: ImageBuffer<Rgb<u8>, Vec<u8>> =

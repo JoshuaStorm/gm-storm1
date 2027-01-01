@@ -67,14 +67,14 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.fn_apply_light_leak,
             self.fn_apply_glitch_rack,
             self.fn_apply_retro_dither,
-            self.fn_clone_look,
-            self.fn_apply_neural_look,
+            self._reserved_slot17,
+            self._reserved_slot18,
             self.fn_apply_date_stamp,
             self.fn_process_still_frame,
             self.fn_load_config_bytes,
             self.fn_save_config_bytes,
             self.fn_load_lut_file_bytes,
-            self.fn_load_neural_model_bytes,
+            self._reserved_slot24,
             self.fn_sync_camera_telemetry,
             self.fn_tick_live_view,
             self.fn_render_focus_peaking_osd,
@@ -279,11 +279,8 @@ class TestUnicornArmPayload(unittest.TestCase):
                     b"Mesh 0 12\n" + b"1 2 3\n" * 9):
             self.mu.mem_write(data, bad)
             self.assertEqual(self._call(load, data, len(bad), 2), 1)
-        # Retired Neural Look C-ABI slot 26 returns 1 (no-op stub preserving dispatch ABI).
-        model = b"GMN1" + bytes(1880)
-        self.mu.mem_write(data, model)
-        self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)-1), 1)
-        self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)), 1)
+        # Reserved dispatch slots 17, 18, 24 are zeroed (retired Neural Look / Color Clone hooks).
+        self.assertEqual((self._reserved_slot17, self._reserved_slot18, self._reserved_slot24), (0, 0, 0))
         for fn in (preview, rebake):
             self.assertEqual(self._call(fn, MOCK_SHAPER_ADDR, MOCK_RESIDUAL_ADDR, 80, 15), 0)
             self.assertEqual(self._call(fn, 0, 0, 80, 15), 1)
@@ -1067,7 +1064,8 @@ class TestUnicornArmPayload(unittest.TestCase):
         disk["config"] = bytes(cfg)
         self.assertEqual(self._call(restore, reader, scratch, len(disk["base"])), 0)
         self.assertEqual(self._call(self.fn_save_config_bytes, snapshot, 512), 512)
-        self.assertEqual(struct.unpack_from("<H", self.mu.mem_read(snapshot, 512), 8)[0], 123)
+        # Reserved roll_shot bytes (offset 8..10) encode as 0 after film-roll retirement.
+        self.assertEqual(struct.unpack_from("<H", self.mu.mem_read(snapshot, 512), 8)[0], 0)
         self.assertEqual(self._call(tools, reader, 1), 0)
 
     def test_entry_returns_magic(self) -> None:
@@ -1452,12 +1450,6 @@ class TestUnicornArmPayload(unittest.TestCase):
                 self._call(self.fn_apply_retro_dither, MOCK_YUYV_ADDR, w, h, retro_code), 0
             )
             self.assertNotEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes)), bytes(seed_buf))
-
-        # 6-7. Retired Neural Look / Color Clone C-ABI slots 17-18 are safe no-op stubs.
-        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
-        self.assertEqual(self._call(self.fn_clone_look, MOCK_YUYV_ADDR, nbytes), 0)
-        self.assertEqual(self._call(self.fn_apply_neural_look, MOCK_YUYV_ADDR, w, h, 1), 0)
-        self.assertEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes)), bytes(seed_buf))
 
         # 8. 1990s Analog Quartz-Date Stamp with red-orange halation (64x48 min ROI)
         dw, dh = 64, 48

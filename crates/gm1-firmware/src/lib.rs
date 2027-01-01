@@ -128,14 +128,14 @@ pub struct DispatchTable {
     pub apply_light_leak_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32, u32) -> u32,
     pub apply_glitch_rack_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32, u32) -> u32,
     pub apply_retro_dither_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
-    pub clone_look_from_yuyv: unsafe extern "C" fn(*const u8, usize) -> u32,
-    pub apply_neural_look_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
+    pub _reserved_slot17: usize,
+    pub _reserved_slot18: usize,
     pub apply_date_stamp_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
     pub process_still_frame_yuyv: unsafe extern "C" fn(*mut u8, usize, usize) -> u32,
     pub load_config_bytes: unsafe extern "C" fn(*const u8, usize) -> u32,
     pub save_config_bytes: unsafe extern "C" fn(*mut u8, usize) -> u32,
     pub load_lut_file_bytes: unsafe extern "C" fn(*const u8, usize, u32) -> u32,
-    pub load_neural_model_bytes: unsafe extern "C" fn(*const u8, usize) -> u32,
+    pub _reserved_slot24: usize,
     pub sync_camera_telemetry: extern "C" fn(u32, u32, u32) -> u32,
     pub tick_live_view: extern "C" fn() -> u32,
     pub render_focus_peaking_osd: unsafe extern "C" fn(*const u8, *mut u32, usize, usize) -> u32,
@@ -187,14 +187,14 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     apply_light_leak_yuyv: gm1_apply_light_leak_yuyv,
     apply_glitch_rack_yuyv: gm1_apply_glitch_rack_yuyv,
     apply_retro_dither_yuyv: gm1_apply_retro_dither_yuyv,
-    clone_look_from_yuyv: gm1_clone_look_from_yuyv,
-    apply_neural_look_yuyv: gm1_apply_neural_look_yuyv,
+    _reserved_slot17: 0,
+    _reserved_slot18: 0,
     apply_date_stamp_yuyv: gm1_apply_date_stamp_yuyv,
     process_still_frame_yuyv: gm1_process_still_frame_yuyv,
     load_config_bytes: gm1_load_config_bytes,
     save_config_bytes: gm1_save_config_bytes,
     load_lut_file_bytes: gm1_load_lut_file_bytes,
-    load_neural_model_bytes: gm1_load_neural_model_bytes,
+    _reserved_slot24: 0,
     sync_camera_telemetry: gm1_sync_camera_telemetry,
     tick_live_view: gm1_tick_live_view,
     render_focus_peaking_osd: gm1_render_focus_peaking_osd,
@@ -234,7 +234,6 @@ struct FirmwareRuntime {
     preview_counter: u32,
     history: [gm1_lut::lab::History; 2],
     feedback: [gm1_lut::signal::Feedback; 2],
-    sheet: gm1_lut::shooting::Sheet,
     metadata: [u8; gm1_ui_core::shooting::META_BYTES],
     has_metadata: bool,
     last_saved_id: u32,
@@ -857,38 +856,6 @@ pub unsafe extern "C" fn gm1_apply_retro_dither_yuyv(
     0
 }
 
-/// Live in-camera `COLOR CLONE`: extracts Oklab stats from a live `YUYV` frame, synthesizes
-/// a new `33³` Q12 LUT in `RUNTIME.working_lut_33`, solves `base_hybrid` for `0 ms` ISP,
-/// and adapts the `Cloned` spatial neural head.
-///
-/// # Safety
-/// Retired C-ABI slot 17 (previously `gm1_clone_look_from_yuyv`); kept as a no-op stub to
-/// preserve the fixed 46-word dispatch table ABI.
-///
-/// # Safety
-/// Unused pointer arguments are never dereferenced.
-#[no_mangle]
-#[cfg_attr(target_os = "none", link_section = ".text.gm1_clone_look_from_yuyv")]
-pub unsafe extern "C" fn gm1_clone_look_from_yuyv(_yuyv_ptr: *const u8, _len: usize) -> u32 {
-    0
-}
-
-/// Retired C-ABI slot 18 (previously `gm1_apply_neural_look_yuyv`); kept as a no-op stub to
-/// preserve the fixed 46-word dispatch table ABI.
-///
-/// # Safety
-/// Unused pointer arguments are never dereferenced.
-#[no_mangle]
-#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_neural_look_yuyv")]
-pub unsafe extern "C" fn gm1_apply_neural_look_yuyv(
-    _yuyv_ptr: *mut u8,
-    _width: usize,
-    _height: usize,
-    _mode_code: u32,
-) -> u32 {
-    0
-}
-
 /// Applies the 1990s analog quartz-date LED stamp with red-orange film halation in-place to YUYV.
 ///
 /// # Safety
@@ -964,9 +931,6 @@ unsafe fn process_frame(
     }
     if sink.is_some_and(|(id, _)| id <= rt.last_saved_id) {
         return u32::MAX;
-    }
-    if shutter && rt.ui.studio().locked() {
-        return gm1_ui_core::shooting::BLOCKED;
     }
     if !shutter && rt.ui.preview_quality == gm1_lut::lab::Quality::Live {
         rt.history[0].reset();
@@ -1150,24 +1114,6 @@ unsafe fn process_frame(
         rt.last_saved_id = id;
         stages |= PRIMARY_SAVED;
     }
-    if applied && shutter && rt.ui.advance_roll() {
-        stages |= 1 << 10;
-    }
-
-    if shutter && rt.ui.studio().limit() > 0 {
-        rt.sheet.record(
-            rt.ui.config.active_slot,
-            rt.ui.studio().generation(),
-            width,
-            height,
-            |i| {
-                let j = i / 2 * 4;
-                gm1_lut::glitch::yuv_to_rgb_u8(buf[i * 2], buf[j + 1], buf[j + 3]).into()
-            },
-        );
-        rt.ui.studio_mut().expose();
-        stages |= 1 << 13;
-    }
     if shutter {
         rt.ui.finish_capture_progress();
     }
@@ -1272,18 +1218,6 @@ pub unsafe extern "C" fn gm1_load_lut_file_bytes(ptr: *const u8, len: usize, ext
     }
     rebake_active_slot(rt, false);
     0
-}
-
-/// Loads a `"GMN1"` (`1,880 B`) custom neural look `.nn` file buffer read from SD.
-/// Returns `0` on success, `1` on invalid header/length.
-///
-/// # Safety
-/// `ptr` must point to `len` readable bytes.
-#[no_mangle]
-#[cfg_attr(target_os = "none", link_section = ".text.gm1_load_neural_model_bytes")]
-pub unsafe extern "C" fn gm1_load_neural_model_bytes(ptr: *const u8, len: usize) -> u32 {
-    let _ = (ptr, len);
-    1
 }
 
 /// Synchronizes live GM1 camera telemetry (AE exposure, lens focal length, focus distance, and RTC)
@@ -1819,10 +1753,10 @@ mod tests {
             hook_pre_jpeg_yuv => 11 * p, apply_mode_b17_yuyv => 12 * p,
             apply_halation_yuyv => 13 * p, apply_light_leak_yuyv => 14 * p,
             apply_glitch_rack_yuyv => 15 * p, apply_retro_dither_yuyv => 16 * p,
-            clone_look_from_yuyv => 17 * p, apply_neural_look_yuyv => 18 * p,
+            _reserved_slot17 => 17 * p, _reserved_slot18 => 18 * p,
             apply_date_stamp_yuyv => 19 * p, process_still_frame_yuyv => 20 * p,
             load_config_bytes => 21 * p, save_config_bytes => 22 * p,
-            load_lut_file_bytes => 23 * p, load_neural_model_bytes => 24 * p,
+            load_lut_file_bytes => 23 * p, _reserved_slot24 => 24 * p,
             sync_camera_telemetry => 25 * p, tick_live_view => 26 * p,
             render_focus_peaking_osd => 27 * p, update_histogram_yuyv => 28 * p,
             sync_hud_sensors => 29 * p, cold_start => 30 * p, live_frame => 31 * p,
@@ -2211,10 +2145,6 @@ mod tests {
         }
         assert_eq!(
             unsafe { gm1_load_lut_file_bytes(b"BAD_FILE".as_ptr(), 8, 0) },
-            1
-        );
-        assert_eq!(
-            unsafe { gm1_load_neural_model_bytes(b"BAD_MODEL".as_ptr(), 9) },
             1
         );
 

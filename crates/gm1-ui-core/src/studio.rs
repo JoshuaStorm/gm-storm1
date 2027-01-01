@@ -216,12 +216,12 @@ pub const LABELS: &[[&str; 10]] = &[
         "Sidecar",
     ],
     [
-        "Roll limit",
-        "Manual",
-        "Delay review",
-        "Advance",
-        "New roll",
-        "Sheet",
+        "-",
+        "-",
+        "-",
+        "-",
+        "-",
+        "-",
         "Snap focus",
         "Q.Menu",
         "Dial push",
@@ -244,7 +244,7 @@ pub const LABELS: &[[&str; 10]] = &[
         "Push / Pull",
         "Dev process",
         "Print resp",
-        "Lens profile",
+        "-",
         "Aspect crop",
         "Reactive fx",
         "React amt",
@@ -302,20 +302,10 @@ impl Studio {
     pub const VARIATION: usize = 157;
     pub const RANDOMIZE: usize = 158;
     pub const SIDECAR: usize = 159;
-    pub const ROLL_LIMIT: usize = 160;
-    pub const MANUAL_ADVANCE: usize = 161;
-    pub const DELAY_REVIEW: usize = 162;
-    pub const ADVANCE: usize = 163;
-    pub const NEW_ROLL: usize = 164;
-    pub const SHEET: usize = 165;
     pub const SNAP_FOCUS: usize = 166;
     pub const SHORTCUT_QMENU: usize = 167;
     pub const SHORTCUT_DIAL: usize = 168;
     pub const SHORTCUT_PLAYBACK: usize = 169;
-    pub const ROLL_USED_LO: usize = 170;
-    pub const ROLL_USED_HI: usize = 171;
-    pub const ROLL_ADVANCE_LOCK: usize = 172;
-    pub const ROLL_GENERATION: usize = 173;
     pub const HALATION_GAIN: usize = 174;
     pub const HALATION_SPREAD: usize = 175;
     pub const HALATION_THRESHOLD: usize = 176;
@@ -473,28 +463,6 @@ impl Studio {
     }
     pub fn bracket_count(&self) -> u8 {
         self.0[Self::BRACKET].min(2)
-    }
-    pub fn roll_used(&self) -> u8 {
-        self.0[Self::ROLL_USED_LO] + 16 * self.0[Self::ROLL_USED_HI]
-    }
-    pub fn set_roll_used(&mut self, used: u8) {
-        self.0[Self::ROLL_USED_LO] = used % 16;
-        self.0[Self::ROLL_USED_HI] = used / 16;
-    }
-    pub fn advance_lock(&self) -> bool {
-        self.0[Self::ROLL_ADVANCE_LOCK] != 0
-    }
-    pub fn set_advance_lock(&mut self, locked: bool) {
-        self.0[Self::ROLL_ADVANCE_LOCK] = u8::from(locked);
-    }
-    pub fn generation(&self) -> u8 {
-        self.0[Self::ROLL_GENERATION]
-    }
-    pub fn set_generation(&mut self, value: u8) {
-        self.0[Self::ROLL_GENERATION] = value % 16;
-    }
-    pub fn bump_generation(&mut self) {
-        self.set_generation(self.generation() + 1);
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -714,7 +682,6 @@ impl UiController {
                     ext.film_push_pull = 0;
                     ext.dev_process = gm1_lut::film_stock::DevProcess::StandardC41;
                     ext.print_response = gm1_lut::film_stock::PrintResponse::ScanNeutral;
-                    ext.lens_profile = gm1_lut::lens::LensProfile::Off;
                     ext.aspect_ratio = Option::None;
                     ext.reactive = gm1_lut::glitch_fx::reactive::ReactiveConfig::default();
                     ext.set_extreme_rack(&gm1_lut::glitch_fx::ExtremeRack::default());
@@ -813,10 +780,7 @@ impl UiController {
                         ext.print_response = gm1_lut::film_stock::PrintResponse::from_u8(next);
                     }
                 }
-                184 => {
-                    // Lens emulation retired; keep Off for backward-compatible sector layout.
-                    ext.lens_profile = gm1_lut::lens::LensProfile::Off;
-                }
+                184 => {}
                 185 => {
                     if action == Confirm {
                         ext.aspect_ratio = Option::None;
@@ -1069,7 +1033,7 @@ fn halation_page_edits_only_tuning_bytes_and_resets() {
     assert_eq!(ui.studio_cursor, 171);
     ui.handle_action(CameraAction::DialDelta(1));
     assert_eq!(ui.studio().0[Studio::HALATION_SPREAD], 9);
-    assert_eq!(ui.studio().0[Studio::ROLL_USED_LO], 0);
+    assert_eq!(ui.studio().0[ROLL_STATE_START], 0);
     for _ in 0..12 {
         ui.handle_action(CameraAction::NavigateDown);
     }
@@ -1097,8 +1061,6 @@ fn named_accessors_signed_decode_and_roll_exclusion() {
     assert_eq!(studio.signed(Studio::TONE_CONTRAST), -8);
     studio.0[Studio::TONE_CONTRAST] = 15;
     assert_eq!(studio.signed(Studio::TONE_CONTRAST), 7);
-    studio.0[Studio::ROLL_LIMIT] = 5;
-    assert_eq!(studio.signed(Studio::ROLL_LIMIT), 5);
     studio.set_scope(4);
     studio.set_profile(3);
     studio.set_browser(true);
@@ -1106,23 +1068,15 @@ fn named_accessors_signed_decode_and_roll_exclusion() {
         (studio.scope(), studio.profile(), studio.browser()),
         (4, 3, true)
     );
-    for used in [0, 5, 15, 16, 43, 255] {
-        studio.set_roll_used(used);
-        assert_eq!(studio.roll_used(), used);
-    }
-    studio.set_advance_lock(true);
-    studio.set_generation(15);
-    studio.bump_generation();
-    assert_eq!((studio.advance_lock(), studio.generation()), (true, 0));
 
     let tools = golden_tools();
     let mut first = Crc32::new();
     tools.update_grade_crc(&mut first);
     let mut changed = tools;
     for (slot, bank) in changed.0.iter_mut().enumerate() {
-        bank.set_roll_used(1 + slot as u8);
-        bank.set_advance_lock(slot % 2 == 0);
-        bank.set_generation(7 + slot as u8);
+        for byte in &mut bank.0[ROLL_STATE_START..ROLL_STATE_END] {
+            *byte = (*byte + slot as u8 + 1) % 16;
+        }
     }
     let mut second = Crc32::new();
     changed.update_grade_crc(&mut second);

@@ -1,31 +1,8 @@
-//! Optional capture restrictions and reproducible settings snapshots.
+//! Reproducible settings snapshots, snap-focus sync, and live button remapping.
 use super::{crc32_ieee, studio::Studio, CameraAction, UiController};
 pub const META_BYTES: usize = 1044;
-pub const BLOCKED: u32 = 0xffff_fffc;
 pub const DISTANCES: [u16; 6] = [10, 15, 20, 30, 50, 0];
 impl Studio {
-    /// Virtual film-roll shooting limits are retired; always returns 0 (unlimited).
-    pub fn limit(&self) -> u8 {
-        0
-    }
-    pub fn used(&self) -> u8 {
-        self.roll_used()
-    }
-    /// Virtual film-roll shutter/advance lock is retired; shutter is never blocked.
-    pub fn locked(&self) -> bool {
-        false
-    }
-    /// Virtual delayed-review lock is retired; review is always allowed.
-    pub fn review_allowed(&self) -> bool {
-        true
-    }
-    /// Virtual film-roll exposure counter is retired (no-op).
-    pub fn expose(&mut self) {}
-    pub fn new_roll(&mut self) {
-        self.set_roll_used(0);
-        self.set_advance_lock(false);
-        self.bump_generation();
-    }
     pub fn randomize(&mut self) {
         let mut seed = u32::from(self.0[156]) + 1;
         let strength = i16::from(self.0[157].min(7));
@@ -82,7 +59,7 @@ impl UiController {
 }
 
 #[test]
-fn roll_and_randomization() {
+fn randomization_is_deterministic_and_preserves_non_grade_settings() {
     let mut a = Studio::default();
     let mut b = a;
     a.randomize();
@@ -90,18 +67,6 @@ fn roll_and_randomization() {
     assert_eq!(a, b);
     assert_ne!(a, Studio::default());
     assert_eq!(a.0[150..], Studio::default().0[150..]);
-    // Virtual film-roll shooting locks are retired: shutter & review are never blocked.
-    a.0[160] = 1;
-    a.0[161] = 1;
-    a.0[162] = 1;
-    assert_eq!(a.limit(), 0);
-    for _ in 0..8 {
-        assert!(!a.locked());
-        assert!(a.review_allowed());
-        a.expose();
-    }
-    assert!(!a.locked() && a.review_allowed());
-    assert_eq!(a.used(), 0);
 }
 
 #[test]

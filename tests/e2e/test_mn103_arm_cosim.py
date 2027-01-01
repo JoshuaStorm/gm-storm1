@@ -2493,6 +2493,135 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertEqual(diffs["mmio_avio_9c016c00"][0]["before"], "0x23930000")
             self.assertEqual(diffs["mmio_avio_9c016c00"][0]["after"], "0x03930000")
 
+    def test_hw_profiles_af_focus_box_cosim(self) -> None:
+        """Hardware-grounded AF focus box co-sim using `af_lock` silicon capture geometry."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+        import hw_profiles  # type: ignore
+
+        af = hw_profiles.AF_BOX_SILICON_FIXTURE
+        x0, y0, x1, y1 = af["box_rect"]
+        max_x = af["lcd_bounds_val"] & 0xFFFF
+        max_y = (af["lcd_bounds_val"] >> 16) & 0xFFFF
+        self.assertEqual((max_x, max_y), (639, 479))
+        self.assertTrue(0 <= x0 < x1 <= max_x)
+        self.assertTrue(0 <= y0 < y1 <= max_y)
+
+        # Map physical 640x480 AF box center into STORM1 720x480 OSD space and feed via ARM input hook.
+        cx_osd = ((x0 + x1) // 2) * 720 // (max_x + 1)
+        cy_osd = (y0 + y1) // 2
+        self.assertTrue(0 <= cx_osd < 720 and 0 <= cy_osd < 480)
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            fn_on_input = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 4 * 4, 4))[0]
+            fn_render_osd = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 5 * 4, 4))[0]
+            osd_buf = 0x34300000
+            osd_nbytes = 720 * 480 * 4
+            mach.mu.mem_write(osd_buf, bytes(osd_nbytes))
+            mach.call_arm(fn_on_input, 3, cx_osd, cy_osd)  # TouchTap in Live View moves AF point
+            drawn = mach.call_arm(fn_render_osd, osd_buf)
+            self.assertGreater(drawn, 0, "AF focus box touch tap must render valid ARGB8888 OSD")
+            osd_after = bytes(mach.mu.mem_read(osd_buf, osd_nbytes))
+            self.assertTrue(any(osd_after))
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_hw_profiles_capacitive_touch_cosim(self) -> None:
+        """Hardware-grounded capacitive touch co-sim across Live View pills, Q.MENU, and LUT Editor."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            fn_on_input = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 4 * 4, 4))[0]
+            fn_render_osd = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 5 * 4, 4))[0]
+            osd_buf = 0x34300000
+            osd_nbytes = 720 * 480 * 4
+
+            def render_crc() -> int:
+                mach.mu.mem_write(osd_buf, bytes(osd_nbytes))
+                self.assertGreater(mach.call_arm(fn_render_osd, osd_buf), 0)
+                return zlib.crc32(mach.mu.mem_read(osd_buf, osd_nbytes)) & 0xFFFFFFFF
+
+            h_live = render_crc()
+            # Touch hygiene: tapping non-interactive top-bar gap (x=470, y=20) must be a clean no-op
+            mach.call_arm(fn_on_input, 3, 470, 20)
+            self.assertEqual(render_crc(), h_live, "Top-bar gap tap must not alter HUD or AF")
+
+            # Tap top-bar [PEAK] pill (x=548, y=20) -> toggles focus peaking cleanly
+            mach.call_arm(fn_on_input, 3, 548, 20)
+            h_peak = render_crc()
+            self.assertNotEqual(h_peak, h_live, "Tapping [PEAK] pill must update Live View HUD")
+
+            # Tap top-bar [ZEBRA] pill (x=608, y=20) -> toggles zebra cleanly
+            mach.call_arm(fn_on_input, 3, 608, 20)
+            h_zebra = render_crc()
+            self.assertNotEqual(h_zebra, h_peak, "Tapping [ZEBRA] pill must update Live View HUD")
+
+            # Open Quick Menu (Fn2/QMenu press), verify touch hygiene outside row hitboxes,
+            # tap recipe row 1 (x=540, y=130), then close Q.MENU back to Live View.
+            mach.call_arm(fn_on_input, 0, 8, 0)
+            h_qmenu = render_crc()
+            self.assertNotEqual(h_qmenu, h_zebra, "Q.MENU drawer must render over Live View")
+            mach.call_arm(fn_on_input, 3, 120, 240)  # Left live-preview side must be no-op in Q.MENU
+            self.assertEqual(render_crc(), h_qmenu, "Left-half tap must not alter Q.MENU state")
+            mach.call_arm(fn_on_input, 3, 540, 130)  # Row 1 (y=118..154) selects recipe #1
+            h_selected = render_crc()
+            self.assertNotEqual(h_selected, h_qmenu, "Tapping recipe row must update Q.MENU selection")
+            mach.call_arm(fn_on_input, 0, 8, 0)  # Close Q.MENU back to Live View
+            h_back = render_crc()
+            self.assertNotEqual(h_back, h_selected, "Closing Q.MENU must return to Live View HUD")
+            self.assertNotEqual(h_back, h_zebra, "Live View HUD must reflect newly selected recipe")
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_hw_profiles_video_recording_cosim(self) -> None:
+        """Hardware-grounded Video recording co-sim using `mode_video` AVIO bit 26 & Stage 5 isolation."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+        import hw_profiles  # type: ignore
+
+        vid = hw_profiles.AVIO_MMIO_PROFILES["mode_video"]
+        reg_6eac = vid[hw_profiles.AVIO_REG_PLANE_MASK]
+        self.assertNotEqual(reg_6eac & hw_profiles.AVIO_VIDEO_ENABLE_BIT, 0)
+        self.assertEqual(reg_6eac & hw_profiles.AVIO_HISTO_ENABLE_BIT, 0)
+
+        # Exercise ARM video hook lifecycle (dispatch slot 43) with Stage 5 SDRAM buffers guarded
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            fn_video_hook = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 43 * 4, 4))[0]
+            self.assertNotEqual(fn_video_hook, 0)
+
+            still_guard = bytes([0x5A]) * 256
+            mach.mu.mem_write(0x32000040, still_guard)
+            desc_addr = 0x34500000
+            vid_buf = 0x34501000
+            w, h = 32, 16
+            frame_bytes = bytes([110, 128, 130, 128] * (w * h // 2))
+            mach.mu.mem_write(vid_buf, frame_bytes)
+            mach.mu.mem_write(
+                desc_addr,
+                struct.pack("<5I4sI", vid_buf, len(frame_bytes), w, h, w * 2, b"YUYV", 1),
+            )
+
+            # Enable (op=6) -> Start (op=1) -> Process frame (op=2) -> Stop (op=3)
+            self.assertEqual(mach.call_arm(fn_video_hook, 6, 0, 0, 0), 0)
+            self.assertEqual(mach.call_arm(fn_video_hook, 1, 0, 0, 0), 0)
+            rc_frame = mach.call_arm(fn_video_hook, 2, desc_addr, 0, 0)
+            self.assertNotEqual(rc_frame, 0xFFFFFFFF)
+            self.assertEqual(mach.call_arm(fn_video_hook, 3, 0, 0, 0), 0)
+            self.assertEqual(
+                bytes(mach.mu.mem_read(0x32000040, len(still_guard))),
+                still_guard,
+                "Video recording hook must never touch Stage 5 still SDRAM buffer",
+            )
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
 
 if __name__ == "__main__":
     unittest.main()

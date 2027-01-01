@@ -198,7 +198,6 @@ HOOK_GROUPS: list[tuple[str, str, tuple[str, ...]]] = [
             "gm1_apply_glitch_rack_yuyv",
             "gm1_apply_date_stamp_yuyv",
             "gm1_apply_retro_dither_yuyv",
-            "gm1_apply_neural_look_yuyv",
         ),
     ),
     (
@@ -211,7 +210,6 @@ HOOK_GROUPS: list[tuple[str, str, tuple[str, ...]]] = [
             "gm1_apply_mode_b17_yuyv",
             "gm1_load_lut_file_bytes",
             "gm1_upload_identity_isp_lut",
-            "gm1_clone_look_from_yuyv",
             "gm1_hook_pre_jpeg_yuv",
         ),
     ),

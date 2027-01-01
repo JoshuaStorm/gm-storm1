@@ -115,3 +115,21 @@ MEMPROT_SILICON_DEFAULTS = {
     "page_16_31_value": 0x0012,
     "locked_pages_bit8": (0,),
 }
+
+
+# Silicon-verified AF lock & touch-coordinate bounds from `af_lock` vs `mode_p_histo_on` capture:
+#   - 0x700FC5C4: AF lock active state (`0` idle -> `3` locked)
+#   - 0x700FC5DC..0x700FC5E8: AF box corners `(x0, y0, x1, y1) = (464, 324, 562, 414)`
+#   - 0x70102A80: 640x480 touch/LCD coordinate bounds `(479 << 16) | 639`
+AF_BOX_SILICON_FIXTURE = {
+    "lock_addr": 0x700FC5C4,
+    "lock_idle": 0,
+    "lock_active": 3,
+    "x0_addr": 0x700FC5DC,
+    "y0_addr": 0x700FC5E0,
+    "x1_addr": 0x700FC5E4,
+    "y1_addr": 0x700FC5E8,
+    "box_rect": (464, 324, 562, 414),
+    "lcd_bounds_addr": 0x70102A80,
+    "lcd_bounds_val": (479 << 16) | 639,
+}

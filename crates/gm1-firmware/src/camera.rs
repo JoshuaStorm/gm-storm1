@@ -613,15 +613,7 @@ pub(super) unsafe fn check_slot_worker() {
             assert_eq!(gm1_restore_slot(Some(read), scratch, BASE_BYTES), 1);
             assert!(runtime_mut().working_lut_33.iter().all(|v| *v == [0; 3]));
             LOG.lock().unwrap().as_mut().unwrap().base[9] ^= 1;
-            {
-                let mut guard = LOG.lock().unwrap();
-                let config = &mut guard.as_mut().unwrap().config;
-                let mut cfg = StormConfig::decode(config).unwrap();
-                cfg.slots[0].roll_shot = 35;
-                config.copy_from_slice(&cfg.encode());
-            }
             assert_eq!(gm1_restore_slot(Some(read), scratch, BASE_BYTES), 0);
-            assert_eq!(runtime_mut().ui.config.slots[0].roll_shot, 35);
             assert_eq!(
                 &runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES],
                 expected.as_slice()
@@ -736,13 +728,9 @@ pub(super) unsafe fn check_look_persistence() {
     let mut look_a = Studio::default();
     look_a.0[Studio::TONE_CONTRAST] = 13;
     look_a.0[Studio::TONE_WARMTH] = 11;
-    look_a.set_roll_used(7);
-    look_a.set_generation(2);
     let mut look_b = Studio::default();
     look_b.0[Studio::TONE_CONTRAST] = 3;
     look_b.0[Studio::TONE_WARMTH] = 5;
-    look_b.set_roll_used(19);
-    look_b.set_generation(9);
 
     let mut source = vec![0u8; 64 * 48 * 2];
     for y in 0..48usize {
@@ -909,22 +897,19 @@ pub(super) unsafe fn check_look_persistence() {
         buf[byte] = (buf[byte] & !(0x0f << shift)) | ((value & 0x0f) << shift);
     };
     for (offset, value) in [(0, 13u8), (1, 2), (2, 1), (3, 9)] {
-        set_nibble(&mut roll_only.tools, Studio::ROLL_USED_LO + offset, value);
+        set_nibble(
+            &mut roll_only.tools,
+            gm1_ui_core::studio::ROLL_STATE_START + offset,
+            value,
+        );
     }
     let tools_crc = gm1_ui_core::crc32_ieee(&roll_only.tools[..508]);
     roll_only.tools[508..].copy_from_slice(&tools_crc.to_le_bytes());
-    let mut cfg = StormConfig::decode(&roll_only.config).unwrap();
-    cfg.slots[0].roll_shot = 123;
-    roll_only.config.copy_from_slice(&cfg.encode());
     *STORE.lock().unwrap() = Some(Store {
         disk: roll_only,
         ..Store::default()
     });
     assert_eq!(gm1_restore_slot(Some(config_io), scratch, BASE_BYTES), 0);
-    assert_eq!(runtime_mut().ui.config.slots[0].roll_shot, 123);
-    assert_eq!(runtime_mut().ui.tools.0[0].roll_used(), 13 + 32);
-    assert!(runtime_mut().ui.tools.0[0].advance_lock());
-    assert_eq!(runtime_mut().ui.tools.0[0].generation(), 9);
     assert_eq!(
         &runtime_mut().working_lut_33[..WORKING_LUT_ENTRIES],
         working_a.as_slice()
@@ -1064,13 +1049,7 @@ unsafe fn draw_exposure(f: CameraFrame, plane: *mut u32) {
             }
         });
     }
-    let _ = gm1_ui_theme::sheets::draw(
-        &mut target,
-        rt.ui.studio(),
-        rt.ui.config.active_slot,
-        &rt.sheet,
-        sample,
-    );
+    let _ = gm1_ui_theme::sheets::draw(&mut target, rt.ui.studio(), sample);
 }
 
 /// Read (0) or commit (1) a Studio sector, or read (2) / commit (3) the extended `STORM1_EXT.BIN`

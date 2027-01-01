@@ -32,8 +32,11 @@ def summarize(elf: Path, stack: dict) -> dict:
     if start != 0x002D2000 or length % 4 or payload[:4] != struct.pack("<I", 0x53545231):
         raise ValueError("Unexpected dispatch header")
     addresses = {addr: name for name, (addr, _) in symbols.items() if name.startswith("gm1_")}
-    dispatch = {str(i): addresses[word] for i, (word,) in enumerate(
-        struct.iter_unpack("<I", payload[4:length]), start=1)}
+    dispatch = {
+        str(i): addresses[word]
+        for i, (word,) in enumerate(struct.iter_unpack("<I", payload[4:length]), start=1)
+        if word != 0
+    }
     bss_match = re.search(r"\.bss\s+([0-9a-f]+)\s+([0-9a-f]+)", listing)
     bss = int(bss_match.group(1), 16)
     bss_vma = int(bss_match.group(2), 16)

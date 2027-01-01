@@ -96,28 +96,14 @@ impl History {
     }
 }
 impl Lab {
-    /// Virtual film-roll counter is retired; always returns 0.
-    pub fn roll_length(self) -> u16 {
-        0
-    }
     pub(super) fn transport(self, row: &mut [[u8; 3]], y: usize, h: usize, frame: Frame) {
         let v = |i| self.get(i) as i32;
         let w = row.len();
-        let roll = self.roll_length();
-        let serial = u32::from(frame.shot / roll.max(1)) + u32::from(frame.slot) * 8192;
-        let seed = if roll == 0 {
-            frame.seed
-        } else {
-            frame.shot as u32
-        };
+        let serial = u32::from(frame.shot) + u32::from(frame.slot) * 8192;
+        let seed = frame.seed;
         let gy = (y * 480 / h) as i32;
         let hair = 174 + noise(2, 0, serial) + (gy - 200).pow(2) / 640;
         let leak = noise(1, 1, seed) / 4;
-        let bias = if roll > 0 {
-            noise(13, 0, serial) / 10
-        } else {
-            0
-        };
         for (x, p) in row.iter_mut().enumerate() {
             let gx = (x * 720 / w) as i32;
             let edge = gx.min(719 - gx);
@@ -137,15 +123,8 @@ impl Lab {
             }
             a += (gy - 240) * v(57) / 80;
             let flare = (92 - gx + leak).max(0) * v(59) / 12;
-            if roll > 0 {
-                a += noise(x, y, seed) / 18;
-                if dust == 0 {
-                    a -= 18;
-                }
-            }
             for (c, val) in p.iter_mut().enumerate() {
-                *val = (*val as i32 + a + bias * (1 - c as i32) + flare * [4, 2, 1][c] / 4)
-                    .clamp(0, 255) as u8;
+                *val = (*val as i32 + a + flare * [4, 2, 1][c] / 4).clamp(0, 255) as u8;
             }
         }
     }
@@ -179,15 +158,5 @@ fn history_requires_previous_frame_and_resets_across_slots() {
             assert!(second.iter().all(|&v| v == 200));
         }
         assert!(render(1, 50).iter().all(|&v| v == 50));
-    }
-}
-
-#[test]
-fn repeatable_roll_changes_at_boundary() {
-    // Virtual film-roll counter is retired; roll_length() is always 0.
-    for setting in [0, 1, 2] {
-        let mut lab = Lab::default();
-        lab.set(52, setting);
-        assert_eq!(lab.roll_length(), 0);
     }
 }
