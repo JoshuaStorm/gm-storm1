@@ -46,4 +46,24 @@ theorem clean_dcache_range_align_mask (addr : BitVec 32) :
     ((addr &&& ~~~31#32) &&& 31#32) = 0#32 := by
   bv_decide
 
+/-- UniPhier 128-byte L2 invalidation alignment (`invalidate_l1_l2_sdram`) covers `[addr, addr + len]`
+    with 128-byte aligned start and length. -/
+theorem invalidate_l1_l2_sdram_l2_covers_range (addr len : BitVec 32)
+    (h_len : len ≤ 1048576#32) (h_fit : addr + len + 127#32 ≥ addr) :
+    let l2Start := addr &&& ~~~127#32
+    let l2End := (addr + len + 127#32) &&& ~~~127#32
+    l2Start ≤ addr ∧ addr + len ≤ l2End ∧ ((l2End - l2Start) &&& 127#32) = 0#32 := by
+  bv_decide
+
+/-- The 128-byte L2 invalidation range always subsumes the post-L2 32-byte L1 `DCIMVAC` range
+    so ARMv7-A cannot speculatively refill stale L2 data into L1. -/
+theorem invalidate_l1_l2_sdram_l2_subsumes_l1 (addr len : BitVec 32)
+    (h_len : len ≤ 1048576#32) (h_fit : addr + len + 127#32 ≥ addr) :
+    let l2Start := addr &&& ~~~127#32
+    let l2End := (addr + len + 127#32) &&& ~~~127#32
+    let l1Start := addr &&& ~~~31#32
+    let l1End := (addr + len + 31#32) &&& ~~~31#32
+    l2Start ≤ l1Start ∧ l1End ≤ l2End := by
+  bv_decide
+
 end Gm1Formal.CacheNeon

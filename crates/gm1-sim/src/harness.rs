@@ -497,7 +497,6 @@ pub struct SimHarness {
     pub shot_counter: u32,
     shutter: bool,
     history: Box<[gm1_lut::lab::History; 2]>,
-    sheet: Box<gm1_lut::shooting::Sheet>,
     pub last_capture: Option<CapturedPhoto>,
     pub last_brackets: Vec<Vec<u8>>,
     pub clone_references: Vec<Vec<u8>>,
@@ -605,7 +604,6 @@ impl SimHarness {
             shot_counter: 0,
             shutter: false,
             history: Box::default(),
-            sheet: Box::default(),
             last_capture: None,
             last_brackets: Vec::new(),
             clone_references: Vec::new(),
@@ -775,10 +773,6 @@ impl SimHarness {
         if self.ui.shell_mode == gm1_ui_core::ShellMode::StockFallbackMode {
             return Err("stock fallback".into());
         }
-        if self.ui.studio().locked() {
-            self.ui.status_toast = gm1_ui_core::FixedName::new("ADVANCE / NEW ROLL");
-            return Err("advance or start a new roll".into());
-        }
         let mut brackets = Vec::new();
         let v = self.ui.studio().0;
         let shot_seed = self.shot_counter;
@@ -867,7 +861,7 @@ impl SimHarness {
             }
         };
 
-        let applied = self.run_stage_pipeline_rgb(
+        let _ = self.run_stage_pipeline_rgb(
             &mut cap_rgb,
             cap_w,
             cap_h,
@@ -898,11 +892,6 @@ impl SimHarness {
             has_sidecar,
         };
         let previous = (self.ui.config, self.ui.tools);
-        let film_roll = applied && self.ui.advance_roll();
-        let studio_roll = self.ui.studio().limit() > 0;
-        if studio_roll {
-            self.ui.studio_mut().expose();
-        }
         if let Err(error) = save(&capture, &brackets, &self.ui.config, &self.ui.tools) {
             (self.ui.config, self.ui.tools) = previous;
             self.ui.ext = previous_ext;
@@ -915,23 +904,6 @@ impl SimHarness {
             self.sd
                 .files
                 .insert(EXT_PATH.into(), self.ui.ext.encode().to_vec());
-        }
-        if studio_roll {
-            self.sheet.record(
-                self.ui.config.active_slot,
-                self.ui.studio().generation(),
-                cap_w,
-                cap_h,
-                |i| capture.rgb[i * 3..i * 3 + 3].try_into().unwrap(),
-            );
-            self.sd
-                .files
-                .insert(TOOLS_PATH.into(), self.ui.tools.encode().to_vec());
-        }
-        if film_roll {
-            self.sd
-                .files
-                .insert(CFG_PATH.into(), self.ui.config.encode().to_vec());
         }
         if has_sidecar {
             self.sd.files.insert(
@@ -1294,7 +1266,6 @@ impl SimHarness {
             text.into_bytes(),
         );
         self.select_imported_lut(name.as_str());
-        gm1_lut::adapt_cloned_neural_head(ref_stats);
         self.ui.status_toast = gm1_ui_core::FixedName::new("CLONED -> 0ms ISP");
         self.render_frame();
         CloneLookResult {
@@ -1383,7 +1354,6 @@ impl SimHarness {
             h.reset();
         }
         self.reactive.reset();
-        self.sheet.count = 0;
         self.last_capture = None;
         self.last_brackets.clear();
         self.preview_counter = 0;
@@ -1436,16 +1406,6 @@ impl SimHarness {
             );
         }
 
-        // 1c. Vintage lens optical character (pre-LUT, aperture-responsive; bypassed at Off)
-        if ext.lens_profile != gm1_lut::lens::LensProfile::Off {
-            gm1_lut::lens::apply_lens_profile_rgb8(
-                rgb,
-                width,
-                height,
-                ext.lens_config(self.ui.exposure.aperture_tenths),
-            );
-        }
-
         // 2. 3D LUT
         if use_exact_working_lut {
             for px in rgb.as_chunks_mut::<3>().0 {
@@ -1476,11 +1436,6 @@ impl SimHarness {
             gm1_lut::RetroDitherMode::from_recipe_name(self.ui.active_slot().lut_name.as_str());
         if retro_mode != gm1_lut::RetroDitherMode::Off {
             gm1_lut::apply_retro_dither_rgb8(rgb, width, height, retro_mode);
-        }
-
-        // 4. Isolated spatial Neural Look
-        if params.neural_look != gm1_lut::NeuralLookMode::Off {
-            gm1_lut::apply_neural_look_rgb8(rgb, width, height, params.neural_look);
         }
 
         // 5. Film grain (calibrated texture takes precedence over legacy grain; modulated by Virtual Darkroom dev)
@@ -1619,14 +1574,6 @@ impl SimHarness {
                 ext.diffusion_grade,
             );
         }
-        if ext.lens_profile != gm1_lut::lens::LensProfile::Off {
-            gm1_lut::lens::apply_lens_profile_yuyv(
-                yuyv,
-                width,
-                height,
-                ext.lens_config(self.ui.exposure.aperture_tenths),
-            );
-        }
         gm1_lut::pipeline::apply_mode_b_yuyv(&self.working_lut, yuyv);
         gm1_lut::local::apply(&self.ui.studio().0, yuyv, width, height, true);
 
@@ -1634,9 +1581,6 @@ impl SimHarness {
             gm1_lut::RetroDitherMode::from_recipe_name(self.ui.active_slot().lut_name.as_str());
         if retro_mode != gm1_lut::RetroDitherMode::Off {
             gm1_lut::apply_retro_dither_yuyv(yuyv, width, height, retro_mode);
-        }
-        if params.neural_look != gm1_lut::NeuralLookMode::Off {
-            gm1_lut::apply_neural_look_yuyv(yuyv, width, height, params.neural_look);
         }
         if ext.grain_texture_strength != GrainStrength::Off {
             gm1_lut::grain_textures::apply_grain_texture_yuyv(
@@ -1894,18 +1838,12 @@ impl SimHarness {
             }
         }
         if !self.shutter {
-            let _ = gm1_ui_theme::sheets::draw(
-                &mut self.frame,
-                self.ui.studio(),
-                self.ui.config.active_slot,
-                &self.sheet,
-                |x, y| {
-                    let j = (y * 720 + x) * 3;
-                    sample_input.as_ref().unwrap_or(&self.source_rgb)[j..j + 3]
-                        .try_into()
-                        .unwrap()
-                },
-            );
+            let _ = gm1_ui_theme::sheets::draw(&mut self.frame, self.ui.studio(), |x, y| {
+                let j = (y * 720 + x) * 3;
+                sample_input.as_ref().unwrap_or(&self.source_rgb)[j..j + 3]
+                    .try_into()
+                    .unwrap()
+            });
         }
         if let Some(ratio) = self.ui.ext().aspect_ratio {
             let rect = ratio.crop_rect(OSD_WIDTH as usize, OSD_HEIGHT as usize);
@@ -2884,9 +2822,6 @@ impl SimHarness {
         );
         if rack.is_active() {
             apply_glitch_rack_rgb8(&mut rgb, w, h, rack);
-        }
-        if params.neural_look != gm1_lut::NeuralLookMode::Off {
-            gm1_lut::apply_neural_look_rgb8(&mut rgb, w, h, params.neural_look);
         }
         let retro_mode =
             gm1_lut::RetroDitherMode::from_recipe_name(self.ui.active_slot().lut_name.as_str());
@@ -5263,7 +5198,6 @@ mod tests {
         for y in [55, 95, 135, 255] {
             sim.tap(660, y);
         }
-        assert!(!sim.ui.studio().review_allowed());
         let id = sim.frame_count;
         assert!(sim.trigger_shutter_capture());
         assert_eq!(sim.last_brackets.len(), 3);
@@ -5286,8 +5220,7 @@ mod tests {
         }
         assert_ne!(sim.last_brackets[0], sim.last_brackets[1]);
         assert_eq!(sim.source_rgb, original);
-        assert_eq!(sim.sheet.count, 1);
-        assert!(!sim.trigger_shutter_capture());
+        assert!(sim.trigger_shutter_capture());
         let meta = sim
             .sd
             .get_bytes(&format!("/PRIVATE/LUMIX/LUTS/SHOT_{id}.BIN"))
@@ -5297,11 +5230,7 @@ mod tests {
             gm1_ui_core::crc32_ieee(&meta[..1040]).to_le_bytes(),
             meta[1040..]
         );
-        sim.tap(665, 180);
-        assert!(sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 2);
         sim.reboot();
-        assert!(sim.ui.studio().locked());
     }
 
     fn e2e_out_dir() -> PathBuf {
@@ -5314,63 +5243,17 @@ mod tests {
             generate_test_scene_rgb(),
             VirtualSdCard::with_default_luts(),
         );
-        {
-            let studio = sim.ui.studio_mut();
-            studio.0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1;
-            studio.0[gm1_ui_core::studio::Studio::MANUAL_ADVANCE] = 1;
-            studio.0[gm1_ui_core::studio::Studio::DELAY_REVIEW] = 0;
-            studio.0[gm1_ui_core::studio::Studio::SIDECAR] = 1;
-        }
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::SIDECAR] = 1;
         {
             let lab = &mut sim.ui.active_slot_mut().lab;
             lab.set(50, 1);
             lab.set(51, 8);
-            lab.set(52, 1);
         }
         sim.rebake_lut();
 
         assert!(sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 1);
-        assert_eq!(sim.ui.active_slot().roll_shot, 1);
-        assert!(sim.ui.studio().advance_lock());
-        let locked_cfg = sim.sd.get_bytes(CFG_PATH).unwrap().to_vec();
-        let locked_tools = sim.ui.tools.encode();
-        let locked_hash = sim.framebuffer().pixel_hash();
-
-        assert!(!sim.trigger_shutter_capture());
-        assert_eq!(sim.view_model().status_toast.as_str(), "ADVANCE / NEW ROLL");
-        assert_eq!(sim.ui.studio().used(), 1);
-        assert_eq!(sim.ui.active_slot().roll_shot, 1);
-        assert_eq!(sim.framebuffer().pixel_hash(), locked_hash);
-        assert_eq!(sim.sd.get_bytes(CFG_PATH).unwrap(), locked_cfg.as_slice());
-        assert_eq!(sim.ui.tools.encode(), locked_tools);
-
-        sim.ui.studio_mut().set_advance_lock(false);
-        assert!(sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 2);
-        assert_eq!(sim.ui.active_slot().roll_shot, 2);
-        while sim.ui.studio().used() < 6 {
-            sim.ui.studio_mut().set_advance_lock(false);
-            assert!(sim.trigger_shutter_capture());
-        }
-        assert_eq!(sim.ui.studio().used(), 6);
-        assert_eq!(sim.ui.active_slot().roll_shot, 6);
-        assert!(sim.ui.studio().locked());
-        assert!(!sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 6);
-        assert_eq!(sim.ui.active_slot().roll_shot, 6);
-
-        let generation = sim.ui.studio().generation();
-        sim.ui.studio_mut().new_roll();
-        sim.ui.active_slot_mut().roll_shot = 0;
-        assert_eq!(sim.ui.studio().used(), 0);
-        assert_eq!(sim.ui.studio().generation(), (generation + 1) % 16);
-        assert!(!sim.ui.studio().locked());
-        sim.ui.active_slot_mut().roll_shot = u16::MAX;
         let shot_id = sim.frame_count;
         assert!(sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.active_slot().roll_shot, 0);
-        assert_eq!(sim.ui.studio().used(), 1);
         let meta = sim
             .sd
             .get_bytes(&format!("/PRIVATE/LUMIX/LUTS/SHOT_{shot_id}.BIN"))
@@ -5383,10 +5266,8 @@ mod tests {
         );
 
         // Slot change resets the temporal history; the first frame matches a fresh slot.
-        sim.ui.active_slot_mut().lab.set(52, 0);
         let lab = sim.ui.active_slot().lab;
         sim.ui.config.slots[1].lab = lab;
-        sim.ui.studio_mut().set_advance_lock(false);
         sim.shutter = true;
         sim.history[1].reset();
         let source = sim.source_rgb.clone();
@@ -6503,20 +6384,17 @@ mod tests {
             sim.press_button(PhysicalButton::Display);
         }
         sim.tap(650, 130);
-        assert_eq!(sim.view_model().lab.roll_length(), 24);
         sim.tap(400, 465);
-        assert_eq!(sim.view_model().lab.roll_length(), 24);
         sim.hold_button(PhysicalButton::Fn1);
         sim.trigger_shutter_capture();
-        assert_eq!(sim.view_model().roll_shot, 0);
         sim.hold_button(PhysicalButton::Fn1);
         sim.render_frame();
-        assert_eq!(sim.view_model().roll_shot, 0);
         sim.trigger_shutter_capture();
+        sim.sd
+            .write_file(CFG_PATH, &sim.ui.config.encode())
+            .unwrap();
         sim.reboot();
-        assert_eq!(sim.view_model().roll_shot, 1);
         assert_eq!(sim.view_model().lab.get(0), 2);
-        assert_eq!(sim.view_model().lab.roll_length(), 24);
     }
 
     #[test]
@@ -6906,14 +6784,13 @@ mod tests {
     }
 
     #[test]
-    fn e2e_film_stock_exposure_sweep_and_lens_character_aperture_response() {
+    fn e2e_film_stock_exposure_sweep() {
         use gm1_lut::film_stock::FilmStock;
-        use gm1_lut::lens::LensProfile;
 
         let scene = generate_test_scene_rgb();
         let mut sim = SimHarness::new(scene.clone(), VirtualSdCard::with_default_luts());
 
-        // 1. Neutral Off bypasses film stock & lens character bit-for-bit.
+        // 1. Neutral Off bypasses film stock bit-for-bit.
         sim.shot_counter = 5;
         assert!(sim.trigger_shutter_capture());
         let neutral_0ev = sim.last_capture.as_ref().unwrap().pixel_hash();
@@ -6938,34 +6815,6 @@ mod tests {
             stock_means[0] < stock_means[1] && stock_means[1] < stock_means[2],
             "Portra400 exposure sweep must be strictly monotonic: {stock_means:?}"
         );
-
-        // 3. Lens profile (Helios58) responds to aperture telemetry (f/1.7 vs f/8.0) and handles
-        //    missing telemetry (aperture_tenths = 0 -> fallback f/2.0).
-        sim.ui.exposure.ev_thirds = 0;
-        sim.ui.ext_mut().film_stock = FilmStock::Off;
-        sim.rebake_lut();
-        sim.ui.ext_mut().lens_profile = LensProfile::Helios58;
-
-        sim.ui.exposure.aperture_tenths = 17; // f/1.7 telemetry
-        sim.shot_counter = 5;
-        assert!(sim.trigger_shutter_capture());
-        let h_f17 = sim.last_capture.as_ref().unwrap().pixel_hash();
-        assert_ne!(h_f17, neutral_0ev);
-
-        sim.ui.exposure.aperture_tenths = 80; // f/8.0 telemetry
-        sim.shot_counter = 5;
-        assert!(sim.trigger_shutter_capture());
-        let h_f80 = sim.last_capture.as_ref().unwrap().pixel_hash();
-        assert_ne!(
-            h_f17, h_f80,
-            "Helios58 must respond to aperture telemetry f/1.7 vs f/8.0"
-        );
-
-        sim.ui.exposure.aperture_tenths = 0; // missing telemetry -> fallback f/2.0
-        sim.shot_counter = 5;
-        assert!(sim.trigger_shutter_capture());
-        let h_fallback = sim.last_capture.as_ref().unwrap().pixel_hash();
-        assert_ne!(h_fallback, neutral_0ev);
     }
 
     #[test]
@@ -6986,7 +6835,6 @@ mod tests {
             }
         }
         let mut sim = SimHarness::new(scene, VirtualSdCard::with_default_luts());
-        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1; // enable contact sheet
         sim.ui.ext_mut().aspect_ratio = Some(AspectRatio::Ratio1x1);
         sim.render_frame();
 
@@ -7009,8 +6857,6 @@ mod tests {
             &cap.rgb[ci..ci + 3],
             &cap.rgb[bg_i..bg_i + 3]
         );
-        // Contact sheet recorded the shot cleanly.
-        assert_eq!(sim.sheet.count, 1);
 
         // 2. Portrait (480x720) and odd (333x221) source dimensions across 4:3, 3:2, 1:1.
         for (src_w, src_h) in [(480usize, 720usize), (333usize, 221usize)] {
@@ -7097,7 +6943,7 @@ mod tests {
     fn e2e_journey_19_studio_page19_film_optics_reactive_controls() {
         use gm1_lut::film_stock::{DevProcess, FilmStock, PrintResponse};
         use gm1_lut::glitch_fx::reactive::ReactivePatch;
-        use gm1_lut::lens::{AspectRatio, LensProfile};
+        use gm1_lut::lens::AspectRatio;
 
         let scene = crate::scenes::generate_scene_rgb(crate::scenes::PhotoScene::Skin, 720, 480);
         let mut sim = SimHarness::new(scene, VirtualSdCard::with_default_luts());
@@ -7132,7 +6978,6 @@ mod tests {
         assert_eq!(sim.ui.ext().film_push_pull, 2);
         assert_eq!(sim.ui.ext().dev_process, DevProcess::BleachBypass);
         assert_eq!(sim.ui.ext().print_response, PrintResponse::OpticalFiber);
-        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Helios58);
         assert_eq!(sim.ui.ext().aspect_ratio, Some(AspectRatio::Ratio1x1));
         assert_eq!(sim.ui.ext().reactive.patch, ReactivePatch::NeonFever);
         assert_eq!(sim.ui.ext().reactive.intensity, 90);
@@ -7151,7 +6996,6 @@ mod tests {
         assert_eq!(sim.ui.ext().film_push_pull, 2);
         assert_eq!(sim.ui.ext().dev_process, DevProcess::BleachBypass);
         assert_eq!(sim.ui.ext().print_response, PrintResponse::OpticalFiber);
-        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Helios58);
         assert_eq!(sim.ui.ext().aspect_ratio, Some(AspectRatio::Ratio1x1));
         assert_eq!(sim.ui.ext().reactive.patch, ReactivePatch::NeonFever);
         assert_eq!(sim.ui.ext().reactive.intensity, 90);
@@ -7164,7 +7008,6 @@ mod tests {
         assert_eq!(sim.ui.ext().film_stock, FilmStock::Off);
         assert_eq!(sim.ui.ext().film_push_pull, 0);
         assert_eq!(sim.ui.ext().dev_process, DevProcess::StandardC41);
-        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Off);
         assert_eq!(sim.ui.ext().aspect_ratio, None);
         assert_eq!(sim.ui.ext().reactive.patch, ReactivePatch::Off);
     }
@@ -7609,20 +7452,12 @@ mod tests {
         sim.reboot();
         assert_eq!(sim.view_model().lut_params.opacity_pct, 75); // Last good C1 preserved!
 
-        // Locked manual roll + delayed review + remapped shortcut
-        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1; // 6 shots
-        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::MANUAL_ADVANCE] = 1;
-        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::DELAY_REVIEW] = 1;
+        // Remapped Playback shortcut still works alongside free consecutive shutter captures!
         sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::SHORTCUT_PLAYBACK] = 1; // Live Playback -> Lab
         sim.shot_counter = 50;
         assert!(sim.trigger_shutter_capture());
-        assert_eq!(
-            sim.view_model().capture_ui_state(),
-            CaptureUiState::AdvanceRequired { used: 1, limit: 6 }
-        );
-        // Second shutter press while locked is blocked (no double count!)
-        assert!(!sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 1);
+        assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Writing);
+        assert!(sim.trigger_shutter_capture());
         // Remapped Playback opens Lab from LiveView, then acts as Back inside Lab!
         sim.press_button(PhysicalButton::Playback);
         assert_eq!(sim.view_model().active_screen, ActiveScreen::AnalogLab);
@@ -7630,10 +7465,6 @@ mod tests {
         assert_eq!(sim.view_model().active_screen, ActiveScreen::LiveViewHud);
 
         // === PASS 2: Pressure tests (rapid dial, alternating touch/buttons, slow save, moving scene, mid-edit fallback) ===
-        // Unlock roll for pressure testing
-        sim.ui.studio_mut().set_advance_lock(false);
-        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 0;
-
         // Rapid dial changes in Editor: final value reaches preview accurately
         open_lut_editor(&mut sim);
         sim.ui.set_editor_tab(gm1_ui_core::EditorTab::Grade);

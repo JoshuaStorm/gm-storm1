@@ -602,13 +602,17 @@ class Gm1DualCpuMachine:
     def close(self) -> None:
         self._tmp.cleanup()
 
-    def call_arm(self, fn_addr: int, r0: int = 0, r1: int = 0) -> int:
+    def call_arm(self, fn_addr: int, r0: int = 0, r1: int = 0, r2: int = 0, r3: int = 0) -> int:
+        from unicorn.arm_const import UC_ARM_REG_R2, UC_ARM_REG_R3
+
         sp_reg, lr_reg, r0_reg, r1_reg = self._regs
         self._locked_write_restore.clear()
         self.mu.reg_write(sp_reg, 0x0041F000)
         self.mu.reg_write(lr_reg, self._sentinel)
         self.mu.reg_write(r0_reg, r0)
         self.mu.reg_write(r1_reg, r1)
+        self.mu.reg_write(UC_ARM_REG_R2, r2)
+        self.mu.reg_write(UC_ARM_REG_R3, r3)
         self.mu.emu_start(fn_addr, self._sentinel)
         if self._locked_write_restore:
             # Replay pre-write bytes in reverse order so locked 2 MiB SDRAM writes are dropped

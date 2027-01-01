@@ -67,14 +67,14 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.fn_apply_light_leak,
             self.fn_apply_glitch_rack,
             self.fn_apply_retro_dither,
-            self.fn_clone_look,
-            self.fn_apply_neural_look,
+            self._reserved_slot17,
+            self._reserved_slot18,
             self.fn_apply_date_stamp,
             self.fn_process_still_frame,
             self.fn_load_config_bytes,
             self.fn_save_config_bytes,
             self.fn_load_lut_file_bytes,
-            self.fn_load_neural_model_bytes,
+            self._reserved_slot24,
             self.fn_sync_camera_telemetry,
             self.fn_tick_live_view,
             self.fn_render_focus_peaking_osd,
@@ -279,10 +279,8 @@ class TestUnicornArmPayload(unittest.TestCase):
                     b"Mesh 0 12\n" + b"1 2 3\n" * 9):
             self.mu.mem_write(data, bad)
             self.assertEqual(self._call(load, data, len(bad), 2), 1)
-        model = b"GMN1" + bytes(1880)
-        self.mu.mem_write(data, model)
-        self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)-1), 1)
-        self.assertEqual(self._call(self.fn_load_neural_model_bytes, data, len(model)), 0)
+        # Reserved dispatch slots 17, 18, 24 are zeroed (retired Neural Look / Color Clone hooks).
+        self.assertEqual((self._reserved_slot17, self._reserved_slot18, self._reserved_slot24), (0, 0, 0))
         for fn in (preview, rebake):
             self.assertEqual(self._call(fn, MOCK_SHAPER_ADDR, MOCK_RESIDUAL_ADDR, 80, 15), 0)
             self.assertEqual(self._call(fn, 0, 0, 80, 15), 1)
@@ -349,7 +347,8 @@ class TestUnicornArmPayload(unittest.TestCase):
         source = bytes([50, 130, 90, 115])*256
         self.mu.mem_write(desc, struct.pack("<5I4sI", data, len(source), 32, 16, 64, b"YUYV", 1))
         self.mu.mem_write(data, source+b"guard")
-        for fn, shots, mask in [(preview, 0, 512), (capture, 1, 1664), (preview, 1, 512), (capture, 2, 1664)]:
+        # Virtual film-roll counter (bit 10 / 0x400) is retired: capture returns 0x280 (640) and shots stays 0.
+        for fn, shots, mask in [(preview, 0, 512), (capture, 0, 640), (preview, 0, 512), (capture, 0, 640)]:
             self.mu.mem_write(data, source)
             stages = self._call(fn, desc)
             self.assertEqual(stages & 0x680, mask)
@@ -372,7 +371,7 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(self.mu.mem_read(data, len(source)) == source, expected == 0)
             self.assertEqual(self.mu.mem_read(data+len(source), 5), b"guard")
             self.assertEqual(self._call(self.fn_save_config_bytes, sector, 512), 512)
-            self.assertEqual(struct.unpack_from("<H", self.mu.mem_read(sector, 512), 8)[0], 2)
+            self.assertEqual(struct.unpack_from("<H", self.mu.mem_read(sector, 512), 8)[0], 0)
 
     def test_cold_start_with_dirty_sdram(self) -> None:
         cold_start = struct.unpack_from("<I", self.payload, 30 * 4)[0]
@@ -507,7 +506,8 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(refresh(0, 4) >> 2 & 7, 2)
         self.assertEqual(refresh(3, 540, y=20) >> 8 & 255, 5)
         self.assertEqual(self._call(self.fn_save_config_bytes, desc, 512), 512)
-        self.assertEqual(bytes(self.mu.mem_read(desc + 18, 11)), b"CLONED_LOOK")
+        # Neural Look / Color Clone is retired; slot name remains its default recipe name.
+        self.assertEqual(bytes(self.mu.mem_read(desc + 18, 10)), b"KODAK_2383")
         self.assertEqual(bytes(self.mu.mem_read(data, len(source))), source)
         for i, bad in [(0, 0x33080000), (1, len(source)-1), (4, 130), (5, 0), (6, 0)]:
             invalid = frame.copy()
@@ -546,7 +546,8 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(stages & 0x24, 0x24)
         self.assertEqual(stages & 2048, 2048)
         self.assertEqual(stages & 4096, 4096)
-        self.assertEqual(stages & 8192, 8192)
+        # Virtual film-roll shooting lock (bit 13 = 8192 / 0xfffffffc) is retired.
+        self.assertEqual(stages & 8192, 0)
         self.assertLess(stages & ~14336, 512)
         self.assertEqual(self._call(metadata, out, 1043), 0xffffffff)
         self.assertEqual(self._call(metadata, out, 1044), 1044)
@@ -554,9 +555,7 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(meta[:4], b"GM1S")
         self.assertEqual(meta[528:532], b"STTL")
         self.assertEqual(zlib.crc32(meta[:1040]), struct.unpack_from("<I",meta,1040)[0])
-        frozen = bytes(self.mu.mem_read(data,len(source)))
-        self.assertEqual(self._call(capture, desc), 0xfffffffc)
-        self.assertEqual(bytes(self.mu.mem_read(data,len(source))), frozen)
+        self.assertNotEqual(self._call(capture, desc), 0xfffffffc)
         self.assertNotEqual(bytes(self.mu.mem_read(data, len(source))), source)
 
     def test_cross_frame_roll_sequence_replay(self) -> None:
@@ -695,19 +694,12 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertEqual(self._call(transactional, desc, 7, sink), 0xFFFFFFFF)
         self.assertEqual(len(snapshots), 2)
-        self.assertTrue(stages & (1 << 10))
-        self.assertTrue(stages & (1 << 13))
-        self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 1)
-        self.assertEqual(used_and_lock()[:2], (1, 1))
+        # Virtual film-roll shooting locks & roll counters are retired: bit 10/13 clear, shutter unblocked.
+        self.assertEqual(stages & (1 << 10), 0)
+        self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 0)
+        self.assertEqual(used_and_lock()[:2], (0, 0))
 
-        src, size = frame(64, 32, 2)
-        locked_before = bytes(self.mu.mem_read(data, size))
-        self.assertEqual(self._call(capture, desc), 0xFFFFFFFC)
-        self.assertEqual(bytes(self.mu.mem_read(data, size)), locked_before)
-        self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 1)
-        self.assertEqual(used_and_lock()[:2], (1, 1))
-
-        reload_tools(lambda b: set_studio(b, 0, 172, 0))
+        # Transactional capture with partial bracket outcome=1 succeeds freely without roll locks.
         frame(64, 32, 3)
         outcome = 1
         self.assertEqual(self._call(transactional, desc, 7, sink), 0xFFFFFFFF)
@@ -715,46 +707,13 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertLess(saved, 1 << 16)
         self.assertEqual(saved & 0xC000, 0x4000)
         self.assertEqual(len(snapshots), 3)
-        self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 2)
-        self.assertEqual(used_and_lock()[:2], (2, 1))
-
-        for expected in range(3, 7):
-            reload_tools(lambda b: set_studio(b, 0, 172, 0))
-            frame(64, 32, expected)
-            self.assertNotIn(self._call(capture, desc), (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
-            self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], expected)
-            self.assertEqual(used_and_lock()[0], expected)
-        reload_tools(lambda b: set_studio(b, 0, 172, 0))
-        frame(64, 32, 7)
-        before = bytes(self.mu.mem_read(data, size))
-        self.assertEqual(self._call(capture, desc), 0xFFFFFFFC)
-        self.assertEqual(bytes(self.mu.mem_read(data, size)), before)
-
-        def new_roll(b):
-            set_studio(b, 0, 170, 0)
-            set_studio(b, 0, 171, 0)
-            set_studio(b, 0, 172, 0)
-            set_studio(b, 0, 173, 1)
-
-        reload_tools(new_roll)
-        self.assertEqual(used_and_lock(), (0, 0, 1))
-        frame(64, 32, 8)
-        self.assertNotIn(self._call(capture, desc), (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
-        self.assertEqual(used_and_lock()[0], 1)
-
-        # Roll counter wraps at 16 bits while Lab roll length is active.
-        reload_tools(lambda b: (set_studio(b, 0, 170, 0), set_studio(b, 0, 171, 0), set_studio(b, 0, 172, 0)))
-        cfg = bytearray(files["config"])
-        struct.pack_into("<H", cfg, 8, 0xFFFF)
-        fix_crc(cfg)
-        files["config"] = bytes(cfg)
-        self.mu.mem_write(config_ptr, files["config"])
-        self.assertEqual(self._call(self.fn_load_config_bytes, config_ptr, 512), 0)
-        frame(64, 32, 9)
-        stages = self._call(capture, desc)
-        self.assertTrue(stages & (1 << 10))
         self.assertEqual(struct.unpack_from("<H", cfg_now(), 8)[0], 0)
-        self.assertEqual(used_and_lock()[0], 1)
+        self.assertEqual(used_and_lock()[:2], (0, 0))
+
+        # Repeated captures never hit virtual film-roll BLOCKED (0xFFFFFFFC).
+        for step in range(3, 8):
+            frame(64, 32, step)
+            self.assertNotIn(self._call(capture, desc), (0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFC))
 
         # Disable transport roll length so temporal history keys can be isolated.
         cfg = bytearray(files["config"])
@@ -1105,7 +1064,8 @@ class TestUnicornArmPayload(unittest.TestCase):
         disk["config"] = bytes(cfg)
         self.assertEqual(self._call(restore, reader, scratch, len(disk["base"])), 0)
         self.assertEqual(self._call(self.fn_save_config_bytes, snapshot, 512), 512)
-        self.assertEqual(struct.unpack_from("<H", self.mu.mem_read(snapshot, 512), 8)[0], 123)
+        # Reserved roll_shot bytes (offset 8..10) encode as 0 after film-roll retirement.
+        self.assertEqual(struct.unpack_from("<H", self.mu.mem_read(snapshot, 512), 8)[0], 0)
         self.assertEqual(self._call(tools, reader, 1), 0)
 
     def test_entry_returns_magic(self) -> None:
@@ -1491,15 +1451,6 @@ class TestUnicornArmPayload(unittest.TestCase):
             )
             self.assertNotEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes)), bytes(seed_buf))
 
-        # 6. Live in-camera COLOR CLONE (Oklab stats -> 33^3 LUT -> 0ms ISP + Cloned neural head)
-        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
-        self.assertEqual(self._call(self.fn_clone_look, MOCK_YUYV_ADDR, nbytes), 0)
-
-        # 7. HDRnet int8 spatial Neural Look (GoldenHour = 1)
-        self.mu.mem_write(MOCK_YUYV_ADDR, bytes(seed_buf))
-        self.assertEqual(self._call(self.fn_apply_neural_look, MOCK_YUYV_ADDR, w, h, 1), 0)
-        self.assertNotEqual(bytes(self.mu.mem_read(MOCK_YUYV_ADDR, nbytes)), bytes(seed_buf))
-
         # 8. 1990s Analog Quartz-Date Stamp with red-orange halation (64x48 min ROI)
         dw, dh = 64, 48
         dbytes = dw * dh * 2
@@ -1853,10 +1804,10 @@ class TestUnicornArmPayload(unittest.TestCase):
             self.assertEqual(bytes(self.mu.mem_read(buf_addr + nbytes, 32)), guard)
             return bytes(self.mu.mem_read(buf_addr, nbytes))
 
-        # 1. Exercise all 5 non-Off LensProfile modes on packed YUYV with guard bytes verified.
+        # 1. Retired LensProfile modes are safe no-ops on packed YUYV with guard bytes verified.
         for lens_id in (1, 2, 3, 4, 5):
             out_lens = run_stex({14: lens_id, 15: 17})
-            self.assertNotEqual(out_lens, bytes(fixture), f"lens_id={lens_id} must alter YUYV")
+            self.assertEqual(out_lens, bytes(fixture), f"retired lens_id={lens_id} must be no-op")
 
         # 2. Exercise Virtual Darkroom film stocks + dev processes + print responses via 33^3 LUT rebake.
         rebake_fn = struct.unpack_from("<I", self.payload, 7 * 4)[0]

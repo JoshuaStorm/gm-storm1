@@ -21,8 +21,6 @@ pub mod lens;
 pub mod light_leak;
 pub mod local;
 pub mod metering;
-#[cfg(feature = "neural-look")]
-pub mod neural;
 pub mod nv16;
 pub mod pipeline;
 pub mod recipes;
@@ -56,11 +54,6 @@ pub use halation::{
     HalationTuning,
 };
 pub use light_leak::{apply_light_leak_rgb8, apply_light_leak_yuyv, LightLeakMode};
-#[cfg(feature = "neural-look")]
-pub use neural::{
-    adapt_cloned_neural_head, apply_neural_look_rgb8, apply_neural_look_yuyv,
-    load_custom_neural_model, Int8AffineNet, NeuralLookMode, NEURAL_MODEL_BYTES,
-};
 pub use pipeline::{
     apply_mode_b17_yuyv, bake_grade_33, bake_working_lut, downsample_33_to_17,
     estimate_shot_latency_ms, fit_hybrid_isp_into, generate_filmic_demo_lut_33,

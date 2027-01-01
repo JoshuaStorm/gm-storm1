@@ -1,34 +1,8 @@
-//! Optional capture restrictions and reproducible settings snapshots.
+//! Reproducible settings snapshots, snap-focus sync, and live button remapping.
 use super::{crc32_ieee, studio::Studio, CameraAction, UiController};
 pub const META_BYTES: usize = 1044;
-pub const BLOCKED: u32 = 0xffff_fffc;
 pub const DISTANCES: [u16; 6] = [10, 15, 20, 30, 50, 0];
 impl Studio {
-    pub fn limit(&self) -> u8 {
-        [0, 6, 12, 24, 36][self.0[Self::ROLL_LIMIT].min(4) as usize]
-    }
-    pub fn used(&self) -> u8 {
-        self.roll_used()
-    }
-    pub fn locked(&self) -> bool {
-        let manual = self.0[Self::MANUAL_ADVANCE] != 0;
-        self.limit() > 0 && (self.used() >= self.limit() || (manual && self.advance_lock()))
-    }
-    pub fn review_allowed(&self) -> bool {
-        self.0[Self::DELAY_REVIEW] == 0 || self.used() >= self.limit()
-    }
-    pub fn expose(&mut self) {
-        if self.limit() == 0 || self.locked() {
-            return;
-        }
-        self.set_roll_used(self.used() + 1);
-        self.set_advance_lock(self.0[Self::MANUAL_ADVANCE] != 0);
-    }
-    pub fn new_roll(&mut self) {
-        self.set_roll_used(0);
-        self.set_advance_lock(false);
-        self.bump_generation();
-    }
     pub fn randomize(&mut self) {
         let mut seed = u32::from(self.0[156]) + 1;
         let strength = i16::from(self.0[157].min(7));
@@ -85,7 +59,7 @@ impl UiController {
 }
 
 #[test]
-fn roll_and_randomization() {
+fn randomization_is_deterministic_and_preserves_non_grade_settings() {
     let mut a = Studio::default();
     let mut b = a;
     a.randomize();
@@ -93,17 +67,6 @@ fn roll_and_randomization() {
     assert_eq!(a, b);
     assert_ne!(a, Studio::default());
     assert_eq!(a.0[150..], Studio::default().0[150..]);
-    a.0[160] = 1;
-    a.0[162] = 1;
-    for _ in 0..6 {
-        assert!(!a.review_allowed());
-        a.expose();
-    }
-    assert!(a.locked() && a.review_allowed());
-    a.expose();
-    assert_eq!(a.used(), 6);
-    a.new_roll();
-    assert!(!a.locked());
 }
 
 #[test]

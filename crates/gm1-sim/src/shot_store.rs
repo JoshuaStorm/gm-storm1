@@ -306,13 +306,10 @@ fn interrupted_primary_partial_brackets_and_reboot() {
         sim.last_capture.as_ref().unwrap().metadata
     );
     assert!(!saved.directory.join("look-1.png").exists());
-    assert_eq!(sim.ui.studio().used(), 1);
     assert!(sim.save_shot(&dir, 7).is_err());
     sim.reboot();
     for _ in 0..2 {
         sim.resume_shot(&saved.directory).unwrap();
-        assert!(sim.ui.studio().locked());
-        assert_eq!(sim.ui.studio().used(), 1);
         assert_eq!(sim.shot_counter, before.2 + 1);
     }
     fs::rename(&saved.directory, dir.join(".pending-7")).unwrap();
@@ -330,7 +327,6 @@ fn interrupted_primary_partial_brackets_and_reboot() {
     fs::write(&receipt, original).unwrap();
     fs::write(saved.directory.join("primary.png"), b"truncated").unwrap();
     assert!(sim.resume_shot(&saved.directory).is_err());
-    assert_eq!(sim.ui.studio().used(), 1);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -378,17 +374,10 @@ fn p2_partial_bracket_retry_keeps_primary_and_counters_across_reboot() {
     assert!(saved.directory.join("look-1.png").is_file());
     assert!(!saved.directory.join("look-2.png").exists());
     let primary_before = fs::read(saved.directory.join("primary.png")).unwrap();
-    let used_before = sim.ui.studio().used();
     let shot_counter_before = sim.shot_counter;
-    let lab_shot_before = sim.ui.active_slot().roll_shot;
-    assert_eq!(used_before, 1);
-    assert_eq!(
-        sim.view_model().capture_ui_state(),
-        CaptureUiState::AdvanceRequired { used: 1, limit: 6 }
-    );
-    assert!(!sim.ui.studio().review_allowed());
+    assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Writing);
 
-    // Retry ONLY the failed bracket: writes look-2.png without touching primary.png or any counters!
+    // Retry ONLY the failed bracket: writes look-2.png without touching primary.png or shot_counter!
     let retried = sim.retry_failed_brackets(&mut saved).unwrap();
     assert_eq!(retried, 1);
     assert!(saved.failed_brackets.is_empty());
@@ -397,21 +386,13 @@ fn p2_partial_bracket_retry_keeps_primary_and_counters_across_reboot() {
         fs::read(saved.directory.join("primary.png")).unwrap(),
         primary_before
     );
-    assert_eq!(sim.ui.studio().used(), used_before);
     assert_eq!(sim.shot_counter, shot_counter_before);
-    assert_eq!(sim.ui.active_slot().roll_shot, lab_shot_before);
 
-    // Reboot & resume verify counters, seed, advance lock, and delayed review survive intact
+    // Reboot & resume verify counters and seed survive intact
     sim.reboot();
     sim.resume_shot(&saved.directory).unwrap();
-    assert_eq!(sim.ui.studio().used(), 1);
     assert_eq!(sim.shot_counter, shot_counter_before);
-    assert!(sim.ui.studio().locked());
-    assert!(!sim.ui.studio().review_allowed());
-    assert_eq!(
-        sim.view_model().capture_ui_state(),
-        CaptureUiState::AdvanceRequired { used: 1, limit: 6 }
-    );
+    assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Ready);
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -967,9 +967,6 @@ pub struct LutParams {
     pub light_leak: LightLeakMode,
     /// Multi-layer modular circuit-bend / datamosh Glitch Rack.
     pub glitch_rack: crate::glitch::GlitchRack,
-    /// Optional HDRnet `int8` spatial Neural Look (isolated removable feature).
-    #[cfg(feature = "neural-look")]
-    pub neural_look: crate::neural::NeuralLookMode,
     /// 1990s Analog Quartz-Date film back stamp with red-orange emulsion halation.
     pub date_stamp: crate::date_stamp::DateStampMode,
 }
@@ -993,8 +990,6 @@ impl Default for LutParams {
             color_chrome: ColorChromeEffect::Off,
             light_leak: LightLeakMode::Off,
             glitch_rack: crate::glitch::GlitchRack::default(),
-            #[cfg(feature = "neural-look")]
-            neural_look: crate::neural::NeuralLookMode::Off,
             date_stamp: crate::date_stamp::DateStampMode::Off,
         }
     }
@@ -1607,14 +1602,7 @@ pub const fn estimate_shot_latency_ms(resolved_mode: LutEngineMode, params: &Lut
     }
     let other_glitch = (mask & !GlitchLayer::PixelSort.bit()).count_ones() as u16;
     glitch_ms += other_glitch * 75;
-    #[cfg(feature = "neural-look")]
-    let neural_ms: u16 = match params.neural_look {
-        crate::neural::NeuralLookMode::Off => 0,
-        _ => 260,
-    };
-    #[cfg(not(feature = "neural-look"))]
-    let neural_ms: u16 = 0;
-    lut_ms + grain_ms + halation_ms + leak_ms + glitch_ms + neural_ms
+    lut_ms + grain_ms + halation_ms + leak_ms + glitch_ms
 }
 
 pub struct LutPipeline {

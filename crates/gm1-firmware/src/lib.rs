@@ -89,13 +89,11 @@ use gm1_lut::pipeline::{
     LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
 use gm1_lut::{
-    adapt_cloned_neural_head, apply_date_stamp_yuyv, apply_glitch_rack_yuyv, apply_glitch_yuyv,
-    apply_grain_yuyv, apply_halation_yuyv, apply_light_leak_yuyv, apply_mode_b17_yuyv,
-    apply_neural_look_yuyv, apply_retro_dither_yuyv, downsample_33_to_17, extract_oklab_stats_yuyv,
-    generate_recipe_lut_33, load_custom_neural_model, parse_any_lut_into_33,
-    synthesize_color_clone_lut33_into, DateStampMode, FilmRecipe, GlitchConfig, GlitchMode,
-    GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12,
-    LutEngineMode, NeuralLookMode, OklabStats, RetroDitherMode, StampDate, L1_LUT_ENTRIES,
+    apply_date_stamp_yuyv, apply_glitch_rack_yuyv, apply_glitch_yuyv, apply_grain_yuyv,
+    apply_halation_yuyv, apply_light_leak_yuyv, apply_mode_b17_yuyv, apply_retro_dither_yuyv,
+    downsample_33_to_17, generate_recipe_lut_33, parse_any_lut_into_33, DateStampMode, FilmRecipe,
+    GlitchConfig, GlitchMode, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode,
+    LightLeakMode, Lut3DQ12, LutEngineMode, RetroDitherMode, StampDate, L1_LUT_ENTRIES,
     WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
@@ -130,14 +128,14 @@ pub struct DispatchTable {
     pub apply_light_leak_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32, u32) -> u32,
     pub apply_glitch_rack_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32, u32) -> u32,
     pub apply_retro_dither_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
-    pub clone_look_from_yuyv: unsafe extern "C" fn(*const u8, usize) -> u32,
-    pub apply_neural_look_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
+    pub _reserved_slot17: usize,
+    pub _reserved_slot18: usize,
     pub apply_date_stamp_yuyv: unsafe extern "C" fn(*mut u8, usize, usize, u32) -> u32,
     pub process_still_frame_yuyv: unsafe extern "C" fn(*mut u8, usize, usize) -> u32,
     pub load_config_bytes: unsafe extern "C" fn(*const u8, usize) -> u32,
     pub save_config_bytes: unsafe extern "C" fn(*mut u8, usize) -> u32,
     pub load_lut_file_bytes: unsafe extern "C" fn(*const u8, usize, u32) -> u32,
-    pub load_neural_model_bytes: unsafe extern "C" fn(*const u8, usize) -> u32,
+    pub _reserved_slot24: usize,
     pub sync_camera_telemetry: extern "C" fn(u32, u32, u32) -> u32,
     pub tick_live_view: extern "C" fn() -> u32,
     pub render_focus_peaking_osd: unsafe extern "C" fn(*const u8, *mut u32, usize, usize) -> u32,
@@ -189,14 +187,14 @@ pub static GM1_DISPATCH: DispatchTable = DispatchTable {
     apply_light_leak_yuyv: gm1_apply_light_leak_yuyv,
     apply_glitch_rack_yuyv: gm1_apply_glitch_rack_yuyv,
     apply_retro_dither_yuyv: gm1_apply_retro_dither_yuyv,
-    clone_look_from_yuyv: gm1_clone_look_from_yuyv,
-    apply_neural_look_yuyv: gm1_apply_neural_look_yuyv,
+    _reserved_slot17: 0,
+    _reserved_slot18: 0,
     apply_date_stamp_yuyv: gm1_apply_date_stamp_yuyv,
     process_still_frame_yuyv: gm1_process_still_frame_yuyv,
     load_config_bytes: gm1_load_config_bytes,
     save_config_bytes: gm1_save_config_bytes,
     load_lut_file_bytes: gm1_load_lut_file_bytes,
-    load_neural_model_bytes: gm1_load_neural_model_bytes,
+    _reserved_slot24: 0,
     sync_camera_telemetry: gm1_sync_camera_telemetry,
     tick_live_view: gm1_tick_live_view,
     render_focus_peaking_osd: gm1_render_focus_peaking_osd,
@@ -236,7 +234,6 @@ struct FirmwareRuntime {
     preview_counter: u32,
     history: [gm1_lut::lab::History; 2],
     feedback: [gm1_lut::signal::Feedback; 2],
-    sheet: gm1_lut::shooting::Sheet,
     metadata: [u8; gm1_ui_core::shooting::META_BYTES],
     has_metadata: bool,
     last_saved_id: u32,
@@ -267,9 +264,6 @@ struct FirmwareRuntime {
     /// Cooldown ticks (~150 ms) between idle scene-driven preview-tint updates to prevent flicker.
     #[cfg(target_os = "none")]
     stage6_tint_cooldown: u8,
-    /// Last observed Stage 5 `cnt_91` (`0x331F_ED28`) so Quick HUD shows a 1-line post-shot status toast.
-    #[cfg(target_os = "none")]
-    stage5_last_cnt91: u32,
     #[cfg(target_os = "none")]
     isp_recipe_cached_mask: u16,
 }
@@ -862,61 +856,6 @@ pub unsafe extern "C" fn gm1_apply_retro_dither_yuyv(
     0
 }
 
-/// Live in-camera `COLOR CLONE`: extracts Oklab stats from a live `YUYV` frame, synthesizes
-/// a new `33³` Q12 LUT in `RUNTIME.working_lut_33`, solves `base_hybrid` for `0 ms` ISP,
-/// and adapts the `Cloned` spatial neural head.
-///
-/// # Safety
-/// `yuyv_ptr` must point to `len` readable bytes.
-#[no_mangle]
-#[cfg_attr(target_os = "none", link_section = ".text.gm1_clone_look_from_yuyv")]
-pub unsafe extern "C" fn gm1_clone_look_from_yuyv(yuyv_ptr: *const u8, len: usize) -> u32 {
-    let Some(_lease) = RuntimeLease::acquire() else {
-        return BUSY;
-    };
-    if !valid_span(yuyv_ptr, len) || !len.is_multiple_of(4) || len < 16 {
-        return 1;
-    }
-    let buf = core::slice::from_raw_parts(yuyv_ptr, len);
-    clone_look(buf);
-    0
-}
-
-unsafe fn clone_look(buf: &[u8]) {
-    let stats = extract_oklab_stats_yuyv(buf);
-    let rt = runtime_mut();
-    synthesize_color_clone_lut33_into(OklabStats::neutral_baseline(), stats, &mut rt.base_lut_33);
-    rebake_active_slot(rt, false);
-    adapt_cloned_neural_head(stats);
-    rt.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new("CLONED_LOOK");
-    rt.ui.status_toast = gm1_ui_core::FixedName::new("LOOK CLONED");
-}
-
-/// Applies the isolated HDRnet `int8` spatial Neural Look in-place to a `YUYV` buffer.
-///
-/// # Safety
-/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
-#[no_mangle]
-#[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_neural_look_yuyv")]
-pub unsafe extern "C" fn gm1_apply_neural_look_yuyv(
-    yuyv_ptr: *mut u8,
-    width: usize,
-    height: usize,
-    mode_code: u32,
-) -> u32 {
-    let Some(_lease) = RuntimeLease::acquire() else {
-        return BUSY;
-    };
-    if !valid_frame(yuyv_ptr, width, height) || width < 4 || height < 4 {
-        return 1;
-    }
-    let len = width.saturating_mul(height).saturating_mul(2);
-    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
-    apply_neural_look_yuyv(buf, width, height, NeuralLookMode::from_u8(mode_code as u8));
-    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
-    0
-}
-
 /// Applies the 1990s analog quartz-date LED stamp with red-orange film halation in-place to YUYV.
 ///
 /// # Safety
@@ -993,9 +932,6 @@ unsafe fn process_frame(
     if sink.is_some_and(|(id, _)| id <= rt.last_saved_id) {
         return u32::MAX;
     }
-    if shutter && rt.ui.studio().locked() {
-        return gm1_ui_core::shooting::BLOCKED;
-    }
     if !shutter && rt.ui.preview_quality == gm1_lut::lab::Quality::Live {
         rt.history[0].reset();
         rt.feedback[0].reset();
@@ -1049,17 +985,6 @@ unsafe fn process_frame(
             ext.diffusion_grade,
         );
         stages |= 1 << 16;
-    }
-
-    // 1c. Vintage lens optical character (pre-LUT, bypassed at Off)
-    if ext.lens_profile != gm1_lut::lens::LensProfile::Off {
-        gm1_lut::lens::apply_lens_profile_yuyv(
-            buf,
-            width,
-            height,
-            ext.lens_config(rt.ui.exposure.aperture_tenths),
-        );
-        stages |= 1 << 17;
     }
 
     // 2. Software 3D LUT is capture-only. Live preview always uses the hardware ISP
@@ -1189,24 +1114,6 @@ unsafe fn process_frame(
         rt.last_saved_id = id;
         stages |= PRIMARY_SAVED;
     }
-    if applied && shutter && rt.ui.advance_roll() {
-        stages |= 1 << 10;
-    }
-
-    if shutter && rt.ui.studio().limit() > 0 {
-        rt.sheet.record(
-            rt.ui.config.active_slot,
-            rt.ui.studio().generation(),
-            width,
-            height,
-            |i| {
-                let j = i / 2 * 4;
-                gm1_lut::glitch::yuv_to_rgb_u8(buf[i * 2], buf[j + 1], buf[j + 3]).into()
-            },
-        );
-        rt.ui.studio_mut().expose();
-        stages |= 1 << 13;
-    }
     if shutter {
         rt.ui.finish_capture_progress();
     }
@@ -1311,28 +1218,6 @@ pub unsafe extern "C" fn gm1_load_lut_file_bytes(ptr: *const u8, len: usize, ext
     }
     rebake_active_slot(rt, false);
     0
-}
-
-/// Loads a `"GMN1"` (`1,880 B`) custom neural look `.nn` file buffer read from SD.
-/// Returns `0` on success, `1` on invalid header/length.
-///
-/// # Safety
-/// `ptr` must point to `len` readable bytes.
-#[no_mangle]
-#[cfg_attr(target_os = "none", link_section = ".text.gm1_load_neural_model_bytes")]
-pub unsafe extern "C" fn gm1_load_neural_model_bytes(ptr: *const u8, len: usize) -> u32 {
-    let Some(_lease) = RuntimeLease::acquire() else {
-        return BUSY;
-    };
-    if !valid_span(ptr, len) || len < 8 {
-        return 1;
-    }
-    let raw = core::slice::from_raw_parts(ptr, len);
-    if load_custom_neural_model(raw) {
-        0
-    } else {
-        1
-    }
 }
 
 /// Synchronizes live GM1 camera telemetry (AE exposure, lens focal length, focus distance, and RTC)
@@ -1868,10 +1753,10 @@ mod tests {
             hook_pre_jpeg_yuv => 11 * p, apply_mode_b17_yuyv => 12 * p,
             apply_halation_yuyv => 13 * p, apply_light_leak_yuyv => 14 * p,
             apply_glitch_rack_yuyv => 15 * p, apply_retro_dither_yuyv => 16 * p,
-            clone_look_from_yuyv => 17 * p, apply_neural_look_yuyv => 18 * p,
+            _reserved_slot17 => 17 * p, _reserved_slot18 => 18 * p,
             apply_date_stamp_yuyv => 19 * p, process_still_frame_yuyv => 20 * p,
             load_config_bytes => 21 * p, save_config_bytes => 22 * p,
-            load_lut_file_bytes => 23 * p, load_neural_model_bytes => 24 * p,
+            load_lut_file_bytes => 23 * p, _reserved_slot24 => 24 * p,
             sync_camera_telemetry => 25 * p, tick_live_view => 26 * p,
             render_focus_peaking_osd => 27 * p, update_histogram_yuyv => 28 * p,
             sync_hud_sensors => 29 * p, cold_start => 30 * p, live_frame => 31 * p,
@@ -2262,10 +2147,6 @@ mod tests {
             unsafe { gm1_load_lut_file_bytes(b"BAD_FILE".as_ptr(), 8, 0) },
             1
         );
-        assert_eq!(
-            unsafe { gm1_load_neural_model_bytes(b"BAD_MODEL".as_ptr(), 9) },
-            1
-        );
 
         // Unified bare-metal still capture pipeline (all FX enabled on 64x48 YUYV)
         unsafe {
@@ -2276,7 +2157,6 @@ mod tests {
             slot.params.grain_strength = GrainStrength::Weak;
             slot.params.light_leak = LightLeakMode::LeftWarm;
             slot.params.date_stamp = DateStampMode::Quartz90s;
-            slot.params.neural_look = NeuralLookMode::GoldenHour;
             rt.ui.focus_peaking = FocusPeakingMode::Cyan;
         }
         let mut still_yuyv = vec![32u8; 64 * 48 * 2];

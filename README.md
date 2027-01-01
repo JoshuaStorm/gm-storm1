@@ -79,6 +79,7 @@ on formal methods and well-isolated modules to ensure correctness and maintainab
 ![ARMv7-A performance history](docs/media/perf_history.svg)
 ![UI interaction latency](docs/media/ui_latency.svg)
 ![Verification coverage](docs/media/verification_coverage.svg)
+![Camera hardware validation matrix](docs/media/camera_hw_validation.svg)
 ![CI runtime](docs/media/ci_runtime.svg)
 
 ## Quickstart (macOS)

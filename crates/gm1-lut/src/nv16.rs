@@ -866,18 +866,5 @@ mod tests {
             crate::diffusion::DiffusionGrade::Grade1_2,
         );
         assert!(y != y_src || uv != uv_src);
-
-        let mut y = y_src.clone();
-        let mut uv = uv_src.clone();
-        crate::lens::apply_lens_profile_nv16(
-            &mut y,
-            &mut uv,
-            ys,
-            cs,
-            w,
-            h,
-            crate::lens::LensConfig::default(),
-        );
-        assert_eq!(y, y_src);
     }
 }

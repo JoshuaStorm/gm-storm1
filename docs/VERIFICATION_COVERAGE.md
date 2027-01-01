@@ -127,8 +127,8 @@ The Rust syntax inventory includes alternate platform branches and excludes test
 | `crates/gm1-firmware/src/lib.rs:380` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs |
 | `crates/gm1-firmware/src/lib.rs:492` | `fill_u32_neon` | NEON register audit + Lean CacheNeon.lean block-count proofs |
 | `crates/gm1-firmware/src/lib.rs:509` | `fill_u32_neon` | NEON register audit + Lean CacheNeon.lean block-count proofs |
-| `crates/gm1-firmware/src/lib.rs:2074` | `invalidate_l1_l2_sdram` | CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim |
-| `crates/gm1-firmware/src/lib.rs:2081` | `invalidate_l1_l2_sdram` | CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim |
+| `crates/gm1-firmware/src/ipc.rs:67` | `invalidate_l1_l2_sdram` | CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim + Lean CacheNeon.lean L2/L1 subsumption proofs |
+| `crates/gm1-firmware/src/ipc.rs:74` | `invalidate_l1_l2_sdram` | CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim + Lean CacheNeon.lean L2/L1 subsumption proofs |
 | `crates/gm1-firmware/src/peaking.rs:72` | `sobel8` | NEON Sobel lane semantics in Peaking.lean + Unicorn overlay parity |
 
 ### Remaining Verification Blind Spots (Tracked)

@@ -218,33 +218,26 @@ fn render_ui_workflow_artifacts(out_dir: &Path, frames_dir: &Path) -> usize {
         first_shoot_clean.rgb.clone(),
     );
 
-    // P2 Capture states grid: Writing, Advance Required (Full & Minimal), Roll Full (distinct from Lab Chem)
+    // P2 Capture states grid: Writing, Saved (Full & Minimal), Ready
     sim2.toggle_zebra();
     sim2.ui.focus_peaking = gm1_ui_core::FocusPeakingMode::Off;
-    sim2.ui.active_slot_mut().lab.set(52, 1); // 24-frame chemistry cycle
-    sim2.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1; // 6-shot limit
-    sim2.ui.studio_mut().0[gm1_ui_core::studio::Studio::MANUAL_ADVANCE] = 1;
     sim2.ui.start_capture_progress();
     sim2.render_frame();
     let p2_writing = sim2.framebuffer().rgb.clone();
     gif_frames.push((p2_writing.clone(), 900));
     sim2.ui.finish_capture_progress();
 
-    // Take 1 exposure -> Advance Required (1/6) while Chemistry is 2/24
     assert!(sim2.trigger_shutter_capture());
     sim2.render_frame();
     let p2_advance_full = sim2.framebuffer().rgb.clone();
     gif_frames.push((p2_advance_full.clone(), 1100));
 
-    // Minimal HUD still surfaces the blocked-shutter Advance Required banner!
     sim2.press_button(PhysicalButton::Display); // Minimal HUD
     let p2_advance_min = sim2.framebuffer().rgb.clone();
     sim2.press_button(PhysicalButton::Display); // Clean
     sim2.press_button(PhysicalButton::Display); // Full
 
-    // Fill remaining 5 exposures -> Roll Full (6/6) distinct from Lab Chemistry (7/24)
     for _ in 0..5 {
-        sim2.ui.studio_mut().set_advance_lock(false);
         assert!(sim2.trigger_shutter_capture());
     }
     sim2.render_frame();

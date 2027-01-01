@@ -66,6 +66,20 @@ class TestPerfPlot(unittest.TestCase):
         self.assertTrue(i1 < i2 < i3)
         self.assertNotIn("&amp;amp;", svg)
 
+        hw_svg = plot_verification_coverage.render_hw_validation_svg()
+        hw_root = ET.fromstring(hw_svg)
+        self.assertTrue(hw_root.tag.endswith("svg"))
+        self.assertIn("GM-STORM1 Camera Capability Validation Matrix", hw_svg)
+        self.assertIn("HW Dump Grounded", hw_svg)
+        self.assertNotIn("&amp;amp;", hw_svg)
+        # Enforce that docs/media/camera_hw_validation.svg is kept freshly auto-generated.
+        committed_hw = (ROOT / "docs" / "media" / "camera_hw_validation.svg").read_text(encoding="utf-8")
+        self.assertEqual(
+            committed_hw,
+            hw_svg,
+            "docs/media/camera_hw_validation.svg is stale; run tools/plot_verification_coverage.py",
+        )
+
     def test_renders_valid_ui_latency_svg(self) -> None:
         import plot_ui_latency  # type: ignore
 

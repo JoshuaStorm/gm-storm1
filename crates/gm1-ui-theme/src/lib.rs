@@ -636,77 +636,18 @@ impl ThemeColors {
             badge.as_str(),
         )?;
         let mut status_buf = StackStr::<22>::new();
-        let chem_len = vm.lab.roll_length();
         let status_color = match vm.capture_ui_state() {
-            CaptureUiState::RollComplete { used, limit } => {
-                if chem_len > 0 {
-                    let _ = write!(
-                        status_buf,
-                        "FULL {}/{} C:{}/{}",
-                        used,
-                        limit,
-                        vm.roll_shot % chem_len + 1,
-                        chem_len
-                    );
-                } else {
-                    let _ = write!(status_buf, "FULL {}/{}", used, limit);
-                }
-                self.clip_red
-            }
-            CaptureUiState::AdvanceRequired { used, limit } => {
-                if chem_len > 0 {
-                    let _ = write!(
-                        status_buf,
-                        "ADV {}/{} C:{}/{}",
-                        used,
-                        limit,
-                        vm.roll_shot % chem_len + 1,
-                        chem_len
-                    );
-                } else {
-                    let _ = write!(status_buf, "ADVANCE {}/{}", used, limit);
-                }
-                self.accent_amber
-            }
             CaptureUiState::Writing => {
                 let _ = write!(status_buf, "WRITING...");
                 self.accent_amber
             }
             CaptureUiState::Saved | CaptureUiState::Ready => {
-                if vm.studio.limit() > 0 && chem_len > 0 {
-                    let _ = write!(
-                        status_buf,
-                        "LIM {}/{} CHM {}/{}",
-                        vm.studio.used(),
-                        vm.studio.limit(),
-                        vm.roll_shot % chem_len + 1,
-                        chem_len
-                    );
-                    self.accent_cyan
-                } else if vm.studio.limit() > 0 {
-                    let _ = write!(
-                        status_buf,
-                        "ROLL {}/{}",
-                        vm.studio.used(),
-                        vm.studio.limit()
-                    );
-                    self.text_muted
-                } else if chem_len > 0 {
-                    let _ = write!(
-                        status_buf,
-                        "CHEM {:02}/{}",
-                        vm.roll_shot % chem_len + 1,
-                        chem_len
-                    );
-                    self.accent_cyan
-                } else {
-                    let _ = write!(
-                        status_buf,
-                        "{}",
-                        Self::truncate_ascii(vm.status_toast.as_str(), 15)
-                    );
-                    self.text_muted
-                }
+                let _ = write!(
+                    status_buf,
+                    "{}",
+                    Self::truncate_ascii(vm.status_toast.as_str(), 15)
+                );
+                self.text_muted
             }
         };
         Self::draw_text_bg(
@@ -1271,9 +1212,6 @@ impl ThemeColors {
                         let _ = write!(val, "{} ON [SET:OPEN]", n);
                     }
                 }
-                LutEditorField::NeuralLook => {
-                    let _ = write!(val, "{}", vm.lut_params.neural_look.label());
-                }
                 LutEditorField::FocusPeaking => {
                     let _ = write!(val, "{}", vm.focus_peaking.label());
                 }
@@ -1329,26 +1267,6 @@ impl ThemeColors {
         vm: &UiViewModel,
     ) -> Result<(), D::Error> {
         match vm.capture_ui_state() {
-            CaptureUiState::RollComplete { used, limit } => {
-                Self::draw_box(target, 180, 52, 360, 38, self.panel_bg, Some(self.clip_red))?;
-                let mut lbl = StackStr::<38>::new();
-                let _ = write!(lbl, "ROLL FULL ({}/{}): NEW ROLL", used, limit);
-                Self::draw_text(target, 196, 76, self.clip_red, lbl.as_str())?;
-            }
-            CaptureUiState::AdvanceRequired { used, limit } => {
-                Self::draw_box(
-                    target,
-                    180,
-                    52,
-                    360,
-                    38,
-                    self.panel_bg,
-                    Some(self.accent_amber),
-                )?;
-                let mut lbl = StackStr::<38>::new();
-                let _ = write!(lbl, "ADVANCE REQUIRED ({}/{})", used, limit);
-                Self::draw_text(target, 206, 76, self.accent_amber, lbl.as_str())?;
-            }
             CaptureUiState::Writing => {
                 let done = vm
                     .capture_total_frames
@@ -1579,7 +1497,7 @@ impl ThemeColors {
                         let _ = write!(val_buf, "{}", vm.ext.print_response.label());
                     }
                     184 => {
-                        let _ = write!(val_buf, "{}", vm.ext.lens_profile.label());
+                        let _ = write!(val_buf, "OFF");
                     }
                     185 => {
                         let s = match vm.ext.aspect_ratio {
@@ -1730,10 +1648,7 @@ impl ThemeColors {
             let _ = write!(row_lbl, "{}{}", if selected { ">" } else { " " }, label);
             Self::draw_text(target, 372, y + 24, color, row_lbl.as_str())?;
             let mut value = StackStr::<20>::new();
-            if i == 52 && vm.lab.roll_length() != 0 {
-                let len = vm.lab.roll_length();
-                let _ = write!(value, "{:02}/{}", vm.roll_shot % len + 1, len);
-            } else if let Some(name) = Lab::choices(i).get(v as usize) {
+            if let Some(name) = Lab::choices(i).get(v as usize) {
                 let _ = write!(value, "{}", name);
             } else {
                 let _ = write!(value, "{:02}", v);
