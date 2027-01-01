@@ -316,7 +316,6 @@ def build_firmware(
     mn103_stage5_still_hook: bool = False,
     mn103_stage6_input_hook: bool = False,
     mn103_stage6_key_probe: bool = False,
-    mn103_stage6_router_probe: bool = False,
     stage: str | None = None,
     eshutter_wav: Path | None = None,
 ) -> dict:
@@ -377,12 +376,8 @@ def build_firmware(
                     )
                 if prog_mut[0x5C5B40] != 0x00:
                     raise ValueError("Unsigned update policy byte 0x5c5b40 is not 0x00")
-                if mn103_slot == -1:
-                    stub = mn103_bridge.encode_mn103_stage3b_photo_style_bridge(
-                        diag_custom_checkpoint=mn103_stage4a_sd_loader
-                    )
-                else:
-                    stub = mn103_bridge.encode_mn103_isp_lut_bridge(slot=mn103_slot)
+                _ = mn103_slot
+                stub = mn103_bridge.encode_mn103_stage3b_photo_style_bridge()
                 prog_mut[stub_off : stub_off + len(stub)] = stub
 
                 hook_off = mn103_bridge.MN103_CONSTRUCTOR_TAIL_SITE - 0x7BC00000
@@ -413,9 +408,7 @@ def build_firmware(
                         raise ValueError(
                             f"Unexpected bytes at 0x402458d0: {bytes(prog_mut[rx_off : rx_off + 7]).hex()}"
                         )
-                    loader_stub = mn103_bridge.encode_mn103_stage4a_sd_config_loader(
-                        dump_osd_telemetry=False,
-                    )
+                    loader_stub = mn103_bridge.encode_mn103_stage4a_sd_config_loader()
                     prog_mut[loader_off : loader_off + len(loader_stub)] = loader_stub
                     jmp7_rx = mn103_bridge.encode_mn103_jmp7_nop2(
                         mn103_bridge.MN103_TASK9_RECEIVE_SITE,
@@ -511,28 +504,24 @@ def build_firmware(
                     prog_mut[s5_off : s5_off + len(s5_stub)] = s5_stub
                     s5_sites = [
                         (
-                            mn103_bridge.MN103_STILL_JPEG_CALL_SITE,
-                            bytes.fromhex("cdf503f018"),
+                            0x7BD2E505,
+                            bytes.fromhex("cd02238008"),
                             mn103_bridge.MN103_STAGE5_STILL_ADDR,
-                        ),
-                        (
-                            mn103_bridge.MN103_STILL_21090_CALL_SITE,
-                            bytes.fromhex("cd2602f038"),
-                            mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_B_OFF,
-                        ),
-                        (
-                            mn103_bridge.MN103_STILL_1SLOT_CALL_SITE,
-                            bytes.fromhex("cd9e04f014"),
-                            mn103_bridge.MN103_STAGE5_STILL_ADDR + mn103_bridge.MN103_STAGE5_ENTRY_C_OFF,
+                            5,
                         ),
                     ]
-                    for site_addr, expected_5, target_addr in s5_sites:
-                        off_5 = site_addr - 0x7BC00000
-                        if bytes(p2_mut[off_5 : off_5 + 5]) != expected_5:
+                    for site_addr, expected_bytes, target_addr, width in s5_sites:
+                        off_s5 = site_addr - 0x7BC00000
+                        if bytes(p2_mut[off_s5 : off_s5 + width]) != expected_bytes:
                             raise ValueError(
-                                f"Unexpected bytes at 0x{site_addr:08x}: {bytes(p2_mut[off_5 : off_5 + 5]).hex()}"
+                                f"Unexpected bytes at 0x{site_addr:08x}: {bytes(p2_mut[off_s5 : off_s5 + width]).hex()}"
                             )
-                        p2_mut[off_5 : off_5 + 5] = mn103_bridge.encode_mn103_jmp5(site_addr, target_addr)
+                        patch = (
+                            mn103_bridge.encode_mn103_jmp5(site_addr, target_addr)
+                            if width == 5
+                            else mn103_bridge.encode_mn103_jmp7_nop2(site_addr, target_addr)
+                        )
+                        p2_mut[off_s5 : off_s5 + width] = patch
                     mn103_bridge_info["stage5_still_hook"] = {
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE5_STILL_ADDR:08x}",
                         "stub_bytes": len(s5_stub),
@@ -543,64 +532,49 @@ def build_firmware(
                     s6_end = s6_off + mn103_bridge.MN103_STAGE6_INPUT_MAX
                     if prog_mut[s6_off:s6_end] != b"\xff" * mn103_bridge.MN103_STAGE6_INPUT_MAX:
                         raise ValueError("MN103 Stage 6 input envelope 0x40830D00 is not erased 0xFF")
-                    if mn103_stage6_router_probe:
-                        s6_stub = mn103_bridge.encode_mn103_router_probe()
-                        prog_mut[s6_off : s6_off + len(s6_stub)] = s6_stub
-                        r_off = mn103_bridge.MN103_KEY_DISPATCH_TARGET - 0x40000000
-                        expected_5 = bytes.fromhex("9246048308")
-                        if bytes(prog_mut[r_off : r_off + 5]) != expected_5:
-                            raise ValueError(
-                                f"Unexpected bytes at 0x400fa5cb: {bytes(prog_mut[r_off : r_off + 5]).hex()}"
-                            )
-                        prog_mut[r_off : r_off + 5] = mn103_bridge.encode_mn103_jmp5(
-                            mn103_bridge.MN103_KEY_DISPATCH_TARGET,
+                    s6_stub = mn103_bridge.encode_mn103_stage6_input_hook(
+                        key_probe=mn103_stage6_key_probe
+                    )
+                    prog_mut[s6_off : s6_off + len(s6_stub)] = s6_stub
+                    s6_sites = [
+                        (
+                            mn103_bridge.MN103_KEY_SITE1,
+                            bytes.fromhex("ddc4befaffe014"),
                             mn103_bridge.MN103_STAGE6_INPUT_ADDR,
+                        ),
+                    ]
+                    for site_addr, expected_7, target_addr in s6_sites:
+                        off_7 = site_addr - 0x40000000
+                        if bytes(prog_mut[off_7 : off_7 + 7]) != expected_7:
+                            raise ValueError(
+                                f"Unexpected bytes at 0x{site_addr:08x}: {bytes(prog_mut[off_7 : off_7 + 7]).hex()}"
+                            )
+                        prog_mut[off_7 : off_7 + 7] = (
+                            mn103_bridge.encode_mn103_jmp5(site_addr, target_addr) + b"\xcb\xcb"
                         )
-                        s6_sites_str = [f"0x{mn103_bridge.MN103_KEY_DISPATCH_TARGET:08x}"]
-                    else:
-                        s6_stub = mn103_bridge.encode_mn103_stage6_input_hook(
-                            key_probe=mn103_stage6_key_probe
+                    s6_sites_str = [f"0x{s[0]:08x}" for s in s6_sites]
+                    if not mn103_stage6_key_probe:
+                        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
+                        expected_5 = bytes.fromhex("cd5e0bf02c")
+                        if bytes(prog_mut[lv_off : lv_off + 5]) != expected_5:
+                            raise ValueError(
+                                f"Unexpected bytes at 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}: "
+                                f"{bytes(prog_mut[lv_off : lv_off + 5]).hex()}"
+                            )
+                        prog_mut[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
+                            mn103_bridge.MN103_LIVE_KEYS_SITE,
+                            mn103_bridge.MN103_STAGE6_INPUT_ADDR
+                            + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
                         )
-                        prog_mut[s6_off : s6_off + len(s6_stub)] = s6_stub
-                        s6_sites = [
-                            (
-                                mn103_bridge.MN103_KEY_SITE1,
-                                bytes.fromhex("ddc4befaffe014"),
-                                mn103_bridge.MN103_STAGE6_INPUT_ADDR,
-                            ),
-                        ]
-                        for site_addr, expected_7, target_addr in s6_sites:
-                            off_7 = site_addr - 0x40000000
-                            if bytes(prog_mut[off_7 : off_7 + 7]) != expected_7:
-                                raise ValueError(
-                                    f"Unexpected bytes at 0x{site_addr:08x}: {bytes(prog_mut[off_7 : off_7 + 7]).hex()}"
-                                )
-                            prog_mut[off_7 : off_7 + 7] = (
-                                mn103_bridge.encode_mn103_jmp5(site_addr, target_addr) + b"\xcb\xcb"
-                            )
-                        s6_sites_str = [f"0x{s[0]:08x}" for s in s6_sites]
-                        if not mn103_stage6_key_probe:
-                            lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
-                            expected_5 = bytes.fromhex("cd5e0bf02c")
-                            if bytes(prog_mut[lv_off : lv_off + 5]) != expected_5:
-                                raise ValueError(
-                                    f"Unexpected bytes at 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}: "
-                                    f"{bytes(prog_mut[lv_off : lv_off + 5]).hex()}"
-                                )
-                            prog_mut[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
-                                mn103_bridge.MN103_LIVE_KEYS_SITE,
-                                mn103_bridge.MN103_STAGE6_INPUT_ADDR
-                                + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
-                            )
-                            wav_path = Path(eshutter_wav) if eshutter_wav is not None else ESHUTTER_WAV
-                            if not wav_path.is_file():
-                                raise FileNotFoundError(f"Missing required e-shutter WAV: {wav_path}")
-                            eshutter_info = mn103_bridge.patch_eshutter_sound(
-                                prog_mut, str(wav_path)
-                            )
-                            eshutter_info["wav"] = _rel_path(wav_path)
-                            mn103_bridge_info["stage6_eshutter_sound"] = eshutter_info
-                            s6_sites_str.append(f"0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
+                        wav_path = Path(eshutter_wav) if eshutter_wav is not None else ESHUTTER_WAV
+                        if not wav_path.is_file():
+                            raise FileNotFoundError(f"Missing required e-shutter WAV: {wav_path}")
+                        eshutter_info = mn103_bridge.patch_eshutter_sound(
+                            prog_mut, str(wav_path)
+                        )
+                        eshutter_info["wav"] = _rel_path(wav_path)
+                        mn103_bridge_info["stage6_eshutter_sound"] = eshutter_info
+                        s6_sites_str.append(f"0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
                     mn103_bridge_info["stage6_input_hook"] = {
                         "stub_addr": f"0x{mn103_bridge.MN103_STAGE6_INPUT_ADDR:08x}",
                         "stub_bytes": len(s6_stub),
@@ -762,13 +736,6 @@ STAGE_PRESETS: dict[str, dict] = {
         "mn103_isp_lut_bridge": False,
         "description": "Stage 2: Full 4-component gm1-v11-luts (low pool10) + live GM-STORM1 ARM runtime (upper pool10)",
     },
-    "3a": {
-        "arm_only": False,
-        "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
-        "mn103_isp_lut_bridge": True,
-        "mn103_slot": None,
-        "description": "Stage 3a: Full 4-component + MN103 0x40830000 -> ARM 0x8013 live GM-STORM1 9x9x9 ISP LUT bridge",
-    },
     "3b": {
         "arm_only": False,
         "hook_names": ["cold_boot_init", "ipc_register_0x8013"],
@@ -828,15 +795,25 @@ def resolve_stage(stage: str | None) -> str | None:
     return LATEST_STAGE if stage == "latest" else stage
 
 
+LATEST_STAGE = "6"
+
+
+def resolve_stage(stage: str | None) -> str | None:
+    """Resolve `--stage latest` to `LATEST_STAGE` while passing concrete stage IDs through."""
+    if stage == "latest":
+        return LATEST_STAGE
+    return stage
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build GM-STORM1 GM1__V11.bin firmware package")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--skip-cargo-build", action="store_true")
     parser.add_argument(
         "--stage",
-        choices=tuple(STAGE_PRESETS.keys()) + ("latest",),
+        choices=("latest",) + tuple(STAGE_PRESETS.keys()),
         default=None,
-        help=f"Staged bring-up preset (or 'latest' -> {LATEST_STAGE}); overrides --arm-only/--hooks",
+        help=f"Staged firmware preset (use 'latest' for Stage {LATEST_STAGE}); overrides --arm-only/--hooks",
     )
     parser.add_argument(
         "--patch-hooks",
@@ -855,20 +832,9 @@ def main() -> int:
         help="Stage-0 safe package: emit only 03_armcode, leaving MN103 program/guires/program2 untouched on flash",
     )
     parser.add_argument(
-        "--slot",
-        type=int,
-        default=None,
-        help="Optional GM-STORM1 recipe slot (0..14) to select in Stage 3a MN103 bridge (e.g. 3=AcrosMono)",
-    )
-    parser.add_argument(
         "--key-probe",
         action="store_true",
         help="Stage 6 diagnostic: 100%% pass-through live key-code HUD overlay (zero swallowing, zero freezing)",
-    )
-    parser.add_argument(
-        "--router-probe",
-        action="store_true",
-        help="Stage 6 diagnostic: 100%% pass-through central 0x400fa5cb UI router probe (logs all 0x0F0000xx events)",
     )
     parser.add_argument(
         "--eshutter-wav",
@@ -877,13 +843,13 @@ def main() -> int:
         help="Optional override WAV path for the Stage 6 custom electronic shutter sound (defaults to assets/audio/codHitmarker.wav)",
     )
     args = parser.parse_args()
-    args.stage = resolve_stage(args.stage)
-    if args.stage is not None:
-        preset = STAGE_PRESETS[args.stage]
+    resolved_stage = resolve_stage(args.stage)
+    if resolved_stage is not None:
+        preset = STAGE_PRESETS[resolved_stage]
         selected_hooks = list(preset["hook_names"]) if preset["hook_names"] else None
         arm_only = bool(preset["arm_only"])
         mn103_isp_lut_bridge = bool(preset.get("mn103_isp_lut_bridge", False))
-        mn103_slot = args.slot if args.slot is not None else preset.get("mn103_slot")
+        mn103_slot = preset.get("mn103_slot")
         mn103_stage4a_sd_loader = bool(preset.get("mn103_stage4a_sd_loader", False))
         mn103_stage4b_osd_hook = bool(preset.get("mn103_stage4b_osd_hook", False))
         mn103_stage5_still_hook = bool(preset.get("mn103_stage5_still_hook", False))
@@ -893,7 +859,7 @@ def main() -> int:
         selected_hooks = [h.strip() for h in args.hooks.split(",") if h.strip()] if args.hooks else None
         arm_only = args.arm_only
         mn103_isp_lut_bridge = False
-        mn103_slot = args.slot
+        mn103_slot = None
         mn103_stage4a_sd_loader = False
         mn103_stage4b_osd_hook = False
         mn103_stage5_still_hook = False
@@ -912,8 +878,7 @@ def main() -> int:
         mn103_stage5_still_hook=mn103_stage5_still_hook,
         mn103_stage6_input_hook=mn103_stage6_input_hook,
         mn103_stage6_key_probe=args.key_probe,
-        mn103_stage6_router_probe=args.router_probe,
-        stage=args.stage,
+        stage=resolved_stage,
         eshutter_wav=args.eshutter_wav,
     )
     return 0

@@ -107,7 +107,7 @@ class TestSyntheticCave(unittest.TestCase):
     def test_stage_presets_cover_phase_c_progression(self) -> None:
         self.assertEqual(
             tuple(build_fw.STAGE_PRESETS.keys()),
-            ("0a", "0b", "1", "2", "3a", "3b", "4a", "4b", "5", "6"),
+            ("0a", "0b", "1", "2", "3b", "4a", "4b", "5", "6"),
         )
         self.assertTrue(build_fw.STAGE_PRESETS["0a"]["arm_only"])
         self.assertEqual(build_fw.STAGE_PRESETS["0a"]["hook_names"], [])
@@ -126,27 +126,22 @@ class TestSyntheticCave(unittest.TestCase):
             build_fw.STAGE_PRESETS["2"]["hook_names"],
             ["cold_boot_init", "ipc_register_0x8013"],
         )
-        self.assertFalse(build_fw.STAGE_PRESETS["3a"]["arm_only"])
-        self.assertTrue(build_fw.STAGE_PRESETS["3a"]["mn103_isp_lut_bridge"])
+        self.assertEqual(build_fw.resolve_stage("latest"), build_fw.LATEST_STAGE)
+        self.assertIn(build_fw.LATEST_STAGE, build_fw.STAGE_PRESETS)
         self.assertFalse(build_fw.STAGE_PRESETS["3b"]["arm_only"])
         self.assertEqual(build_fw.STAGE_PRESETS["3b"]["mn103_slot"], -1)
 
         import mn103_bridge  # type: ignore
 
-        stub_default = mn103_bridge.encode_mn103_isp_lut_bridge()
-        stub_slot3 = mn103_bridge.encode_mn103_isp_lut_bridge(slot=3)
         stub_3b = mn103_bridge.encode_mn103_stage3b_photo_style_bridge()
-        self.assertGreater(len(stub_slot3), len(stub_default))
-        self.assertLessEqual(len(stub_slot3), mn103_bridge.MN103_BRIDGE_ENVELOPE)
         self.assertLessEqual(len(stub_3b), mn103_bridge.MN103_BRIDGE_ENVELOPE)
-        self.assertIn(bytes.fromhex("fca852121070"), stub_3b)
+        # Reads ARM-published active bank from gm1-hal::ipc_layout (`0xB31FF01C`)
+        self.assertIn(bytes.fromhex("fca41cf01fb3"), stub_3b)
         jmp5 = mn103_bridge.encode_mn103_jmp5(
             mn103_bridge.MN103_CONSTRUCTOR_TAIL_SITE, mn103_bridge.MN103_BRIDGE_ADDR
         )
         self.assertEqual(len(jmp5), 5)
         self.assertEqual(jmp5[0], 0xDC)
-        with self.assertRaises(ValueError):
-            mn103_bridge.encode_mn103_isp_lut_bridge(slot=15)
 
 
 @unittest.skipUnless(firmware_artifacts_available(), SKIP_REASON)
@@ -640,14 +635,20 @@ class TestFirmwarePatcher(unittest.TestCase):
             for required in (
                 "movm\t[d2,d3,a2,a3,other],(sp)",
                 "movm\t(sp),[d2,d3,a2,a3,other]",
-                "call\t0x7bd2f055,[d2,d3,a2,a3],20",
-                "jmp\t0x7bd2ebbc",
-                "movbu\t(0x70101252),d0",
-                "mov\t(36,a0),d0",
+                "call\t0x7bd30807,[d2],8",
+                "jmp\t0x7bd2e50a",
+                "cmp\t-133824448,d1",
+                "cmp\t-133824446,d1",
+                "cmp\t1000,d0",
+                "mov\t(0xb31ff01c),d0",
+                "cmp\t6,d0",
+                "mov\t(12,a0),d0",
+                "mov\t(40,a0),d0",
+                "mov\t(24,a0),d0",
                 "mov\t(28,a0),d0",
+                "mov\t(48,a0),d0",
+                "mov\t(16,a0),d0",
                 "mov\t(52,a0),d0",
-                "mov\t(56,a0),d0",
-                "movhu\t(16,a0),d0",
                 "cmp\t1398034993,d0",
                 "ret\t[],0",
             ):

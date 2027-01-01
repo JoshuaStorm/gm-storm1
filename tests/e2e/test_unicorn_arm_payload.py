@@ -1421,22 +1421,20 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(poll(), 0)
         self.assertTrue(all(b == 0 for b in framebuffer()[:stride * 4]))
 
-        # 10. M-mode exposure preview simulation: fast manual shutter (1/4000, f/4, ISO 400)
-        #     against a bright auto-metered preview (1/60, f/2.8) draws a translucent black
-        #     full-frame tint behind the HUD so the preview darkens like the actual shot.
+        # 10. M-mode keeps the center viewfinder 100% transparent (no synthetic OSD tint overlay)
+        #     while reflecting Panasonic's real 0x700FC718 meter in the bottom-right EV pill.
         write_state(
             shell_active=2,
             ae_meta=ready | (11 << 8) | (18 << 16),  # M mode, manual ISO index 11 (400)
             level_tenths=0,
             tv_av=1536 | (768 << 16),  # live preview 1/60, f/2.8
-            sv=1365,
+            sv=400 | (((-9) & 0xFFFF) << 16),  # direct ISO 400 + real 0x700FC718 -3.0 EV meter
             manual_tv_av=(12 * 256) | (1024 << 16),  # manual 1/4000, f/4.0
         )
         self.assertGreater(poll(), 0)
         tint_fb = framebuffer()
         tint_px = struct.unpack_from("<I", tint_fb, (120 * stride) + 100 * 4)[0]
-        self.assertEqual(tint_px & 0xFFFF_FF00, 0, f"expected black RGB tint, got {tint_px:#010x}")
-        self.assertGreater(tint_px & 0xFF, 128, f"fast shutter tint too weak: {tint_px:#010x}")
+        self.assertEqual(tint_px, 0, f"expected clean transparent viewfinder, got {tint_px:#010x}")
 
         # Leaving HUD again clears the preview tint back to fully transparent.
         write_state(shell_active=0, ae_meta=0, level_tenths=0)
@@ -2125,28 +2123,54 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.mem_write(cfg_addr, bytes(stex_off))
         self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
 
-        # 2. Zero-FX fast path on Photo Style 2 (Slot 1 clean): planes must stay bit-exact.
+        # 2. Zero-FX fast path on clean Slot 1 (`IPC_CMD_SELECT_SLOT = 5`): planes must stay bit-exact
+        #    even when Panasonic's stock Photo Style is 0 (Standard).
+        self.assertEqual(self._call(ipc_dispatch, 5, 1), 1)
         self.mu.mem_write(y_arm, raw_y)
         self.mu.mem_write(uv_arm, raw_uv)
         self.mu.mem_write(
             desc_arm,
             struct.pack(
                 "<14I",
-                0x59433531, y_mn103, stride, w, h, 17, 2, 0, 0, 0, 0, 0, uv_mn103, stride,
+                0x59433531, y_mn103, stride, w, h, 17, 0, 0, 0, 0, 0, 0, uv_mn103, stride,
             ),
         )
         self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
         self.assertEqual(bytes(self.mu.mem_read(y_arm, stride * h)), raw_y)
         self.assertEqual(bytes(self.mu.mem_read(uv_arm, stride * h)), raw_uv)
 
-        # 3. Legacy luma-only fallback (`src_uv == 0`) + invalid dimension guard (`status == 1`).
+        # 3. Y-plane fallback (`src_uv == 0`): bit-exact on clean Slot 1, config-driven FX on Slot 0,
+        #    plus POOL10/LUT_ARENA guard (`0x93100000` -> `0x33100000` returns status 3) and invalid dim guard (status 1).
         self.mu.mem_write(y_arm, raw_y)
         self.mu.mem_write(
             desc_arm,
-            struct.pack("<14I", 0x59433531, y_mn103, stride, w, h, 49, 1, 0, 0, 0, 0, 0, 0, 0),
+            struct.pack("<14I", 0x59433531, y_mn103, stride, w, h, 3, 1, 0, 0, 0, 0, 0, 0, 0),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+        self.assertEqual(bytes(self.mu.mem_read(y_arm, stride * h)), raw_y)
+
+        # Switch back to FX-enabled Slot 0 and verify Y-only fallback applies Date Stamp + Grain + GlitchRack.
+        self.assertEqual(self._call(ipc_dispatch, 5, 0), 0)
+        self.mu.mem_write(y_arm, raw_y)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack("<14I", 0x59433531, y_mn103, stride, w, h, 3, 1, 0, 0, 0, 0, 0, 0, 0),
         )
         self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
         self.assertNotEqual(bytes(self.mu.mem_read(y_arm, stride * h)), raw_y)
+
+        # POOL10/LUT_ARENA guard: base inside 0x33000000..0x331FEA00 rejected by translator (status == 2),
+        # and a buffer starting below 0x33000000 whose span crosses into pool10 rejected by range guard (status == 3).
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack("<14I", 0x59433531, 0x93100000, stride, w, h, 3, 1, 0, 0, 0, 0, 0, 0, 0),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 2)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack("<14I", 0x59433531, 0x92FFF800, stride, w, h, 3, 1, 0, 0, 0, 0, 0, 0, 0),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 3)
 
         self.mu.mem_write(
             desc_arm,
