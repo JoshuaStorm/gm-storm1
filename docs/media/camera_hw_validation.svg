@@ -1,84 +1,117 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 506" width="1140" height="506" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
-<rect width="1140" height="506" rx="12" fill="#0d1117"/>
-<text x="24" y="34" fill="#f0f6fc" font-size="18" font-weight="700">GM-STORM1 Camera Capability Validation Matrix</text>
-<text x="24" y="54" fill="#8b949e" font-size="11.5">Auto-generated · Host Sim vs. Dual-CPU Co-Sim vs. Direct Service-USB Memory Captures vs. Physical DMC-GM1 Silicon</text>
-<text x="1116" y="36" fill="#3fb950" font-size="12" font-weight="600" text-anchor="end">10/11 Co-Sim · 10/11 HW-Captured · 6/11 Confirmed on GM1</text>
-<rect x="24" y="66.0" width="1092.0" height="422.0" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 746" width="1140" height="746" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="1140" height="746" rx="12" fill="#0d1117"/>
+<text x="24" y="33" fill="#f0f6fc" font-size="17.5" font-weight="700">GM-STORM1 Camera Validation Matrix &amp; Known Testing Blind Spots</text>
+<text x="24" y="53" fill="#8b949e" font-size="11.2">Auto-generated · Tracks verified tiers AND concrete unmodeled hardware/co-sim gaps (roadmap in docs/VERIFICATION_COVERAGE.md)</text>
+<text x="1116" y="34" fill="#e3b341" font-size="11.5" font-weight="600" text-anchor="end">6/11 On GM1 · 10/11 Co-Sim · 10/11 USB-Dumped · 11/11 Gaps Tracked</text>
+<rect x="24" y="66.0" width="1092.0" height="664.0" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1"/>
 <rect x="25" y="67.0" width="1090.0" height="31" rx="7" fill="#1c2128"/>
 <line x1="24" y1="98.0" x2="1116.0" y2="98.0" stroke="#30363d" stroke-width="1"/>
-<text x="38.0" y="86.0" fill="#8b949e" font-size="11" font-weight="700">CAMERA CAPABILITY</text>
-<text x="540.0" y="86.0" fill="#8b949e" font-size="11" font-weight="700" text-anchor="middle">HOST SIM</text>
-<text x="690.0" y="86.0" fill="#8b949e" font-size="11" font-weight="700" text-anchor="middle">DUAL-CPU CO-SIM</text>
-<text x="855.0" y="86.0" fill="#8b949e" font-size="11" font-weight="700" text-anchor="middle">SERVICE-USB CAPTURE</text>
-<text x="1020.0" y="86.0" fill="#8b949e" font-size="11" font-weight="700" text-anchor="middle">PHYSICAL GM1</text>
-<text x="38.0" y="121.0" fill="#e6edf3" font-size="12">Buttons, Dials &amp; Stock Fallback</text>
-<rect x="492.0" y="106.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="121.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="106.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="121.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (3)</text>
-<rect x="791.0" y="106.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="121.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="106.0" width="148.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="1020.0" y="121.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
-<rect x="25" y="133.0" width="1090.0" height="34.0" fill="#131820"/>
-<line x1="25" y1="133.0" x2="1115.0" y2="133.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="155.0" fill="#e6edf3" font-size="12">Live View HUD &amp; Quick Menu (Q.MENU)</text>
-<rect x="492.0" y="140.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="155.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="140.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="155.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (3)</text>
-<rect x="791.0" y="140.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="155.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="140.0" width="148.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="1020.0" y="155.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
-<line x1="25" y1="167.0" x2="1115.0" y2="167.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="189.0" fill="#e6edf3" font-size="12">Exposure Modes (P / A / S / M) &amp; Electronic Level</text>
-<rect x="492.0" y="174.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="189.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="174.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="189.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (4)</text>
-<rect x="791.0" y="174.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="189.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="174.0" width="148.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="1020.0" y="189.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
-<rect x="25" y="201.0" width="1090.0" height="34.0" fill="#131820"/>
-<line x1="25" y1="201.0" x2="1115.0" y2="201.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="223.0" fill="#e6edf3" font-size="12">Film Recipes &amp; Real-Time ISP Color Grading</text>
-<rect x="492.0" y="208.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="223.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="208.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="223.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (1)</text>
-<rect x="791.0" y="208.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="223.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="208.0" width="148.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="1020.0" y="223.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
-<line x1="25" y1="235.0" x2="1115.0" y2="235.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="257.0" fill="#e6edf3" font-size="12">SD Card Settings Save &amp; Reboot Reload</text>
-<rect x="492.0" y="242.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="257.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="242.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="257.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (3)</text>
-<rect x="791.0" y="242.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="257.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="242.0" width="148.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="1020.0" y="257.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
-<rect x="25" y="269.0" width="1090.0" height="34.0" fill="#131820"/>
-<line x1="25" y1="269.0" x2="1115.0" y2="269.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="291.0" fill="#e6edf3" font-size="12">Clean Still Capture (4:3, 16:9, 1:1, RAW+JPG, ESHTR)</text>
-<rect x="492.0" y="276.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="291.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="276.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="291.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (1)</text>
-<rect x="791.0" y="276.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="291.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="276.0" width="148.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="1020.0" y="291.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
-<line x1="25" y1="303.0" x2="1115.0" y2="303.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="325.0" fill="#e6edf3" font-size="12">Still Photo FX (Grain, GlitchRack, Halation, Stamp)</text>
-<rect x="492.0" y="310.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="325.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="310.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="325.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (5)</text>
-<rect x="791.0" y="310.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="325.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="310.0" width="148.0" height="22" rx="11" fill="#2c2210" stroke="#9e6a03" stroke-width="1"/><text x="1020.0" y="325.0" fill="#e3b341" font-size="10.5" font-weight="600" text-anchor="middle">Zero-lag + fmt1 ready</text>
-<rect x="25" y="337.0" width="1090.0" height="34.0" fill="#131820"/>
-<line x1="25" y1="337.0" x2="1115.0" y2="337.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="359.0" fill="#e6edf3" font-size="12">Live Histogram Layering &amp; Startup Splash</text>
-<rect x="492.0" y="344.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="359.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="344.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="359.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (3)</text>
-<rect x="791.0" y="344.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="359.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="344.0" width="148.0" height="22" rx="11" fill="#2c2210" stroke="#9e6a03" stroke-width="1"/><text x="1020.0" y="359.0" fill="#e3b341" font-size="10.5" font-weight="600" text-anchor="middle">16b alpha shadow ready</text>
-<line x1="25" y1="371.0" x2="1115.0" y2="371.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="393.0" fill="#e6edf3" font-size="12">Autofocus Box &amp; Capacitive Touchscreen</text>
-<rect x="492.0" y="378.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="393.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="378.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="393.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (2)</text>
-<rect x="791.0" y="378.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="393.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="378.0" width="148.0" height="22" rx="11" fill="#21262d" stroke="#30363d" stroke-width="1"/><text x="1020.0" y="393.0" fill="#8b949e" font-size="10.5" font-weight="600" text-anchor="middle">Pending MN103 wire</text>
-<rect x="25" y="405.0" width="1090.0" height="34.0" fill="#131820"/>
-<line x1="25" y1="405.0" x2="1115.0" y2="405.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="427.0" fill="#e6edf3" font-size="12">Video Recording Passthrough &amp; Isolation</text>
-<rect x="492.0" y="412.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="427.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="412.0" width="114.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="690.0" y="427.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">Verified (1)</text>
-<rect x="791.0" y="412.0" width="128.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="855.0" y="427.0" fill="#58a6ff" font-size="10.5" font-weight="600" text-anchor="middle">HW Dump Grounded</text>
-<rect x="946.0" y="412.0" width="148.0" height="22" rx="11" fill="#21262d" stroke="#30363d" stroke-width="1"/><text x="1020.0" y="427.0" fill="#8b949e" font-size="10.5" font-weight="600" text-anchor="middle">Pending GM1 flash</text>
-<line x1="25" y1="439.0" x2="1115.0" y2="439.0" stroke="#21262d" stroke-width="0.8"/>
-<text x="38.0" y="461.0" fill="#e6edf3" font-size="12">Live View Spatial FX Preview Tap</text>
-<rect x="492.0" y="446.0" width="96.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="540.0" y="461.0" fill="#3fb950" font-size="10.5" font-weight="600" text-anchor="middle">E2E Verified</text>
-<rect x="633.0" y="446.0" width="114.0" height="22" rx="11" fill="#21262d" stroke="#30363d" stroke-width="1"/><text x="690.0" y="461.0" fill="#8b949e" font-size="10.5" font-weight="600" text-anchor="middle">Not Yet Wired</text>
-<rect x="791.0" y="446.0" width="128.0" height="22" rx="11" fill="#21262d" stroke="#30363d" stroke-width="1"/><text x="855.0" y="461.0" fill="#8b949e" font-size="10.5" font-weight="600" text-anchor="middle">Not Captured</text>
-<rect x="946.0" y="446.0" width="148.0" height="22" rx="11" fill="#21262d" stroke="#30363d" stroke-width="1"/><text x="1020.0" y="461.0" fill="#8b949e" font-size="10.5" font-weight="600" text-anchor="middle">Sim only so far</text>
+<line x1="644.0" y1="67.0" x2="644.0" y2="729.0" stroke="#30363d" stroke-width="1"/>
+<text x="36.0" y="86.0" fill="#8b949e" font-size="10.5" font-weight="700">CAMERA CAPABILITY</text>
+<text x="310.0" y="86.0" fill="#8b949e" font-size="10.5" font-weight="700" text-anchor="middle">SIM</text>
+<text x="386.0" y="86.0" fill="#8b949e" font-size="10.5" font-weight="700" text-anchor="middle">CO-SIM</text>
+<text x="472.0" y="86.0" fill="#8b949e" font-size="10.5" font-weight="700" text-anchor="middle">USB DUMP</text>
+<text x="576.0" y="86.0" fill="#8b949e" font-size="10.5" font-weight="700" text-anchor="middle">PHYSICAL GM1</text>
+<text x="656.0" y="86.0" fill="#e3b341" font-size="10.5" font-weight="700">WHAT IS MISSING IN TESTING (UNMODELED GAPS &amp; NEXT TARGETS)</text>
+<text x="36.0" y="131.0" fill="#e6edf3" font-size="11.3" font-weight="600">Buttons, Dials &amp; Stock Fallback</text>
+<rect x="284.0" y="116.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="130.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="116.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="130.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">3 tests</text>
+<rect x="434.0" y="116.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="130.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="116.0" width="112.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="576.0" y="130.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
+<text x="656.0" y="117.0" fill="#c9d1d9" font-size="10.2">Stock 0x40214c94 key-consumer queue, multi-key chords, mid-menu</text>
+<text x="656.0" y="130.5" fill="#c9d1d9" font-size="10.2">mode-dial turns, &amp; power-off / lens-retract sequence (Service-Mode</text>
+<text x="656.0" y="144.0" fill="#c9d1d9" font-size="10.2">&#x27;!&#x27; warning) unmodeled.</text>
+<rect x="25" y="155.0" width="1090.0" height="56.0" fill="#131820"/>
+<line x1="25" y1="155.0" x2="1115.0" y2="155.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="187.0" fill="#e6edf3" font-size="11.3" font-weight="600">Live View HUD &amp; Quick Menu (Q.MENU)</text>
+<rect x="284.0" y="172.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="186.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="172.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="186.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">3 tests</text>
+<rect x="434.0" y="172.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="186.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="172.0" width="112.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="576.0" y="186.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
+<text x="656.0" y="173.0" fill="#c9d1d9" font-size="10.2">Co-sim inspects ARM Plane 6 buffer directly; lacks a full 6-plane</text>
+<text x="656.0" y="186.5" fill="#c9d1d9" font-size="10.2">0x9C01_6C00..6F00 AVIO scanout compositor (Video + Plane 6 RGBA +</text>
+<text x="656.0" y="200.0" fill="#c9d1d9" font-size="10.2">Plane 2/3 CLUT blend).</text>
+<line x1="25" y1="211.0" x2="1115.0" y2="211.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="243.0" fill="#e6edf3" font-size="11.3" font-weight="600">Exposure Modes (P / A / S / M) &amp; Level</text>
+<rect x="284.0" y="228.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="242.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="228.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="242.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">4 tests</text>
+<rect x="434.0" y="228.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="242.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="228.0" width="112.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="576.0" y="242.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
+<text x="656.0" y="229.0" fill="#c9d1d9" font-size="10.2">Bulb / long-shutter (&gt;1 s) AE states, non-PASM dial modes (iA,</text>
+<text x="656.0" y="242.5" fill="#c9d1d9" font-size="10.2">Scene, Creative), &amp; uncontacted manual (0 mm) lens hot-swap are</text>
+<text x="656.0" y="256.0" fill="#c9d1d9" font-size="10.2">not exercised in co-sim.</text>
+<rect x="25" y="267.0" width="1090.0" height="56.0" fill="#131820"/>
+<line x1="25" y1="267.0" x2="1115.0" y2="267.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="299.0" fill="#e6edf3" font-size="11.3" font-weight="600">Film Recipes &amp; Real-Time ISP Grading</text>
+<rect x="284.0" y="284.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="298.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="284.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="298.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">1 test</text>
+<rect x="434.0" y="284.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="298.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="284.0" width="112.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="576.0" y="298.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
+<text x="656.0" y="285.0" fill="#c9d1d9" font-size="10.2">Preview dE00 is checked against Python trilinear math, not</text>
+<text x="656.0" y="298.5" fill="#c9d1d9" font-size="10.2">bit-exact silicon YUV output captured from the DMC-GM1 9x9x9</text>
+<text x="656.0" y="312.0" fill="#c9d1d9" font-size="10.2">hardware ISP ASIC.</text>
+<line x1="25" y1="323.0" x2="1115.0" y2="323.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="355.0" fill="#e6edf3" font-size="11.3" font-weight="600">SD Settings Save &amp; Reboot Reload</text>
+<rect x="284.0" y="340.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="354.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="340.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="354.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">3 tests</text>
+<rect x="434.0" y="340.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="354.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="340.0" width="112.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="576.0" y="354.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
+<text x="656.0" y="341.0" fill="#c9d1d9" font-size="10.2">MN103 Stage 4a loads STORM1.CFG (512 B) only — STORM1_EXT.BIN &amp;</text>
+<text x="656.0" y="354.5" fill="#c9d1d9" font-size="10.2">STORM1_TOOLS.BIN are not loaded on boot; FAT card-full /</text>
+<text x="656.0" y="368.0" fill="#c9d1d9" font-size="10.2">write-protect errors untested.</text>
+<rect x="25" y="379.0" width="1090.0" height="56.0" fill="#131820"/>
+<line x1="25" y1="379.0" x2="1115.0" y2="379.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="411.0" fill="#e6edf3" font-size="11.3" font-weight="600">Clean Still Capture (4:3..ESHTR, RAW)</text>
+<rect x="284.0" y="396.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="410.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="396.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="410.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">1 test</text>
+<rect x="434.0" y="396.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="410.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="396.0" width="112.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="576.0" y="410.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">Confirmed on GM1</text>
+<text x="656.0" y="403.8" fill="#c9d1d9" font-size="10.2">Continuous burst drive (SH/H/M/L), auto-bracketing, self-timer, &amp;</text>
+<text x="656.0" y="417.2" fill="#c9d1d9" font-size="10.2">concurrent .RW2 + JPEG SD card DMA write contention are unmodeled.</text>
+<line x1="25" y1="435.0" x2="1115.0" y2="435.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="467.0" fill="#e6edf3" font-size="11.3" font-weight="600">Still Photo FX (Grain, Glitch, Stamp)</text>
+<rect x="284.0" y="452.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="466.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="452.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="466.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">6 tests</text>
+<rect x="434.0" y="452.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="466.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="452.0" width="112.0" height="22" rx="11" fill="#2c2210" stroke="#9e6a03" stroke-width="1"/><text x="576.0" y="466.8" fill="#e3b341" font-size="10" font-weight="600" text-anchor="middle">Reflash Ready</text>
+<text x="656.0" y="453.0" fill="#c9d1d9" font-size="10.2">MN103_IPC_SEND intercepted at 0x7bc15cd5 (skips shared ring/GIC</text>
+<text x="656.0" y="466.5" fill="#c9d1d9" font-size="10.2">IRQ &amp; uITRON scheduler timing); Task 27 JPEG bitstream undecoded;</text>
+<text x="656.0" y="480.0" fill="#c9d1d9" font-size="10.2">16 MP Pass 1 Y-only when UV overlaps pool10.</text>
+<rect x="25" y="491.0" width="1090.0" height="56.0" fill="#131820"/>
+<line x1="25" y1="491.0" x2="1115.0" y2="491.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="523.0" fill="#e6edf3" font-size="11.3" font-weight="600">Live Histogram Layering &amp; Splash</text>
+<rect x="284.0" y="508.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="522.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="508.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="522.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">3 tests</text>
+<rect x="434.0" y="508.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="522.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="508.0" width="112.0" height="22" rx="11" fill="#2c2210" stroke="#9e6a03" stroke-width="1"/><text x="576.0" y="522.8" fill="#e3b341" font-size="10" font-weight="600" text-anchor="middle">Reflash Ready</text>
+<text x="656.0" y="509.0" fill="#c9d1d9" font-size="10.2">Cold-boot dual-CPU race (MN103 enables Live View before ARM draws</text>
+<text x="656.0" y="522.5" fill="#c9d1d9" font-size="10.2">Splash frame 0) lacks timeline model &amp; pre-splash blanking; EC0C</text>
+<text x="656.0" y="536.0" fill="#c9d1d9" font-size="10.2">Plane-2 hide awaits GM1 flash.</text>
+<line x1="25" y1="547.0" x2="1115.0" y2="547.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="579.0" fill="#e6edf3" font-size="11.3" font-weight="600">Autofocus Box &amp; Capacitive Touch</text>
+<rect x="284.0" y="564.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="578.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="564.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="578.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">2 tests</text>
+<rect x="434.0" y="564.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="578.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="564.0" width="112.0" height="22" rx="11" fill="#2d1619" stroke="#8b2c32" stroke-width="1"/><text x="576.0" y="578.8" fill="#ff7b72" font-size="10" font-weight="600" text-anchor="middle">Unwired on MN103</text>
+<text x="656.0" y="571.8" fill="#c9d1d9" font-size="10.2">ARM TouchPoint hitbox runs in Unicorn, but no MN103 touch ISR hook</text>
+<text x="656.0" y="585.2" fill="#c9d1d9" font-size="10.2">or MN103 -&gt; SDRAM AF-box telemetry mirror exists in firmware yet.</text>
+<rect x="25" y="603.0" width="1090.0" height="56.0" fill="#131820"/>
+<line x1="25" y1="603.0" x2="1115.0" y2="603.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="635.0" fill="#e6edf3" font-size="11.3" font-weight="600">Video Recording Passthrough</text>
+<rect x="284.0" y="620.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="634.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="620.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="634.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">1 test</text>
+<rect x="434.0" y="620.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="634.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
+<rect x="520.0" y="620.0" width="112.0" height="22" rx="11" fill="#2d1619" stroke="#8b2c32" stroke-width="1"/><text x="576.0" y="634.8" fill="#ff7b72" font-size="10" font-weight="600" text-anchor="middle">Unwired in Movie</text>
+<text x="656.0" y="621.0" fill="#c9d1d9" font-size="10.2">gm1_video_hook runs standalone in Unicorn only — not hooked into</text>
+<text x="656.0" y="634.5" fill="#c9d1d9" font-size="10.2">MN103/ARM movie_pool1 pipeline; 1080p60 frame/audio drop budgets</text>
+<text x="656.0" y="648.0" fill="#c9d1d9" font-size="10.2">untested.</text>
+<line x1="25" y1="659.0" x2="1115.0" y2="659.0" stroke="#21262d" stroke-width="0.8"/>
+<text x="36.0" y="691.0" fill="#e6edf3" font-size="11.3" font-weight="600">Live View Spatial FX Preview Tap</text>
+<rect x="284.0" y="676.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="690.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
+<rect x="349.0" y="676.0" width="74.0" height="22" rx="11" fill="#2c2210" stroke="#9e6a03" stroke-width="1"/><text x="386.0" y="690.8" fill="#e3b341" font-size="10" font-weight="600" text-anchor="middle">No Co-Sim</text>
+<rect x="434.0" y="676.0" width="76.0" height="22" rx="11" fill="#21262d" stroke="#30363d" stroke-width="1"/><text x="472.0" y="690.8" fill="#8b949e" font-size="10" font-weight="600" text-anchor="middle">No Dump</text>
+<rect x="520.0" y="676.0" width="112.0" height="22" rx="11" fill="#2d1619" stroke="#8b2c32" stroke-width="1"/><text x="576.0" y="690.8" fill="#ff7b72" font-size="10" font-weight="600" text-anchor="middle">Sim Only</text>
+<text x="656.0" y="677.0" fill="#c9d1d9" font-size="10.2">Host gm1-sim only — no firmware tap on the 0x7bce2d01 live</text>
+<text x="656.0" y="690.5" fill="#c9d1d9" font-size="10.2">viewfinder video ring, so Date Stamp / Grain / GlitchRack do not</text>
+<text x="656.0" y="704.0" fill="#c9d1d9" font-size="10.2">appear in Live View preview.</text>
 </svg>

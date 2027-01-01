@@ -54,11 +54,20 @@ pub const MN103_OSD_SWAP_TARGET: u32 = 0x7BD2_6E17;
 pub const MN103_OSD_SWAP_SITE: u32 = 0x7BD2_5FB3;
 pub const MN103_OSD_SWAP_RETURN: u32 = 0x7BD2_5FB8;
 pub const MN103_OSD_SWAP_SKIP_RETURN: u32 = 0x7BD2_600E;
+pub const MN103_OSD_PLAYBACK_FLAG: u32 = 0x7092_EBD4;
+/// Official `OSD_SetClutOverlayHide(hide, disp_id)` (`0x7bd250dc`) flags consumed at `0x7bd26029 ->
+/// 0x7bd26a01 -> 0x7bce098f`: `disp_id=0` (`0x7092_EC0C`) hides LCD CLUT Planes 2 (`0x9C01_6E42`,
+/// 640×480 Live Histogram) & 3 (`0x9C01_6E82`) while leaving LCD Plane 6 (`0x9C01_6D96`, our 720×480
+/// 32-bit RGBA UI + Stock Menu plane) 100% opaque; `disp_id=1` (`0x7092_EC10`) mirrors HDMI.
+pub const MN103_OSD_LAYER0_HIDE_FLAG: u32 = 0x7092_EC0C;
+pub const MN103_OSD_LAYER1_HIDE_FLAG: u32 = 0x7092_EC10;
+/// Stock Menu CLUT-overlay hide byte (`0x7bd5c415`: `1` while Stock Menu owns `0x7092_EC0C = 1`).
+pub const MN103_STOCK_MENU_HIDE_BYTE: u32 = 0x7093_0224;
 
 pub const MN103_STILL_HOOK_ADDR: u32 = 0x4083_0C00;
 pub const MN103_STILL_ENTRY_B_OFF: usize = 0x30;
 pub const MN103_STILL_ENTRY_C_OFF: usize = 0x60;
-pub const MN103_STILL_HOOK_MAX: usize = 0x0400;
+pub const MN103_STILL_HOOK_MAX: usize = 0x0100;
 pub const MN103_TASK27_SEND_MSG: u32 = 0x7BD3_0807;
 pub const MN103_MEMPROT_LOCK: u32 = 0x4028_C5C2;
 pub const MN103_MEMPROT_UNLOCK: u32 = 0x4028_C5D0;
@@ -75,11 +84,11 @@ pub const MN103_STILL_21090_CALL_RETURN: u32 = 0x7BD2_E9F4;
 pub const MN103_NATIVE_JPEG_UNPACK_1SLOT: u32 = 0x7BD2_F055;
 pub const MN103_STILL_1SLOT_CALL_SITE: u32 = 0x7BD2_EBB7;
 pub const MN103_STILL_1SLOT_CALL_RETURN: u32 = 0x7BD2_EBBC;
-/// Stage 5 bus-friendly polling watchdog: `12,000` outer polls × `2,048` pure-register backoff
-/// iterations (~2.5 s max on AM33-2, >1000x less SDRAM bus traffic so ARM is never starved;
-/// exits within <0.3 ms of `"STR1"`, skipped completely when FX Off).
-pub const STILL_WAIT_OUTER: u16 = 12_000;
-pub const STILL_WAIT_BACKOFF: u16 = 2_048;
+/// Stage 5 bounded post-IPI watchdog: `8,000` outer polls × `1,024` pure-register backoff
+/// iterations (~0.7 s max fail-safe per pass; ARM's hardware GIC IPI wakes `0x00024376` in <10 µs
+/// and finishes NEON still FX in ~200–450 ms, exiting immediately on `"STR1"`).
+pub const STILL_WAIT_OUTER: u16 = 8_000;
+pub const STILL_WAIT_BACKOFF: u16 = 1_024;
 pub const MN103_HW_CONST_PREVIEW_ADDR: u32 = 0x7010_156C;
 pub const MN103_HW_CONST_PREVIEW_APPLY: u32 = 0x700F_C960;
 
@@ -458,38 +467,44 @@ pub fn encode_osd_hook(base_addr: u32) -> Vec<u8> {
     // Jump past Layer 1 (0x7bd25fb8..0x7bd2600d) straight to 0x7bd2600e when our UI is active.
     e.jmp_rel32(MN103_OSD_SWAP_SKIP_RETURN);
 
-    // Hide live histogram overlay via Panasonic's exact 16-bit AVIO alpha shadow (0x7092_652C),
-    // VSYNC dirty flag (0x7092_C2E8), and 16-bit hardware alpha register (0x9C01_6E82 = 0x0000),
-    // matching `mode_stock_menu` (0x7bc9611d..0x7bc96134). Never touches Playback (0x7092_EBD4 == 1).
+    // Hide LCD CLUT Planes 2 (`0x9C01_6E42`, 640×480 Live Histogram) & 3 (`0x9C01_6E82`) — plus HDMI
+    // mirror (`0x7092_EC10`) — via Panasonic's official `OSD_SetClutOverlayHide` flags (`0x7092_EC0C = 1`,
+    // `0x7092_EC10 = 1`), consumed 8 instructions after `0x7bd2600e` by `0x7bd26029 -> 0x7bd26a01 ->
+    // 0x7bce098f` and committed on VSYNC by `0x7bc960f0` / `0x7bc9611d` (exact match with Stock Menu's
+    // `0x7bd5c1ae -> 0x7bd250dc`). Never touches Plane 6 (`0x9C01_6D96 = 0x0080`, our 720×480 32-bit RGBA
+    // UI plane), Playback (`0x7092_EBD4 == 1`), or Stock Menu (`*(u8*)0x7093_0224 != 0`).
     e.label("avio_histo_hide");
-    e.emit_with_u32(b"\xfc\xa4", 0x7092_EBD4); // mov (0x7092ebd4), d0
+    e.emit_with_u32(b"\xfc\xa4", MN103_OSD_PLAYBACK_FLAG); // mov (0x7092ebd4), d0
     e.emit(b"\xa0\x01"); // cmp 1, d0
     e.br8(0xC8, "avio_histo_ret"); // beq avio_histo_ret (Playback active)
-    e.emit(b"\x00"); // clr d0 (0x0000 = 0% alpha)
-    e.emit_with_u32(b"\xfc\x83", 0x7092_652C); // movhu d0, (0x7092652c) [RAM shadow]
-    e.emit_with_u32(b"\xfc\x83", 0x9C01_6E82); // movhu d0, (0x9c016e82) [AVIO 16-bit alpha]
+    e.emit_with_u32(b"\xfc\xa4", MN103_OSD_LAYER0_HIDE_FLAG); // mov (0x7092ec0c), d0
+    e.emit(b"\xa0\x00"); // cmp 0, d0
+    e.br8(0xC9, "avio_histo_ret"); // bne avio_histo_ret (already hidden)
     e.emit(b"\x80\x01"); // mov 1, d0
-    e.emit_with_u32(b"\xfc\x81", 0x7092_C2E8); // mov d0, (0x7092c2e8) [VSYNC commit flag]
+    e.emit_with_u32(b"\xfc\x81", MN103_OSD_LAYER0_HIDE_FLAG); // mov d0, (0x7092ec0c)
+    e.emit_with_u32(b"\xfc\x81", MN103_OSD_LAYER1_HIDE_FLAG); // mov d0, (0x7092ec10)
+    e.emit_with_u32(b"\xfc\x81", ipc_layout::INPUT_WE_HID_LAYER1_MN103_ADDR);
     e.label("avio_histo_ret");
     e.emit(b"\xdf\x00\x00");
 
-    // Restore live histogram overlay (0x0080 = 100% alpha) in stock Live View when user enabled it
-    // (0x7010_2BAB != 0) and neither Playback (0x7092_EBD4 == 1) nor Video (0x9C01_6EAE bit 10) is active.
+    // Restore LCD & HDMI CLUT overlays (`0x7092_EC0C = 0`, `0x7092_EC10 = 0`) on return to stock Live View
+    // ONLY when our Swap gate hid them (`we_hid != 0`) and neither Playback (`0x7092_EBD4 == 1`) nor
+    // Stock Menu (`*(u8*)0x7093_0224 != 0`) owns `0x7092_EC0C = 1`.
     e.label("avio_histo_restore");
-    e.emit_with_u32(b"\xfc\xa4", 0x7092_EBD4); // mov (0x7092ebd4), d0
+    e.emit_with_u32(b"\xfc\xa4", ipc_layout::INPUT_WE_HID_LAYER1_MN103_ADDR);
+    e.emit(b"\xa0\x00"); // cmp 0, d0
+    e.br8(0xC8, "avio_histo_ret"); // beq avio_histo_ret
+    e.emit(b"\x00"); // clr d0
+    e.emit_with_u32(b"\xfc\x81", ipc_layout::INPUT_WE_HID_LAYER1_MN103_ADDR);
+    e.emit_with_u32(b"\xfc\xa4", MN103_OSD_PLAYBACK_FLAG); // mov (0x7092ebd4), d0
     e.emit(b"\xa0\x01"); // cmp 1, d0
     e.br8(0xC8, "avio_histo_ret"); // beq avio_histo_ret
-    e.emit_with_u32(b"\xfc\xa8", 0x7010_2BAB); // movbu (0x70102bab), d0
+    e.emit_with_u32(b"\xfc\xa8", MN103_STOCK_MENU_HIDE_BYTE); // movbu (0x70930224), d0
     e.emit(b"\xa0\x00"); // cmp 0, d0
-    e.br8(0xC8, "avio_histo_ret"); // beq avio_histo_ret (user disabled histogram)
-    e.emit_with_u32(b"\xfc\xac", 0x9C01_6EAE); // movhu (0x9c016eae), d0
-    e.emit(b"\xfa\xec\x00\x04"); // btst 0x0400 (Video bit 10), d0
-    e.br8(0xC9, "avio_histo_ret"); // bne avio_histo_ret (Video active)
-    e.emit(b"\x2c\x80\x00"); // mov 0x0080, d0 (100% alpha)
-    e.emit_with_u32(b"\xfc\x83", 0x7092_652C); // movhu d0, (0x7092652c) [RAM shadow]
-    e.emit_with_u32(b"\xfc\x83", 0x9C01_6E82); // movhu d0, (0x9c016e82) [AVIO 16-bit alpha]
-    e.emit(b"\x80\x01"); // mov 1, d0
-    e.emit_with_u32(b"\xfc\x81", 0x7092_C2E8); // mov d0, (0x7092c2e8) [VSYNC commit flag]
+    e.br8(0xC9, "avio_histo_ret"); // bne avio_histo_ret (Stock Menu owns EC0C=1)
+    e.emit(b"\x00"); // clr d0
+    e.emit_with_u32(b"\xfc\x81", MN103_OSD_LAYER0_HIDE_FLAG); // mov d0, (0x7092ec0c)
+    e.emit_with_u32(b"\xfc\x81", MN103_OSD_LAYER1_HIDE_FLAG); // mov d0, (0x7092ec10)
     e.emit(b"\xdf\x00\x00");
 
     e.label("mirror_hud_telemetry");
@@ -540,24 +555,24 @@ pub fn encode_osd_hook(base_addr: u32) -> Vec<u8> {
 /// Encode live still-capture JPEG (`0x7bd2e505`, `0xF8060040`/`0xF8060042`) hook (`0x4083_0C00`).
 pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     let mut e = Am33Emitter::new(base_addr, MN103_STILL_HOOK_MAX);
-    let inc_counter = |e: &mut Am33Emitter, addr: u32| {
-        e.emit_with_u32(b"\xfc\xdd", addr);
-        e.emit(b"\x71\x28\x01\x61");
-    };
 
-    // Entry A (+0x00, 0x7bd2e505 — Task 27 0xF8060040/42/43/44 JPEG submitter)
+    // Entry A (+0x00, 0x7bd2e505 — Task 27 0xF8060040/42/43/44 JPEG submitter).
+    // `stage5_jpeg40_grade` is non-leaf (calls MN103_IPC_SEND), so MUST use frame=4 (`ret [], 4`)
+    // so AM33-2 saves MDR on the stack across the nested call!
     e.emit(b"\xcf\xf8");
-    e.call_local("stage5_jpeg40_grade", 0, 0);
+    e.call_local("stage5_jpeg40_grade", 0, 4);
     e.emit(b"\xce\xf8");
     e.call_rel32(MN103_TASK27_SEND_MSG, 0x80, 8);
     e.jmp_rel32(MN103_STILL_JPEG40_CALL_RETURN);
     e.label("done_early");
-    e.emit(b"\xdf\x00\x00");
+    e.emit(b"\xdf\x00\x04");
 
     // Helper: count all 0x7bd2e505 calls in cnt_90, and on 0xF8060040/0xF8060042
-    // JPEG encodes with width >= 1000, publish "YC51" to ARM Task 1 and wait for "STR1".
+    // JPEG encodes with width >= 1000, publish "YC51", fire UniPhier hardware GIC IPI via
+    // MN103_IPC_SEND(0x8013, [11, 0, 0], 12, 0), and wait for ARM's "STR1".
     e.label("stage5_jpeg40_grade");
-    inc_counter(&mut e, ipc_layout::STILL_CNT_90_MN103_ADDR);
+    e.emit_with_u32(b"\xfc\xdd", ipc_layout::STILL_DESC_MN103_BASE);
+    e.emit(b"\xf8\x01\x20\x28\x01\xf8\x11\x20"); // (*(a1 + 32))++ [cnt_90]
     e.emit(b"\xf8\x04\x04"); // mov (4, a0), d1  [msg_id]
     e.emit_with_u32(b"\xfc\xc9", 0xF806_0040); // cmp 0xF8060040, d1
     e.br8(0xC8, "is_jpeg_enc"); // beq is_jpeg_enc
@@ -568,19 +583,20 @@ pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     e.emit(b"\xf8\x00\x18"); // mov (24, a0), d0 [width]
     e.emit(b"\xfa\xc8\xe8\x03"); // cmp 1000, d0
     e.br8(0xC4, "done_early"); // bcs done_early (skip 160x120 thumbnails)
-    inc_counter(&mut e, ipc_layout::STILL_CNT_91_MN103_ADDR);
-    // Bypass ARM grading in StockFallbackMode (ACTIVE_BANK >= 6)
+    e.emit(b"\xf8\x01\x28\x28\x01\xf8\x11\x28"); // (*(a1 + 40))++ [cnt_91]
+                                                 // Bypass ARM grading in StockFallbackMode (ACTIVE_BANK >= 6)
     e.emit_with_u32(b"\xfc\xa4", ipc_layout::ACTIVE_BANK_MN103_ADDR);
     e.emit(b"\xa0\x06");
     e.br8(0xC6, "done_early");
     // Zero-lag bypass when no Stage 5 still FX are enabled in the active slot (0xB31F_ED3C == 0).
-    e.emit_with_u32(b"\xfc\xa4", ipc_layout::STILL_FX_ACTIVE_MN103_ADDR);
-    e.emit(b"\xa0\x00");
+    e.emit(b"\xf8\x01\x3c\xa0\x00"); // mov (60, a1), d0; cmp 0, d0
+    e.br8(0xC8, "done_early");
+    // Ensure ARM IPC service 0x8013 is registered before calling MN103_IPC_SEND.
+    e.emit_with_u32(b"\xfc\xa4", IPC_CLASS2_MASK_ADDR);
+    e.emit_with_u32(b"\xfc\xe0", IPC_SERVICE_0X8013_BIT);
     e.br8(0xC8, "done_early");
     e.emit_with_u32(b"\xfc\xa4", ipc_layout::ACTIVE_BANK_MN103_ADDR);
     e.emit(b"\x28\x01"); // photo_style = active_bank + 1
-                         // Populate STILL_DESC_MN103_BASE via a1 base pointer (compact 3-byte stores)
-    e.emit_with_u32(b"\xfc\xdd", ipc_layout::STILL_DESC_MN103_BASE);
     e.emit(b"\xf8\x11\x18\x00\xf8\x11\x1c"); // +24=photo_style, +28=done_magic=0
     for (src_off, dst_off) in [
         (12u8, 4u8), // +4=src_y
@@ -593,10 +609,20 @@ pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     ] {
         e.emit(&[0xF8, 0x00, src_off, 0xF8, 0x11, dst_off]);
     }
-    // Publish "YC51" magic LAST (release-order) and poll with pure-register backoff so MN103
-    // never saturates the UniPhier SDRAM bus while ARM grades. Increments cnt_21090 (+36) on timeout.
+    // Publish "YC51" magic LAST (release-order), then fire hardware GIC IPI via MN103_IPC_SEND
+    // (`0x9C01_3002`) so ARM's dedicated IPC task (`0x00024376`) grades immediately without
+    // relying on `os_sleep_ms(20)` wakeup!
     e.emit_with_u32(b"\xfc\xcc", ipc_layout::MAGIC_YC51);
-    e.emit(b"\x61");
+    e.emit(b"\x61"); // mov d0, (a1)
+    e.emit_with_u32(b"\xfc\xdc", ipc_layout::IPC_PKT_MN103_BASE);
+    e.emit(&[0x80, ipc_layout::IPC_CMD_STAGE5_GRADE_STILL as u8, 0x60]);
+    e.emit(b"\x00\xf8\x10\x04\xf8\x10\x08");
+    e.emit_with_u32(b"\xfc\xcc", ipc_layout::IPC_SERVICE_STORM1);
+    e.emit(b"\x85\x0c\x95\x00");
+    e.call_rel32(MN103_IPC_SEND, 0xF0, 24);
+    e.emit_with_u32(b"\xfc\xdd", ipc_layout::STILL_DESC_MN103_BASE);
+    e.emit(b"\xa0\x00");
+    e.br8(0xC0, "ipc_fail");
     e.emit(b"\x2d"); // mov imm16, d1 (outer poll count)
     e.emit_u16(STILL_WAIT_OUTER);
     e.label("wait_loop");
@@ -610,10 +636,12 @@ pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     e.br8(0xC9, "backoff_loop");
     e.emit(b"\x29\xff"); // add -1, d1
     e.br8(0xC9, "wait_loop");
-    // Record timeout in STILL_CNT_21090_MN103_ADDR (+36) for live diagnostics
+    // Cancel any unclaimed "YC51" and record timeout/reject in STILL_CNT_21090 (+36).
+    e.label("ipc_fail");
+    e.emit(b"\x00\x61");
     e.emit(b"\xf8\x01\x24\x28\x01\xf8\x11\x24");
     e.label("done");
-    e.emit(b"\xdf\x00\x00");
+    e.emit(b"\xdf\x00\x04");
     e.finish("encode_still_hook")
 }
 

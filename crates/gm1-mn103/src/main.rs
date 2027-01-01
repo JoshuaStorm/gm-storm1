@@ -34,11 +34,16 @@ fn main() {
         "    \"cfg_staging\": {},",
         ipc_layout::CFG_STAGING_MN103_BASE
     );
+    println!("    \"ipc_pkt\": {},", ipc_layout::IPC_PKT_MN103_BASE);
     println!("    \"osd_desc\": {},", ipc_layout::OSD_DESC_MN103_BASE);
     println!("    \"input_mbox\": {},", ipc_layout::INPUT_MBOX_MN103_BASE);
     println!(
         "    \"hud_focus\": {},",
         ipc_layout::INPUT_HUD_FOCUS_MN103_ADDR
+    );
+    println!(
+        "    \"we_hid_layer1\": {},",
+        ipc_layout::INPUT_WE_HID_LAYER1_MN103_ADDR
     );
     println!("    \"still_desc\": {},", ipc_layout::STILL_DESC_MN103_BASE);
     println!(

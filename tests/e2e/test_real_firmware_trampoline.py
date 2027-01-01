@@ -239,6 +239,8 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         patched_arm, records = trampoline.apply_hook_trampolines(bytes(self.armcode), self.payload)
         self.assertEqual([r["name"] for r in records], ["touch_hitbox"])
         self.mu.mem_write(0x00000000, patched_arm)
+        self.mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+        self.mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
 
         fn_on_input = struct.unpack_from("<12I", self.payload, 0)[4]
         sp_init = CALLER_BASE + ARENA_SIZE - 0x200

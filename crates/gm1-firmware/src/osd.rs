@@ -931,6 +931,7 @@ pub(crate) unsafe fn stage6_poll_step() -> u32 {
                 };
                 if let Some(event) = ev {
                     let eff = rt.ui.handle_event(event);
+                    crate::still_fx::sync_still_fx_active_flag(rt);
                     if matches!(eff, UiSideEffect::SaveCustomLutAndConfig { .. }) {
                         stage6_request_config_save(rt);
                     }

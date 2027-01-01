@@ -66,11 +66,37 @@ class TestPerfPlot(unittest.TestCase):
         self.assertTrue(i1 < i2 < i3)
         self.assertNotIn("&amp;amp;", svg)
 
-        hw_svg = plot_verification_coverage.render_hw_validation_svg()
+        rows = plot_verification_coverage.compute_camera_hw_matrix()
+        self.assertEqual(len(rows), len(plot_verification_coverage.CAMERA_CAPABILITIES))
+        for r in rows:
+            self.assertEqual(
+                r["missing_cosim_tests"],
+                (),
+                f"Capability `{r['name']}` references missing co-sim test(s): {r['missing_cosim_tests']}",
+            )
+            self.assertGreaterEqual(
+                len(r["missing_in_testing"]),
+                60,
+                f"Capability `{r['name']}` must document concrete missing/unmodeled testing gaps",
+            )
+            self.assertLessEqual(
+                len(r["missing_lines"]),
+                plot_verification_coverage.HW_MATRIX_MAX_MISSING_LINES,
+                f"Capability `{r['name']}` wraps to >{plot_verification_coverage.HW_MATRIX_MAX_MISSING_LINES} lines (vertical row overflow)",
+            )
+            for line in r["missing_lines"]:
+                self.assertLessEqual(
+                    len(line),
+                    plot_verification_coverage.HW_MATRIX_MISSING_WRAP_COLS,
+                    f"Line `{line}` overflows horizontal column budget",
+                )
+
+        hw_svg = plot_verification_coverage.render_hw_validation_svg(rows)
         hw_root = ET.fromstring(hw_svg)
         self.assertTrue(hw_root.tag.endswith("svg"))
-        self.assertIn("GM-STORM1 Camera Capability Validation Matrix", hw_svg)
-        self.assertIn("HW Dump Grounded", hw_svg)
+        self.assertIn("GM-STORM1 Camera Validation Matrix &amp; Known Testing Blind Spots", hw_svg)
+        self.assertIn("WHAT IS MISSING IN TESTING", hw_svg)
+        self.assertIn("HW Dump", hw_svg)
         self.assertNotIn("&amp;amp;", hw_svg)
         # Enforce that docs/media/camera_hw_validation.svg is kept freshly auto-generated.
         committed_hw = (ROOT / "docs" / "media" / "camera_hw_validation.svg").read_text(encoding="utf-8")
@@ -78,6 +104,11 @@ class TestPerfPlot(unittest.TestCase):
             committed_hw,
             hw_svg,
             "docs/media/camera_hw_validation.svg is stale; run tools/plot_verification_coverage.py",
+        )
+        cov_md = (ROOT / "docs" / "VERIFICATION_COVERAGE.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "## Layer 4 — Dual-CPU Co-Sim & Physical Hardware Testing Gaps (Engineering Roadmap)",
+            cov_md,
         )
 
     def test_renders_valid_ui_latency_svg(self) -> None:

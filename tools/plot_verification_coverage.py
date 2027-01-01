@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import textwrap
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_COV_MD = ROOT / "docs" / "VERIFICATION_COVERAGE.md"
@@ -26,9 +27,10 @@ DEFAULT_COSIM_TEST = ROOT / "tests" / "e2e" / "test_mn103_arm_cosim.py"
 DEFAULT_HW_PROFILES = ROOT / "tools" / "cosim" / "hw_profiles.py"
 
 # Camera Capability Validation Matrix (auto-generated into docs/media/camera_hw_validation.svg).
-# Each entry: (capability, sim_done, cosim_tests, hw_profile_symbols, physical_status, physical_label)
+# Each entry:
+#   (capability, sim_done, cosim_tests, hw_profile_symbols, physical_status, physical_label, missing_in_testing)
 #   physical_status: "verified" | "partial" | "pending"
-CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str, str]] = [
+CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str, str, str]] = [
     (
         "Buttons, Dials & Stock Fallback",
         True,
@@ -40,6 +42,7 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         ("SHOOTING_MODE_PROFILES",),
         "verified",
         "Confirmed on GM1",
+        "Stock 0x40214c94 key-consumer queue, multi-key chords, mid-menu mode-dial turns, & power-off / lens-retract sequence (Service-Mode '!' warning) unmodeled.",
     ),
     (
         "Live View HUD & Quick Menu (Q.MENU)",
@@ -52,9 +55,10 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         ("AVIO_MMIO_PROFILES",),
         "verified",
         "Confirmed on GM1",
+        "Co-sim inspects ARM Plane 6 buffer directly; lacks a full 6-plane 0x9C01_6C00..6F00 AVIO scanout compositor (Video + Plane 6 RGBA + Plane 2/3 CLUT blend).",
     ),
     (
-        "Exposure Modes (P / A / S / M) & Electronic Level",
+        "Exposure Modes (P / A / S / M) & Level",
         True,
         (
             "test_stage6_hud_real_panasonic_exposure_setters_am33",
@@ -65,17 +69,19 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         ("SHOOTING_MODE_PROFILES",),
         "verified",
         "Confirmed on GM1",
+        "Bulb / long-shutter (>1 s) AE states, non-PASM dial modes (iA, Scene, Creative), & uncontacted manual (0 mm) lens hot-swap are not exercised in co-sim.",
     ),
     (
-        "Film Recipes & Real-Time ISP Color Grading",
+        "Film Recipes & Real-Time ISP Grading",
         True,
         ("test_p6_p7_all_6_styles_fx_glitch_editor_and_fuzz_playback_escape_cosim",),
         ("AVIO_MMIO_PROFILES",),
         "verified",
         "Confirmed on GM1",
+        "Preview dE00 is checked against Python trilinear math, not bit-exact silicon YUV output captured from the DMC-GM1 9x9x9 hardware ISP ASIC.",
     ),
     (
-        "SD Card Settings Save & Reboot Reload",
+        "SD Settings Save & Reboot Reload",
         True,
         (
             "test_stage4b_save_request_opens_cfg_wb_am33",
@@ -85,17 +91,19 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         ("MEMPROT_SILICON_DEFAULTS",),
         "verified",
         "Confirmed on GM1",
+        "MN103 Stage 4a loads STORM1.CFG (512 B) only — STORM1_EXT.BIN & STORM1_TOOLS.BIN are not loaded on boot; FAT card-full / write-protect errors untested.",
     ),
     (
-        "Clean Still Capture (4:3, 16:9, 1:1, RAW+JPG, ESHTR)",
+        "Clean Still Capture (4:3..ESHTR, RAW)",
         True,
         ("test_hw_profiles_stage5_all_6_capture_modes_cosim",),
         ("STAGE5_CAPTURE_PROFILES", "MEMPROT_SILICON_DEFAULTS"),
         "verified",
         "Confirmed on GM1",
+        "Continuous burst drive (SH/H/M/L), auto-bracketing, self-timer, & concurrent .RW2 + JPEG SD card DMA write contention are unmodeled.",
     ),
     (
-        "Still Photo FX (Grain, GlitchRack, Halation, Stamp)",
+        "Still Photo FX (Grain, Glitch, Stamp)",
         True,
         (
             "test_stage5_end_to_end_am33_to_arm_still_grading_cosim",
@@ -103,25 +111,28 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
             "test_p2_stage5_zero_lag_bypass_when_fx_off_and_active_when_fx_on_cosim",
             "test_p2_stage5_format1_line_interleaved_yuv422_and_signed_chroma_cosim",
             "test_p2_stage5_pass1_4592_pool10_guard_and_no_blocking_rtos_calls_am33",
+            "test_p2_stage5_hardware_ipi_preemption_reboot_cfg_and_multi_pass_shot_cosim",
         ),
         ("STAGE5_CAPTURE_PROFILES", "MEMPROT_SILICON_DEFAULTS"),
         "partial",
-        "Zero-lag + fmt1 ready",
+        "Reflash Ready",
+        "MN103_IPC_SEND intercepted at 0x7bc15cd5 (skips shared ring/GIC IRQ & uITRON scheduler timing); Task 27 JPEG bitstream undecoded; 16 MP Pass 1 Y-only when UV overlaps pool10.",
     ),
     (
-        "Live Histogram Layering & Startup Splash",
+        "Live Histogram Layering & Splash",
         True,
         (
             "test_p3_startup_splash_gate_and_instant_dismiss_cosim",
             "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
-            "test_p2_avio_histogram_alpha_shadow_and_real_vsync_committer_am33",
+            "test_p2_official_ec0c_lcd_histogram_hide_and_real_vsync_isr_am33",
         ),
         ("AVIO_MMIO_PROFILES", "AVIO_HISTO_ENABLE_BIT"),
         "partial",
-        "16b alpha shadow ready",
+        "Reflash Ready",
+        "Cold-boot dual-CPU race (MN103 enables Live View before ARM draws Splash frame 0) lacks timeline model & pre-splash blanking; EC0C Plane-2 hide awaits GM1 flash.",
     ),
     (
-        "Autofocus Box & Capacitive Touchscreen",
+        "Autofocus Box & Capacitive Touch",
         True,
         (
             "test_hw_profiles_af_focus_box_cosim",
@@ -129,15 +140,17 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         ),
         ("AF_BOX_SILICON_FIXTURE",),
         "pending",
-        "Pending MN103 wire",
+        "Unwired on MN103",
+        "ARM TouchPoint hitbox runs in Unicorn, but no MN103 touch ISR hook or MN103 -> SDRAM AF-box telemetry mirror exists in firmware yet.",
     ),
     (
-        "Video Recording Passthrough & Isolation",
+        "Video Recording Passthrough",
         True,
         ("test_hw_profiles_video_recording_cosim",),
         ("AVIO_MMIO_PROFILES", "AVIO_VIDEO_ENABLE_BIT"),
         "pending",
-        "Pending GM1 flash",
+        "Unwired in Movie",
+        "gm1_video_hook runs standalone in Unicorn only — not hooked into MN103/ARM movie_pool1 pipeline; 1080p60 frame/audio drop budgets untested.",
     ),
     (
         "Live View Spatial FX Preview Tap",
@@ -145,57 +158,76 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         (),
         (),
         "pending",
-        "Sim only so far",
+        "Sim Only",
+        "Host gm1-sim only — no firmware tap on the 0x7bce2d01 live viewfinder video ring, so Date Stamp / Grain / GlitchRack do not appear in Live View preview.",
     ),
 ]
+
+HW_MATRIX_MISSING_WRAP_COLS = 66
+HW_MATRIX_MAX_MISSING_LINES = 3
 
 
 def compute_camera_hw_matrix(
     cosim_test_path: Path = DEFAULT_COSIM_TEST,
     hw_profiles_path: Path = DEFAULT_HW_PROFILES,
 ) -> list[dict]:
-    """Compute live camera capability validation tiers from co-sim tests & hw capture fixtures."""
+    """Compute live camera capability validation tiers & documented testing gaps."""
     cosim_src = cosim_test_path.read_text(encoding="utf-8") if cosim_test_path.is_file() else ""
     found_tests = set(re.findall(r"^\s*def\s+(test_[a-zA-Z0-9_]+)\s*\(", cosim_src, re.M))
     hw_src = hw_profiles_path.read_text(encoding="utf-8") if hw_profiles_path.is_file() else ""
     rows: list[dict] = []
-    for name, sim_done, cosim_tests, hw_syms, phys_status, phys_label in CAMERA_CAPABILITIES:
-        cosim_ok = bool(cosim_tests) and all(t in found_tests for t in cosim_tests)
+    for name, sim_done, cosim_tests, hw_syms, phys_status, phys_label, missing_gap in CAMERA_CAPABILITIES:
+        missing_tests = tuple(t for t in cosim_tests if t not in found_tests)
+        cosim_ok = bool(cosim_tests) and not missing_tests
         hw_ok = bool(hw_syms) and all(sym in hw_src for sym in hw_syms)
+        wrapped_gap = tuple(
+            textwrap.wrap(
+                missing_gap,
+                width=HW_MATRIX_MISSING_WRAP_COLS,
+                break_long_words=False,
+                break_on_hyphens=False,
+            )
+        )
         rows.append(
             {
                 "name": name,
                 "sim": sim_done,
                 "cosim": cosim_ok,
+                "cosim_expected": len(cosim_tests),
                 "cosim_count": sum(1 for t in cosim_tests if t in found_tests),
+                "missing_cosim_tests": missing_tests,
                 "hw_capture": hw_ok,
                 "physical_status": phys_status,
                 "physical_label": phys_label,
+                "missing_in_testing": missing_gap,
+                "missing_lines": wrapped_gap,
             }
         )
     return rows
 
 
 def render_hw_validation_svg(rows: list[dict] | None = None) -> str:
-    """Render standalone Camera Capability Validation Matrix SVG (no artificial %)."""
+    """Render Camera Capability Validation & Testing Blind-Spot Matrix SVG."""
     if rows is None:
         rows = compute_camera_hw_matrix()
     w = 1140.0
-    row_h = 34.0
+    row_h = 56.0
     header_y = 74.0
     table_y = header_y + 32.0
-    h = table_y + len(rows) * row_h + 26.0
+    h = table_y + len(rows) * row_h + 24.0
 
     hw_cap_n = sum(1 for r in rows if r["hw_capture"])
     cosim_n = sum(1 for r in rows if r["cosim"])
     phys_n = sum(1 for r in rows if r["physical_status"] == "verified")
     total_n = len(rows)
 
-    col_cap = 38.0
-    col_sim = 540.0
-    col_cosim = 690.0
-    col_hw = 855.0
-    col_phys = 1020.0
+    col_cap = 36.0
+    col_sim = 310.0
+    col_cosim = 386.0
+    col_hw = 472.0
+    col_phys = 576.0
+    divider_x = 644.0
+    col_gap = 656.0
 
     def pill(cx: float, cy: float, width: float, bg: str, border: str, fg: str, text: str) -> str:
         x = cx - width / 2.0
@@ -203,7 +235,7 @@ def render_hw_validation_svg(rows: list[dict] | None = None) -> str:
         return (
             f'<rect x="{x:.1f}" y="{y:.1f}" width="{width:.1f}" height="22" rx="11" '
             f'fill="{bg}" stroke="{border}" stroke-width="1"/>'
-            f'<text x="{cx:.1f}" y="{cy + 4:.1f}" fill="{fg}" font-size="10.5" '
+            f'<text x="{cx:.1f}" y="{cy + 3.8:.1f}" fill="{fg}" font-size="10" '
             f'font-weight="600" text-anchor="middle">{html.escape(text)}</text>'
         )
 
@@ -212,34 +244,38 @@ def render_hw_validation_svg(rows: list[dict] | None = None) -> str:
         f'width="{int(w)}" height="{int(h)}" '
         f'font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">',
         f'<rect width="{int(w)}" height="{int(h)}" rx="12" fill="#0d1117"/>',
-        '<text x="24" y="34" fill="#f0f6fc" font-size="18" font-weight="700">'
-        'GM-STORM1 Camera Capability Validation Matrix</text>',
-        '<text x="24" y="54" fill="#8b949e" font-size="11.5">'
-        'Auto-generated · Host Sim vs. Dual-CPU Co-Sim vs. '
-        'Direct Service-USB Memory Captures vs. Physical DMC-GM1 Silicon</text>',
-        f'<text x="{w - 24:.0f}" y="36" fill="#3fb950" font-size="12" font-weight="600" '
-        f'text-anchor="end">{cosim_n}/{total_n} Co-Sim · {hw_cap_n}/{total_n} HW-Captured · '
-        f'{phys_n}/{total_n} Confirmed on GM1</text>',
+        '<text x="24" y="33" fill="#f0f6fc" font-size="17.5" font-weight="700">'
+        'GM-STORM1 Camera Validation Matrix &amp; Known Testing Blind Spots</text>',
+        '<text x="24" y="53" fill="#8b949e" font-size="11.2">'
+        'Auto-generated · Tracks verified tiers AND concrete unmodeled hardware/co-sim gaps '
+        '(roadmap in docs/VERIFICATION_COVERAGE.md)</text>',
+        f'<text x="{w - 24:.0f}" y="34" fill="#e3b341" font-size="11.5" font-weight="600" '
+        f'text-anchor="end">{phys_n}/{total_n} On GM1 · {cosim_n}/{total_n} Co-Sim · '
+        f'{hw_cap_n}/{total_n} USB-Dumped · {total_n}/{total_n} Gaps Tracked</text>',
         f'<rect x="24" y="{header_y - 8:.1f}" width="{w - 48:.1f}" '
-        f'height="{h - header_y - 10:.1f}" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1"/>',
+        f'height="{h - header_y - 8:.1f}" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1"/>',
         f'<rect x="25" y="{header_y - 7:.1f}" width="{w - 50:.1f}" height="31" rx="7" fill="#1c2128"/>',
         f'<line x1="24" y1="{table_y - 8:.1f}" x2="{w - 24:.1f}" y2="{table_y - 8:.1f}" '
         f'stroke="#30363d" stroke-width="1"/>',
-        f'<text x="{col_cap:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700">'
+        f'<line x1="{divider_x:.1f}" y1="{header_y - 7:.1f}" x2="{divider_x:.1f}" '
+        f'y2="{h - 17:.1f}" stroke="#30363d" stroke-width="1"/>',
+        f'<text x="{col_cap:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="10.5" font-weight="700">'
         'CAMERA CAPABILITY</text>',
-        f'<text x="{col_sim:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700" '
-        'text-anchor="middle">HOST SIM</text>',
-        f'<text x="{col_cosim:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700" '
-        'text-anchor="middle">DUAL-CPU CO-SIM</text>',
-        f'<text x="{col_hw:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700" '
-        'text-anchor="middle">SERVICE-USB CAPTURE</text>',
-        f'<text x="{col_phys:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700" '
+        f'<text x="{col_sim:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="10.5" font-weight="700" '
+        'text-anchor="middle">SIM</text>',
+        f'<text x="{col_cosim:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="10.5" font-weight="700" '
+        'text-anchor="middle">CO-SIM</text>',
+        f'<text x="{col_hw:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="10.5" font-weight="700" '
+        'text-anchor="middle">USB DUMP</text>',
+        f'<text x="{col_phys:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="10.5" font-weight="700" '
         'text-anchor="middle">PHYSICAL GM1</text>',
+        f'<text x="{col_gap:.1f}" y="{header_y + 12:.1f}" fill="#e3b341" font-size="10.5" font-weight="700">'
+        'WHAT IS MISSING IN TESTING (UNMODELED GAPS &amp; NEXT TARGETS)</text>',
     ]
 
     for idx, row in enumerate(rows):
         ry = table_y + idx * row_h
-        cy = ry + row_h / 2.0 - 6.0
+        cy = ry + row_h / 2.0 - 7.0
         if idx % 2 == 1:
             parts.append(
                 f'<rect x="25" y="{ry - 7:.1f}" width="{w - 50:.1f}" height="{row_h:.1f}" fill="#131820"/>'
@@ -250,31 +286,41 @@ def render_hw_validation_svg(rows: list[dict] | None = None) -> str:
                 f'stroke="#21262d" stroke-width="0.8"/>'
             )
         parts.append(
-            f'<text x="{col_cap:.1f}" y="{cy + 4:.1f}" fill="#e6edf3" font-size="12">'
+            f'<text x="{col_cap:.1f}" y="{cy + 4:.1f}" fill="#e6edf3" font-size="11.3" font-weight="600">'
             f'{html.escape(row["name"])}</text>'
         )
         parts.append(
-            pill(col_sim, cy, 96, "#12261e", "#238636", "#3fb950", "E2E Verified")
+            pill(col_sim, cy, 52, "#12261e", "#238636", "#3fb950", "E2E")
             if row["sim"]
-            else pill(col_sim, cy, 96, "#21262d", "#30363d", "#8b949e", "Pending")
+            else pill(col_sim, cy, 52, "#21262d", "#30363d", "#8b949e", "None")
         )
         if row["cosim"]:
-            lbl = f'Verified ({row["cosim_count"]})'
-            parts.append(pill(col_cosim, cy, 114, "#12261e", "#238636", "#3fb950", lbl))
+            n_t = row["cosim_count"]
+            lbl = f"{n_t} test" if n_t == 1 else f"{n_t} tests"
+            parts.append(pill(col_cosim, cy, 74, "#12261e", "#238636", "#3fb950", lbl))
         else:
-            parts.append(pill(col_cosim, cy, 114, "#21262d", "#30363d", "#8b949e", "Not Yet Wired"))
+            parts.append(pill(col_cosim, cy, 74, "#2c2210", "#9e6a03", "#e3b341", "No Co-Sim"))
         if row["hw_capture"]:
-            parts.append(pill(col_hw, cy, 128, "#0f2438", "#1f6feb", "#58a6ff", "HW Dump Grounded"))
+            parts.append(pill(col_hw, cy, 76, "#0f2438", "#1f6feb", "#58a6ff", "HW Dump"))
         else:
-            parts.append(pill(col_hw, cy, 128, "#21262d", "#30363d", "#8b949e", "Not Captured"))
+            parts.append(pill(col_hw, cy, 76, "#21262d", "#30363d", "#8b949e", "No Dump"))
         ps = row["physical_status"]
         pl = row["physical_label"]
         if ps == "verified":
-            parts.append(pill(col_phys, cy, 148, "#12261e", "#238636", "#3fb950", pl))
+            parts.append(pill(col_phys, cy, 112, "#12261e", "#238636", "#3fb950", pl))
         elif ps == "partial":
-            parts.append(pill(col_phys, cy, 148, "#2c2210", "#9e6a03", "#e3b341", pl))
+            parts.append(pill(col_phys, cy, 112, "#2c2210", "#9e6a03", "#e3b341", pl))
         else:
-            parts.append(pill(col_phys, cy, 148, "#21262d", "#30363d", "#8b949e", pl))
+            parts.append(pill(col_phys, cy, 112, "#2d1619", "#8b2c32", "#ff7b72", pl))
+
+        lines = row["missing_lines"]
+        line_step = 13.5
+        start_y = cy + 3.5 - ((len(lines) - 1) * line_step) / 2.0
+        for li, line in enumerate(lines):
+            parts.append(
+                f'<text x="{col_gap:.1f}" y="{start_y + li * line_step:.1f}" '
+                f'fill="#c9d1d9" font-size="10.2">{html.escape(line)}</text>'
+            )
 
     parts.append("</svg>\n")
     return "\n".join(parts)

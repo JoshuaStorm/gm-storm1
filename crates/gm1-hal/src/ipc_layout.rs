@@ -39,10 +39,13 @@ pub const OSD_DESC_ARM_BASE: u32 = 0x331F_EC40;
 pub const OSD_DESC_MN103_BASE: u32 = arm_to_mn103(OSD_DESC_ARM_BASE);
 
 /// `64 B` physical button/dial input mailbox (`0x331F_ECC0..0x331F_ED00`):
-/// `[shell_active, key_code, key_seq, ring[8], probe_magic, hud_focus, save_req, save_ack, rsv]`.
+/// `[shell_active, key_code, key_seq, ring[8], probe_magic, hud_focus, save_req, save_ack, we_hid_layer1]`.
 pub const INPUT_MBOX_ARM_BASE: u32 = 0x331F_ECC0;
 pub const INPUT_MBOX_MN103_BASE: u32 = arm_to_mn103(INPUT_MBOX_ARM_BASE);
 pub const INPUT_HUD_FOCUS_MN103_ADDR: u32 = INPUT_MBOX_MN103_BASE + 48;
+/// MN103-owned latch (`1` when our Swap gate set `0x7092_EC10 = 1` to hide Layer 1 live histogram,
+/// `0` otherwise so Stock Menu's own `0x7092_EC10 = 1` is never prematurely cleared).
+pub const INPUT_WE_HID_LAYER1_MN103_ADDR: u32 = INPUT_MBOX_MN103_BASE + 60;
 
 /// `64 B` pre-JPEG full-res still descriptor (`0x331F_ED00..0x331F_ED40`), strictly on its own
 /// 128 B UniPhier L2 cache line disjoint from `OSD_DESC`, `INPUT_MBOX`, and `IPC_MAILBOX`:

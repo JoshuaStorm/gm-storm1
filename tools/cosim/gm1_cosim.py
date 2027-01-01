@@ -593,6 +593,7 @@ class Gm1DualCpuMachine:
 
         self._cold_start_fn = struct.unpack_from("<I", payload, 30 * 4)[0]
         self._ipc_dispatch_fn = struct.unpack_from("<I", payload, 44 * 4)[0]
+        self._ipc_native_cb_fn = struct.unpack_from("<I", payload, 45 * 4)[0]
         self._sentinel = 0x003FFFF0
         assert self.call_arm(self._cold_start_fn) == 0x53545231
 
@@ -958,9 +959,12 @@ class Gm1DualCpuMachine:
         msg_id: int = 0xF8060040,
         bypass_mn103_unlock: bool = False,
         lock_firewall: bool = False,
+        ipc_class2_mask: int = mn103_bridge.IPC_SERVICE_0X8013_BIT,
+        ipc_send_rc: int = 0,
     ) -> dict:
         """Full dual-CPU Stage 5 pre-JPEG still capture through `0x7bd2e505` -> `0x4083_0C00` ->
-        `"YC51"` -> Unicorn ARMv7-A `grade_still_nv16` -> `"STR1"` -> `0x7bd30807`.
+        `"YC51"` -> `MN103_IPC_SEND(0x8013, [11, 0, 0], 12, 0)` (UniPhier hardware GIC IPI) ->
+        Unicorn ARMv7-A `gm1_ipc_native_callback` -> `grade_still_nv16` -> `"STR1"` -> `0x7bd30807`.
 
         When `lock_firewall=True`, locks the still buffer's 2 MiB pages in `UniPhierMemprotFirewall`
         to test hardware firewall write-drop detection.
@@ -1006,19 +1010,13 @@ class Gm1DualCpuMachine:
         # Read active_bank from ARM's flushed IPC mailbox (0x331FF01C -> 0xB31FF01C)
         active_bank_bytes = bytes(self.mu.mem_read(0x331FF01C, 4))
 
-        # Phase 1: AM33-2 runs 0x7bd2e505 -> 0x4083_0C00 -> real 0x4028c5d0 -> publishes "YC51"
-        # and stops at wait_loop (when "YC51" is visible).
-        # Compute wait_loop address inside 0x4083_0C00 by locating MAGIC_YC51 store + loop.
-        s5_blob = mn103_bridge.encode_mn103_stage5_still_hook()
-        wait_pc = mn103_bridge.MN103_STAGE5_STILL_ADDR + s5_blob.index(b"\xf8\x01\x1c")
-
         def _am33_stage5_step(
             start_pc: int,
             regs_in: dict[int, int],
             stops_in: dict[int, str],
             still_desc_in: bytes,
             mmio_in: bytes,
-            stack_extra: dict[int, bytes] | None = None,
+            extra_bytes: dict[int, bytes] | None = None,
         ) -> tuple[dict, dict[str, bytes]]:
             with tempfile.TemporaryDirectory(prefix="gm1-am33-s5-") as td:
                 tmp = Path(td)
@@ -1028,17 +1026,19 @@ class Gm1DualCpuMachine:
                     "MAP 0x7BC00000 0x00360000",
                     f"LOAD 0x7BC00000 {self.prog2_path}",
                     "MAP 0x70000000 0x01000000",
-                "MAP 0x9C010000 0x00010000",
-                    "MAP 0xB0000000 0x01000000",  # 0x400df8c5 SDRAM write-buffer drain reads
+                    "MAP 0x93F01000 0x00001000",
+                    "MAP 0x9C010000 0x00010000",
+                    "MAP 0xB0000000 0x01000000",
                     "MAP 0xB31F0000 0x00010000",
                     f"MAP 0x{UniPhierMemprotFirewall.MMIO_BASE:08x} 0x{UniPhierMemprotFirewall.MMIO_SIZE:08x}",
                     f"BYTES 0x{UniPhierMemprotFirewall.MMIO_BASE:08x} {mmio_in.hex()}",
+                    f"BYTES 0x{mn103_bridge.IPC_CLASS2_MASK_ADDR:08x} {struct.pack('<I', ipc_class2_mask).hex()}",
                     f"BYTES 0xB31FF01C {active_bank_bytes.hex()}",
                     f"BYTES 0x{mn103_bridge.MN103_STAGE5_STILL_DESC:08x} {still_desc_in.hex()}",
                     f"BYTES 0x{msg_addr:08x} {msg.hex()}",
                     f"BYTES 0x{job_addr:08x} {bytes(job).hex()}",
                 ]
-                for addr, data in (stack_extra or {}).items():
+                for addr, data in (extra_bytes or {}).items():
                     lines.append(f"BYTES 0x{addr:08x} {data.hex()}")
                 for idx, val in regs_in.items():
                     lines.append(f"REG {idx} 0x{val:08x}")
@@ -1048,6 +1048,7 @@ class Gm1DualCpuMachine:
                 lines.extend(["MODE fast", "BUDGET 40000", "RUN"])
                 dumps = {
                     "desc": (mn103_bridge.MN103_STAGE5_STILL_DESC, 64),
+                    "ipc_pkt": (mn103_bridge.MN103_IPC_PKT_BUF, 12),
                     "mmio": (UniPhierMemprotFirewall.MMIO_BASE, UniPhierMemprotFirewall.MMIO_SIZE),
                     "stack": (0x700EFF80, 0x100),
                 }
@@ -1065,28 +1066,47 @@ class Gm1DualCpuMachine:
         unlock_report: dict = {}
         relock_report: dict = {}
         if not bypass_mn103_unlock:
-            still_desc_init = bytes(60) + bytes(self.mu.mem_read(0x331FED3C, 4))
+            # Preserve existing diagnostic counters (+32..+44) and STILL_FX_ACTIVE (+60) across shots!
+            prev_desc = bytearray(self.mu.mem_read(0x331FED00, 64))
+            still_desc_init = bytearray(64)
+            still_desc_init[32:44] = prev_desc[32:44]
+            still_desc_init[60:64] = prev_desc[60:64]
             res1, d1 = _am33_stage5_step(
                 mn103_bridge.MN103_STILL_JPEG40_CALL_SITE,
                 {REG_A0: msg_addr, REG_SP: 0x700F0000},
-                {wait_pc: "wait_yc51", mn103_bridge.MN103_TASK27_SEND_MSG: "bypassed_arm"},
-                still_desc_init,
+                {
+                    mn103_bridge.MN103_IPC_SEND: "ipc_send",
+                    mn103_bridge.MN103_TASK27_SEND_MSG: "bypassed_arm",
+                },
+                bytes(still_desc_init),
                 self.memprot.export_am33_mmio_page(bank=9),
             )
             if res1["stop"] == "bypassed_arm":
+                self.mu.mem_write(0x331FED00, d1["desc"])
+                self.cache.mark_mn103_write(0x331FED00, 64)
                 return {
                     "am33_phase1_stop": res1["stop"],
+                    "am33_phase1_steps": res1["steps"],
                     "arm_status": None,
                     "changed_bytes": 0,
+                    "desc_words": struct.unpack("<16I", d1["desc"]),
                     "memprot_violations": list(self.memprot.violations),
                 }
-            assert res1["stop"] == "wait_yc51", f"Unexpected Phase 1 stop: {res1}"
+            assert res1["stop"] == "ipc_send", f"Unexpected Phase 1 stop: {res1}"
+            # Verify MN103_IPC_SEND ABI & release-order "YC51" publication BEFORE firing GIC IPI!
+            regs1 = [int(r, 16) if isinstance(r, str) else int(r) for r in res1["registers"]]
+            assert regs1[REG_D0] == 0x8013, f"Expected service 0x8013 in d0, got {regs1[REG_D0]:#x}"
+            assert regs1[REG_D1] == 12, f"Expected len=12 in d1, got {regs1[REG_D1]}"
+            assert regs1[REG_A0] == mn103_bridge.MN103_IPC_PKT_BUF, f"Bad pkt ptr {regs1[REG_A0]:#x}"
+            assert regs1[REG_A1] == 0, f"Expected fire-and-forget a1=0, got {regs1[REG_A1]:#x}"
+            assert struct.unpack("<3I", d1["ipc_pkt"]) == (11, 0, 0), f"Bad IPC pkt: {d1['ipc_pkt'].hex()}"
+            assert struct.unpack_from("<I", d1["desc"], 0)[0] == 0x59433531, "YC51 must be published before IPC!"
             unlock_report = self.memprot.apply_am33_mmio_dump(d1["mmio"], expected_bank=9)
             desc_bytes = d1["desc"]
-            saved_regs = res1["registers"]
+            ipc_pkt_bytes = d1["ipc_pkt"]
+            saved_regs = regs1
             saved_stack = d1["stack"]
         else:
-            # Synthesize YC51 directly WITHOUT running MN103's 0x4028c5d0 unlock!
             desc_bytes = bytearray(64)
             struct.pack_into(
                 "<7I",
@@ -1101,39 +1121,61 @@ class Gm1DualCpuMachine:
                 1,
             )
             struct.pack_into("<2I", desc_bytes, 48, src_uv_mn103, uv_stride)
-            # Preserve ARM's STILL_FX_ACTIVE flag at +60 (0x331FED3C).
             desc_bytes[60:64] = bytes(self.mu.mem_read(0x331FED3C, 4))
             desc_bytes = bytes(desc_bytes)
+            ipc_pkt_bytes = struct.pack("<3I", 11, 0, 0)
             saved_regs = []
             saved_stack = b""
 
-        # Phase 2: Unicorn ARMv7-A executes grade_still_nv16 (IPC_CMD_STAGE5_GRADE_STILL = 11)
+        # Phase 2: Hardware GIC IPI wakes ARM stock IPC handler (`0x00024281` ring_poll -> `0x00024376`
+        # dispatch_ipc_msg), which copies the 12 B ring payload onto ARM's IPC task stack and invokes
+        # `gm1_ipc_native_callback(&[11, 0, 0], 12)`.
         self.mu.mem_write(0x331FED00, desc_bytes)
         self.cache.mark_mn103_write(0x331FED00, 64)
-        arm_status = self.call_arm(self._ipc_dispatch_fn, 11, 0)
-        self.cache.check_dma_read("mn103_still_desc", 0x331FED00, 64)
-        desc_after_arm = bytes(self.mu.mem_read(0x331FED00, 64))
+        if ipc_send_rc >= 0:
+            arm_ipc_ring_stack = 0x0041E000
+            self.mu.mem_write(arm_ipc_ring_stack, ipc_pkt_bytes)
+            arm_status = self.call_arm(self._ipc_native_cb_fn, arm_ipc_ring_stack, 12)
+            self.cache.check_dma_read("mn103_still_desc", 0x331FED00, 64)
+            desc_after_arm = bytes(self.mu.mem_read(0x331FED00, 64))
+        else:
+            arm_status = None
+            desc_after_arm = desc_bytes
         done_magic = struct.unpack_from("<I", desc_after_arm, 28)[0]
         stages = struct.unpack_from("<I", desc_after_arm, 56)[0]
 
-        # Phase 3: AM33-2 sees "STR1", runs real 0x4028c5c2 (re-lock), restores regs, calls 0x7bd30807
+        # Phase 3: AM33-2 returns from MN103_IPC_SEND (`ret [d2,d3,a2,a3], 24` with `d0 = ipc_send_rc`),
+        # checks `d0 < 0` or polls `wait_loop` -> `"STR1"`, executes `ret [], 4`, and calls `0x7bd30807`
+        # with exact stack pointer balance (`SP == 0x700F0000`).
         phase3_stop = "skipped"
+        phase3_steps = 0
+        final_desc = desc_after_arm
         if not bypass_mn103_unlock:
-            # Restore AM33-2's live register state + stack at wait_loop and continue to 0x7bd30807
-            resume_regs = {
-                idx: (int(saved_regs[idx], 16) if isinstance(saved_regs[idx], str) else int(saved_regs[idx]))
-                for idx in range(9)
-            }
-            # Set MDR (not in 0..8) by resuming inside wait_loop -> relock -> ret [],4 (which pops MDR from stack!)
+            resume_regs = {idx: saved_regs[idx] for idx in range(9)}
+            # Patch 5-byte stub at 0x7bc15cd5: `mov ipc_send_rc, d0; ret [d2,d3,a2,a3], 24` (`dff018`)
+            ipc_ret_stub = bytes([0x80, ipc_send_rc & 0xFF, 0xDF, 0xF0, 0x18])
             res3, d3 = _am33_stage5_step(
-                wait_pc,
+                mn103_bridge.MN103_IPC_SEND,
                 resume_regs,
                 {mn103_bridge.MN103_TASK27_SEND_MSG: "reached_jpeg_dma"},
                 desc_after_arm,
                 self.memprot.export_am33_mmio_page(bank=9),
-                stack_extra={0x700EFF80: saved_stack},
+                extra_bytes={
+                    0x700EFF80: saved_stack,
+                    mn103_bridge.MN103_IPC_SEND: ipc_ret_stub,
+                },
             )
             phase3_stop = res3["stop"]
+            phase3_steps = res3["steps"]
+            assert phase3_stop == "reached_jpeg_dma", f"Phase 3 failed to reach 0x7bd30807: {res3}"
+            # At 0x7bd30807 (`call 0x7bd30807,[d2],8` already executed!), SP must equal 0x700F0000 - 8!
+            sp_at_send_msg = int(res3["registers"][REG_SP], 16)
+            assert sp_at_send_msg == 0x700EFFF8, (
+                f"Stack imbalance entering 0x7bd30807: got SP={sp_at_send_msg:#x}, expected 0x700efff8"
+            )
+            final_desc = d3["desc"]
+            self.mu.mem_write(0x331FED00, final_desc)
+            self.cache.mark_mn103_write(0x331FED00, 64)
             relock_report = self.memprot.apply_am33_mmio_dump(d3["mmio"], expected_bank=9)
 
         y_after = bytes(self.mu.mem_read(y_arm, y_bytes_len))
@@ -1146,6 +1188,8 @@ class Gm1DualCpuMachine:
             "unlock_report": unlock_report,
             "relock_report": relock_report,
             "phase3_stop": phase3_stop,
+            "phase3_steps": phase3_steps,
+            "desc_words": struct.unpack("<16I", final_desc),
             "y_locked_after": self.memprot.is_locked(src_y_mn103),
             "pool10_still_locked": self.memprot.is_locked(0x93000000),
             "memprot_violations": list(self.memprot.violations),
