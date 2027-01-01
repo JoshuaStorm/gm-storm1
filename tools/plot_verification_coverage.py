@@ -114,11 +114,11 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         (
             "test_p3_startup_splash_gate_and_instant_dismiss_cosim",
             "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
-            "test_p2_osd_swap_gate_never_writes_raw_avio_mmio_am33",
+            "test_p2_avio_histogram_alpha_shadow_and_real_vsync_committer_am33",
         ),
         ("AVIO_MMIO_PROFILES", "AVIO_HISTO_ENABLE_BIT"),
         "partial",
-        "Safe RAM toggle next",
+        "16b alpha shadow ready",
     ),
     (
         "Autofocus Box & Capacitive Touchscreen",

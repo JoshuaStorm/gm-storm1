@@ -2635,23 +2635,34 @@ class TestMn103ArmCosim(unittest.TestCase):
         finally:
             mach.close()
 
-    def test_p2_osd_swap_gate_never_writes_raw_avio_mmio_am33(self) -> None:
-        """P2-A safety guard: Real AM33-2 Swap gate skips Layer 1 when shell_active != 0,
-        passes in stock Live View, and NEVER mutates raw AVIO MMIO 0x9C01_6EAC directly."""
+    def test_p2_avio_histogram_alpha_shadow_and_real_vsync_committer_am33(self) -> None:
+        """P2-A: Real AM33-2 Swap gate hides live histogram via Panasonic's exact 16-bit AVIO
+        alpha shadow (`0x7092_652C`), VSYNC dirty flag (`0x7092_C2E8`), and 16-bit hardware
+        alpha register (`0x9C01_6E82`), matching `mode_stock_menu` (`0x00004054`) vs
+        `mode_p_histo_on` (`0x00804054`), verified end-to-end through Panasonic's real
+        `0x7bc9611d` VSYNC committer in `02_program2.decoded.bin`."""
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))
         import hw_profiles  # type: ignore
 
         swap_pc = mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_SWAP_OFF
+        AVIO_HISTO_ALPHA_SHADOW = 0x7092652C  # u16: 0x0080 ON vs 0x0000 OFF
+        AVIO_HISTO_VSYNC_DIRTY = 0x7092C2E8   # u32: 1 = commit shadow -> 0x9C01_6E82 on VSYNC
+        AVIO_HISTO_REG_32 = 0x9C016E80        # low u16=0x4054 (preserved), high u16 (0x9C01_6E82)=alpha
+        AVIO_VSYNC_COMMIT_PC = 0x7BC9611D
+        AVIO_VSYNC_COMMIT_DONE = 0x7BC9613A
+
         cases = [
-            ("qmenu_skip", 1, 0xFFFFFFFF, 1, 0x23930000, "swap_skip"),
-            ("quick_hud_skip", 2, 0xFFFFFFFF, 1, 0x23930000, "swap_skip"),
-            ("splash_skip", 3, 0xFFFFFFFF, 1, 0x23930000, "swap_skip"),
-            ("live_histo_on_pass", 0, 0xFFFFFFFF, 1, 0x23930000, "swap_pass"),
-            ("live_histo_off_pass", 0, 0xFFFFFFFF, 0, 0x03930000, "swap_pass"),
-            ("playback_guard", 1, 1, 1, 0x23930000, "swap_skip"),
-            ("video_bit26_guard", 0, 0xFFFFFFFF, 1, 0x07930000, "swap_pass"),
+            # (label, shell, pb, hset, init_6e80, init_6eac, exp_6e80, exp_shadow, exp_dirty, exp_stop)
+            ("hide_qmenu", 1, 0xFFFFFFFF, 1, 0x00804054, 0x23930000, 0x00004054, 0x0000, 1, "swap_skip"),
+            ("hide_quick_hud", 2, 0xFFFFFFFF, 1, 0x00804054, 0x23930000, 0x00004054, 0x0000, 1, "swap_skip"),
+            ("hide_splash", 3, 0xFFFFFFFF, 1, 0x00804054, 0x23930000, 0x00004054, 0x0000, 1, "swap_skip"),
+            ("restore_live_histo_on", 0, 0xFFFFFFFF, 1, 0x00004054, 0x23930000, 0x00804054, 0x0080, 1, "swap_pass"),
+            ("keep_live_histo_off", 0, 0xFFFFFFFF, 0, 0x00004054, 0x03930000, 0x00004054, 0x0000, 0, "swap_pass"),
+            ("guard_playback_layer1", 1, 1, 1, 0x00804054, 0x23930000, 0x00804054, 0x0080, 0, "swap_skip"),
+            ("guard_video_bit10", 0, 0xFFFFFFFF, 1, 0x00004054, 0x07930000, 0x00004054, 0x0000, 0, "swap_pass"),
         ]
-        for label, shell, pb, hset, init_reg, exp_stop in cases:
+        for label, shell, pb, hset, init_6e80, init_6eac, exp_6e80, exp_sh, exp_dirty, exp_stop in cases:
+            init_sh = (init_6e80 >> 16) & 0xFFFF
             res, dumps = run_am33_scenario(
                 self.prog_path,
                 self.prog2_path,
@@ -2664,17 +2675,49 @@ class TestMn103ArmCosim(unittest.TestCase):
                     mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", shell),
                     hw_profiles.MN103_LAYER1_ENABLE_ADDR: struct.pack("<I", pb),
                     hw_profiles.MN103_HISTO_SETTING_ADDR: bytes([hset]),
-                    hw_profiles.AVIO_REG_PLANE_MASK: struct.pack("<I", init_reg),
+                    AVIO_HISTO_REG_32: struct.pack("<I", init_6e80),
+                    hw_profiles.AVIO_REG_PLANE_MASK: struct.pack("<I", init_6eac),
+                    AVIO_HISTO_ALPHA_SHADOW: struct.pack("<H", init_sh),
+                    AVIO_HISTO_VSYNC_DIRTY: struct.pack("<I", 0),
                 },
-                dumps={"avio": (hw_profiles.AVIO_REG_PLANE_MASK, 4)},
+                dumps={
+                    "reg6e80": (AVIO_HISTO_REG_32, 4),
+                    "reg6eac": (hw_profiles.AVIO_REG_PLANE_MASK, 4),
+                    "shadow": (AVIO_HISTO_ALPHA_SHADOW, 2),
+                    "dirty": (AVIO_HISTO_VSYNC_DIRTY, 4),
+                },
             )
             self.assertEqual(res["stop"], exp_stop, f"{label}: {res}")
-            got_reg = struct.unpack("<I", dumps["avio"])[0]
-            self.assertEqual(
-                got_reg,
-                init_reg,
-                f"{label}: raw AVIO 0x9C01_6EAC must not be mutated (got 0x{got_reg:08x})",
+            got_6e80 = struct.unpack("<I", dumps["reg6e80"])[0]
+            got_6eac = struct.unpack("<I", dumps["reg6eac"])[0]
+            got_sh = struct.unpack("<H", dumps["shadow"])[0]
+            got_dirty = struct.unpack("<I", dumps["dirty"])[0]
+            self.assertEqual(got_6e80, exp_6e80, f"{label}: 0x9C01_6E80 got 0x{got_6e80:08x}, exp 0x{exp_6e80:08x}")
+            self.assertEqual(got_6eac, init_6eac, f"{label}: 0x9C01_6EAC must never be mutated")
+            self.assertEqual(got_sh, exp_sh, f"{label}: shadow 0x7092_652C got 0x{got_sh:04x}, exp 0x{exp_sh:04x}")
+            self.assertEqual(got_dirty, exp_dirty, f"{label}: dirty 0x7092_C2E8 got {got_dirty}, exp {exp_dirty}")
+
+        # Now execute Panasonic's REAL VSYNC committer (0x7bc9611d..0x7bc9613a) to prove it
+        # commits our RAM shadow (0x7092_652C -> 0x9C01_6E82) and clears 0x7092_C2E8!
+        for sh_val, start_reg, exp_reg in [(0x0000, 0x00804054, 0x00004054), (0x0080, 0x00004054, 0x00804054)]:
+            res_v, d_v = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {REG_SP: 0x700F0000, REG_PC: AVIO_VSYNC_COMMIT_PC},
+                {AVIO_VSYNC_COMMIT_DONE: "vsync_committed"},
+                mem_writes={
+                    AVIO_HISTO_REG_32: struct.pack("<I", start_reg),
+                    AVIO_HISTO_ALPHA_SHADOW: struct.pack("<H", sh_val),
+                    AVIO_HISTO_VSYNC_DIRTY: struct.pack("<I", 1),
+                },
+                dumps={
+                    "reg6e80": (AVIO_HISTO_REG_32, 4),
+                    "dirty": (AVIO_HISTO_VSYNC_DIRTY, 4),
+                },
             )
+            self.assertEqual(res_v["stop"], "vsync_committed", f"VSYNC commit failed: {res_v}")
+            self.assertEqual(struct.unpack("<I", d_v["reg6e80"])[0], exp_reg)
+            self.assertEqual(struct.unpack("<I", d_v["dirty"])[0], 0)
 
     def test_p2_stage5_zero_lag_bypass_when_fx_off_and_active_when_fx_on_cosim(self) -> None:
         """P2-B: MN103 Stage 5 skips YC51 + wait_loop completely (0ms lag) when STILL_FX_ACTIVE == 0,
@@ -2844,15 +2887,59 @@ class TestMn103ArmCosim(unittest.TestCase):
                     0x7BDF0000 <= tgt < 0x7BE00000,
                     f"encode_still_hook must never call blocking uITRON kernel 0x{tgt:08x} inside Task 27",
                 )
-        # Verify wait_loop watchdog constant >= 0x0400_0000 (never regress to 80ms 0x0040_0000 timeout)
-        idx_d1 = blob.find(b"\xfc\xcd")
-        self.assertGreaterEqual(idx_d1, 0, "Expected mov imm32, d1 watchdog in encode_still_hook")
-        wait_iters = struct.unpack_from("<I", blob, idx_d1 + 2)[0]
-        self.assertGreaterEqual(
-            wait_iters,
-            0x0400_0000,
-            f"STILL_WAIT_ITERS=0x{wait_iters:08x} is too short for 16MP grading",
+        # Verify bus-friendly pure-register backoff loop (2048 register iters per SDRAM poll)
+        # and outer poll watchdog >= 8000 (prevents both 80ms premature timeout and SDRAM bus starvation).
+        idx_outer = blob.find(b"\x2d")
+        self.assertGreaterEqual(idx_outer, 0, "Expected mov imm16, d1 outer watchdog")
+        outer_polls = struct.unpack_from("<H", blob, idx_outer + 1)[0]
+        self.assertGreaterEqual(outer_polls, 8000, f"STILL_WAIT_OUTER={outer_polls} too short")
+        backoff_seq = b"\x2c\x00\x08\x28\xff\xc9\xfe"  # mov 2048,d0; add -1,d0; bne -2
+        self.assertIn(backoff_seq, blob, "Expected 2048-iter pure-register backoff inside wait_loop")
+
+        # Execute the real AM33-2 wait_loop with d1=2 and done_magic=0 -> must run >8000 backoff steps
+        # and increment the timeout diagnostic counter at STILL_DESC + 36 (0xB31F_ED24).
+        wait_pc = base + blob.index(b"\xf8\x01\x1c")
+        done_pc = base + len(blob) - 3  # ret [], 0
+        res_to, d_to = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {
+                REG_A1: mn103_bridge.MN103_STAGE5_STILL_DESC,
+                REG_D1: 2,
+                REG_SP: 0x700F0000,
+                REG_PC: wait_pc,
+            },
+            {done_pc: "wait_done"},
+            mem_writes={base: blob, mn103_bridge.MN103_STAGE5_STILL_DESC: bytes(64)},
+            dumps={"desc": (mn103_bridge.MN103_STAGE5_STILL_DESC, 64)},
+            budget=20000,
         )
+        self.assertEqual(res_to["stop"], "wait_done", f"timeout path: {res_to}")
+        self.assertGreater(res_to["steps"], 8000, "Backoff loop must execute >8000 register steps for d1=2")
+        self.assertEqual(
+            struct.unpack_from("<I", d_to["desc"], 36)[0],
+            1,
+            "Timeout counter at STILL_DESC+36 must increment on watchdog expiry",
+        )
+        # Execute wait_loop when STR1 is already present -> exits in <10 steps, timeout counter stays 0.
+        desc_ready = bytearray(64)
+        struct.pack_into("<I", desc_ready, 28, 0x53545231)
+        res_ok, d_ok = run_am33_scenario(
+            self.prog_path,
+            self.prog2_path,
+            {
+                REG_A1: mn103_bridge.MN103_STAGE5_STILL_DESC,
+                REG_D1: 2,
+                REG_SP: 0x700F0000,
+                REG_PC: wait_pc,
+            },
+            {done_pc: "wait_done"},
+            mem_writes={base: blob, mn103_bridge.MN103_STAGE5_STILL_DESC: bytes(desc_ready)},
+            dumps={"desc": (mn103_bridge.MN103_STAGE5_STILL_DESC, 64)},
+        )
+        self.assertEqual(res_ok["stop"], "wait_done", f"ready path: {res_ok}")
+        self.assertLess(res_ok["steps"], 10, "Ready STR1 must exit wait_loop immediately")
+        self.assertEqual(struct.unpack_from("<I", d_ok["desc"], 36)[0], 0)
 
         # 2. Live dual-CPU co-sim of Pass 1 (`src_y=0x9200_0040`, `src_uv=0x9300_0000`, `format=3`)
         sys.path.insert(0, str(ROOT / "tools" / "cosim"))

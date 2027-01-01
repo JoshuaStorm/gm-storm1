@@ -75,8 +75,11 @@ pub const MN103_STILL_21090_CALL_RETURN: u32 = 0x7BD2_E9F4;
 pub const MN103_NATIVE_JPEG_UNPACK_1SLOT: u32 = 0x7BD2_F055;
 pub const MN103_STILL_1SLOT_CALL_SITE: u32 = 0x7BD2_EBB7;
 pub const MN103_STILL_1SLOT_CALL_RETURN: u32 = 0x7BD2_EBBC;
-/// Stage 5 spin-wait watchdog (~1.5-2.0 s on AM33-2; exits immediately on `"STR1"`, skipped completely when FX Off).
-pub const STILL_WAIT_ITERS: u32 = 0x0800_0000;
+/// Stage 5 bus-friendly polling watchdog: `12,000` outer polls × `2,048` pure-register backoff
+/// iterations (~2.5 s max on AM33-2, >1000x less SDRAM bus traffic so ARM is never starved;
+/// exits within <0.3 ms of `"STR1"`, skipped completely when FX Off).
+pub const STILL_WAIT_OUTER: u16 = 12_000;
+pub const STILL_WAIT_BACKOFF: u16 = 2_048;
 pub const MN103_HW_CONST_PREVIEW_ADDR: u32 = 0x7010_156C;
 pub const MN103_HW_CONST_PREVIEW_APPLY: u32 = 0x700F_C960;
 
@@ -445,13 +448,49 @@ pub fn encode_osd_hook(base_addr: u32) -> Vec<u8> {
     e.label("no_mirror_swap");
     e.emit(b"\x70\xa0\x00");
     e.br8(0xC9, "skip_swap");
+    e.call_local("avio_histo_restore", 0, 0);
     e.emit(b"\xce\xf8");
     e.call_rel32(MN103_OSD_SWAP_TARGET, 0xF0, 68);
     e.jmp_rel32(MN103_OSD_SWAP_RETURN);
     e.label("skip_swap");
+    e.call_local("avio_histo_hide", 0, 0);
     e.emit(b"\xce\xf8");
     // Jump past Layer 1 (0x7bd25fb8..0x7bd2600d) straight to 0x7bd2600e when our UI is active.
     e.jmp_rel32(MN103_OSD_SWAP_SKIP_RETURN);
+
+    // Hide live histogram overlay via Panasonic's exact 16-bit AVIO alpha shadow (0x7092_652C),
+    // VSYNC dirty flag (0x7092_C2E8), and 16-bit hardware alpha register (0x9C01_6E82 = 0x0000),
+    // matching `mode_stock_menu` (0x7bc9611d..0x7bc96134). Never touches Playback (0x7092_EBD4 == 1).
+    e.label("avio_histo_hide");
+    e.emit_with_u32(b"\xfc\xa4", 0x7092_EBD4); // mov (0x7092ebd4), d0
+    e.emit(b"\xa0\x01"); // cmp 1, d0
+    e.br8(0xC8, "avio_histo_ret"); // beq avio_histo_ret (Playback active)
+    e.emit(b"\x00"); // clr d0 (0x0000 = 0% alpha)
+    e.emit_with_u32(b"\xfc\x83", 0x7092_652C); // movhu d0, (0x7092652c) [RAM shadow]
+    e.emit_with_u32(b"\xfc\x83", 0x9C01_6E82); // movhu d0, (0x9c016e82) [AVIO 16-bit alpha]
+    e.emit(b"\x80\x01"); // mov 1, d0
+    e.emit_with_u32(b"\xfc\x81", 0x7092_C2E8); // mov d0, (0x7092c2e8) [VSYNC commit flag]
+    e.label("avio_histo_ret");
+    e.emit(b"\xdf\x00\x00");
+
+    // Restore live histogram overlay (0x0080 = 100% alpha) in stock Live View when user enabled it
+    // (0x7010_2BAB != 0) and neither Playback (0x7092_EBD4 == 1) nor Video (0x9C01_6EAE bit 10) is active.
+    e.label("avio_histo_restore");
+    e.emit_with_u32(b"\xfc\xa4", 0x7092_EBD4); // mov (0x7092ebd4), d0
+    e.emit(b"\xa0\x01"); // cmp 1, d0
+    e.br8(0xC8, "avio_histo_ret"); // beq avio_histo_ret
+    e.emit_with_u32(b"\xfc\xa8", 0x7010_2BAB); // movbu (0x70102bab), d0
+    e.emit(b"\xa0\x00"); // cmp 0, d0
+    e.br8(0xC8, "avio_histo_ret"); // beq avio_histo_ret (user disabled histogram)
+    e.emit_with_u32(b"\xfc\xac", 0x9C01_6EAE); // movhu (0x9c016eae), d0
+    e.emit(b"\xfa\xec\x00\x04"); // btst 0x0400 (Video bit 10), d0
+    e.br8(0xC9, "avio_histo_ret"); // bne avio_histo_ret (Video active)
+    e.emit(b"\x2c\x80\x00"); // mov 0x0080, d0 (100% alpha)
+    e.emit_with_u32(b"\xfc\x83", 0x7092_652C); // movhu d0, (0x7092652c) [RAM shadow]
+    e.emit_with_u32(b"\xfc\x83", 0x9C01_6E82); // movhu d0, (0x9c016e82) [AVIO 16-bit alpha]
+    e.emit(b"\x80\x01"); // mov 1, d0
+    e.emit_with_u32(b"\xfc\x81", 0x7092_C2E8); // mov d0, (0x7092c2e8) [VSYNC commit flag]
+    e.emit(b"\xdf\x00\x00");
 
     e.label("mirror_hud_telemetry");
     emit_mirror_hud_telemetry(&mut e);
@@ -554,16 +593,25 @@ pub fn encode_still_hook(base_addr: u32) -> Vec<u8> {
     ] {
         e.emit(&[0xF8, 0x00, src_off, 0xF8, 0x11, dst_off]);
     }
-    // Publish "YC51" magic LAST (release-order) and wait for ARM "STR1".
+    // Publish "YC51" magic LAST (release-order) and poll with pure-register backoff so MN103
+    // never saturates the UniPhier SDRAM bus while ARM grades. Increments cnt_21090 (+36) on timeout.
     e.emit_with_u32(b"\xfc\xcc", ipc_layout::MAGIC_YC51);
     e.emit(b"\x61");
-    e.emit_with_u32(b"\xfc\xcd", STILL_WAIT_ITERS);
+    e.emit(b"\x2d"); // mov imm16, d1 (outer poll count)
+    e.emit_u16(STILL_WAIT_OUTER);
     e.label("wait_loop");
     e.emit(b"\xf8\x01\x1c"); // mov (28, a1), d0
     e.emit_with_u32(b"\xfc\xc8", ipc_layout::MAGIC_STR1);
     e.br8(0xC8, "done");
-    e.emit(b"\x29\xff");
+    e.emit(b"\x2c"); // mov imm16, d0 (pure-register backoff — zero SDRAM reads)
+    e.emit_u16(STILL_WAIT_BACKOFF);
+    e.label("backoff_loop");
+    e.emit(b"\x28\xff"); // add -1, d0
+    e.br8(0xC9, "backoff_loop");
+    e.emit(b"\x29\xff"); // add -1, d1
     e.br8(0xC9, "wait_loop");
+    // Record timeout in STILL_CNT_21090_MN103_ADDR (+36) for live diagnostics
+    e.emit(b"\xf8\x01\x24\x28\x01\xf8\x11\x24");
     e.label("done");
     e.emit(b"\xdf\x00\x00");
     e.finish("encode_still_hook")
