@@ -21,170 +21,259 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_COV_MD = ROOT / "docs" / "VERIFICATION_COVERAGE.md"
 DEFAULT_LOG = ROOT / "notes" / "COVERAGE_LOG.json"
 DEFAULT_OUT = ROOT / "docs" / "media" / "verification_coverage.svg"
-
+DEFAULT_HW_MATRIX_OUT = ROOT / "docs" / "media" / "camera_hw_validation.svg"
 DEFAULT_COSIM_TEST = ROOT / "tests" / "e2e" / "test_mn103_arm_cosim.py"
+DEFAULT_HW_PROFILES = ROOT / "tools" / "cosim" / "hw_profiles.py"
 
-# Layer 4: Per-subsystem DMC-GM1 Hardware Co-Sim Coverage targets.
-# Each tuple: (subsystem_label, color, target_test_count, matching_test_prefixes)
-COSIM_SUBSYSTEMS: list[tuple[str, str, int, tuple[str, ...]]] = [
+# Camera Capability Validation Matrix (auto-generated into docs/media/camera_hw_validation.svg).
+# Each entry: (capability, sim_done, cosim_tests, hw_profile_symbols, physical_status, physical_label)
+#   physical_status: "verified" | "partial" | "pending"
+CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str, str]] = [
     (
-        "GPIO & Buttons",
-        "#3fb950",
-        4,
+        "Buttons, Dials & Stock Fallback",
+        True,
         (
             "test_stage6_input_hook_real_am33_cpu",
             "test_full_gm1_dual_cpu_machine_all_buttons_cfg_and_stock_fallback",
             "test_qmenu_hold_repeat_and_close_release_never_leak_or_double_toggle",
-            "test_live_hud_disp_cycle_stock_yield_and_dial_passthrough",
         ),
+        ("SHOOTING_MODE_PROFILES",),
+        "verified",
+        "Confirmed on GM1",
     ),
     (
-        "AVIO OSD & Histogram",
-        "#58a6ff",
-        5,
+        "Live View HUD & Quick Menu (Q.MENU)",
+        True,
         (
             "test_stage6_osd_draw_swap_flip_suppression_real_am33_cpu",
             "test_double_buffered_osd_flip_release_and_debounced_bake_cosim",
-            "test_osd_swap_skip_bypasses_layer1_histogram",
-            "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
-            "test_p3_startup_splash_gate_and_instant_dismiss_cosim",
+            "test_live_hud_disp_cycle_stock_yield_and_dial_passthrough",
         ),
+        ("AVIO_MMIO_PROFILES",),
+        "verified",
+        "Confirmed on GM1",
     ),
     (
-        "P/A/S/M Exposure & Level",
-        "#d2a8ff",
-        5,
+        "Exposure Modes (P / A / S / M) & Electronic Level",
+        True,
         (
             "test_stage6_hud_real_panasonic_exposure_setters_am33",
             "test_stage6_hud_full_dual_cpu_pasm_exposure_edit_loop_cosim",
             "test_m_mode_constant_preview_default_on_am33",
-            "test_stage6_m_mode_real_0x700fc718_exposure_preview_tint_cosim",
             "test_stage6_hud_real_electronic_level_sensor_cosim",
         ),
+        ("SHOOTING_MODE_PROFILES",),
+        "verified",
+        "Confirmed on GM1",
     ),
     (
-        "Stage 5 Still Matrix",
-        "#f0883e",
-        4,
-        (
-            "test_stage5_mn103_to_arm_nv16_format_u16_and_l2_isolation_am33",
-            "test_stage5_end_to_end_am33_to_arm_still_grading_cosim",
-            "test_hw_profiles_stage5_all_6_capture_modes_cosim",
-            "test_stage5_armv7_perf_budget_y_plane_fx",
-        ),
+        "Film Recipes & Real-Time ISP Color Grading",
+        True,
+        ("test_p6_p7_all_6_styles_fx_glitch_editor_and_fuzz_playback_escape_cosim",),
+        ("AVIO_MMIO_PROFILES",),
+        "verified",
+        "Confirmed on GM1",
     ),
     (
-        "Cache & Memprot Firewall",
-        "#ff7b72",
-        3,
-        (
-            "test_post_l2_dcimvac_ordering_and_shutter_passthrough_while_open",
-            "test_stage5_uniphier_memprot_firewall_blocks_without_unlock_and_passes_with_am33_hook",
-            "test_zero_visual_snow_idle_and_a8i8_clut_palette_guard_cosim",
-        ),
-    ),
-    (
-        "SD Config & ISP LUTs",
-        "#39c5cf",
-        4,
+        "SD Card Settings Save & Reboot Reload",
+        True,
         (
             "test_stage4b_save_request_opens_cfg_wb_am33",
             "test_stage6_ui_save_publishes_storm1_cfg_and_save_request_cosim",
             "test_storm1_cfg_reload_preserves_osd1_and_flip_self_heals",
-            "test_p6_p7_all_6_styles_fx_glitch_editor_and_fuzz_playback_escape_cosim",
         ),
+        ("MEMPROT_SILICON_DEFAULTS",),
+        "verified",
+        "Confirmed on GM1",
     ),
     (
-        "AF Focus Box & Touch",
-        "#e3b341",
-        2,
+        "Clean Still Capture (4:3, 16:9, 1:1, RAW+JPG, ESHTR)",
+        True,
+        ("test_hw_profiles_stage5_all_6_capture_modes_cosim",),
+        ("STAGE5_CAPTURE_PROFILES", "MEMPROT_SILICON_DEFAULTS"),
+        "verified",
+        "Confirmed on GM1",
+    ),
+    (
+        "Still Photo FX (Grain, GlitchRack, Halation, Stamp)",
+        True,
+        (
+            "test_stage5_end_to_end_am33_to_arm_still_grading_cosim",
+            "test_stage5_uniphier_memprot_firewall_blocks_without_unlock_and_passes_with_am33_hook",
+        ),
+        ("STAGE5_CAPTURE_PROFILES", "MEMPROT_SILICON_DEFAULTS"),
+        "partial",
+        "Wait-loop fix next",
+    ),
+    (
+        "Live Histogram Layering & Startup Splash",
+        True,
+        (
+            "test_p3_startup_splash_gate_and_instant_dismiss_cosim",
+            "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
+        ),
+        ("AVIO_MMIO_PROFILES", "AVIO_HISTO_ENABLE_BIT"),
+        "partial",
+        "AVIO bit mapped",
+    ),
+    (
+        "Autofocus Box & Capacitive Touchscreen",
+        True,
         (
             "test_hw_profiles_af_focus_box_cosim",
             "test_hw_profiles_capacitive_touch_cosim",
         ),
+        ("AF_BOX_SILICON_FIXTURE",),
+        "pending",
+        "Pending MN103 wire",
     ),
     (
-        "Video / Movie Pipeline",
-        "#a371f7",
-        2,
-        (
-            "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
-            "test_hw_profiles_video_recording_cosim",
-        ),
+        "Video Recording Passthrough & Isolation",
+        True,
+        ("test_hw_profiles_video_recording_cosim",),
+        ("AVIO_MMIO_PROFILES", "AVIO_VIDEO_ENABLE_BIT"),
+        "pending",
+        "Pending GM1 flash",
+    ),
+    (
+        "Live View Spatial FX Preview Tap",
+        True,
+        (),
+        (),
+        "pending",
+        "Sim only so far",
     ),
 ]
 
 
-def compute_cosim_subsystem_coverage(cosim_test_path: Path = DEFAULT_COSIM_TEST) -> list[dict]:
-    """Scan `tests/e2e/test_mn103_arm_cosim.py` to compute live per-subsystem co-sim coverage."""
-    found: set[str] = set()
-    if cosim_test_path.is_file():
-        src = cosim_test_path.read_text(encoding="utf-8")
-        found = set(re.findall(r"^\s*def\s+(test_[a-zA-Z0-9_]+)\s*\(", src, re.M))
+def compute_camera_hw_matrix(
+    cosim_test_path: Path = DEFAULT_COSIM_TEST,
+    hw_profiles_path: Path = DEFAULT_HW_PROFILES,
+) -> list[dict]:
+    """Compute live camera capability validation tiers from co-sim tests & hw capture fixtures."""
+    cosim_src = cosim_test_path.read_text(encoding="utf-8") if cosim_test_path.is_file() else ""
+    found_tests = set(re.findall(r"^\s*def\s+(test_[a-zA-Z0-9_]+)\s*\(", cosim_src, re.M))
+    hw_src = hw_profiles_path.read_text(encoding="utf-8") if hw_profiles_path.is_file() else ""
     rows: list[dict] = []
-    for label, color, target, members in COSIM_SUBSYSTEMS:
-        covered = sum(1 for m in members if m in found)
-        pct = round(min(100.0, covered * 100.0 / max(1, target)), 1)
+    for name, sim_done, cosim_tests, hw_syms, phys_status, phys_label in CAMERA_CAPABILITIES:
+        cosim_ok = bool(cosim_tests) and all(t in found_tests for t in cosim_tests)
+        hw_ok = bool(hw_syms) and all(sym in hw_src for sym in hw_syms)
         rows.append(
             {
-                "name": label,
-                "color": color,
-                "covered": covered,
-                "target": target,
-                "pct": pct,
+                "name": name,
+                "sim": sim_done,
+                "cosim": cosim_ok,
+                "cosim_count": sum(1 for t in cosim_tests if t in found_tests),
+                "hw_capture": hw_ok,
+                "physical_status": phys_status,
+                "physical_label": phys_label,
             }
         )
     return rows
 
 
-def _render_cosim_subsystem_panel(
-    *,
-    x0: float,
-    y0: float,
-    w: float,
-    h: float,
-    subsystems: list[dict],
-) -> list[str]:
-    total_cov = sum(s["covered"] for s in subsystems)
-    total_tgt = sum(s["target"] for s in subsystems)
-    overall = round(total_cov * 100.0 / max(1, total_tgt), 1)
-    out = [
-        f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{w:.1f}" height="{h:.1f}" rx="8" '
-        f'fill="#161b22" stroke="#30363d" stroke-width="1"/>',
-        f'<text x="{x0 + 14:.1f}" y="{y0 + 22:.1f}" fill="#f0f6fc" font-size="13" font-weight="600">'
-        f'Layer 4: Hardware Co-Sim Subsystem Coverage (AM33-2 + Unicorn ARMv7-A)</text>',
-        f'<text x="{x0 + w - 14:.1f}" y="{y0 + 22:.1f}" fill="#3fb950" font-size="11.5" font-weight="600" '
-        f'text-anchor="end">Overall {total_cov}/{total_tgt} ({overall:.1f}%)</text>',
+def render_hw_validation_svg(rows: list[dict] | None = None) -> str:
+    """Render standalone Camera Capability Validation Matrix SVG (no artificial %)."""
+    if rows is None:
+        rows = compute_camera_hw_matrix()
+    w = 1140.0
+    row_h = 34.0
+    header_y = 74.0
+    table_y = header_y + 32.0
+    h = table_y + len(rows) * row_h + 26.0
+
+    hw_cap_n = sum(1 for r in rows if r["hw_capture"])
+    cosim_n = sum(1 for r in rows if r["cosim"])
+    phys_n = sum(1 for r in rows if r["physical_status"] == "verified")
+    total_n = len(rows)
+
+    col_cap = 38.0
+    col_sim = 540.0
+    col_cosim = 690.0
+    col_hw = 855.0
+    col_phys = 1020.0
+
+    def pill(cx: float, cy: float, width: float, bg: str, border: str, fg: str, text: str) -> str:
+        x = cx - width / 2.0
+        y = cy - 11.0
+        return (
+            f'<rect x="{x:.1f}" y="{y:.1f}" width="{width:.1f}" height="22" rx="11" '
+            f'fill="{bg}" stroke="{border}" stroke-width="1"/>'
+            f'<text x="{cx:.1f}" y="{cy + 4:.1f}" fill="{fg}" font-size="10.5" '
+            f'font-weight="600" text-anchor="middle">{html.escape(text)}</text>'
+        )
+
+    parts: list[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {int(w)} {int(h)}" '
+        f'width="{int(w)}" height="{int(h)}" '
+        f'font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">',
+        f'<rect width="{int(w)}" height="{int(h)}" rx="12" fill="#0d1117"/>',
+        '<text x="24" y="34" fill="#f0f6fc" font-size="18" font-weight="700">'
+        'GM-STORM1 Camera Capability Validation Matrix</text>',
+        '<text x="24" y="54" fill="#8b949e" font-size="11.5">'
+        'Auto-generated · Host Sim vs. Dual-CPU Co-Sim vs. '
+        'Direct Service-USB Memory Captures vs. Physical DMC-GM1 Silicon</text>',
+        f'<text x="{w - 24:.0f}" y="36" fill="#3fb950" font-size="12" font-weight="600" '
+        f'text-anchor="end">{cosim_n}/{total_n} Co-Sim · {hw_cap_n}/{total_n} HW-Captured · '
+        f'{phys_n}/{total_n} Confirmed on GM1</text>',
+        f'<rect x="24" y="{header_y - 8:.1f}" width="{w - 48:.1f}" '
+        f'height="{h - header_y - 10:.1f}" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1"/>',
+        f'<rect x="25" y="{header_y - 7:.1f}" width="{w - 50:.1f}" height="31" rx="7" fill="#1c2128"/>',
+        f'<line x1="24" y1="{table_y - 8:.1f}" x2="{w - 24:.1f}" y2="{table_y - 8:.1f}" '
+        f'stroke="#30363d" stroke-width="1"/>',
+        f'<text x="{col_cap:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700">'
+        'CAMERA CAPABILITY</text>',
+        f'<text x="{col_sim:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700" '
+        'text-anchor="middle">HOST SIM</text>',
+        f'<text x="{col_cosim:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700" '
+        'text-anchor="middle">DUAL-CPU CO-SIM</text>',
+        f'<text x="{col_hw:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700" '
+        'text-anchor="middle">SERVICE-USB CAPTURE</text>',
+        f'<text x="{col_phys:.1f}" y="{header_y + 12:.1f}" fill="#8b949e" font-size="11" font-weight="700" '
+        'text-anchor="middle">PHYSICAL GM1</text>',
     ]
-    cols = 2
-    col_w = (w - 42.0) / cols
-    row_h = 38.0
-    for idx, sub in enumerate(subsystems):
-        col = idx % cols
-        row = idx // cols
-        bx = x0 + 14.0 + col * (col_w + 14.0)
-        by = y0 + 38.0 + row * row_h
-        bar_w = col_w - 190.0
-        fill_w = bar_w * (sub["pct"] / 100.0)
-        out.append(
-            f'<text x="{bx:.1f}" y="{by + 13:.1f}" fill="#c9d1d9" font-size="11.5">'
-            f'{html.escape(sub["name"])}</text>'
-        )
-        bar_x = bx + 148.0
-        out.append(
-            f'<rect x="{bar_x:.1f}" y="{by + 3:.1f}" width="{bar_w:.1f}" height="12" rx="4" '
-            f'fill="#21262d" stroke="#30363d" stroke-width="0.8"/>'
-        )
-        if fill_w > 0:
-            out.append(
-                f'<rect x="{bar_x:.1f}" y="{by + 3:.1f}" width="{fill_w:.1f}" height="12" rx="4" '
-                f'fill="{sub["color"]}"/>'
+
+    for idx, row in enumerate(rows):
+        ry = table_y + idx * row_h
+        cy = ry + row_h / 2.0 - 6.0
+        if idx % 2 == 1:
+            parts.append(
+                f'<rect x="25" y="{ry - 7:.1f}" width="{w - 50:.1f}" height="{row_h:.1f}" fill="#131820"/>'
             )
-        out.append(
-            f'<text x="{bar_x + bar_w + 8:.1f}" y="{by + 13:.1f}" fill="#8b949e" font-size="11">'
-            f'{sub["covered"]}/{sub["target"]} ({sub["pct"]:.0f}%)</text>'
+        if idx > 0:
+            parts.append(
+                f'<line x1="25" y1="{ry - 7:.1f}" x2="{w - 25:.1f}" y2="{ry - 7:.1f}" '
+                f'stroke="#21262d" stroke-width="0.8"/>'
+            )
+        parts.append(
+            f'<text x="{col_cap:.1f}" y="{cy + 4:.1f}" fill="#e6edf3" font-size="12">'
+            f'{html.escape(row["name"])}</text>'
         )
-    return out
+        parts.append(
+            pill(col_sim, cy, 96, "#12261e", "#238636", "#3fb950", "E2E Verified")
+            if row["sim"]
+            else pill(col_sim, cy, 96, "#21262d", "#30363d", "#8b949e", "Pending")
+        )
+        if row["cosim"]:
+            lbl = f'Verified ({row["cosim_count"]})'
+            parts.append(pill(col_cosim, cy, 114, "#12261e", "#238636", "#3fb950", lbl))
+        else:
+            parts.append(pill(col_cosim, cy, 114, "#21262d", "#30363d", "#8b949e", "Not Yet Wired"))
+        if row["hw_capture"]:
+            parts.append(pill(col_hw, cy, 128, "#0f2438", "#1f6feb", "#58a6ff", "HW Dump Grounded"))
+        else:
+            parts.append(pill(col_hw, cy, 128, "#21262d", "#30363d", "#8b949e", "Not Captured"))
+        ps = row["physical_status"]
+        pl = row["physical_label"]
+        if ps == "verified":
+            parts.append(pill(col_phys, cy, 148, "#12261e", "#238636", "#3fb950", pl))
+        elif ps == "partial":
+            parts.append(pill(col_phys, cy, 148, "#2c2210", "#9e6a03", "#e3b341", pl))
+        else:
+            parts.append(pill(col_phys, cy, 148, "#21262d", "#30363d", "#8b949e", pl))
+
+    parts.append("</svg>\n")
+    return "\n".join(parts)
 
 
 HOOK_GROUPS: list[tuple[str, str, tuple[str, ...]]] = [
@@ -406,7 +495,7 @@ def _render_timeseries_panel(
     series: list[tuple[str, str, list[tuple[int, float]], bool]],
     y_ticks: list[float],
 ) -> list[str]:
-    pad_l, pad_r, pad_t, pad_b = 54.0, 260.0, 42.0, 34.0
+    pad_l, pad_r, pad_t, pad_b = 54.0, 295.0, 42.0, 34.0
     px0, py0 = x0 + pad_l, y0 + pad_t
     pw, ph = w - pad_l - pad_r, h - pad_t - pad_b
     n = len(records)
@@ -517,16 +606,13 @@ def render_svg(records: list[dict]) -> str:
     if not records:
         raise ValueError("No coverage snapshots found in COVERAGE_LOG.json")
 
-    subsystems = compute_cosim_subsystem_coverage()
-    w, h = 1140.0, 992.0
+    w, h = 1140.0, 774.0
     pw, ph = 1092.0, 214.0
-    p4h = 204.0
     gap = 14.0
     x0 = 24.0
     y1 = 72.0
     y2 = y1 + ph + gap
     y3 = y2 + ph + gap
-    y4 = y3 + ph + gap
 
     start_date = records[0]["timestamp"][:10]
     end_date = records[-1]["timestamp"][:10]
@@ -642,26 +728,16 @@ def render_svg(records: list[dict]) -> str:
         )
     )
 
-    # Layer 4: Per-Subsystem Hardware Co-Sim Coverage Tracker
-    parts.extend(
-        _render_cosim_subsystem_panel(
-            x0=x0,
-            y0=y4,
-            w=pw,
-            h=p4h,
-            subsystems=subsystems,
-        )
-    )
-
     parts.append("</svg>\n")
     return "\n".join(parts)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Render 3-Layer Verification & Coverage History SVG")
+    ap = argparse.ArgumentParser(description="Render 3-Layer Verification & Coverage History SVG + Camera HW Matrix SVG")
     ap.add_argument("--cov", type=Path, default=DEFAULT_COV_MD, help="VERIFICATION_COVERAGE.md path")
     ap.add_argument("--log", type=Path, default=DEFAULT_LOG, help="COVERAGE_LOG.json path")
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Output SVG path")
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Output coverage SVG path")
+    ap.add_argument("--hw-out", type=Path, default=DEFAULT_HW_MATRIX_OUT, help="Output camera HW validation matrix SVG path")
     ap.add_argument("--seed-from-git", action="store_true", help="Rebuild COVERAGE_LOG.json from git history")
     args = ap.parse_args(argv)
 
@@ -674,6 +750,11 @@ def main(argv: list[str] | None = None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(svg, encoding="utf-8")
     print(f"[plot_verification_coverage] Wrote {args.out} ({len(records)} snapshots, {len(svg):,} B)")
+
+    hw_svg = render_hw_validation_svg()
+    args.hw_out.parent.mkdir(parents=True, exist_ok=True)
+    args.hw_out.write_text(hw_svg, encoding="utf-8")
+    print(f"[plot_verification_coverage] Wrote {args.hw_out} ({len(CAMERA_CAPABILITIES)} capabilities, {len(hw_svg):,} B)")
     return 0
 
 

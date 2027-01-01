@@ -109,11 +109,11 @@
   },
   "crates/gm1-firmware/src/ipc.rs::invalidate_l1_l2_sdram#1": {
     "sha256": "fba11b88f06c9c8c2fcded8af477dba9bddc876f87f338e29a5680aead094841",
-    "category": "CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim"
+    "category": "CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim + Lean CacheNeon.lean L2/L1 subsumption proofs"
   },
   "crates/gm1-firmware/src/ipc.rs::invalidate_l1_l2_sdram#2": {
     "sha256": "7f9c8bac3c665be3d5438c3a8e40566207d0d01dcc2f69a93cf1a20d72048ff5",
-    "category": "CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim"
+    "category": "CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim + Lean CacheNeon.lean L2/L1 subsumption proofs"
   },
   "crates/gm1-firmware/src/osd.rs::fill_u32_neon#1": {
     "sha256": "b108254db657273b3c48a51e225488672394ea6d4acceb7937b6d1e46e2b27d9",

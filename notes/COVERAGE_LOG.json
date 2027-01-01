@@ -171,8 +171,8 @@
       "gm1-ui-theme": 89.7
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 81.6,
-      "Capture & LUT Hooks": 67.5,
+      "FX & Grain Hooks": 79.5,
+      "Capture & LUT Hooks": 64.1,
       "UI & Live-View Hooks": 54.0,
       "Boot & Storage Hooks": 91.0
     },
@@ -203,8 +203,8 @@
       "gm1-ui-theme": 89.7
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 81.6,
-      "Capture & LUT Hooks": 67.5,
+      "FX & Grain Hooks": 79.5,
+      "Capture & LUT Hooks": 64.1,
       "UI & Live-View Hooks": 54.0,
       "Boot & Storage Hooks": 91.0
     },
@@ -235,8 +235,8 @@
       "gm1-ui-theme": 89.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 81.6,
-      "Capture & LUT Hooks": 68.1,
+      "FX & Grain Hooks": 79.5,
+      "Capture & LUT Hooks": 64.8,
       "UI & Live-View Hooks": 59.1,
       "Boot & Storage Hooks": 91.1
     },
@@ -267,8 +267,8 @@
       "gm1-ui-theme": 89.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.4,
-      "Capture & LUT Hooks": 86.0,
+      "FX & Grain Hooks": 95.5,
+      "Capture & LUT Hooks": 85.2,
       "UI & Live-View Hooks": 91.1,
       "Boot & Storage Hooks": 91.1
     },
@@ -299,8 +299,8 @@
       "gm1-ui-theme": 89.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.4,
-      "Capture & LUT Hooks": 86.0,
+      "FX & Grain Hooks": 95.5,
+      "Capture & LUT Hooks": 85.2,
       "UI & Live-View Hooks": 91.2,
       "Boot & Storage Hooks": 91.1
     },
@@ -331,8 +331,8 @@
       "gm1-ui-theme": 90.3
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.3,
-      "Capture & LUT Hooks": 86.0,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 85.2,
       "UI & Live-View Hooks": 90.5,
       "Boot & Storage Hooks": 91.1
     },
@@ -363,8 +363,8 @@
       "gm1-ui-theme": 89.9
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.3,
-      "Capture & LUT Hooks": 88.3,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 87.9,
       "UI & Live-View Hooks": 89.3,
       "Boot & Storage Hooks": 91.9
     },
@@ -395,8 +395,8 @@
       "gm1-ui-theme": 90.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.3,
-      "Capture & LUT Hooks": 90.5,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.4,
       "UI & Live-View Hooks": 89.3,
       "Boot & Storage Hooks": 92.8
     },
@@ -427,8 +427,8 @@
       "gm1-ui-theme": 90.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.3,
-      "Capture & LUT Hooks": 90.5,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.4,
       "UI & Live-View Hooks": 89.3,
       "Boot & Storage Hooks": 92.8
     },
@@ -459,8 +459,8 @@
       "gm1-ui-theme": 90.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.3,
-      "Capture & LUT Hooks": 90.5,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.4,
       "UI & Live-View Hooks": 89.3,
       "Boot & Storage Hooks": 92.8
     },
@@ -480,8 +480,8 @@
     }
   },
   {
-    "timestamp": "2026-12-22 02:28",
-    "sha": "e26a55e",
+    "timestamp": "2026-12-21 20:28",
+    "sha": "89cf3a0",
     "layer1_crates": {
       "gm1-firmware": 80.0,
       "gm1-hal": 100.0,
@@ -491,8 +491,8 @@
       "gm1-ui-theme": 92.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.2,
-      "Capture & LUT Hooks": 90.4,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.3,
       "UI & Live-View Hooks": 88.3,
       "Boot & Storage Hooks": 92.6
     },
@@ -512,8 +512,8 @@
     }
   },
   {
-    "timestamp": "2026-12-22 03:38",
-    "sha": "b2a201f",
+    "timestamp": "2026-12-21 21:35",
+    "sha": "786ae3c",
     "layer1_crates": {
       "gm1-firmware": 80.0,
       "gm1-hal": 100.0,
@@ -523,8 +523,8 @@
       "gm1-ui-theme": 92.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.2,
-      "Capture & LUT Hooks": 90.4,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.3,
       "UI & Live-View Hooks": 88.3,
       "Boot & Storage Hooks": 92.6
     },
@@ -544,8 +544,8 @@
     }
   },
   {
-    "timestamp": "2026-12-22 04:02",
-    "sha": "a721d42",
+    "timestamp": "2026-12-21 21:59",
+    "sha": "008ab47",
     "layer1_crates": {
       "gm1-firmware": 80.0,
       "gm1-hal": 100.0,
@@ -555,8 +555,8 @@
       "gm1-ui-theme": 92.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.2,
-      "Capture & LUT Hooks": 90.4,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.3,
       "UI & Live-View Hooks": 88.3,
       "Boot & Storage Hooks": 92.6
     },
@@ -576,8 +576,8 @@
     }
   },
   {
-    "timestamp": "2026-12-22 04:12",
-    "sha": "008ab47",
+    "timestamp": "2026-12-21 22:09",
+    "sha": "aec0cb1",
     "layer1_crates": {
       "gm1-firmware": 80.0,
       "gm1-hal": 100.0,
@@ -587,8 +587,8 @@
       "gm1-ui-theme": 92.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.2,
-      "Capture & LUT Hooks": 90.4,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.3,
       "UI & Live-View Hooks": 88.3,
       "Boot & Storage Hooks": 92.6
     },
@@ -608,8 +608,8 @@
     }
   },
   {
-    "timestamp": "2026-12-22 04:21",
-    "sha": "aec0cb1",
+    "timestamp": "2026-12-21 22:19",
+    "sha": "fab05bb",
     "layer1_crates": {
       "gm1-firmware": 80.0,
       "gm1-hal": 100.0,
@@ -619,8 +619,8 @@
       "gm1-ui-theme": 92.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.2,
-      "Capture & LUT Hooks": 90.4,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.3,
       "UI & Live-View Hooks": 88.3,
       "Boot & Storage Hooks": 92.6
     },
@@ -640,8 +640,8 @@
     }
   },
   {
-    "timestamp": "2026-12-23 00:55",
-    "sha": "5496a9e",
+    "timestamp": "2026-12-22 18:57",
+    "sha": "0f3842d",
     "layer1_crates": {
       "gm1-firmware": 79.2,
       "gm1-hal": 100.0,
@@ -651,8 +651,8 @@
       "gm1-ui-theme": 92.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.2,
-      "Capture & LUT Hooks": 90.4,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.3,
       "UI & Live-View Hooks": 88.3,
       "Boot & Storage Hooks": 92.6
     },
@@ -672,40 +672,8 @@
     }
   },
   {
-    "timestamp": "2026-12-23 03:40",
-    "sha": "cdde4be",
-    "layer1_crates": {
-      "gm1-firmware": 79.2,
-      "gm1-hal": 100.0,
-      "gm1-lut": 93.7,
-      "gm1-sim": 64.9,
-      "gm1-ui-core": 91.2,
-      "gm1-ui-theme": 92.8
-    },
-    "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.2,
-      "Capture & LUT Hooks": 90.4,
-      "UI & Live-View Hooks": 88.3,
-      "Boot & Storage Hooks": 92.6
-    },
-    "layer2_overall_insn_pct": 70.9,
-    "layer3_formal_pct": {
-      "gm1-lut NEON asm! Lean %": 100.0,
-      "All Firmware asm! Lean %": 100.0,
-      "Lean Proofs / no_std fn %": 14.5,
-      "Anneal MIR / no_std fn %": 6.7
-    },
-    "layer3_counts": {
-      "lean_thms": 126,
-      "anneal_total": 58,
-      "asm_lean": 32,
-      "asm_total": 32,
-      "no_std_fns": 870
-    }
-  },
-  {
-    "timestamp": "2026-12-23 04:25",
-    "sha": "52badc3",
+    "timestamp": "2026-12-22 21:38",
+    "sha": "2503908",
     "layer1_crates": {
       "gm1-firmware": 79.2,
       "gm1-hal": 100.0,
@@ -715,8 +683,8 @@
       "gm1-ui-theme": 92.8
     },
     "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.2,
-      "Capture & LUT Hooks": 90.4,
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 90.3,
       "UI & Live-View Hooks": 88.3,
       "Boot & Storage Hooks": 92.6
     },
@@ -736,40 +704,8 @@
     }
   },
   {
-    "timestamp": "2026-12-30 22:04",
-    "sha": "f49299b",
-    "layer1_crates": {
-      "gm1-firmware": 74.8,
-      "gm1-hal": 100.0,
-      "gm1-lut": 93.4,
-      "gm1-sim": 64.2,
-      "gm1-ui-core": 91.1,
-      "gm1-ui-theme": 87.8
-    },
-    "layer2_hook_groups": {
-      "FX & Grain Hooks": 95.2,
-      "Capture & LUT Hooks": 89.9,
-      "UI & Live-View Hooks": 88.3,
-      "Boot & Storage Hooks": 92.6
-    },
-    "layer2_overall_insn_pct": 70.9,
-    "layer3_formal_pct": {
-      "gm1-lut NEON asm! Lean %": 100.0,
-      "All Firmware asm! Lean %": 94.6,
-      "Lean Proofs / no_std fn %": 14.5,
-      "Anneal MIR / no_std fn %": 5.7
-    },
-    "layer3_counts": {
-      "lean_thms": 133,
-      "anneal_total": 52,
-      "asm_lean": 35,
-      "asm_total": 37,
-      "no_std_fns": 920
-    }
-  },
-  {
-    "timestamp": "2027-01-01 16:52",
-    "sha": "fae7de7",
+    "timestamp": "2026-12-30 17:00",
+    "sha": "2daaf5c",
     "layer1_crates": {
       "gm1-firmware": 74.8,
       "gm1-hal": 100.0,
@@ -795,6 +731,38 @@
       "lean_thms": 133,
       "anneal_total": 52,
       "asm_lean": 35,
+      "asm_total": 37,
+      "no_std_fns": 920
+    }
+  },
+  {
+    "timestamp": "2027-01-01 16:59",
+    "sha": "b539ec6",
+    "layer1_crates": {
+      "gm1-firmware": 74.8,
+      "gm1-hal": 100.0,
+      "gm1-lut": 93.4,
+      "gm1-sim": 64.2,
+      "gm1-ui-core": 91.1,
+      "gm1-ui-theme": 87.8
+    },
+    "layer2_hook_groups": {
+      "FX & Grain Hooks": 95.4,
+      "Capture & LUT Hooks": 89.7,
+      "UI & Live-View Hooks": 88.3,
+      "Boot & Storage Hooks": 92.6
+    },
+    "layer2_overall_insn_pct": 70.9,
+    "layer3_formal_pct": {
+      "gm1-lut NEON asm! Lean %": 100.0,
+      "All Firmware asm! Lean %": 100.0,
+      "Lean Proofs / no_std fn %": 14.5,
+      "Anneal MIR / no_std fn %": 5.7
+    },
+    "layer3_counts": {
+      "lean_thms": 133,
+      "anneal_total": 52,
+      "asm_lean": 37,
       "asm_total": 37,
       "no_std_fns": 920
     }
