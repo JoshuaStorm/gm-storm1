@@ -5263,7 +5263,8 @@ mod tests {
         for y in [55, 95, 135, 255] {
             sim.tap(660, y);
         }
-        assert!(!sim.ui.studio().review_allowed());
+        // Virtual film-roll locks are retired; review and shutter are always allowed.
+        assert!(sim.ui.studio().review_allowed());
         let id = sim.frame_count;
         assert!(sim.trigger_shutter_capture());
         assert_eq!(sim.last_brackets.len(), 3);
@@ -5286,8 +5287,9 @@ mod tests {
         }
         assert_ne!(sim.last_brackets[0], sim.last_brackets[1]);
         assert_eq!(sim.source_rgb, original);
-        assert_eq!(sim.sheet.count, 1);
-        assert!(!sim.trigger_shutter_capture());
+        // Virtual film-roll contact sheet is retired.
+        assert_eq!(sim.sheet.count, 0);
+        assert!(sim.trigger_shutter_capture());
         let meta = sim
             .sd
             .get_bytes(&format!("/PRIVATE/LUMIX/LUTS/SHOT_{id}.BIN"))
@@ -5297,11 +5299,8 @@ mod tests {
             gm1_ui_core::crc32_ieee(&meta[..1040]).to_le_bytes(),
             meta[1040..]
         );
-        sim.tap(665, 180);
-        assert!(sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 2);
         sim.reboot();
-        assert!(sim.ui.studio().locked());
+        assert!(!sim.ui.studio().locked());
     }
 
     fn e2e_out_dir() -> PathBuf {
@@ -5330,47 +5329,14 @@ mod tests {
         sim.rebake_lut();
 
         assert!(sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 1);
-        assert_eq!(sim.ui.active_slot().roll_shot, 1);
-        assert!(sim.ui.studio().advance_lock());
-        let locked_cfg = sim.sd.get_bytes(CFG_PATH).unwrap().to_vec();
-        let locked_tools = sim.ui.tools.encode();
-        let locked_hash = sim.framebuffer().pixel_hash();
-
-        assert!(!sim.trigger_shutter_capture());
-        assert_eq!(sim.view_model().status_toast.as_str(), "ADVANCE / NEW ROLL");
-        assert_eq!(sim.ui.studio().used(), 1);
-        assert_eq!(sim.ui.active_slot().roll_shot, 1);
-        assert_eq!(sim.framebuffer().pixel_hash(), locked_hash);
-        assert_eq!(sim.sd.get_bytes(CFG_PATH).unwrap(), locked_cfg.as_slice());
-        assert_eq!(sim.ui.tools.encode(), locked_tools);
-
-        sim.ui.studio_mut().set_advance_lock(false);
-        assert!(sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 2);
-        assert_eq!(sim.ui.active_slot().roll_shot, 2);
-        while sim.ui.studio().used() < 6 {
-            sim.ui.studio_mut().set_advance_lock(false);
-            assert!(sim.trigger_shutter_capture());
-        }
-        assert_eq!(sim.ui.studio().used(), 6);
-        assert_eq!(sim.ui.active_slot().roll_shot, 6);
-        assert!(sim.ui.studio().locked());
-        assert!(!sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 6);
-        assert_eq!(sim.ui.active_slot().roll_shot, 6);
-
-        let generation = sim.ui.studio().generation();
-        sim.ui.studio_mut().new_roll();
-        sim.ui.active_slot_mut().roll_shot = 0;
-        assert_eq!(sim.ui.studio().used(), 0);
-        assert_eq!(sim.ui.studio().generation(), (generation + 1) % 16);
+        // Virtual film-roll shooting locks are retired: shutter is never blocked.
         assert!(!sim.ui.studio().locked());
-        sim.ui.active_slot_mut().roll_shot = u16::MAX;
+        assert!(sim.ui.studio().review_allowed());
+        assert_eq!(sim.ui.studio().used(), 0);
+        assert_eq!(sim.ui.active_slot().roll_shot, 0);
+
         let shot_id = sim.frame_count;
         assert!(sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.active_slot().roll_shot, 0);
-        assert_eq!(sim.ui.studio().used(), 1);
         let meta = sim
             .sd
             .get_bytes(&format!("/PRIVATE/LUMIX/LUTS/SHOT_{shot_id}.BIN"))
@@ -6503,9 +6469,10 @@ mod tests {
             sim.press_button(PhysicalButton::Display);
         }
         sim.tap(650, 130);
-        assert_eq!(sim.view_model().lab.roll_length(), 24);
+        // Virtual film-roll counter is retired; roll_length() stays 0 while general Lab effects persist.
+        assert_eq!(sim.view_model().lab.roll_length(), 0);
         sim.tap(400, 465);
-        assert_eq!(sim.view_model().lab.roll_length(), 24);
+        assert_eq!(sim.view_model().lab.roll_length(), 0);
         sim.hold_button(PhysicalButton::Fn1);
         sim.trigger_shutter_capture();
         assert_eq!(sim.view_model().roll_shot, 0);
@@ -6513,10 +6480,13 @@ mod tests {
         sim.render_frame();
         assert_eq!(sim.view_model().roll_shot, 0);
         sim.trigger_shutter_capture();
+        sim.sd
+            .write_file(CFG_PATH, &sim.ui.config.encode())
+            .unwrap();
         sim.reboot();
-        assert_eq!(sim.view_model().roll_shot, 1);
+        assert_eq!(sim.view_model().roll_shot, 0);
         assert_eq!(sim.view_model().lab.get(0), 2);
-        assert_eq!(sim.view_model().lab.roll_length(), 24);
+        assert_eq!(sim.view_model().lab.roll_length(), 0);
     }
 
     #[test]
@@ -7009,8 +6979,8 @@ mod tests {
             &cap.rgb[ci..ci + 3],
             &cap.rgb[bg_i..bg_i + 3]
         );
-        // Contact sheet recorded the shot cleanly.
-        assert_eq!(sim.sheet.count, 1);
+        // Virtual film-roll contact sheet is retired.
+        assert_eq!(sim.sheet.count, 0);
 
         // 2. Portrait (480x720) and odd (333x221) source dimensions across 4:3, 3:2, 1:1.
         for (src_w, src_h) in [(480usize, 720usize), (333usize, 221usize)] {
@@ -7132,7 +7102,8 @@ mod tests {
         assert_eq!(sim.ui.ext().film_push_pull, 2);
         assert_eq!(sim.ui.ext().dev_process, DevProcess::BleachBypass);
         assert_eq!(sim.ui.ext().print_response, PrintResponse::OpticalFiber);
-        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Helios58);
+        // Lens emulation is retired; cursor 184 stays LensProfile::Off.
+        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Off);
         assert_eq!(sim.ui.ext().aspect_ratio, Some(AspectRatio::Ratio1x1));
         assert_eq!(sim.ui.ext().reactive.patch, ReactivePatch::NeonFever);
         assert_eq!(sim.ui.ext().reactive.intensity, 90);
@@ -7151,7 +7122,7 @@ mod tests {
         assert_eq!(sim.ui.ext().film_push_pull, 2);
         assert_eq!(sim.ui.ext().dev_process, DevProcess::BleachBypass);
         assert_eq!(sim.ui.ext().print_response, PrintResponse::OpticalFiber);
-        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Helios58);
+        assert_eq!(sim.ui.ext().lens_profile, LensProfile::Off);
         assert_eq!(sim.ui.ext().aspect_ratio, Some(AspectRatio::Ratio1x1));
         assert_eq!(sim.ui.ext().reactive.patch, ReactivePatch::NeonFever);
         assert_eq!(sim.ui.ext().reactive.intensity, 90);
@@ -7609,20 +7580,16 @@ mod tests {
         sim.reboot();
         assert_eq!(sim.view_model().lut_params.opacity_pct, 75); // Last good C1 preserved!
 
-        // Locked manual roll + delayed review + remapped shortcut
-        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1; // 6 shots
+        // Retired virtual roll flags never block shutter; remapped shortcut still works!
+        sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::ROLL_LIMIT] = 1;
         sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::MANUAL_ADVANCE] = 1;
         sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::DELAY_REVIEW] = 1;
         sim.ui.studio_mut().0[gm1_ui_core::studio::Studio::SHORTCUT_PLAYBACK] = 1; // Live Playback -> Lab
         sim.shot_counter = 50;
         assert!(sim.trigger_shutter_capture());
-        assert_eq!(
-            sim.view_model().capture_ui_state(),
-            CaptureUiState::AdvanceRequired { used: 1, limit: 6 }
-        );
-        // Second shutter press while locked is blocked (no double count!)
-        assert!(!sim.trigger_shutter_capture());
-        assert_eq!(sim.ui.studio().used(), 1);
+        assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Writing);
+        // Second shutter press succeeds freely (no virtual film-roll advance lock).
+        assert!(sim.trigger_shutter_capture());
         // Remapped Playback opens Lab from LiveView, then acts as Back inside Lab!
         sim.press_button(PhysicalButton::Playback);
         assert_eq!(sim.view_model().active_screen, ActiveScreen::AnalogLab);

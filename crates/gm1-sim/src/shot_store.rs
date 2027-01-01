@@ -306,13 +306,14 @@ fn interrupted_primary_partial_brackets_and_reboot() {
         sim.last_capture.as_ref().unwrap().metadata
     );
     assert!(!saved.directory.join("look-1.png").exists());
-    assert_eq!(sim.ui.studio().used(), 1);
+    // Virtual film-roll locks are retired; used stays 0 and locked stays false.
+    assert_eq!(sim.ui.studio().used(), 0);
     assert!(sim.save_shot(&dir, 7).is_err());
     sim.reboot();
     for _ in 0..2 {
         sim.resume_shot(&saved.directory).unwrap();
-        assert!(sim.ui.studio().locked());
-        assert_eq!(sim.ui.studio().used(), 1);
+        assert!(!sim.ui.studio().locked());
+        assert_eq!(sim.ui.studio().used(), 0);
         assert_eq!(sim.shot_counter, before.2 + 1);
     }
     fs::rename(&saved.directory, dir.join(".pending-7")).unwrap();
@@ -330,7 +331,7 @@ fn interrupted_primary_partial_brackets_and_reboot() {
     fs::write(&receipt, original).unwrap();
     fs::write(saved.directory.join("primary.png"), b"truncated").unwrap();
     assert!(sim.resume_shot(&saved.directory).is_err());
-    assert_eq!(sim.ui.studio().used(), 1);
+    assert_eq!(sim.ui.studio().used(), 0);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -381,12 +382,10 @@ fn p2_partial_bracket_retry_keeps_primary_and_counters_across_reboot() {
     let used_before = sim.ui.studio().used();
     let shot_counter_before = sim.shot_counter;
     let lab_shot_before = sim.ui.active_slot().roll_shot;
-    assert_eq!(used_before, 1);
-    assert_eq!(
-        sim.view_model().capture_ui_state(),
-        CaptureUiState::AdvanceRequired { used: 1, limit: 6 }
-    );
-    assert!(!sim.ui.studio().review_allowed());
+    // Virtual film-roll locks are retired: shutter & review remain unblocked.
+    assert_eq!(used_before, 0);
+    assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Writing);
+    assert!(sim.ui.studio().review_allowed());
 
     // Retry ONLY the failed bracket: writes look-2.png without touching primary.png or any counters!
     let retried = sim.retry_failed_brackets(&mut saved).unwrap();
@@ -401,17 +400,14 @@ fn p2_partial_bracket_retry_keeps_primary_and_counters_across_reboot() {
     assert_eq!(sim.shot_counter, shot_counter_before);
     assert_eq!(sim.ui.active_slot().roll_shot, lab_shot_before);
 
-    // Reboot & resume verify counters, seed, advance lock, and delayed review survive intact
+    // Reboot & resume verify counters and seed survive intact without virtual roll locking
     sim.reboot();
     sim.resume_shot(&saved.directory).unwrap();
-    assert_eq!(sim.ui.studio().used(), 1);
+    assert_eq!(sim.ui.studio().used(), 0);
     assert_eq!(sim.shot_counter, shot_counter_before);
-    assert!(sim.ui.studio().locked());
-    assert!(!sim.ui.studio().review_allowed());
-    assert_eq!(
-        sim.view_model().capture_ui_state(),
-        CaptureUiState::AdvanceRequired { used: 1, limit: 6 }
-    );
+    assert!(!sim.ui.studio().locked());
+    assert!(sim.ui.studio().review_allowed());
+    assert_eq!(sim.view_model().capture_ui_state(), CaptureUiState::Ready);
 
     let _ = fs::remove_dir_all(&dir);
 }

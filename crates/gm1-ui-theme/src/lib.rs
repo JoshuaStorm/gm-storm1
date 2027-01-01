@@ -1271,9 +1271,6 @@ impl ThemeColors {
                         let _ = write!(val, "{} ON [SET:OPEN]", n);
                     }
                 }
-                LutEditorField::NeuralLook => {
-                    let _ = write!(val, "{}", vm.lut_params.neural_look.label());
-                }
                 LutEditorField::FocusPeaking => {
                     let _ = write!(val, "{}", vm.focus_peaking.label());
                 }
@@ -1579,7 +1576,7 @@ impl ThemeColors {
                         let _ = write!(val_buf, "{}", vm.ext.print_response.label());
                     }
                     184 => {
-                        let _ = write!(val_buf, "{}", vm.ext.lens_profile.label());
+                        let _ = write!(val_buf, "OFF");
                     }
                     185 => {
                         let s = match vm.ext.aspect_ratio {

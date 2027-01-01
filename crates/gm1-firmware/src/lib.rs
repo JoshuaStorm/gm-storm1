@@ -89,13 +89,11 @@ use gm1_lut::pipeline::{
     LutParams, RESIDUAL_SIZE, SHAPER_LEN,
 };
 use gm1_lut::{
-    adapt_cloned_neural_head, apply_date_stamp_yuyv, apply_glitch_rack_yuyv, apply_glitch_yuyv,
-    apply_grain_yuyv, apply_halation_yuyv, apply_light_leak_yuyv, apply_mode_b17_yuyv,
-    apply_neural_look_yuyv, apply_retro_dither_yuyv, downsample_33_to_17, extract_oklab_stats_yuyv,
-    generate_recipe_lut_33, load_custom_neural_model, parse_any_lut_into_33,
-    synthesize_color_clone_lut33_into, DateStampMode, FilmRecipe, GlitchConfig, GlitchMode,
-    GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode, LightLeakMode, Lut3DQ12,
-    LutEngineMode, NeuralLookMode, OklabStats, RetroDitherMode, StampDate, L1_LUT_ENTRIES,
+    apply_date_stamp_yuyv, apply_glitch_rack_yuyv, apply_glitch_yuyv, apply_grain_yuyv,
+    apply_halation_yuyv, apply_light_leak_yuyv, apply_mode_b17_yuyv, apply_retro_dither_yuyv,
+    downsample_33_to_17, generate_recipe_lut_33, parse_any_lut_into_33, DateStampMode, FilmRecipe,
+    GlitchConfig, GlitchMode, GrainAlgorithm, GrainConfig, GrainSize, GrainStrength, HalationMode,
+    LightLeakMode, Lut3DQ12, LutEngineMode, RetroDitherMode, StampDate, L1_LUT_ENTRIES,
     WORKING_LUT_ENTRIES, WORKING_LUT_SIZE,
 };
 use gm1_ui_core::{
@@ -267,9 +265,6 @@ struct FirmwareRuntime {
     /// Cooldown ticks (~150 ms) between idle scene-driven preview-tint updates to prevent flicker.
     #[cfg(target_os = "none")]
     stage6_tint_cooldown: u8,
-    /// Last observed Stage 5 `cnt_91` (`0x331F_ED28`) so Quick HUD shows a 1-line post-shot status toast.
-    #[cfg(target_os = "none")]
-    stage5_last_cnt91: u32,
     #[cfg(target_os = "none")]
     isp_recipe_cached_mask: u16,
 }
@@ -867,53 +862,30 @@ pub unsafe extern "C" fn gm1_apply_retro_dither_yuyv(
 /// and adapts the `Cloned` spatial neural head.
 ///
 /// # Safety
-/// `yuyv_ptr` must point to `len` readable bytes.
+/// Retired C-ABI slot 17 (previously `gm1_clone_look_from_yuyv`); kept as a no-op stub to
+/// preserve the fixed 46-word dispatch table ABI.
+///
+/// # Safety
+/// Unused pointer arguments are never dereferenced.
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".text.gm1_clone_look_from_yuyv")]
-pub unsafe extern "C" fn gm1_clone_look_from_yuyv(yuyv_ptr: *const u8, len: usize) -> u32 {
-    let Some(_lease) = RuntimeLease::acquire() else {
-        return BUSY;
-    };
-    if !valid_span(yuyv_ptr, len) || !len.is_multiple_of(4) || len < 16 {
-        return 1;
-    }
-    let buf = core::slice::from_raw_parts(yuyv_ptr, len);
-    clone_look(buf);
+pub unsafe extern "C" fn gm1_clone_look_from_yuyv(_yuyv_ptr: *const u8, _len: usize) -> u32 {
     0
 }
 
-unsafe fn clone_look(buf: &[u8]) {
-    let stats = extract_oklab_stats_yuyv(buf);
-    let rt = runtime_mut();
-    synthesize_color_clone_lut33_into(OklabStats::neutral_baseline(), stats, &mut rt.base_lut_33);
-    rebake_active_slot(rt, false);
-    adapt_cloned_neural_head(stats);
-    rt.ui.active_slot_mut().lut_name = gm1_ui_core::FixedName::new("CLONED_LOOK");
-    rt.ui.status_toast = gm1_ui_core::FixedName::new("LOOK CLONED");
-}
-
-/// Applies the isolated HDRnet `int8` spatial Neural Look in-place to a `YUYV` buffer.
+/// Retired C-ABI slot 18 (previously `gm1_apply_neural_look_yuyv`); kept as a no-op stub to
+/// preserve the fixed 46-word dispatch table ABI.
 ///
 /// # Safety
-/// `yuyv_ptr` must point to `width * height * 2` writable bytes.
+/// Unused pointer arguments are never dereferenced.
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".text.gm1_apply_neural_look_yuyv")]
 pub unsafe extern "C" fn gm1_apply_neural_look_yuyv(
-    yuyv_ptr: *mut u8,
-    width: usize,
-    height: usize,
-    mode_code: u32,
+    _yuyv_ptr: *mut u8,
+    _width: usize,
+    _height: usize,
+    _mode_code: u32,
 ) -> u32 {
-    let Some(_lease) = RuntimeLease::acquire() else {
-        return BUSY;
-    };
-    if !valid_frame(yuyv_ptr, width, height) || width < 4 || height < 4 {
-        return 1;
-    }
-    let len = width.saturating_mul(height).saturating_mul(2);
-    let buf = core::slice::from_raw_parts_mut(yuyv_ptr, len);
-    apply_neural_look_yuyv(buf, width, height, NeuralLookMode::from_u8(mode_code as u8));
-    Armv7CacheControl.clean_dcache_range(yuyv_ptr as *const u8, len);
     0
 }
 
@@ -1049,17 +1021,6 @@ unsafe fn process_frame(
             ext.diffusion_grade,
         );
         stages |= 1 << 16;
-    }
-
-    // 1c. Vintage lens optical character (pre-LUT, bypassed at Off)
-    if ext.lens_profile != gm1_lut::lens::LensProfile::Off {
-        gm1_lut::lens::apply_lens_profile_yuyv(
-            buf,
-            width,
-            height,
-            ext.lens_config(rt.ui.exposure.aperture_tenths),
-        );
-        stages |= 1 << 17;
     }
 
     // 2. Software 3D LUT is capture-only. Live preview always uses the hardware ISP
@@ -1321,18 +1282,8 @@ pub unsafe extern "C" fn gm1_load_lut_file_bytes(ptr: *const u8, len: usize, ext
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".text.gm1_load_neural_model_bytes")]
 pub unsafe extern "C" fn gm1_load_neural_model_bytes(ptr: *const u8, len: usize) -> u32 {
-    let Some(_lease) = RuntimeLease::acquire() else {
-        return BUSY;
-    };
-    if !valid_span(ptr, len) || len < 8 {
-        return 1;
-    }
-    let raw = core::slice::from_raw_parts(ptr, len);
-    if load_custom_neural_model(raw) {
-        0
-    } else {
-        1
-    }
+    let _ = (ptr, len);
+    1
 }
 
 /// Synchronizes live GM1 camera telemetry (AE exposure, lens focal length, focus distance, and RTC)
@@ -2276,7 +2227,6 @@ mod tests {
             slot.params.grain_strength = GrainStrength::Weak;
             slot.params.light_leak = LightLeakMode::LeftWarm;
             slot.params.date_stamp = DateStampMode::Quartz90s;
-            slot.params.neural_look = NeuralLookMode::GoldenHour;
             rt.ui.focus_peaking = FocusPeakingMode::Cyan;
         }
         let mut still_yuyv = vec![32u8; 64 * 48 * 2];

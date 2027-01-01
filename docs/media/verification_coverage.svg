@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 772" width="1140" height="772" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
-<rect width="1140" height="772" rx="12" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 992" width="1140" height="992" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="1140" height="992" rx="12" fill="#0d1117"/>
 <text x="24" y="34" fill="#f0f6fc" font-size="18" font-weight="700">GM-STORM1 3-Layer Verification &amp; Coverage History</text>
 <text x="24" y="54" fill="#8b949e" font-size="11.5">Auto-generated from notes/COVERAGE_LOG.json · 24 snapshots (2026-12-12 → 2026-12-30) · Layer 1 Host LLVM → Layer 2 Unicorn ARMv7-A → Layer 3 Formal Proof Coverage</text>
 <text x="1116" y="36" fill="#3fb950" font-size="12" font-weight="600" text-anchor="end">Latest `f49299b` · 35/37 asm! Lean-matched · 133 Lean thms</text>
@@ -478,4 +478,38 @@
 <line x1="874.0" y1="663.0" x2="886.0" y2="663.0" stroke="#f0883e" stroke-width="2" stroke-dasharray="3,2"/>
 <text x="890.0" y="666.0" fill="#c9d1d9" font-size="10.2">Anneal MIR / no_std fn %</text>
 <text x="1102.0" y="666.0" fill="#f0883e" font-size="10.2" font-weight="600" text-anchor="end">5.7% (-3.1%)</text>
+<rect x="24.0" y="756.0" width="1092.0" height="204.0" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+<text x="38.0" y="778.0" fill="#f0f6fc" font-size="13" font-weight="600">Layer 4: Hardware Co-Sim Subsystem Coverage (AM33-2 + Unicorn ARMv7-A)</text>
+<text x="1102.0" y="778.0" fill="#3fb950" font-size="11.5" font-weight="600" text-anchor="end">Overall 26/29 (89.7%)</text>
+<text x="38.0" y="807.0" fill="#c9d1d9" font-size="11.5">GPIO &amp; Buttons</text>
+<rect x="186.0" y="797.0" width="335.0" height="12" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.8"/>
+<rect x="186.0" y="797.0" width="335.0" height="12" rx="4" fill="#3fb950"/>
+<text x="529.0" y="807.0" fill="#8b949e" font-size="11">4/4 (100%)</text>
+<text x="577.0" y="807.0" fill="#c9d1d9" font-size="11.5">AVIO OSD &amp; Histogram</text>
+<rect x="725.0" y="797.0" width="335.0" height="12" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.8"/>
+<rect x="725.0" y="797.0" width="335.0" height="12" rx="4" fill="#58a6ff"/>
+<text x="1068.0" y="807.0" fill="#8b949e" font-size="11">5/5 (100%)</text>
+<text x="38.0" y="845.0" fill="#c9d1d9" font-size="11.5">P/A/S/M Exposure &amp; Level</text>
+<rect x="186.0" y="835.0" width="335.0" height="12" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.8"/>
+<rect x="186.0" y="835.0" width="335.0" height="12" rx="4" fill="#d2a8ff"/>
+<text x="529.0" y="845.0" fill="#8b949e" font-size="11">5/5 (100%)</text>
+<text x="577.0" y="845.0" fill="#c9d1d9" font-size="11.5">Stage 5 Still Matrix</text>
+<rect x="725.0" y="835.0" width="335.0" height="12" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.8"/>
+<rect x="725.0" y="835.0" width="335.0" height="12" rx="4" fill="#f0883e"/>
+<text x="1068.0" y="845.0" fill="#8b949e" font-size="11">4/4 (100%)</text>
+<text x="38.0" y="883.0" fill="#c9d1d9" font-size="11.5">Cache &amp; Memprot Firewall</text>
+<rect x="186.0" y="873.0" width="335.0" height="12" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.8"/>
+<rect x="186.0" y="873.0" width="335.0" height="12" rx="4" fill="#ff7b72"/>
+<text x="529.0" y="883.0" fill="#8b949e" font-size="11">3/3 (100%)</text>
+<text x="577.0" y="883.0" fill="#c9d1d9" font-size="11.5">SD Config &amp; ISP LUTs</text>
+<rect x="725.0" y="873.0" width="335.0" height="12" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.8"/>
+<rect x="725.0" y="873.0" width="335.0" height="12" rx="4" fill="#39c5cf"/>
+<text x="1068.0" y="883.0" fill="#8b949e" font-size="11">4/4 (100%)</text>
+<text x="38.0" y="921.0" fill="#c9d1d9" font-size="11.5">AF Focus Box &amp; Touch</text>
+<rect x="186.0" y="911.0" width="335.0" height="12" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.8"/>
+<text x="529.0" y="921.0" fill="#8b949e" font-size="11">0/2 (0%)</text>
+<text x="577.0" y="921.0" fill="#c9d1d9" font-size="11.5">Video / Movie Pipeline</text>
+<rect x="725.0" y="911.0" width="335.0" height="12" rx="4" fill="#21262d" stroke="#30363d" stroke-width="0.8"/>
+<rect x="725.0" y="911.0" width="167.5" height="12" rx="4" fill="#a371f7"/>
+<text x="1068.0" y="921.0" fill="#8b949e" font-size="11">1/2 (50%)</text>
 </svg>

@@ -69,7 +69,6 @@ unsafe fn stage5_apply_nv16_pipeline(
     let ext = *rt.ui.ext();
     let any_fx = params.halation != HalationMode::Off
         || ext.diffusion_grade != gm1_lut::diffusion::DiffusionGrade::Off
-        || ext.lens_profile != gm1_lut::lens::LensProfile::Off
         || ext.grain_texture_strength != GrainStrength::Off
         || params.grain_strength != GrainStrength::Off
         || params.light_leak != LightLeakMode::Off
@@ -113,18 +112,6 @@ unsafe fn stage5_apply_nv16_pipeline(
             ext.diffusion_grade,
         );
         stages |= 1 << 16;
-    }
-    if ext.lens_profile != gm1_lut::lens::LensProfile::Off {
-        gm1_lut::lens::apply_lens_profile_nv16(
-            &mut y,
-            &mut uv,
-            y_stride,
-            uv_stride,
-            width,
-            height,
-            ext.lens_config(rt.ui.exposure.aperture_tenths),
-        );
-        stages |= 1 << 17;
     }
     if ext.grain_texture_strength != GrainStrength::Off {
         let cfg = ext.grain_texture_config_with_dev(

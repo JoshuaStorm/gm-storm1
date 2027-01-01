@@ -814,13 +814,8 @@ impl UiController {
                     }
                 }
                 184 => {
-                    if action == Confirm {
-                        ext.lens_profile = gm1_lut::lens::LensProfile::Off;
-                    } else {
-                        let len = gm1_lut::lens::LensProfile::ALL.len() as i32;
-                        let next = (ext.lens_profile as i32 + d).rem_euclid(len) as u8;
-                        ext.lens_profile = gm1_lut::lens::LensProfile::from_u8(next);
-                    }
+                    // Lens emulation retired; keep Off for backward-compatible sector layout.
+                    ext.lens_profile = gm1_lut::lens::LensProfile::Off;
                 }
                 185 => {
                     if action == Confirm {
@@ -905,23 +900,15 @@ impl UiController {
         let Some(i) = Studio::setting_index(cur) else {
             return UiSideEffect::None;
         };
-        if action == Confirm || matches!(action, TouchAt { .. }) {
-            match i {
-                158 => {
-                    self.studio_mut().randomize();
-                    return UiSideEffect::LutParamsChanged;
-                }
-                163 => {
-                    self.studio_mut().set_advance_lock(false);
-                    return UiSideEffect::None;
-                }
-                164 => {
-                    self.studio_mut().new_roll();
-                    self.active_slot_mut().roll_shot = 0;
-                    return UiSideEffect::None;
-                }
-                _ => {}
-            }
+        if (160..=165).contains(&i) {
+            // Virtual film-roll shooting controls (Roll limit, Manual advance, Delay review,
+            // Advance, New roll, Contact sheet) are retired; keep stored value at 0.
+            self.studio_mut().0[i] = 0;
+            return UiSideEffect::None;
+        }
+        if (action == Confirm || matches!(action, TouchAt { .. })) && i == 158 {
+            self.studio_mut().randomize();
+            return UiSideEffect::LutParamsChanged;
         }
         let v = &mut self.studio_mut().0[i];
         *v = if action == Confirm {

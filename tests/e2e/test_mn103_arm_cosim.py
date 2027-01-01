@@ -2361,6 +2361,138 @@ class TestMn103ArmCosim(unittest.TestCase):
             )
             self.assertEqual(res["stop"], expected, f"shell_active={shell_active}: {res}")
 
+    def test_hw_profiles_stage5_all_6_capture_modes_cosim(self) -> None:
+        """Replays ALL 6 silicon-captured Stage 5 geometries from `tools/cosim/hw_profiles.py`
+        (4:3 Fine full-res, 4:3 screennail, RAW+Fine 1920x1440, 16:9, 1:1 stride=1088, ESHTR)
+        through real AM33-2 `0x4083_0C00` + Unicorn ARMv7-A `grade_still_nv16`."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+        import hw_profiles  # type: ignore
+
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            # Enable Strong Grain + GlitchRack + Date Stamp on Slot 0
+            save_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 22 * 4, 4))[0]
+            load_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 21 * 4, 4))[0]
+            cfg_addr = 0x331FEA00
+            self.assertEqual(mach.call_arm(save_cfg, cfg_addr, 512), 512)
+            cfg = bytearray(mach.mu.mem_read(cfg_addr, 512))
+            p0 = 16 + 2 + 24
+            cfg[p0 + 12] = 1
+            cfg[p0 + 13] = 2
+            struct.pack_into("<H", cfg, p0 + 15, 0x0001)
+            cfg[p0 + 33] = 1
+            struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+            mach.mu.mem_write(cfg_addr, bytes(cfg))
+            self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+
+            for prof in hw_profiles.STAGE5_CAPTURE_PROFILES:
+                res = mach.capture_still_stage5(
+                    src_y_mn103=prof.src_y_mn103,
+                    y_stride=prof.y_stride,
+                    width=prof.width,
+                    height=prof.cosim_height,
+                    fmt=prof.fmt,
+                )
+                self.assertEqual(res["arm_status"], 0, f"{prof.name}: {res}")
+                self.assertEqual(res["done_magic"], "0x53545231", f"{prof.name}: missing STR1")
+                self.assertEqual(res["phase3_stop"], "reached_jpeg_dma", f"{prof.name}: phase3")
+                self.assertGreater(res["changed_bytes"], 20_000, f"{prof.name}: no pixels graded")
+                self.assertEqual(res["memprot_violations"], [], f"{prof.name}: memprot")
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim(self) -> None:
+        """Validates silicon-captured P/A/S/M mode globals, AVIO 0x9C01_6EAC histogram/video bits,
+        Constant Preview auto-enable exclusively in M mode (0x12), and Playback yield."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import hw_profiles  # type: ignore
+
+        # 1. Verify AVIO MMIO histogram (bit 29) and video (bit 26) contract from Service-USB captures
+        self.assertNotEqual(
+            hw_profiles.AVIO_MMIO_PROFILES["mode_p_histo_on"][hw_profiles.AVIO_REG_PLANE_MASK]
+            & hw_profiles.AVIO_HISTO_ENABLE_BIT,
+            0,
+        )
+        self.assertEqual(
+            hw_profiles.AVIO_MMIO_PROFILES["mode_p_histo_off"][hw_profiles.AVIO_REG_PLANE_MASK]
+            & hw_profiles.AVIO_HISTO_ENABLE_BIT,
+            0,
+        )
+        self.assertNotEqual(
+            hw_profiles.AVIO_MMIO_PROFILES["mode_video"][hw_profiles.AVIO_REG_PLANE_MASK]
+            & hw_profiles.AVIO_VIDEO_ENABLE_BIT,
+            0,
+        )
+
+        # 2. Run real AM33-2 Entry 3 (0x40212957) across all 4 P/A/S/M profiles:
+        #    Constant Preview (0x7010156C) must auto-enable ONLY in M mode (0x12), never P/A/S!
+        btn_struct = 0x700F3000
+        for name in ("P_histo_off", "A", "S", "M"):
+            prof = hw_profiles.SHOOTING_MODE_PROFILES[name]
+            res, d = run_am33_scenario(
+                self.prog_path,
+                self.prog2_path,
+                {
+                    REG_A0: btn_struct,
+                    REG_SP: 0x700F0000,
+                    REG_PC: mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+                },
+                {mn103_bridge.MN103_LIVE_KEYS_TARGET: "live_pass"},
+                mem_writes={
+                    btn_struct: struct.pack("<II", 0, 0),
+                    mn103_bridge.MN103_STAGE6_INPUT_MBOX: struct.pack("<I", 2),
+                    0x70101224: bytes([prof.mode_byte]),
+                    0x7010156C: bytes([0]),
+                    0x700FC960: bytes([0]),
+                },
+                dumps={"cp": (0x7010156C, 1), "apply": (0x700FC960, 1)},
+            )
+            self.assertEqual(res["stop"], "live_pass", f"{name}: {res}")
+            expected_cp = 1 if prof.mode_byte == 0x12 else 0
+            self.assertEqual(d["cp"][0], expected_cp, f"{name}: Constant Preview mismatch")
+            self.assertEqual(d["apply"][0], expected_cp, f"{name}: Constant Preview apply flag")
+
+    def test_capture_hw_snapshot_decoders_and_diff(self) -> None:
+        """Unit-tests `tools/cosim/capture_hw_snapshot.py` decoders & word diff on synthetic fixtures."""
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import capture_hw_snapshot as chs  # type: ignore
+
+        mbox = bytearray(0x500)
+        struct.pack_into("<II", mbox, 0x040, 0x4F534431, 0)
+        struct.pack_into("<I", mbox, 0x0C0, 2)
+        struct.pack_into("<8I", mbox, 0x100, 0, 0x93800000, 1472, 1440, 1080, 1, 1, 0x53545231)
+        struct.pack_into("<2I", mbox, 0x400, 0, 0x53545231)
+        dec = chs.decode_storm1_mbox(bytes(mbox))
+        self.assertEqual(dec["still_desc_0xB31FED00"]["src_y"], "0x93800000")
+        self.assertEqual(dec["still_desc_0xB31FED00"]["done_magic"], "0x53545231")
+
+        mp = bytearray(0x400)
+        struct.pack_into("<H", mp, 0, 0x0100)
+        struct.pack_into("<H", mp, 28 * 2, 0x0012)
+        struct.pack_into("<H", mp, 0x200, 7)
+        dec_mp = chs.decode_memprot_table(bytes(mp))
+        self.assertEqual(dec_mp["bank_sel_0x200"], 7)
+        self.assertEqual(dec_mp["locked_pages_bit8"], [0])
+
+        with tempfile.TemporaryDirectory(prefix="gm1-snap-test-") as td:
+            da, db = Path(td) / "a", Path(td) / "b"
+            da.mkdir()
+            db.mkdir()
+            manifest = {"regions": [{"name": "mmio_avio_9c016c00", "addr": "0x9c016c00", "ok": True}]}
+            (da / "manifest.json").write_text(json.dumps(manifest))
+            (db / "manifest.json").write_text(json.dumps(manifest))
+            ba, bb = bytearray(0x400), bytearray(0x400)
+            struct.pack_into("<I", ba, 0x2AC, 0x23930000)
+            struct.pack_into("<I", bb, 0x2AC, 0x03930000)
+            (da / "mmio_avio_9c016c00.bin").write_bytes(ba)
+            (db / "mmio_avio_9c016c00.bin").write_bytes(bb)
+            diffs = chs.diff_snapshots(da, db)
+            self.assertEqual(diffs["mmio_avio_9c016c00"][0]["addr"], "0x9c016eac")
+            self.assertEqual(diffs["mmio_avio_9c016c00"][0]["before"], "0x23930000")
+            self.assertEqual(diffs["mmio_avio_9c016c00"][0]["after"], "0x03930000")
+
 
 if __name__ == "__main__":
     unittest.main()

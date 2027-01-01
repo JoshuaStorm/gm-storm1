@@ -152,7 +152,7 @@ impl Lab {
                 "MOSH",
                 "DOUBLE",
             ],
-            52 => &["OFF", "24 SHOTS", "36 SHOTS"],
+            52 => &["OFF"],
             _ => &[],
         }
     }

@@ -22,6 +22,171 @@ DEFAULT_COV_MD = ROOT / "docs" / "VERIFICATION_COVERAGE.md"
 DEFAULT_LOG = ROOT / "notes" / "COVERAGE_LOG.json"
 DEFAULT_OUT = ROOT / "docs" / "media" / "verification_coverage.svg"
 
+DEFAULT_COSIM_TEST = ROOT / "tests" / "e2e" / "test_mn103_arm_cosim.py"
+
+# Layer 4: Per-subsystem DMC-GM1 Hardware Co-Sim Coverage targets.
+# Each tuple: (subsystem_label, color, target_test_count, matching_test_prefixes)
+COSIM_SUBSYSTEMS: list[tuple[str, str, int, tuple[str, ...]]] = [
+    (
+        "GPIO & Buttons",
+        "#3fb950",
+        4,
+        (
+            "test_stage6_input_hook_real_am33_cpu",
+            "test_full_gm1_dual_cpu_machine_all_buttons_cfg_and_stock_fallback",
+            "test_qmenu_hold_repeat_and_close_release_never_leak_or_double_toggle",
+            "test_live_hud_disp_cycle_stock_yield_and_dial_passthrough",
+        ),
+    ),
+    (
+        "AVIO OSD & Histogram",
+        "#58a6ff",
+        5,
+        (
+            "test_stage6_osd_draw_swap_flip_suppression_real_am33_cpu",
+            "test_double_buffered_osd_flip_release_and_debounced_bake_cosim",
+            "test_osd_swap_skip_bypasses_layer1_histogram",
+            "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
+            "test_p3_startup_splash_gate_and_instant_dismiss_cosim",
+        ),
+    ),
+    (
+        "P/A/S/M Exposure & Level",
+        "#d2a8ff",
+        5,
+        (
+            "test_stage6_hud_real_panasonic_exposure_setters_am33",
+            "test_stage6_hud_full_dual_cpu_pasm_exposure_edit_loop_cosim",
+            "test_m_mode_constant_preview_default_on_am33",
+            "test_stage6_m_mode_real_0x700fc718_exposure_preview_tint_cosim",
+            "test_stage6_hud_real_electronic_level_sensor_cosim",
+        ),
+    ),
+    (
+        "Stage 5 Still Matrix",
+        "#f0883e",
+        4,
+        (
+            "test_stage5_mn103_to_arm_nv16_format_u16_and_l2_isolation_am33",
+            "test_stage5_end_to_end_am33_to_arm_still_grading_cosim",
+            "test_hw_profiles_stage5_all_6_capture_modes_cosim",
+            "test_stage5_armv7_perf_budget_y_plane_fx",
+        ),
+    ),
+    (
+        "Cache & Memprot Firewall",
+        "#ff7b72",
+        3,
+        (
+            "test_post_l2_dcimvac_ordering_and_shutter_passthrough_while_open",
+            "test_stage5_uniphier_memprot_firewall_blocks_without_unlock_and_passes_with_am33_hook",
+            "test_zero_visual_snow_idle_and_a8i8_clut_palette_guard_cosim",
+        ),
+    ),
+    (
+        "SD Config & ISP LUTs",
+        "#39c5cf",
+        4,
+        (
+            "test_stage4b_save_request_opens_cfg_wb_am33",
+            "test_stage6_ui_save_publishes_storm1_cfg_and_save_request_cosim",
+            "test_storm1_cfg_reload_preserves_osd1_and_flip_self_heals",
+            "test_p6_p7_all_6_styles_fx_glitch_editor_and_fuzz_playback_escape_cosim",
+        ),
+    ),
+    (
+        "AF Focus Box & Touch",
+        "#e3b341",
+        2,
+        (
+            "test_hw_profiles_af_focus_box_cosim",
+            "test_hw_profiles_capacitive_touch_cosim",
+        ),
+    ),
+    (
+        "Video / Movie Pipeline",
+        "#a371f7",
+        2,
+        (
+            "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
+            "test_hw_profiles_video_recording_cosim",
+        ),
+    ),
+]
+
+
+def compute_cosim_subsystem_coverage(cosim_test_path: Path = DEFAULT_COSIM_TEST) -> list[dict]:
+    """Scan `tests/e2e/test_mn103_arm_cosim.py` to compute live per-subsystem co-sim coverage."""
+    found: set[str] = set()
+    if cosim_test_path.is_file():
+        src = cosim_test_path.read_text(encoding="utf-8")
+        found = set(re.findall(r"^\s*def\s+(test_[a-zA-Z0-9_]+)\s*\(", src, re.M))
+    rows: list[dict] = []
+    for label, color, target, members in COSIM_SUBSYSTEMS:
+        covered = sum(1 for m in members if m in found)
+        pct = round(min(100.0, covered * 100.0 / max(1, target)), 1)
+        rows.append(
+            {
+                "name": label,
+                "color": color,
+                "covered": covered,
+                "target": target,
+                "pct": pct,
+            }
+        )
+    return rows
+
+
+def _render_cosim_subsystem_panel(
+    *,
+    x0: float,
+    y0: float,
+    w: float,
+    h: float,
+    subsystems: list[dict],
+) -> list[str]:
+    total_cov = sum(s["covered"] for s in subsystems)
+    total_tgt = sum(s["target"] for s in subsystems)
+    overall = round(total_cov * 100.0 / max(1, total_tgt), 1)
+    out = [
+        f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{w:.1f}" height="{h:.1f}" rx="8" '
+        f'fill="#161b22" stroke="#30363d" stroke-width="1"/>',
+        f'<text x="{x0 + 14:.1f}" y="{y0 + 22:.1f}" fill="#f0f6fc" font-size="13" font-weight="600">'
+        f'Layer 4: Hardware Co-Sim Subsystem Coverage (AM33-2 + Unicorn ARMv7-A)</text>',
+        f'<text x="{x0 + w - 14:.1f}" y="{y0 + 22:.1f}" fill="#3fb950" font-size="11.5" font-weight="600" '
+        f'text-anchor="end">Overall {total_cov}/{total_tgt} ({overall:.1f}%)</text>',
+    ]
+    cols = 2
+    col_w = (w - 42.0) / cols
+    row_h = 38.0
+    for idx, sub in enumerate(subsystems):
+        col = idx % cols
+        row = idx // cols
+        bx = x0 + 14.0 + col * (col_w + 14.0)
+        by = y0 + 38.0 + row * row_h
+        bar_w = col_w - 190.0
+        fill_w = bar_w * (sub["pct"] / 100.0)
+        out.append(
+            f'<text x="{bx:.1f}" y="{by + 13:.1f}" fill="#c9d1d9" font-size="11.5">'
+            f'{html.escape(sub["name"])}</text>'
+        )
+        bar_x = bx + 148.0
+        out.append(
+            f'<rect x="{bar_x:.1f}" y="{by + 3:.1f}" width="{bar_w:.1f}" height="12" rx="4" '
+            f'fill="#21262d" stroke="#30363d" stroke-width="0.8"/>'
+        )
+        if fill_w > 0:
+            out.append(
+                f'<rect x="{bar_x:.1f}" y="{by + 3:.1f}" width="{fill_w:.1f}" height="12" rx="4" '
+                f'fill="{sub["color"]}"/>'
+            )
+        out.append(
+            f'<text x="{bar_x + bar_w + 8:.1f}" y="{by + 13:.1f}" fill="#8b949e" font-size="11">'
+            f'{sub["covered"]}/{sub["target"]} ({sub["pct"]:.0f}%)</text>'
+        )
+    return out
+
+
 HOOK_GROUPS: list[tuple[str, str, tuple[str, ...]]] = [
     (
         "FX & Grain Hooks",
@@ -354,13 +519,16 @@ def render_svg(records: list[dict]) -> str:
     if not records:
         raise ValueError("No coverage snapshots found in COVERAGE_LOG.json")
 
-    w, h = 1140.0, 772.0
+    subsystems = compute_cosim_subsystem_coverage()
+    w, h = 1140.0, 992.0
     pw, ph = 1092.0, 214.0
+    p4h = 204.0
     gap = 14.0
     x0 = 24.0
     y1 = 72.0
     y2 = y1 + ph + gap
     y3 = y2 + ph + gap
+    y4 = y3 + ph + gap
 
     start_date = records[0]["timestamp"][:10]
     end_date = records[-1]["timestamp"][:10]
@@ -473,6 +641,17 @@ def render_svg(records: list[dict]) -> str:
                     True,
                 ),
             ],
+        )
+    )
+
+    # Layer 4: Per-Subsystem Hardware Co-Sim Coverage Tracker
+    parts.extend(
+        _render_cosim_subsystem_panel(
+            x0=x0,
+            y0=y4,
+            w=pw,
+            h=p4h,
+            subsystems=subsystems,
         )
     )
 

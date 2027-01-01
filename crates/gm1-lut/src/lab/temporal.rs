@@ -96,12 +96,9 @@ impl History {
     }
 }
 impl Lab {
+    /// Virtual film-roll counter is retired; always returns 0.
     pub fn roll_length(self) -> u16 {
-        match self.get(52) {
-            1 => 24,
-            2 => 36,
-            _ => 0,
-        }
+        0
     }
     pub(super) fn transport(self, row: &mut [[u8; 3]], y: usize, h: usize, frame: Frame) {
         let v = |i| self.get(i) as i32;
@@ -187,32 +184,10 @@ fn history_requires_previous_frame_and_resets_across_slots() {
 
 #[test]
 fn repeatable_roll_changes_at_boundary() {
-    for (setting, len) in [(1, 24), (2, 36)] {
+    // Virtual film-roll counter is retired; roll_length() is always 0.
+    for setting in [0, 1, 2] {
         let mut lab = Lab::default();
         lab.set(52, setting);
-        assert_eq!(lab.roll_length(), len);
-        let render = |shot, seed| {
-            let mut data = [128; 64 * 32 * 3];
-            lab.process(
-                &mut data,
-                (64, 32),
-                false,
-                Frame {
-                    seed,
-                    slot: 0,
-                    shot,
-                },
-                None,
-            );
-            data
-        };
-        assert!(render(0, 0) == render(0, 99));
-        assert!(render(0, 0) != render(1, 0));
-        let cast = |shot| {
-            let img = render(shot, 0);
-            img[0] as i32 - img[2] as i32
-        };
-        assert_eq!(cast(0), cast(len - 1));
-        assert_ne!(cast(0), cast(len));
+        assert_eq!(lab.roll_length(), 0);
     }
 }

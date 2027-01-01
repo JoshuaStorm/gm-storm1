@@ -171,9 +171,6 @@ pub unsafe extern "C" fn gm1_live_frame(desc: *const LiveFrame) -> u32 {
     if state & 1 != 0 {
         return state;
     }
-    if (state >> 8) & 255 == 5 {
-        clone_look(core::slice::from_raw_parts(f.data, f.bytes));
-    }
     tick_live_view();
     update_histogram_yuyv(f.data, f.width, f.height);
     // The CPU owns the whole back buffer through all three drawing passes.

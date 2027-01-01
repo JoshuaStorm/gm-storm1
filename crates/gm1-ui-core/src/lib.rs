@@ -279,7 +279,6 @@ pub enum LutEditorField {
     LightLeak,
     DateStamp,
     GlitchRack,
-    NeuralLook,
     FocusPeaking,
     ZoneFocus,
     LensFocalMm,
@@ -304,7 +303,7 @@ impl LutEditorField {
         Self::SaveCustomSlot,
     ];
 
-    pub const FX_TAB: [LutEditorField; 13] = [
+    pub const FX_TAB: [LutEditorField; 12] = [
         Self::GrainAlgo,
         Self::GrainStrength,
         Self::GrainSize,
@@ -312,7 +311,6 @@ impl LutEditorField {
         Self::LightLeak,
         Self::DateStamp,
         Self::GlitchRack,
-        Self::NeuralLook,
         Self::FocusPeaking,
         Self::ZoneFocus,
         Self::LensFocalMm,
@@ -320,7 +318,7 @@ impl LutEditorField {
         Self::UiPalette,
     ];
 
-    pub const ALL: [LutEditorField; 26] = [
+    pub const ALL: [LutEditorField; 25] = [
         Self::BaseLut,
         Self::Opacity,
         Self::Contrast,
@@ -341,7 +339,6 @@ impl LutEditorField {
         Self::LightLeak,
         Self::DateStamp,
         Self::GlitchRack,
-        Self::NeuralLook,
         Self::FocusPeaking,
         Self::ZoneFocus,
         Self::LensFocalMm,
@@ -394,7 +391,6 @@ impl LutEditorField {
             Self::LightLeak => "LIGHT LEAK",
             Self::DateStamp => "DATE STAMP",
             Self::GlitchRack => "GLITCH RACK",
-            Self::NeuralLook => "NEURAL LOOK",
             Self::FocusPeaking => "FOCUS PEAK",
             Self::ZoneFocus => "HYPERFOCAL",
             Self::LensFocalMm => "LENS FOCAL",
@@ -1921,11 +1917,6 @@ impl UiController {
             self.push_screen(ActiveScreen::GlitchRackScreen);
             return UiSideEffect::None;
         }
-        if field == LutEditorField::NeuralLook {
-            let p = &mut self.active_slot_mut().params;
-            p.neural_look = p.neural_look.cycle(1);
-            return UiSideEffect::LutParamsChanged;
-        }
         if field == LutEditorField::SaveCustomSlot {
             let slot = self.config.active_slot;
             self.mark_save_result(slot, true);
@@ -2112,10 +2103,6 @@ impl UiController {
             LutEditorField::GlitchRack => {
                 self.push_screen(ActiveScreen::GlitchRackScreen);
                 return UiSideEffect::None;
-            }
-            LutEditorField::NeuralLook => {
-                let p = &mut self.active_slot_mut().params;
-                p.neural_look = p.neural_look.cycle(delta);
             }
         }
         self.mark_active_slot_dirty();
