@@ -12,6 +12,72 @@ all `#![no_std]` firmware crates.
 - **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** 28 `.fpu neon` `asm!` blocks audited (0 ABI violations)
 - **Miri in CI** covers UI core and selected LUT tests.
 
+- **Unicorn ARMv7-A Bare-Metal Reachability:** 43772/61735 `gm1_*` instructions (70.9%), 166/196 `gm1_*` functions executed
+
+## Layer 1 — Host LLVM source coverage
+
+| Crate | Lines | Regions | Functions |
+|---|---:|---:|---:|
+| `gm1-firmware` | 2663/3560 (**74.8%**) | 3904/5050 (**77.3%**) | 145/179 (81.0%) |
+| `gm1-hal` | 8/8 (**100.0%**) | 5/5 (**100.0%**) | 1/1 (100.0%) |
+| `gm1-lut` | 14687/15729 (**93.4%**) | 23535/25019 (**94.1%**) | 835/869 (96.1%) |
+| `gm1-sim` | 6786/10572 (**64.2%**) | 8612/13060 (**65.9%**) | 302/583 (51.8%) |
+| `gm1-ui-core` | 2820/3094 (**91.1%**) | 3864/4170 (**92.7%**) | 218/227 (96.0%) |
+| `gm1-ui-theme` | 2291/2609 (**87.8%**) | 3408/4041 (**84.3%**) | 63/71 (88.7%) |
+
+## Layer 2 — Unicorn ARMv7-A Bare-Metal Reachability (`gm1-payload`)
+
+- Disassembled instructions in reached ARM blocks: **61140/91520 (66.8%)**
+- `gm1_*` instructions in reached ARM blocks: **43772/61735 (70.9%)**
+
+| Exported C-ABI Entry | Executed / Total Insns | Reachability |
+|---|---:|---:|
+| `gm1_apply_date_stamp_yuyv` | 63/66 | **95.5%** |
+| `gm1_apply_glitch_rack_yuyv` | 68/71 | **95.8%** |
+| `gm1_apply_grain_yuyv` | 71/74 | **95.9%** |
+| `gm1_apply_halation_yuyv` | 60/63 | **95.2%** |
+| `gm1_apply_light_leak_yuyv` | 56/59 | **94.9%** |
+| `gm1_apply_mode_b17_yuyv` | 37/40 | **92.5%** |
+| `gm1_apply_neural_look_yuyv` | 53/56 | **94.6%** |
+| `gm1_apply_retro_dither_yuyv` | 55/58 | **94.8%** |
+| `gm1_audio_level` | 23/26 | **88.5%** |
+| `gm1_benchmark_slider_rebake` | 59/62 | **95.2%** |
+| `gm1_bracket` | 266/270 | **98.5%** |
+| `gm1_capture_frame` | 6/6 | **100.0%** |
+| `gm1_capture_to_sink` | 11/11 | **100.0%** |
+| `gm1_clean_dcache_range` | 4/4 | **100.0%** |
+| `gm1_clone_look_from_yuyv` | 31/34 | **91.2%** |
+| `gm1_cold_start` | 98/98 | **100.0%** |
+| `gm1_config_io` | 70/76 | **92.1%** |
+| `gm1_hook_pre_jpeg_yuv` | 30/35 | **85.7%** |
+| `gm1_hook_touch_hitbox` | 38/40 | **95.0%** |
+| `gm1_ipc_dispatch` | 103/677 | **15.2%** |
+| `gm1_ipc_native_callback` | 44/46 | **95.7%** |
+| `gm1_live_frame` | 945/1410 | **67.0%** |
+| `gm1_load_config_bytes` | 16/19 | **84.2%** |
+| `gm1_load_lut_file_bytes` | 2577/2938 | **87.7%** |
+| `gm1_load_neural_model_bytes` | 554/560 | **98.9%** |
+| `gm1_on_input_event` | 16/19 | **84.2%** |
+| `gm1_preview_frame` | 6/6 | **100.0%** |
+| `gm1_process_still_frame_yuyv` | 19/22 | **86.4%** |
+| `gm1_process_yuv_capture` | 16/19 | **84.2%** |
+| `gm1_render_focus_peaking_osd` | 19/22 | **86.4%** |
+| `gm1_render_osd_frame` | 17/20 | **85.0%** |
+| `gm1_restore_slot` | 187/201 | **93.0%** |
+| `gm1_save_config_bytes` | 16/19 | **84.2%** |
+| `gm1_save_slot` | 358/370 | **96.8%** |
+| `gm1_shot_metadata` | 44/47 | **93.6%** |
+| `gm1_slider_preview_10` | 141/144 | **97.9%** |
+| `gm1_snap_position` | 49/52 | **94.2%** |
+| `gm1_storm1_entry` | 17/20 | **85.0%** |
+| `gm1_sync_camera_telemetry` | 16/19 | **84.2%** |
+| `gm1_sync_hud_sensors` | 16/19 | **84.2%** |
+| `gm1_tick_live_view` | 16/19 | **84.2%** |
+| `gm1_tools_io` | 101/321 | **31.5%** |
+| `gm1_update_histogram_yuyv` | 16/19 | **84.2%** |
+| `gm1_upload_identity_isp_lut` | 32/35 | **91.4%** |
+| `gm1_video_hook` | 145/170 | **85.3%** |
+
 ## Layer 3 — `#![no_std]` Formal Verification & `unsafe`/`asm!` Audit
 
 | Crate | `fn` | `unsafe fn` | `unsafe {}` | `asm!` | Anneal v1 | Anneal v2 |

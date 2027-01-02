@@ -70,9 +70,13 @@ def review_context(group, revision):
         return (
             "Last logged estimates (perf_bench.py):\n" + "\n".join(values) + "\n" + code
         )
-    snapshot = json.loads(read(revision, "notes/COVERAGE_LOG.json"))[-1]
+    snapshots = json.loads(read(revision, "notes/COVERAGE_LOG.json"))
+    snapshot = snapshots[-1]
     if group == "host-coverage":
-        values = snapshot["layer1_crates"]
+        values = next(
+            (s["layer1_crates"] for s in reversed(snapshots) if s.get("layer1_crates")),
+            {},
+        )
         crate = min(values, key=values.get)
         file = "harness" if crate == "gm1-sim" else "lib"
         code = source(f"crates/{crate}/src/{file}.rs")
