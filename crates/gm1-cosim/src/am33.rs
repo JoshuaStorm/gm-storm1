@@ -62,6 +62,7 @@ fn parse_json_u32(v: &serde_json::Value) -> u32 {
 #[derive(Debug, Clone)]
 pub struct Am33StepSpec {
     pub extra_maps: Vec<(u32, u32)>,
+    pub extra_loads: Vec<(u32, PathBuf)>,
     pub mem_writes: BTreeMap<u32, Vec<u8>>,
     pub regs: BTreeMap<usize, u32>,
     pub stops: BTreeMap<u32, String>,
@@ -73,6 +74,7 @@ impl Default for Am33StepSpec {
     fn default() -> Self {
         Self {
             extra_maps: Vec::new(),
+            extra_loads: Vec::new(),
             mem_writes: BTreeMap::new(),
             regs: BTreeMap::new(),
             stops: BTreeMap::new(),
@@ -108,11 +110,20 @@ impl Am33Runner {
     }
 
     pub fn run(&self, spec: &Am33StepSpec) -> Result<Am33StepResult, String> {
-        self.run_with_prog2(&self.prog2_path, spec)
+        self.run_with_roms(&self.prog_path, &self.prog2_path, spec)
     }
 
     pub fn run_with_prog2(
         &self,
+        prog2_override: &Path,
+        spec: &Am33StepSpec,
+    ) -> Result<Am33StepResult, String> {
+        self.run_with_roms(&self.prog_path, prog2_override, spec)
+    }
+
+    pub fn run_with_roms(
+        &self,
+        prog_override: &Path,
         prog2_override: &Path,
         spec: &Am33StepSpec,
     ) -> Result<Am33StepResult, String> {
@@ -122,7 +133,7 @@ impl Am33Runner {
             .map_err(|e| format!("step tempdir: {e}"))?;
         let mut script = String::with_capacity(4096);
         let _ = writeln!(script, "MAP 0x40000000 0x00880000");
-        let _ = writeln!(script, "LOAD 0x40000000 {}", self.prog_path.display());
+        let _ = writeln!(script, "LOAD 0x40000000 {}", prog_override.display());
         let _ = writeln!(script, "MAP 0x7BC00000 0x00360000");
         let _ = writeln!(script, "LOAD 0x7BC00000 {}", prog2_override.display());
         let _ = writeln!(script, "MAP 0x70000000 0x01000000");
@@ -130,6 +141,9 @@ impl Am33Runner {
         let _ = writeln!(script, "MAP 0xB31F0000 0x00010000");
         for &(base, size) in &spec.extra_maps {
             let _ = writeln!(script, "MAP 0x{base:08x} 0x{size:08x}");
+        }
+        for (base, path) in &spec.extra_loads {
+            let _ = writeln!(script, "LOAD 0x{base:08x} {}", path.display());
         }
         for (&addr, bytes) in &spec.mem_writes {
             if !bytes.is_empty() {

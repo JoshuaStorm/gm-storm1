@@ -35,10 +35,20 @@ pub const UC_ARM_REG_R1: c_int = 67;
 pub const UC_ARM_REG_R2: c_int = 68;
 pub const UC_ARM_REG_R3: c_int = 69;
 pub const UC_ARM_REG_R4: c_int = 70;
+pub const UC_ARM_REG_R5: c_int = 71;
+pub const UC_ARM_REG_R6: c_int = 72;
+pub const UC_ARM_REG_R7: c_int = 73;
+pub const UC_ARM_REG_R8: c_int = 74;
+pub const UC_ARM_REG_R9: c_int = 75;
+pub const UC_ARM_REG_R10: c_int = 76;
+pub const UC_ARM_REG_R11: c_int = 77;
+pub const UC_ARM_REG_R12: c_int = 78;
 pub const UC_ARM_REG_C1_C0_2: c_int = 111;
 
+const UC_CTL_TB_REMOVE_CACHE_WRITE: c_int = 0x4800_0009;
+
 type UcEnginePtr = *mut c_void;
-type UcHookHandle = usize;
+pub type UcHookHandle = usize;
 
 type UcOpenFn = unsafe extern "C" fn(u32, u32, *mut UcEnginePtr) -> c_int;
 type UcCloseFn = unsafe extern "C" fn(UcEnginePtr) -> c_int;
@@ -61,6 +71,7 @@ type UcHookAddFn = unsafe extern "C" fn(
     ...
 ) -> c_int;
 type UcHookDelFn = unsafe extern "C" fn(UcEnginePtr, UcHookHandle) -> c_int;
+type UcCtlFn = unsafe extern "C" fn(UcEnginePtr, c_int, ...) -> c_int;
 
 struct UnicornApi {
     _lib: Library,
@@ -76,6 +87,7 @@ struct UnicornApi {
     uc_emu_stop: UcEmuStopFn,
     uc_hook_add: UcHookAddFn,
     uc_hook_del: UcHookDelFn,
+    uc_ctl: UcCtlFn,
 }
 
 unsafe impl Send for UnicornApi {}
@@ -144,6 +156,7 @@ fn load_api(repo_root: &Path) -> &'static Result<UnicornApi, String> {
                         let uc_emu_stop = sym!(b"uc_emu_stop\0", UcEmuStopFn);
                         let uc_hook_add = sym!(b"uc_hook_add\0", UcHookAddFn);
                         let uc_hook_del = sym!(b"uc_hook_del\0", UcHookDelFn);
+                        let uc_ctl = sym!(b"uc_ctl\0", UcCtlFn);
                         return Ok(UnicornApi {
                             _lib: lib,
                             uc_open,
@@ -158,6 +171,7 @@ fn load_api(repo_root: &Path) -> &'static Result<UnicornApi, String> {
                             uc_emu_stop,
                             uc_hook_add,
                             uc_hook_del,
+                            uc_ctl,
                         });
                     }
                     Err(e) => errs.push(format!("{}: {e}", cand.display())),
@@ -375,6 +389,28 @@ impl ArmUnicorn {
     pub fn emu_start(&mut self, begin: u64, until: u64, max_insns: usize) -> Result<(), UcError> {
         let rc = unsafe { (self.api.uc_emu_start)(self.uc, begin, until, 0, max_insns) };
         self.check(rc)
+    }
+
+    pub fn ctl_remove_cache(&mut self, begin: u64, end: u64) -> Result<(), UcError> {
+        let rc = unsafe { (self.api.uc_ctl)(self.uc, UC_CTL_TB_REMOVE_CACHE_WRITE, begin, end) };
+        self.check(rc)
+    }
+
+    pub fn hook_del(&mut self, handle: UcHookHandle) -> Result<(), UcError> {
+        let rc = unsafe { (self.api.uc_hook_del)(self.uc, handle) };
+        self.check(rc)?;
+        if let Some(pos) = self.hooks.iter().position(|h| match h {
+            HookAllocation::Code(hh, _) | HookAllocation::Mem(hh, _) => *hh == handle,
+        }) {
+            let removed = self.hooks.swap_remove(pos);
+            unsafe {
+                match removed {
+                    HookAllocation::Code(_, ptr) => drop(Box::from_raw(ptr)),
+                    HookAllocation::Mem(_, ptr) => drop(Box::from_raw(ptr)),
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn add_code_or_block_hook<F>(

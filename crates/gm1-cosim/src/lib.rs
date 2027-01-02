@@ -16,6 +16,7 @@
 //!    false-sharing across CPUs.
 
 pub mod am33;
+pub mod hw_profiles;
 pub mod monitors;
 pub mod unicorn;
 
@@ -31,12 +32,17 @@ use gm1_mn103::patch::{
     ARM_CODE_CAVE_BASE, ARM_CODE_CAVE_MAX_BYTES, BANK_PRESERVING_PREFIX,
 };
 use gm1_mn103::{
-    IPC_CLASS2_MASK_ADDR, IPC_SERVICE_0X8013_BIT, MN103_AVIO_SET_GFX_SOURCE, MN103_IPC_SEND,
-    MN103_KEY_DISPATCH_TARGET, MN103_OSD_CALLER1_RETURN, MN103_OSD_CALLER1_SITE,
-    MN103_OSD_CLUT_HIDE_SITE, MN103_OSD_LAYER0_HIDE_FLAG, MN103_OSD_PLAYBACK_FLAG,
-    MN103_OSD_SWAP_SITE, MN103_OSD_SWAP_SKIP_RETURN, MN103_OSD_SWAP_TARGET, MN103_STILL_HOOK_ADDR,
-    MN103_STILL_JPEG40_CALL_SITE, MN103_STOCK_MENU_HIDE_BYTE, MN103_TASK27_SEND_MSG,
-    STILL_WAIT_BACKOFF, STILL_WAIT_OUTER,
+    IPC_CLASS2_MASK_ADDR, IPC_SERVICE_0X8013_BIT, MN103_AVIO_CHANGE_GFX_ADDR,
+    MN103_AVIO_SET_GFX_SOURCE, MN103_BRIDGE_ADDR, MN103_CONSTRUCTOR_TAIL_RETURN,
+    MN103_HW_DIAL_DISPATCH, MN103_HW_ISO_NEXT, MN103_HW_ISO_PREV, MN103_IPC_SEND,
+    MN103_KEY_DISPATCH_TARGET, MN103_KEY_SITE1, MN103_KEY_SITE1_RETURN, MN103_LIVE_KEYS_RETURN,
+    MN103_LIVE_KEYS_SITE, MN103_LIVE_KEYS_TARGET, MN103_MENU_KEYS_TARGET, MN103_NATIVE_BANKED_COPY,
+    MN103_OSD_CALLER1_RETURN, MN103_OSD_CALLER1_SITE, MN103_OSD_CLUT_HIDE_SITE,
+    MN103_OSD_DRAW_RETURN, MN103_OSD_DRAW_SITE, MN103_OSD_DRAW_TARGET, MN103_OSD_FLIP1_RETURN,
+    MN103_OSD_FLIP1_SITE, MN103_OSD_LAYER0_HIDE_FLAG, MN103_OSD_PLAYBACK_FLAG,
+    MN103_OSD_SWAP_RETURN, MN103_OSD_SWAP_SITE, MN103_OSD_SWAP_SKIP_RETURN, MN103_OSD_SWAP_TARGET,
+    MN103_STILL_HOOK_ADDR, MN103_STILL_JPEG40_CALL_SITE, MN103_STOCK_MENU_HIDE_BYTE,
+    MN103_TASK27_SEND_MSG, STILL_WAIT_BACKOFF, STILL_WAIT_OUTER,
 };
 use gm1_ui_core::{ext::ExtToolkit, StormConfig, STORM_CFG_BYTES};
 
@@ -159,6 +165,105 @@ pub struct GpioPressReport {
     pub key_seq: u32,
 }
 
+#[derive(Debug, Clone)]
+pub struct GpioReleaseReport {
+    pub press: GpioPressReport,
+    pub release_stop: String,
+    pub key_seq_after_release: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct LiveEdgeReport {
+    pub edge_mask: u32,
+    pub am33_stop: String,
+    pub am33_regs: [u32; 10],
+    pub arm_drawn: u32,
+    pub shell_active: u32,
+    pub key_seq: u32,
+    pub hud_focus: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct OsdFlipReport {
+    pub stop: String,
+    pub plane: u32,
+    pub active_fb_mn103: u32,
+    pub osd1_src_addr: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct VsyncIdleReport {
+    pub draw_stop: String,
+    pub swap_stop: String,
+    pub arm_ret: u32,
+    pub fb_unchanged: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AeTelemetryReport {
+    pub stop: String,
+    pub photo_style: u32,
+    pub tv_av: u32,
+    pub sv: u32,
+    pub lens_av: u32,
+    pub ev_encoded: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Stage5FastJob {
+    pub src_y_mn103: u32,
+    pub src_uv_mn103: u32,
+    pub y_stride: u32,
+    pub uv_stride: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fmt: u32,
+    pub y_init: Option<Vec<u8>>,
+    pub msg_id: u32,
+    pub bypass_mn103_unlock: bool,
+    pub lock_firewall: bool,
+    pub ipc_class2_mask: u32,
+    pub ipc_send_rc: i32,
+}
+
+impl Default for Stage5FastJob {
+    fn default() -> Self {
+        Self {
+            src_y_mn103: 0x9380_0000,
+            src_uv_mn103: 0,
+            y_stride: 1472,
+            uv_stride: 0,
+            width: 1440,
+            height: 256,
+            fmt: 3,
+            y_init: None,
+            msg_id: 0xF806_0040,
+            bypass_mn103_unlock: false,
+            lock_firewall: false,
+            ipc_class2_mask: IPC_SERVICE_0X8013_BIT,
+            ipc_send_rc: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Stage5FastReport {
+    pub am33_phase1_stop: String,
+    pub am33_phase1_steps: u64,
+    pub arm_status: Option<u32>,
+    pub done_magic: u32,
+    pub stages: u32,
+    pub changed_bytes: usize,
+    pub unlock_report: MemprotTransitionReport,
+    pub relock_report: MemprotTransitionReport,
+    pub phase3_stop: String,
+    pub phase3_steps: u64,
+    pub desc_words: [u32; 16],
+    pub y_locked_after: bool,
+    pub pool10_still_locked: bool,
+    pub y_after: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct OsdFrameInput {
     /// When `None`, reads live `shell_active` flushed by ARM into `0x331F_ECC0`!
@@ -264,15 +369,27 @@ struct SharedArmHookState {
 pub struct Gm1CosimMachine {
     pub am33: Am33Runner,
     pub arm: ArmUnicorn,
+    pub width: u32,
+    pub height: u32,
+    pub bpp: u32,
+    pub stride: u32,
+    pub photo_style: u8,
+    pub fb_buffers_mn103: [u32; 2],
+    pub active_fb_idx: usize,
+    pub active_fb_mn103: u32,
+    pub active_fb_arm: u32,
     state: Rc<RefCell<SharedArmHookState>>,
     patched_prog2_bytes: Vec<u8>,
-    fn_cold_start: u32,
-    fn_load_cfg: u32,
-    fn_save_cfg: u32,
-    fn_sync_telemetry: u32,
-    fn_tools_io: u32,
-    fn_ipc_dispatch: u32,
-    fn_ipc_native_cb: u32,
+    pub fn_on_input: u32,
+    pub fn_render_osd: u32,
+    pub fn_cold_start: u32,
+    pub fn_load_cfg: u32,
+    pub fn_save_cfg: u32,
+    pub fn_sync_telemetry: u32,
+    pub fn_tools_io: u32,
+    pub fn_video_hook: u32,
+    pub fn_ipc_dispatch: u32,
+    pub fn_ipc_native_cb: u32,
 }
 
 impl Gm1CosimMachine {
@@ -288,6 +405,15 @@ impl Gm1CosimMachine {
     pub const AM33_CLOCK_HZ: f64 = 240_000_000.0;
 
     pub fn boot(paths: &ArtifactPaths) -> Result<Self, String> {
+        Self::boot_with_geometry(paths, 720, 480, 4)
+    }
+
+    pub fn boot_with_geometry(
+        paths: &ArtifactPaths,
+        width: u32,
+        height: u32,
+        bpp: u32,
+    ) -> Result<Self, String> {
         let mut prog = fs::read(&paths.prog_bin).map_err(|e| format!("read 00_program: {e}"))?;
         if prog.len() > BANK_PRESERVING_PREFIX {
             prog.truncate(BANK_PRESERVING_PREFIX);
@@ -318,11 +444,14 @@ impl Gm1CosimMachine {
                 payload[off + 3],
             ])
         };
+        let fn_on_input = read_word(4);
+        let fn_render_osd = read_word(5);
         let fn_load_cfg = read_word(21);
         let fn_save_cfg = read_word(22);
         let fn_sync_telemetry = read_word(25);
         let fn_cold_start = read_word(30);
         let fn_tools_io = read_word(37);
+        let fn_video_hook = read_word(43);
         let fn_ipc_dispatch = read_word(44);
         let fn_ipc_native_cb = read_word(45);
 
@@ -526,16 +655,29 @@ impl Gm1CosimMachine {
             .map_err(|e| e.to_string())?;
         }
 
+        let fb_buffers_mn103 = [0x1430_0000u32, 0x1446_0000u32];
         let mut mach = Self {
             am33,
             arm,
+            width,
+            height,
+            bpp,
+            stride: width * bpp,
+            photo_style: 1,
+            fb_buffers_mn103,
+            active_fb_idx: 0,
+            active_fb_mn103: fb_buffers_mn103[0],
+            active_fb_arm: fb_buffers_mn103[0] + 0x2000_0000,
             state,
             patched_prog2_bytes: prog2,
+            fn_on_input,
+            fn_render_osd,
             fn_cold_start,
             fn_load_cfg,
             fn_save_cfg,
             fn_sync_telemetry,
             fn_tools_io,
+            fn_video_hook,
             fn_ipc_dispatch,
             fn_ipc_native_cb,
         };
@@ -614,6 +756,25 @@ impl Gm1CosimMachine {
         self.state.borrow().cache.violations.clone()
     }
 
+    pub fn cache_inv_count(&self) -> u64 {
+        self.state.borrow().cache.inv_count
+    }
+
+    pub fn cache_cln_count(&self) -> u64 {
+        self.state.borrow().cache.cln_count
+    }
+
+    pub fn mark_mn103_write(&mut self, addr: u32, len: u32) {
+        self.state.borrow_mut().cache.mark_mn103_write(addr, len);
+    }
+
+    pub fn check_dma_read(&mut self, label: &str, addr: u32, len: u32) {
+        self.state
+            .borrow_mut()
+            .cache
+            .check_dma_read(label, addr, len);
+    }
+
     pub fn memprot_violations(&self) -> Vec<monitors::MemprotViolation> {
         self.state.borrow().memprot.violations.clone()
     }
@@ -622,9 +783,73 @@ impl Gm1CosimMachine {
         self.state.borrow_mut().memprot.violations.clear();
     }
 
+    pub fn is_memprot_locked(&self, mn103_addr: u32) -> bool {
+        self.state.borrow().memprot.is_locked(mn103_addr)
+    }
+
+    pub fn set_block_counter_enabled(&mut self, enabled: bool) {
+        let mut s = self.state.borrow_mut();
+        if enabled {
+            s.block_insns = 0;
+        }
+        s.count_blocks_enabled = enabled;
+    }
+
+    pub fn block_insns(&self) -> u64 {
+        self.state.borrow().block_insns
+    }
+
+    /// Run one AM33-2 step with ARM's shared mailbox (`INPUT_MBOX`, `OSD_DESC`, `WE_HID`) and
+    /// `photo_style` (`0x7010_1252`) automatically synchronized into MN103 SDRAM (and L1/L2 checked).
+    pub fn run_am33_with_sync(
+        &mut self,
+        mut spec: Am33StepSpec,
+    ) -> Result<am33::Am33StepResult, String> {
+        self.state.borrow_mut().cache.check_dma_read(
+            "mn103_mbox",
+            ipc_layout::INPUT_MBOX_ARM_BASE,
+            64,
+        );
+        let mbox = self
+            .arm
+            .mem_read(ipc_layout::INPUT_MBOX_ARM_BASE as u64, 64)
+            .map_err(|e| e.to_string())?;
+        let osd1 = self
+            .arm
+            .mem_read(ipc_layout::OSD_DESC_ARM_BASE as u64, 40)
+            .map_err(|e| e.to_string())?;
+        let mn103_osd_state = self
+            .arm
+            .mem_read(ipc_layout::MN103_OSD_STATE_ARM_BASE as u64, 16)
+            .map_err(|e| e.to_string())?;
+
+        spec.mem_writes
+            .entry(0x7010_1252)
+            .or_insert_with(|| vec![self.photo_style]);
+        spec.mem_writes
+            .entry(ipc_layout::OSD_DESC_MN103_BASE)
+            .or_insert(osd1);
+        spec.mem_writes
+            .entry(ipc_layout::INPUT_MBOX_MN103_BASE)
+            .or_insert(mbox);
+        spec.mem_writes
+            .entry(ipc_layout::INPUT_WE_HID_LAYER1_MN103_ADDR)
+            .or_insert(mn103_osd_state);
+        self.am33.run(&spec)
+    }
+
     pub fn publish_osd_descriptor(&mut self) -> Result<(), String> {
         let desc_addr = 0x700F_1000u32;
-        let words: [u32; 8] = [0, 6, 0x1430_0000, 720 * 4, 0, 0, 720, 480];
+        let words: [u32; 8] = [
+            0,
+            6,
+            self.active_fb_mn103,
+            self.stride,
+            0,
+            0,
+            self.width,
+            self.height,
+        ];
         let mut desc_bytes = Vec::with_capacity(32);
         for w in words {
             desc_bytes.extend_from_slice(&w.to_le_bytes());
@@ -640,7 +865,7 @@ impl Gm1CosimMachine {
             .insert(MN103_OSD_CALLER1_RETURN, "suppressed".to_string());
         spec.dumps
             .insert("osd1".to_string(), (ipc_layout::OSD_DESC_MN103_BASE, 40));
-        let res = self.am33.run(&spec)?;
+        let res = self.run_am33_with_sync(spec)?;
         if res.stop != "reached_avio" && res.stop != "suppressed" {
             return Err(format!("unexpected OSD descriptor stop: {}", res.stop));
         }
@@ -748,19 +973,7 @@ impl Gm1CosimMachine {
         let sp_addr = 0x700F_0000u32;
         let gpio_addr = 0x700F_2000u32;
 
-        self.state.borrow_mut().cache.check_dma_read(
-            "mn103_input_mbox",
-            ipc_layout::INPUT_MBOX_ARM_BASE,
-            64,
-        );
-        let mbox_in = self
-            .arm
-            .mem_read(ipc_layout::INPUT_MBOX_ARM_BASE as u64, 64)
-            .map_err(|e| e.to_string())?;
-
         let mut spec = Am33StepSpec::default();
-        spec.mem_writes
-            .insert(ipc_layout::INPUT_MBOX_MN103_BASE, mbox_in);
         spec.mem_writes
             .insert(gpio_addr, mask.to_le_bytes().to_vec());
         spec.mem_writes
@@ -775,7 +988,7 @@ impl Gm1CosimMachine {
         spec.dumps
             .insert("mbox".to_string(), (ipc_layout::INPUT_MBOX_MN103_BASE, 64));
 
-        let res = self.am33.run(&spec)?;
+        let res = self.run_am33_with_sync(spec)?;
         let mbox_out = &res.dumps["mbox"];
         self.arm
             .mem_write(ipc_layout::INPUT_MBOX_ARM_BASE as u64, mbox_out)
@@ -803,6 +1016,353 @@ impl Gm1CosimMachine {
             shell_active,
             key_seq,
         })
+    }
+
+    pub fn press_and_release_gpio(&mut self, btn: GpioButton) -> Result<GpioReleaseReport, String> {
+        let press = self.press_gpio_button(btn)?;
+        let (_, _, _, key_code) = btn.spec();
+        let mut spec = Am33StepSpec::default();
+        spec.regs.insert(REG_D0, 0x0F00_0002);
+        spec.regs.insert(REG_D1, (2u32 << 16) | (key_code as u32));
+        spec.regs.insert(REG_A0, 0);
+        spec.regs.insert(REG_SP, 0x700F_0000);
+        spec.regs.insert(REG_PC, MN103_KEY_SITE1);
+        spec.stops
+            .insert(MN103_KEY_DISPATCH_TARGET, "stock_passthrough".to_string());
+        spec.stops
+            .insert(MN103_KEY_SITE1_RETURN, "swallowed_by_gm_storm1".to_string());
+        spec.dumps
+            .insert("mbox".to_string(), (ipc_layout::INPUT_MBOX_MN103_BASE, 64));
+
+        let res_rel = self.run_am33_with_sync(spec)?;
+        let mbox_out = &res_rel.dumps["mbox"];
+        self.arm
+            .mem_write(ipc_layout::INPUT_MBOX_ARM_BASE as u64, mbox_out)
+            .map_err(|e| e.to_string())?;
+        self.state
+            .borrow_mut()
+            .cache
+            .mark_mn103_write(ipc_layout::INPUT_MBOX_ARM_BASE, 64);
+        let _ = self
+            .call_arm(self.fn_ipc_dispatch, 10, 0, 0, 0)
+            .map_err(|e| e.to_string())?;
+        let key_seq_after_release = self
+            .arm
+            .read_u32((ipc_layout::INPUT_MBOX_ARM_BASE + 8) as u64)
+            .map_err(|e| e.to_string())?;
+        Ok(GpioReleaseReport {
+            press,
+            release_stop: res_rel.stop,
+            key_seq_after_release,
+        })
+    }
+
+    pub fn press_raw_key(&mut self, key_code: u32) -> Result<GpioPressReport, String> {
+        let mut spec = Am33StepSpec::default();
+        spec.regs.insert(REG_D0, 0x0F00_0002);
+        spec.regs.insert(REG_D1, key_code);
+        spec.regs.insert(REG_A0, 0);
+        spec.regs.insert(REG_SP, 0x700F_0000);
+        spec.regs.insert(REG_PC, MN103_KEY_SITE1);
+        spec.stops
+            .insert(MN103_KEY_DISPATCH_TARGET, "stock_passthrough".to_string());
+        spec.stops
+            .insert(MN103_KEY_SITE1_RETURN, "swallowed_by_gm_storm1".to_string());
+        spec.dumps
+            .insert("mbox".to_string(), (ipc_layout::INPUT_MBOX_MN103_BASE, 64));
+
+        let res = self.run_am33_with_sync(spec)?;
+        let mbox_out = &res.dumps["mbox"];
+        self.arm
+            .mem_write(ipc_layout::INPUT_MBOX_ARM_BASE as u64, mbox_out)
+            .map_err(|e| e.to_string())?;
+        self.state
+            .borrow_mut()
+            .cache
+            .mark_mn103_write(ipc_layout::INPUT_MBOX_ARM_BASE, 64);
+
+        let arm_drawn = self
+            .call_arm(self.fn_ipc_dispatch, 10, 0, 0, 0)
+            .map_err(|e| e.to_string())?;
+        let shell_active = self
+            .arm
+            .read_u32(ipc_layout::INPUT_MBOX_ARM_BASE as u64)
+            .map_err(|e| e.to_string())?;
+        let key_seq = self
+            .arm
+            .read_u32((ipc_layout::INPUT_MBOX_ARM_BASE + 8) as u64)
+            .map_err(|e| e.to_string())?;
+
+        Ok(GpioPressReport {
+            am33_stop: res.stop,
+            arm_drawn,
+            shell_active,
+            key_seq,
+        })
+    }
+
+    pub fn press_live_edge(&mut self, edge_mask: u32) -> Result<LiveEdgeReport, String> {
+        let btn_struct = 0x700F_3000u32;
+        let mut btn_bytes = [0u8; 8];
+        btn_bytes[4..8].copy_from_slice(&edge_mask.to_le_bytes());
+
+        let mut spec = Am33StepSpec::default();
+        spec.mem_writes.insert(btn_struct, btn_bytes.to_vec());
+        spec.regs.insert(REG_A0, btn_struct);
+        spec.regs.insert(REG_SP, 0x700F_0000);
+        spec.regs.insert(REG_PC, MN103_LIVE_KEYS_SITE);
+        spec.stops
+            .insert(MN103_LIVE_KEYS_TARGET, "stock_live_dispatch".to_string());
+        spec.stops
+            .insert(MN103_MENU_KEYS_TARGET, "menu_decoder".to_string());
+        spec.stops
+            .insert(MN103_LIVE_KEYS_RETURN, "swallowed_by_gm_storm1".to_string());
+        spec.stops
+            .insert(MN103_HW_DIAL_DISPATCH, "hw_dial_dispatch".to_string());
+        spec.stops
+            .insert(MN103_HW_ISO_NEXT, "hw_iso_next".to_string());
+        spec.stops
+            .insert(MN103_HW_ISO_PREV, "hw_iso_prev".to_string());
+        spec.dumps
+            .insert("mbox".to_string(), (ipc_layout::INPUT_MBOX_MN103_BASE, 64));
+
+        let res = self.run_am33_with_sync(spec)?;
+        let mbox_out = &res.dumps["mbox"];
+        self.arm
+            .mem_write(ipc_layout::INPUT_MBOX_ARM_BASE as u64, mbox_out)
+            .map_err(|e| e.to_string())?;
+        self.state
+            .borrow_mut()
+            .cache
+            .mark_mn103_write(ipc_layout::INPUT_MBOX_ARM_BASE, 64);
+
+        let arm_drawn = self
+            .call_arm(self.fn_ipc_dispatch, 10, 0, 0, 0)
+            .map_err(|e| e.to_string())?;
+        let shell_active = self
+            .arm
+            .read_u32(ipc_layout::INPUT_MBOX_ARM_BASE as u64)
+            .map_err(|e| e.to_string())?;
+        let key_seq = self
+            .arm
+            .read_u32((ipc_layout::INPUT_MBOX_ARM_BASE + 8) as u64)
+            .map_err(|e| e.to_string())?;
+        let hud_focus = self
+            .arm
+            .read_u32((ipc_layout::INPUT_MBOX_ARM_BASE + 48) as u64)
+            .map_err(|e| e.to_string())?;
+
+        Ok(LiveEdgeReport {
+            edge_mask,
+            am33_stop: res.stop,
+            am33_regs: res.registers,
+            arm_drawn,
+            shell_active,
+            key_seq,
+            hud_focus,
+        })
+    }
+
+    pub fn flip_stock_osd_buffer(&mut self, plane: u32) -> Result<OsdFlipReport, String> {
+        let next_idx = 1 - self.active_fb_idx;
+        let next_mn103 = self.fb_buffers_mn103[next_idx];
+        let mut spec = Am33StepSpec::default();
+        spec.regs.insert(REG_D0, 0);
+        spec.regs.insert(REG_D1, plane);
+        spec.regs.insert(REG_A1, next_mn103);
+        spec.regs.insert(REG_SP, 0x700F_0000);
+        spec.regs.insert(REG_PC, MN103_OSD_FLIP1_SITE);
+        spec.stops
+            .insert(MN103_AVIO_CHANGE_GFX_ADDR, "flipped".to_string());
+        spec.stops
+            .insert(MN103_OSD_FLIP1_RETURN, "suppressed".to_string());
+        spec.dumps
+            .insert("osd1".to_string(), (ipc_layout::OSD_DESC_MN103_BASE, 40));
+
+        let res = self.run_am33_with_sync(spec)?;
+        let osd1 = &res.dumps["osd1"];
+        self.arm
+            .mem_write(ipc_layout::OSD_DESC_ARM_BASE as u64, osd1)
+            .map_err(|e| e.to_string())?;
+        self.state
+            .borrow_mut()
+            .cache
+            .mark_mn103_write(ipc_layout::OSD_DESC_ARM_BASE, osd1.len() as u32);
+
+        if res.stop == "flipped" && plane == 6 {
+            self.active_fb_idx = next_idx;
+            self.active_fb_mn103 = next_mn103;
+            self.active_fb_arm = next_mn103 + 0x2000_0000;
+        }
+        let osd1_src_addr = u32::from_le_bytes(osd1[12..16].try_into().unwrap());
+        Ok(OsdFlipReport {
+            stop: res.stop,
+            plane,
+            active_fb_mn103: self.active_fb_mn103,
+            osd1_src_addr,
+        })
+    }
+
+    pub fn tick_vsync_idle(&mut self) -> Result<VsyncIdleReport, String> {
+        let fb_before = self.read_osd_fb()?;
+
+        let mut draw_spec = Am33StepSpec::default();
+        draw_spec.regs.insert(REG_SP, 0x700F_0000);
+        draw_spec.regs.insert(REG_PC, MN103_OSD_DRAW_SITE);
+        draw_spec
+            .stops
+            .insert(MN103_OSD_DRAW_TARGET, "stock_draw".to_string());
+        draw_spec
+            .stops
+            .insert(MN103_OSD_DRAW_RETURN, "suppressed".to_string());
+        let res_draw = self.run_am33_with_sync(draw_spec)?;
+
+        let mut swap_spec = Am33StepSpec::default();
+        swap_spec.regs.insert(REG_SP, 0x700F_0000);
+        swap_spec.regs.insert(REG_PC, MN103_OSD_SWAP_SITE);
+        swap_spec
+            .stops
+            .insert(MN103_OSD_SWAP_TARGET, "stock_swap".to_string());
+        swap_spec
+            .stops
+            .insert(MN103_OSD_SWAP_RETURN, "stock_swap_ret".to_string());
+        swap_spec
+            .stops
+            .insert(MN103_OSD_SWAP_SKIP_RETURN, "suppressed".to_string());
+        let res_swap = self.run_am33_with_sync(swap_spec)?;
+
+        let arm_ret = self
+            .call_arm(self.fn_ipc_dispatch, 10, 0, 0, 0)
+            .map_err(|e| e.to_string())?;
+        let fb_after = self.read_osd_fb()?;
+        Ok(VsyncIdleReport {
+            draw_stop: res_draw.stop,
+            swap_stop: res_swap.stop,
+            arm_ret,
+            fb_unchanged: fb_after == fb_before,
+        })
+    }
+
+    pub fn advance_idle_ticks(&mut self, ticks: usize) -> Result<(), String> {
+        for _ in 0..ticks {
+            self.call_arm(self.fn_ipc_dispatch, 10, 0, 0, 0)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn load_storm1_cfg_via_stage4a(&mut self, cfg: &StormConfig) -> Result<u32, String> {
+        let encoded = cfg.encode();
+        self.arm
+            .mem_write(ipc_layout::CFG_STAGING_ARM_BASE as u64, &encoded)
+            .map_err(|e| e.to_string())?;
+        self.state
+            .borrow_mut()
+            .cache
+            .mark_mn103_write(ipc_layout::CFG_STAGING_ARM_BASE, encoded.len() as u32);
+        self.call_arm(
+            self.fn_ipc_dispatch,
+            8,
+            ipc_layout::CFG_STAGING_MN103_BASE,
+            0,
+            0,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn publish_ae_telemetry(
+        &mut self,
+        tv_apex: u16,
+        av_apex: u16,
+        sv_apex: u16,
+        ev_raw: u8,
+        lens_av: u16,
+        meter_thirds: i16,
+    ) -> Result<AeTelemetryReport, String> {
+        let parent = 0x700F_4000u32;
+        let ctx = 0x700F_5000u32;
+        let sp = 0x700F_0000u32;
+        let mut spec = Am33StepSpec::default();
+        spec.mem_writes
+            .insert(sp + 0x58, ctx.to_le_bytes().to_vec());
+        spec.mem_writes
+            .insert(ctx + 36, parent.to_le_bytes().to_vec());
+        spec.mem_writes
+            .insert(parent + 0xA88, 1u32.to_le_bytes().to_vec());
+        spec.mem_writes
+            .insert(parent + 0xAA4, 1u32.to_le_bytes().to_vec());
+        spec.mem_writes
+            .insert(parent + 0xA8C, 0x0080u16.to_le_bytes().to_vec());
+        let mut reply = [0u8; 8];
+        reply[4..8].copy_from_slice(&ipc_layout::MAGIC_STR1.to_le_bytes());
+        spec.mem_writes
+            .insert(ipc_layout::IPC_MAILBOX_MN103_BASE, reply.to_vec());
+        let mut av_tv = [0u8; 4];
+        av_tv[0..2].copy_from_slice(&av_apex.to_le_bytes());
+        av_tv[2..4].copy_from_slice(&tv_apex.to_le_bytes());
+        spec.mem_writes.insert(0x700F_C70E, av_tv.to_vec());
+        spec.mem_writes
+            .insert(0x700F_C718, meter_thirds.to_le_bytes().to_vec());
+        spec.mem_writes
+            .insert(0x700F_C724, sv_apex.to_le_bytes().to_vec());
+        spec.mem_writes
+            .insert(0x7026_4F00, lens_av.to_le_bytes().to_vec());
+        spec.mem_writes.insert(0x7010_2AFA, vec![ev_raw]);
+        spec.regs.insert(REG_SP, sp);
+        spec.regs.insert(REG_PC, MN103_BRIDGE_ADDR + 42);
+        spec.stops
+            .insert(MN103_CONSTRUCTOR_TAIL_RETURN, "bridge_tail".to_string());
+        spec.stops
+            .insert(MN103_NATIVE_BANKED_COPY, "bridge_apply_bank".to_string());
+        spec.dumps
+            .insert("osd1_ae".to_string(), (ipc_layout::OSD_DESC_MN103_BASE, 64));
+
+        let res = self.run_am33_with_sync(spec)?;
+        let osd1_ae = &res.dumps["osd1_ae"];
+        self.arm
+            .mem_write(ipc_layout::OSD_DESC_ARM_BASE as u64, osd1_ae)
+            .map_err(|e| e.to_string())?;
+        self.state
+            .borrow_mut()
+            .cache
+            .mark_mn103_write(ipc_layout::OSD_DESC_ARM_BASE, osd1_ae.len() as u32);
+        let photo_style = u32::from_le_bytes(osd1_ae[36..40].try_into().unwrap());
+        let tv_av = u32::from_le_bytes(osd1_ae[40..44].try_into().unwrap());
+        let sv = u32::from_le_bytes(osd1_ae[44..48].try_into().unwrap());
+        let lens_av_w = u32::from_le_bytes(osd1_ae[48..52].try_into().unwrap());
+        let ev_encoded = u32::from_le_bytes(osd1_ae[52..56].try_into().unwrap());
+        Ok(AeTelemetryReport {
+            stop: res.stop,
+            photo_style,
+            tv_av,
+            sv,
+            lens_av: lens_av_w,
+            ev_encoded,
+        })
+    }
+
+    pub fn read_osd_fb(&mut self) -> Result<Vec<u8>, String> {
+        let nbytes = (self.height * self.stride) as usize;
+        self.state.borrow_mut().cache.check_dma_read(
+            "lcdif_osd_dma",
+            self.active_fb_arm,
+            nbytes as u32,
+        );
+        self.arm
+            .mem_read(self.active_fb_arm as u64, nbytes)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn read_isp_bank(&mut self, slot_idx: usize) -> Result<Vec<u8>, String> {
+        let addr = ipc_layout::ISP_LUT_BANK_ARM_BASE + (slot_idx as u32) * 0x900;
+        self.state.borrow_mut().cache.check_dma_read(
+            &format!("isp_lut_bank_{slot_idx}"),
+            addr,
+            2284,
+        );
+        self.arm
+            .mem_read(addr as u64, 2284)
+            .map_err(|e| e.to_string())
     }
 
     // --- Structural Check #1: Enclosing 60 Hz Parent OSD Loop + Real LCD VSYNC ISR ---
@@ -1609,6 +2169,361 @@ impl Gm1CosimMachine {
             desc_words,
             unlock_report,
             relock_report,
+        })
+    }
+
+    /// Dual-CPU Stage 5 still capture harness supporting custom `y_init`, `ipc_class2_mask`,
+    /// `ipc_send_rc` fault injection, pixel diff counting, and `0x9C02_A000` firewall inspection.
+    pub fn capture_still_stage5_fast(
+        &mut self,
+        job: &Stage5FastJob,
+    ) -> Result<Stage5FastReport, String> {
+        let y_arm = 0x3000_0000 + (job.src_y_mn103 & 0x0FFF_FFFF);
+        let is_line_yuv422 = job.fmt == 1 && job.src_uv_mn103 == 0;
+        let y_bytes_len =
+            (job.y_stride as usize) * (job.height as usize) * if is_line_yuv422 { 2 } else { 1 };
+        let y_init: Vec<u8> = match &job.y_init {
+            Some(buf) => {
+                assert_eq!(buf.len(), y_bytes_len);
+                buf.clone()
+            }
+            None => {
+                let mut buf = vec![0u8; y_bytes_len];
+                if is_line_yuv422 {
+                    for r in 0..job.height as usize {
+                        let y_off = (r * 2) * (job.y_stride as usize);
+                        for c in 0..job.y_stride as usize {
+                            buf[y_off + c] = ((r * 3 + c) & 0xFF) as u8;
+                        }
+                    }
+                } else {
+                    for r in 0..job.height as usize {
+                        let y_off = r * (job.y_stride as usize);
+                        for c in 0..job.y_stride as usize {
+                            buf[y_off + c] = ((r * 3 + c) & 0xFF) as u8;
+                        }
+                    }
+                }
+                buf
+            }
+        };
+        self.arm
+            .mem_write(y_arm as u64, &y_init)
+            .map_err(|e| e.to_string())?;
+        self.state
+            .borrow_mut()
+            .cache
+            .mark_mn103_write(y_arm, y_bytes_len as u32);
+
+        let unlock_len = if job.width >= 2000 {
+            0x00FA_0000
+        } else {
+            0x0020_0000
+        };
+        {
+            let mut s = self.state.borrow_mut();
+            s.memprot
+                .set_range_locked(job.src_y_mn103, unlock_len, job.lock_firewall);
+            if job.src_uv_mn103 != 0 {
+                s.memprot
+                    .set_range_locked(job.src_uv_mn103, unlock_len, job.lock_firewall);
+            }
+            s.memprot.set_range_locked(0x9300_0000, 0x0020_0000, true);
+        }
+
+        let msg_addr = 0x700F_6000u32;
+        let job_addr = 0x700F_6100u32;
+        let mut job_buf = vec![0u8; 64];
+        job_buf[12..16].copy_from_slice(&job.src_y_mn103.to_le_bytes());
+        job_buf[16..20].copy_from_slice(&job.src_uv_mn103.to_le_bytes());
+        job_buf[24..28].copy_from_slice(&job.width.to_le_bytes());
+        job_buf[28..32].copy_from_slice(&job.height.to_le_bytes());
+        job_buf[40..44].copy_from_slice(&job.y_stride.to_le_bytes());
+        job_buf[48..52].copy_from_slice(&job.fmt.to_le_bytes());
+        job_buf[52..56].copy_from_slice(&job.uv_stride.to_le_bytes());
+        let mut msg_buf = Vec::with_capacity(12);
+        msg_buf.extend_from_slice(&0u32.to_le_bytes());
+        msg_buf.extend_from_slice(&job.msg_id.to_le_bytes());
+        msg_buf.extend_from_slice(&job_addr.to_le_bytes());
+
+        let active_bank_bytes = self
+            .arm
+            .mem_read(ipc_layout::ACTIVE_BANK_ARM_ADDR as u64, 4)
+            .map_err(|e| e.to_string())?;
+
+        let build_spec = |still_desc: Vec<u8>, mmio: Vec<u8>| -> Am33StepSpec {
+            let mut s = Am33StepSpec {
+                extra_maps: vec![
+                    (0x93F0_1000, 0x0000_1000),
+                    (0xB000_0000, 0x0100_0000),
+                    (
+                        UniPhierMemprotFirewall::MMIO_BASE,
+                        UniPhierMemprotFirewall::MMIO_SIZE as u32,
+                    ),
+                ],
+                ..Default::default()
+            };
+            s.mem_writes
+                .insert(UniPhierMemprotFirewall::MMIO_BASE, mmio);
+            s.mem_writes.insert(
+                IPC_CLASS2_MASK_ADDR,
+                job.ipc_class2_mask.to_le_bytes().to_vec(),
+            );
+            s.mem_writes.insert(
+                ipc_layout::ACTIVE_BANK_MN103_ADDR,
+                active_bank_bytes.clone(),
+            );
+            s.mem_writes
+                .insert(ipc_layout::STILL_DESC_MN103_BASE, still_desc);
+            s.mem_writes.insert(msg_addr, msg_buf.clone());
+            s.mem_writes.insert(job_addr, job_buf.clone());
+            s.dumps
+                .insert("desc".to_string(), (ipc_layout::STILL_DESC_MN103_BASE, 64));
+            s.dumps
+                .insert("ipc_pkt".to_string(), (ipc_layout::IPC_PKT_MN103_BASE, 12));
+            s.dumps.insert(
+                "mmio".to_string(),
+                (
+                    UniPhierMemprotFirewall::MMIO_BASE,
+                    UniPhierMemprotFirewall::MMIO_SIZE,
+                ),
+            );
+            s.dumps.insert("stack".to_string(), (0x700E_FF80, 0x100));
+            s
+        };
+
+        let mut unlock_report = MemprotTransitionReport::default();
+        let mut relock_report = MemprotTransitionReport::default();
+        let desc_bytes: Vec<u8>;
+        let ipc_pkt_bytes: Vec<u8>;
+        let saved_regs: [u32; 10];
+        let saved_stack: Vec<u8>;
+        let phase1_stop: String;
+        let phase1_steps: u64;
+
+        if !job.bypass_mn103_unlock {
+            let prev_desc = self
+                .arm
+                .mem_read(ipc_layout::STILL_DESC_ARM_BASE as u64, 64)
+                .map_err(|e| e.to_string())?;
+            let mut still_desc_init = vec![0u8; 64];
+            still_desc_init[32..44].copy_from_slice(&prev_desc[32..44]);
+            still_desc_init[60..64].copy_from_slice(&prev_desc[60..64]);
+            let mmio_in = self.state.borrow().memprot.export_am33_mmio_page(9);
+            let mut p1 = build_spec(still_desc_init, mmio_in);
+            p1.regs.insert(REG_A0, msg_addr);
+            p1.regs.insert(REG_SP, 0x700F_0000);
+            p1.regs.insert(REG_PC, MN103_STILL_JPEG40_CALL_SITE);
+            p1.stops.insert(MN103_IPC_SEND, "ipc_send".to_string());
+            p1.stops
+                .insert(MN103_TASK27_SEND_MSG, "bypassed_arm".to_string());
+            let r1 = self.am33.run(&p1)?;
+            phase1_stop = r1.stop.clone();
+            phase1_steps = r1.steps;
+
+            if r1.stop == "bypassed_arm" {
+                let d1_desc = &r1.dumps["desc"];
+                self.arm
+                    .mem_write(ipc_layout::STILL_DESC_ARM_BASE as u64, d1_desc)
+                    .map_err(|e| e.to_string())?;
+                self.state
+                    .borrow_mut()
+                    .cache
+                    .mark_mn103_write(ipc_layout::STILL_DESC_ARM_BASE, 64);
+                let mut desc_words = [0u32; 16];
+                for (i, dst) in desc_words.iter_mut().enumerate() {
+                    *dst = u32::from_le_bytes(d1_desc[i * 4..(i + 1) * 4].try_into().unwrap());
+                }
+                let y_locked_after = self.is_memprot_locked(job.src_y_mn103);
+                let pool10_still_locked = self.is_memprot_locked(0x9300_0000);
+                return Ok(Stage5FastReport {
+                    am33_phase1_stop: phase1_stop,
+                    am33_phase1_steps: phase1_steps,
+                    arm_status: None,
+                    done_magic: 0,
+                    stages: 0,
+                    changed_bytes: 0,
+                    unlock_report,
+                    relock_report,
+                    phase3_stop: "skipped".to_string(),
+                    phase3_steps: 0,
+                    desc_words,
+                    y_locked_after,
+                    pool10_still_locked,
+                    y_after: y_init,
+                });
+            }
+            if r1.stop != "ipc_send" {
+                return Err(format!("Unexpected Phase 1 stop: {}", r1.stop));
+            }
+            assert_eq!(r1.registers[REG_D0], 0x8013);
+            assert_eq!(r1.registers[REG_D1], 12);
+            assert_eq!(r1.registers[REG_A0], ipc_layout::IPC_PKT_MN103_BASE);
+            assert_eq!(r1.registers[REG_A1], 0);
+            let pkt = &r1.dumps["ipc_pkt"];
+            assert_eq!(
+                [
+                    u32::from_le_bytes(pkt[0..4].try_into().unwrap()),
+                    u32::from_le_bytes(pkt[4..8].try_into().unwrap()),
+                    u32::from_le_bytes(pkt[8..12].try_into().unwrap()),
+                ],
+                [11, 0, 0]
+            );
+            assert_eq!(
+                u32::from_le_bytes(r1.dumps["desc"][0..4].try_into().unwrap()),
+                ipc_layout::MAGIC_YC51
+            );
+            unlock_report = self
+                .state
+                .borrow_mut()
+                .memprot
+                .apply_am33_mmio_dump(&r1.dumps["mmio"], 9);
+            desc_bytes = r1.dumps["desc"].clone();
+            ipc_pkt_bytes = pkt.clone();
+            saved_regs = r1.registers;
+            saved_stack = r1.dumps["stack"].clone();
+        } else {
+            let mut d = vec![0u8; 64];
+            for (i, w) in [
+                ipc_layout::MAGIC_YC51,
+                job.src_y_mn103,
+                job.y_stride,
+                job.width,
+                job.height,
+                job.fmt,
+                1u32,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                d[i * 4..(i + 1) * 4].copy_from_slice(&w.to_le_bytes());
+            }
+            d[48..52].copy_from_slice(&job.src_uv_mn103.to_le_bytes());
+            d[52..56].copy_from_slice(&job.uv_stride.to_le_bytes());
+            let fx_flag = self
+                .arm
+                .mem_read((ipc_layout::STILL_DESC_ARM_BASE + 60) as u64, 4)
+                .map_err(|e| e.to_string())?;
+            d[60..64].copy_from_slice(&fx_flag);
+            desc_bytes = d;
+            let mut pkt = Vec::with_capacity(12);
+            pkt.extend_from_slice(&11u32.to_le_bytes());
+            pkt.extend_from_slice(&0u32.to_le_bytes());
+            pkt.extend_from_slice(&0u32.to_le_bytes());
+            ipc_pkt_bytes = pkt;
+            saved_regs = [0u32; 10];
+            saved_stack = Vec::new();
+            phase1_stop = "bypassed_mn103".to_string();
+            phase1_steps = 0;
+        }
+
+        // Phase 2: ARM `gm1_ipc_native_callback(&[11, 0, 0], 12)`.
+        self.arm
+            .mem_write(ipc_layout::STILL_DESC_ARM_BASE as u64, &desc_bytes)
+            .map_err(|e| e.to_string())?;
+        self.state
+            .borrow_mut()
+            .cache
+            .mark_mn103_write(ipc_layout::STILL_DESC_ARM_BASE, 64);
+        let (arm_status, desc_after_arm) = if job.ipc_send_rc >= 0 {
+            let arm_ipc_ring_stack = 0x0041_E000u32;
+            self.arm
+                .mem_write(arm_ipc_ring_stack as u64, &ipc_pkt_bytes)
+                .map_err(|e| e.to_string())?;
+            let status = self
+                .call_arm(self.fn_ipc_native_cb, arm_ipc_ring_stack, 12, 0, 0)
+                .map_err(|e| e.to_string())?;
+            self.state.borrow_mut().cache.check_dma_read(
+                "mn103_still_desc",
+                ipc_layout::STILL_DESC_ARM_BASE,
+                64,
+            );
+            let after = self
+                .arm
+                .mem_read(ipc_layout::STILL_DESC_ARM_BASE as u64, 64)
+                .map_err(|e| e.to_string())?;
+            (Some(status), after)
+        } else {
+            (None, desc_bytes.clone())
+        };
+        let done_magic = u32::from_le_bytes(desc_after_arm[28..32].try_into().unwrap());
+        let stages = u32::from_le_bytes(desc_after_arm[56..60].try_into().unwrap());
+
+        // Phase 3: AM33-2 returns from `MN103_IPC_SEND` with `d0 = ipc_send_rc` and reaches `0x7bd30807`.
+        let mut phase3_stop = "skipped".to_string();
+        let mut phase3_steps = 0u64;
+        let mut final_desc = desc_after_arm.clone();
+        if !job.bypass_mn103_unlock {
+            let mmio_p3 = self.state.borrow().memprot.export_am33_mmio_page(9);
+            let mut p3 = build_spec(desc_after_arm, mmio_p3);
+            p3.mem_writes.insert(0x700E_FF80, saved_stack);
+            p3.mem_writes.insert(
+                MN103_IPC_SEND,
+                vec![0x80, (job.ipc_send_rc & 0xFF) as u8, 0xDF, 0xF0, 0x18],
+            );
+            for (idx, &val) in saved_regs.iter().enumerate().take(9) {
+                p3.regs.insert(idx, val);
+            }
+            p3.regs.insert(REG_PC, MN103_IPC_SEND);
+            p3.stops
+                .insert(MN103_TASK27_SEND_MSG, "reached_jpeg_dma".to_string());
+            let r3 = self.am33.run(&p3)?;
+            phase3_stop = r3.stop.clone();
+            phase3_steps = r3.steps;
+            if phase3_stop != "reached_jpeg_dma" {
+                return Err(format!("Phase 3 failed to reach 0x7bd30807: {phase3_stop}"));
+            }
+            if r3.registers[REG_SP] != 0x700E_FFF8 {
+                return Err(format!(
+                    "Stack imbalance entering 0x7bd30807: got SP=0x{:08x}, expected 0x700efff8",
+                    r3.registers[REG_SP]
+                ));
+            }
+            final_desc = r3.dumps["desc"].clone();
+            self.arm
+                .mem_write(ipc_layout::STILL_DESC_ARM_BASE as u64, &final_desc)
+                .map_err(|e| e.to_string())?;
+            self.state
+                .borrow_mut()
+                .cache
+                .mark_mn103_write(ipc_layout::STILL_DESC_ARM_BASE, 64);
+            relock_report = self
+                .state
+                .borrow_mut()
+                .memprot
+                .apply_am33_mmio_dump(&r3.dumps["mmio"], 9);
+        }
+
+        let y_after = self
+            .arm
+            .mem_read(y_arm as u64, y_bytes_len)
+            .map_err(|e| e.to_string())?;
+        let changed_bytes = y_init
+            .iter()
+            .zip(y_after.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        let mut desc_words = [0u32; 16];
+        for (i, dst) in desc_words.iter_mut().enumerate() {
+            *dst = u32::from_le_bytes(final_desc[i * 4..(i + 1) * 4].try_into().unwrap());
+        }
+        let y_locked_after = self.is_memprot_locked(job.src_y_mn103);
+        let pool10_still_locked = self.is_memprot_locked(0x9300_0000);
+        Ok(Stage5FastReport {
+            am33_phase1_stop: phase1_stop,
+            am33_phase1_steps: phase1_steps,
+            arm_status,
+            done_magic,
+            stages,
+            changed_bytes,
+            unlock_report,
+            relock_report,
+            phase3_stop,
+            phase3_steps,
+            desc_words,
+            y_locked_after,
+            pool10_still_locked,
+            y_after,
         })
     }
 }

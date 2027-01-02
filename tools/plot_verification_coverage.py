@@ -23,9 +23,8 @@ DEFAULT_COV_MD = ROOT / "docs" / "VERIFICATION_COVERAGE.md"
 DEFAULT_LOG = ROOT / "notes" / "COVERAGE_LOG.json"
 DEFAULT_OUT = ROOT / "docs" / "media" / "verification_coverage.svg"
 DEFAULT_HW_MATRIX_OUT = ROOT / "docs" / "media" / "camera_hw_validation.svg"
-DEFAULT_COSIM_TEST = ROOT / "tests" / "e2e" / "test_mn103_arm_cosim.py"
-DEFAULT_RUST_COSIM_TEST = ROOT / "crates" / "gm1-cosim" / "tests" / "hardware_qualification.rs"
-DEFAULT_HW_PROFILES = ROOT / "tools" / "cosim" / "hw_profiles.py"
+DEFAULT_COSIM_TESTS_DIR = ROOT / "crates" / "gm1-cosim" / "tests"
+DEFAULT_HW_PROFILES = ROOT / "crates" / "gm1-cosim" / "src" / "hw_profiles.rs"
 
 # Camera Capability Validation Matrix (auto-generated into docs/media/camera_hw_validation.svg).
 # Each entry:
@@ -36,9 +35,9 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         "Buttons, Dials & Stock Fallback",
         True,
         (
-            "test_stage6_input_hook_real_am33_cpu",
-            "test_full_gm1_dual_cpu_machine_all_buttons_cfg_and_stock_fallback",
-            "test_qmenu_hold_repeat_and_close_release_never_leak_or_double_toggle",
+            "stage6_input_hook_real_am33_cpu",
+            "full_gm1_dual_cpu_machine_all_buttons_cfg_and_stock_fallback",
+            "qmenu_hold_repeat_and_close_release_never_leak_or_double_toggle",
         ),
         ("SHOOTING_MODE_PROFILES",),
         "verified",
@@ -49,9 +48,9 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         "Live View HUD & Quick Menu (Q.MENU)",
         True,
         (
-            "test_stage6_osd_draw_swap_flip_suppression_real_am33_cpu",
-            "test_double_buffered_osd_flip_release_and_debounced_bake_cosim",
-            "test_live_hud_disp_cycle_stock_yield_and_dial_passthrough",
+            "stage6_osd_draw_swap_flip_suppression_real_am33_cpu",
+            "double_buffered_osd_flip_release_and_debounced_bake_cosim",
+            "live_hud_disp_cycle_stock_yield_and_dial_passthrough",
         ),
         ("AVIO_MMIO_PROFILES",),
         "verified",
@@ -62,10 +61,10 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         "Exposure Modes (P / A / S / M) & Level",
         True,
         (
-            "test_stage6_hud_real_panasonic_exposure_setters_am33",
-            "test_stage6_hud_full_dual_cpu_pasm_exposure_edit_loop_cosim",
-            "test_m_mode_constant_preview_default_on_am33",
-            "test_stage6_hud_real_electronic_level_sensor_cosim",
+            "stage6_hud_real_panasonic_exposure_setters_am33",
+            "stage6_hud_full_dual_cpu_pasm_exposure_edit_loop_cosim",
+            "m_mode_constant_preview_default_on_am33",
+            "stage6_hud_real_electronic_level_sensor_cosim",
         ),
         ("SHOOTING_MODE_PROFILES",),
         "verified",
@@ -75,19 +74,19 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
     (
         "Film Recipes & Real-Time ISP Grading",
         True,
-        ("test_p6_p7_all_6_styles_fx_glitch_editor_and_fuzz_playback_escape_cosim",),
+        ("p6_p7_all_6_styles_fx_glitch_editor_and_fuzz_playback_escape_cosim",),
         ("AVIO_MMIO_PROFILES",),
         "verified",
         "Confirmed on GM1",
-        "Preview dE00 is checked against Python trilinear math, not bit-exact silicon YUV output captured from the DMC-GM1 9x9x9 hardware ISP ASIC.",
+        "Preview dE00 is checked against host trilinear math, not bit-exact silicon YUV output captured from the DMC-GM1 9x9x9 hardware ISP ASIC.",
     ),
     (
         "SD Settings Save & Reboot Reload",
         True,
         (
-            "test_stage4b_save_request_opens_cfg_wb_am33",
-            "test_stage6_ui_save_publishes_storm1_cfg_and_save_request_cosim",
-            "test_storm1_cfg_reload_preserves_osd1_and_flip_self_heals",
+            "stage4b_save_request_opens_cfg_wb_am33",
+            "stage6_ui_save_publishes_storm1_cfg_and_save_request_cosim",
+            "storm1_cfg_reload_preserves_osd1_and_flip_self_heals",
         ),
         ("MEMPROT_SILICON_DEFAULTS",),
         "verified",
@@ -97,7 +96,7 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
     (
         "Clean Still Capture (4:3..ESHTR, RAW)",
         True,
-        ("test_hw_profiles_stage5_all_6_capture_modes_cosim",),
+        ("hw_profiles_stage5_all_6_capture_modes_cosim",),
         ("STAGE5_CAPTURE_PROFILES", "MEMPROT_SILICON_DEFAULTS"),
         "verified",
         "Confirmed on GM1",
@@ -107,14 +106,11 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         "Still Photo FX (Grain, Glitch, Stamp)",
         True,
         (
-            "test_stage5_end_to_end_am33_to_arm_still_grading_cosim",
-            "test_stage5_uniphier_memprot_firewall_blocks_without_unlock_and_passes_with_am33_hook",
-            "test_p2_stage5_zero_lag_bypass_when_fx_off_and_active_when_fx_on_cosim",
-            "test_p2_stage5_format1_line_interleaved_yuv422_and_signed_chroma_cosim",
-            "test_p2_stage5_pass1_4592_pool10_guard_and_no_blocking_rtos_calls_am33",
-            "test_p2_stage5_hardware_ipi_preemption_reboot_cfg_and_multi_pass_shot_cosim",
-            "test_p2_arm_gic_irq_fpexc_zero_vfp_guard_and_uitron_iwup_tslp_wakeup_cosim",
-            "test_p2_stage5_16mp_arm_cycle_budget_fits_inside_am33_watchdog_cosim",
+            "stage5_end_to_end_am33_to_arm_still_grading_cosim",
+            "p2_stage5_zero_lag_bypass_when_fx_off_and_active_when_fx_on_cosim",
+            "p2_stage5_format1_line_interleaved_yuv422_and_signed_chroma_cosim",
+            "p2_stage5_pass1_4592_pool10_guard_and_no_blocking_rtos_calls_am33",
+            "p2_stage5_hardware_ipi_preemption_reboot_cfg_and_multi_pass_shot_cosim",
             "gic_irq_fpexc_zero_vfp_trap_negative_control_and_uitron_iwup_tslp_task1_wakeup",
             "true_16mp_4592x3448_time_coupled_watchdog_all_fx_and_timeout_negative_control",
             "uniphier_memprot_firewall_drops_locked_writes_and_passes_unlocked_capture",
@@ -128,10 +124,9 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         "Live Histogram Layering & Splash",
         True,
         (
-            "test_p3_startup_splash_gate_and_instant_dismiss_cosim",
-            "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
-            "test_p2_official_ec0c_lcd_histogram_hide_and_real_vsync_isr_am33",
-            "test_p2_parent_60hz_osd_loop_dirty_and_idle_frames_zero_flicker_am33",
+            "p3_startup_splash_gate_and_instant_dismiss_cosim",
+            "hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
+            "p2_official_ec0c_lcd_histogram_hide_and_real_vsync_isr_am33",
             "uniphier_128b_l2_monitor_catches_sub128b_flush_and_l2_false_sharing",
             "parent_60hz_osd_loop_reproduces_8cb0823_flicker_and_proves_zero_flicker_across_all_modes",
         ),
@@ -144,8 +139,8 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
         "Autofocus Box & Capacitive Touch",
         True,
         (
-            "test_hw_profiles_af_focus_box_cosim",
-            "test_hw_profiles_capacitive_touch_cosim",
+            "hw_profiles_af_focus_box_cosim",
+            "hw_profiles_capacitive_touch_cosim",
         ),
         ("AF_BOX_SILICON_FIXTURE",),
         "pending",
@@ -155,7 +150,7 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
     (
         "Video Recording Passthrough",
         True,
-        ("test_hw_profiles_video_recording_cosim",),
+        ("hw_profiles_video_recording_cosim",),
         ("AVIO_MMIO_PROFILES", "AVIO_VIDEO_ENABLE_BIT"),
         "pending",
         "Unwired in Movie",
@@ -177,16 +172,15 @@ HW_MATRIX_MAX_MISSING_LINES = 3
 
 
 def compute_camera_hw_matrix(
-    cosim_test_path: Path = DEFAULT_COSIM_TEST,
+    cosim_tests_dir: Path = DEFAULT_COSIM_TESTS_DIR,
     hw_profiles_path: Path = DEFAULT_HW_PROFILES,
-    rust_cosim_test_path: Path = DEFAULT_RUST_COSIM_TEST,
 ) -> list[dict]:
     """Compute live camera capability validation tiers & documented testing gaps."""
-    cosim_src = cosim_test_path.read_text(encoding="utf-8") if cosim_test_path.is_file() else ""
-    found_tests = set(re.findall(r"^\s*def\s+(test_[a-zA-Z0-9_]+)\s*\(", cosim_src, re.M))
-    if rust_cosim_test_path.is_file():
-        rust_src = rust_cosim_test_path.read_text(encoding="utf-8")
-        found_tests.update(re.findall(r"#\[test\]\s*fn\s+([a-zA-Z0-9_]+)\s*\(", rust_src))
+    found_tests: set[str] = set()
+    if cosim_tests_dir.is_dir():
+        for rs_file in sorted(cosim_tests_dir.glob("*.rs")):
+            rust_src = rs_file.read_text(encoding="utf-8")
+            found_tests.update(re.findall(r"#\[test\]\s*fn\s+([a-zA-Z0-9_]+)\s*\(", rust_src))
     hw_src = hw_profiles_path.read_text(encoding="utf-8") if hw_profiles_path.is_file() else ""
     rows: list[dict] = []
     for name, sim_done, cosim_tests, hw_syms, phys_status, phys_label, missing_gap in CAMERA_CAPABILITIES:

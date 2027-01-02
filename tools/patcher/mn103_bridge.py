@@ -4,7 +4,7 @@
 All MN103 AM33-2 machine code and shared SDRAM addresses (`0xB31F_*`) are owned by Rust
 (`crates/gm1-hal/src/ipc_layout.rs` + `crates/gm1-mn103/`). This module caches the single
 JSON manifest emitted by `cargo run -q -p gm1-mn103` and exposes the constants/helpers
-used by `build_fw.py`, `gm1_cosim.py`, and the Python E2E test suite.
+used by `build_fw.py` and the Python container/patcher tests.
 """
 
 from __future__ import annotations
