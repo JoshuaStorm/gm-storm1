@@ -127,13 +127,13 @@ pub fn tetrahedral_sample_q12(data: &[[u16; 3]], size: usize, rgb: [u16; 3]) -> 
         )
     };
 
-    let w0 = 4096 - w1 - w2 - w3;
     let mut out = [0u16; 3];
     for c in 0..3 {
-        let acc = w0 * (c000[c] as i32)
-            + w1 * (v1[c] as i32)
-            + w2 * (v2[c] as i32)
-            + w3 * (c111[c] as i32);
+        let c0 = c000[c] as i32;
+        let acc = (c0 << 12)
+            + w1 * (v1[c] as i32 - c0)
+            + w2 * (v2[c] as i32 - c0)
+            + w3 * (c111[c] as i32 - c0);
         out[c] = ((acc + 2048) >> 12).clamp(0, Q12_MAX as i32) as u16;
     }
     out
