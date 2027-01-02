@@ -75,9 +75,9 @@ fn valid_banks(shaper: *mut u16, residual: *mut u16) -> bool {
         && residual.is_aligned()
         && disjoint(
             shaper as usize,
-            6 * SHAPER_LEN,
+            6 * SHAPER_LEN * core::mem::size_of::<u16>(),
             residual as usize,
-            6 * RESIDUAL_SIZE.pow(3),
+            6 * RESIDUAL_SIZE.pow(3) * core::mem::size_of::<u16>(),
         )
 }
 
