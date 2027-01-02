@@ -101,6 +101,112 @@ def run(command, cwd, **kwargs):
     return subprocess.run(command, cwd=cwd, check=True, text=True, **kwargs)
 
 
+def target_key(paths):
+    return ",".join(sorted(paths))
+
+
+def registry_path():
+    return ROOT / "build" / "autoresearch" / "pr-registry.json"
+
+
+def read_registry():
+    path = registry_path()
+    if not path.exists():
+        return {"targets": {}}
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {"targets": {}}
+
+
+def register_target(paths, number, branch):
+    path = registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        registry = read_registry()
+        registry.setdefault("targets", {})[target_key(paths)] = {
+            "number": number,
+            "branch": branch,
+        }
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(registry, indent=2) + "\n")
+        temporary.replace(path)
+
+
+def find_existing_pr(repo, paths):
+    """Find an open AUTORESEARCH PR for the same target files."""
+    key = target_key(paths)
+    registered = read_registry().get("targets", {}).get(key)
+    if registered:
+        return {
+            "number": registered["number"],
+            "headRefName": registered["branch"],
+            "url": f"https://github.com/{repo}/pull/{registered['number']}",
+        }
+    listed = json.loads(
+        run(
+            [
+                "gh",
+                "pr",
+                "list",
+                "--repo",
+                repo,
+                "--state",
+                "open",
+                "--label",
+                LABEL,
+                "--limit",
+                "100",
+                "--json",
+                "number,headRefName",
+            ],
+            ROOT,
+            stdout=subprocess.PIPE,
+        ).stdout
+    )
+    wanted = set(paths)
+    candidates = []
+    for summary in listed:
+        number = summary["number"]
+        data = json.loads(
+            run(
+                [
+                    "gh",
+                    "pr",
+                    "view",
+                    str(number),
+                    "--repo",
+                    repo,
+                    "--json",
+                    "number,headRefName,url,body,files",
+                ],
+                ROOT,
+                stdout=subprocess.PIPE,
+            ).stdout
+        )
+        files = {file["path"] for file in data.get("files", [])}
+        if wanted and wanted.issubset(files):
+            candidates.append(data)
+    if not candidates:
+        return None
+    # Oldest PR is canonical; do not silently close or rewrite other existing PRs.
+    existing = min(candidates, key=lambda item: item["number"])
+    register_target(paths, existing["number"], existing["headRefName"])
+    return existing
+
+
+def validate_category(category, paths):
+    if category == "cosim" and not any(
+        path.startswith(("tests/", "tools/", "crates/", "formal/"))
+        for path in paths
+    ):
+        raise UnclearProposal(
+            "cosim requires a concrete test, emulator, or other code change; "
+            "documentation-only proposals are not harvestable"
+        )
+
+
 def extract_diff(text):
     blocks = re.findall(r"```(?:diff|patch)\s*\n(.*?)```", text, re.DOTALL)
     if len(blocks) != 1:
@@ -145,20 +251,35 @@ def validate_diff(diff):
 
 
 def harvest_one(row, path, args):
+    existing = None
     text = path.read_text()
     diff = extract_diff(text)
     changed_paths = validate_diff(diff)
+    validate_category(row.get("category"), changed_paths)
+    existing = find_existing_pr(args.repo, changed_paths)
     proposal_digest = row.get("digest") or digest(text)
-    branch = f"autoresearch/{proposal_digest[:12]}"
+    branch = (
+        existing["headRefName"]
+        if existing
+        else f"autoresearch/{proposal_digest[:12]}"
+    )
     temporary = Path(tempfile.mkdtemp(prefix="gm1-harvest-"))
     temporary.rmdir()
     worktree = None
     try:
-        run(
-            ["git", "worktree", "add", "-b", branch, str(temporary), args.base],
-            ROOT,
-            stdout=subprocess.DEVNULL,
-        )
+        if existing:
+            run(["git", "fetch", "origin", branch], ROOT, stdout=subprocess.DEVNULL)
+            run(
+                ["git", "worktree", "add", "--detach", str(temporary), f"origin/{branch}"],
+                ROOT,
+                stdout=subprocess.DEVNULL,
+            )
+        else:
+            run(
+                ["git", "worktree", "add", "-b", branch, str(temporary), args.base],
+                ROOT,
+                stdout=subprocess.DEVNULL,
+            )
         worktree = temporary
         local_venv = ROOT / ".venv"
         if local_venv.exists() and not (worktree / ".venv").exists():
@@ -188,7 +309,7 @@ def harvest_one(row, path, args):
             raise RuntimeError(f"unexpected committed files: {changed}")
         if run(["git", "status", "--porcelain"], worktree, stdout=subprocess.PIPE).stdout.strip():
             raise RuntimeError("CI left tracked changes in the harvest worktree")
-        run(["git", "push", "-u", "origin", f"HEAD:refs/heads/{branch}"], worktree)
+        run(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], worktree)
         title = f"[AUTORESEARCH] {row.get('category', 'improvement')}: {path.stem}"
         body = (
             f"Automated improvement harvested from `{row.get('revision', 'unknown')}`.\n\n"
@@ -197,28 +318,61 @@ def harvest_one(row, path, args):
             f"{CORE_FIRMWARE_RULE}\n\n"
             + text
         )
-        result = run(
-            [
-                "gh",
-                "pr",
-                "create",
-                "--repo",
-                args.repo,
-                "--base",
-                args.base_branch,
-                "--head",
-                branch,
-                "--title",
-                title,
-                "--body",
-                body,
-                "--label",
-                LABEL,
-            ],
-            worktree,
-            stdout=subprocess.PIPE,
-        )
-        url = result.stdout.strip()
+        if existing:
+            previous_body = run(
+                [
+                    "gh",
+                    "pr",
+                    "view",
+                    str(existing["number"]),
+                    "--repo",
+                    args.repo,
+                    "--json",
+                    "body",
+                    "--jq",
+                    ".body",
+                ],
+                ROOT,
+                stdout=subprocess.PIPE,
+            ).stdout
+            run(
+                [
+                    "gh",
+                    "pr",
+                    "edit",
+                    str(existing["number"]),
+                    "--repo",
+                    args.repo,
+                    "--body",
+                    previous_body + "\n\n---\n\n" + body,
+                ],
+                ROOT,
+            )
+            url = existing["url"]
+        else:
+            result = run(
+                [
+                    "gh",
+                    "pr",
+                    "create",
+                    "--repo",
+                    args.repo,
+                    "--base",
+                    args.base_branch,
+                    "--head",
+                    branch,
+                    "--title",
+                    title,
+                    "--body",
+                    body,
+                    "--label",
+                    LABEL,
+                ],
+                worktree,
+                stdout=subprocess.PIPE,
+            )
+            url = result.stdout.strip()
+        register_target(changed_paths, int(url.rsplit("/", 1)[-1]), branch)
         record(
             {
                 "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -227,6 +381,7 @@ def harvest_one(row, path, args):
                 "branch": branch,
                 "files": changed_paths,
                 "pr": url,
+                "updated_existing_pr": bool(existing),
             }
         )
         print(url, flush=True)
@@ -240,13 +395,14 @@ def harvest_one(row, path, args):
                 stderr=subprocess.DEVNULL,
                 check=False,
             )
-        subprocess.run(
-            ["git", "branch", "-D", branch],
-            cwd=ROOT,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
+        if not existing:
+            subprocess.run(
+                ["git", "branch", "-D", branch],
+                cwd=ROOT,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
 
 
 def harvest_once(args):

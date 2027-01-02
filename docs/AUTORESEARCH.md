@@ -103,12 +103,16 @@ modify the PR.
 `tools/autoresearch/harvest.py` periodically turns clear, diff-bearing proposals into
 isolated code PRs based on `origin/main` (override with `--base` and `--base-branch`).
 A proposal must contain exactly one fenced unified diff and a validation plan; unclear
-proposals are skipped rather than turned into documentation-only PRs. The harvester
-checks paths and rejects Python changes under core firmware crates, applies the diff only
-in a temporary worktree, and runs the full repository CI hook before pushing. Each PR is
-titled and labeled `[AUTORESEARCH]`/`AUTORESEARCH` and still requires human review and
-any necessary physical-hardware validation. Every harvested PR includes the Rust-only
-core-firmware/Python-tooling constraint.
+proposals are skipped rather than turned into documentation-only PRs. Cosim proposals
+must include a concrete test, emulator, or other code change; documentation alone is not
+harvestable. The harvester checks paths and rejects Python changes under core firmware
+crates, applies the diff only in a temporary worktree, and runs the full repository CI
+hook before pushing. It deduplicates proposal digests across workers and looks up open
+`AUTORESEARCH` PRs by changed-file target: incremental work updates that PR with a new
+commit instead of opening another PR. Conflicting or unclear updates remain local for
+review. Each PR is titled and labeled `[AUTORESEARCH]`/`AUTORESEARCH` and still requires
+human review and any necessary physical-hardware validation. Every harvested PR includes
+the Rust-only core-firmware/Python-tooling constraint.
 
 ```sh
 .venv/bin/python -m tools.autoresearch.harvest --run --interval 3600 \

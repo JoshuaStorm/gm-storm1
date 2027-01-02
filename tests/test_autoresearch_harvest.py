@@ -27,6 +27,27 @@ class Harvest(unittest.TestCase):
         with self.assertRaises(harvest.UnclearProposal):
             harvest.validate_diff(python)
 
+    def test_cosim_requires_code_or_test_changes(self):
+        with self.assertRaises(harvest.UnclearProposal):
+            harvest.validate_category("cosim", ["docs/COSIM_SEMANTIC_COVERAGE.md"])
+        harvest.validate_category("cosim", ["tests/e2e/test_mn103_arm_cosim.py"])
+
+    def test_existing_pr_registry_lookup(self):
+        registry = {
+            "targets": {
+                "tools/coverage_report.py": {
+                    "number": 7,
+                    "branch": "autoresearch/existing",
+                }
+            }
+        }
+        with patch.object(harvest, "read_registry", return_value=registry):
+            existing = harvest.find_existing_pr(
+                "owner/repo", ["tools/coverage_report.py"]
+            )
+        self.assertEqual(existing["number"], 7)
+        self.assertEqual(existing["headRefName"], "autoresearch/existing")
+
     def test_extract_requires_one_explicit_diff(self):
         with self.assertRaises(harvest.UnclearProposal):
             harvest.extract_diff("no patch here")

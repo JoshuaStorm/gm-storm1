@@ -38,12 +38,13 @@ CATEGORY_PROMPTS = {
         "migration and compatibility plan."
     ),
     "cosim": (
-        "Improve the definition of validation coverage, not merely a coverage number. "
-        "Specify the semantic coverage contract: hardware behaviors, state transitions, "
-        "ordering, timing/DMA, cache and failure modes that must be observed. Identify "
-        "important logic that tests can miss at any layer (Rust, Python, Unicorn, Lean, "
-        "co-simulation, or physical hardware), even when line/instruction coverage is high. "
-        "Make the emulation closer to physical flashes where evidence supports it."
+        "Improve cosimulation or its directed tests with concrete code/test changes. "
+        "Require new scenarios, assertions, negative controls, or evidence-backed model "
+        "fidelity improvements. Define the semantic coverage contract—hardware behaviors, "
+        "state transitions, ordering, timing/DMA, cache and failure modes—but do not stop "
+        "at documentation. Documentation-only proposals are not acceptable. Identify "
+        "important logic that tests can miss at any layer, even when line/instruction "
+        "coverage is high, and make emulation closer to physical hardware flashes where evidence supports it."
     ),
 }
 CONTEXT_FILES = {
@@ -115,6 +116,24 @@ def claim_category(path):
         temporary.write_text(json.dumps(state) + "\n")
         temporary.replace(path)
         return category
+
+
+def register_proposal(path, key):
+    """Atomically register a proposal digest across all workers."""
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            state = json.loads(path.read_text()) if path.exists() else {}
+        except (OSError, ValueError):
+            state = {}
+        seen = state.setdefault("seen_digests", [])
+        if key in seen:
+            return False
+        seen.append(key)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(state) + "\n")
+        temporary.replace(path)
+        return True
 
 
 def mark_progress(path):
@@ -202,7 +221,9 @@ def propose(category, folder, revision, generate, records, schedule=None):
         row["tokens"] = tokens
         key = digest(answer.strip())
         row["digest"] = key
-        if any(r.get("digest") == key for r in records):
+        shared_duplicate = schedule is not None and not register_proposal(schedule, key)
+        local_duplicate = any(r.get("digest") == key for r in records)
+        if shared_duplicate or local_duplicate:
             row["status"] = "duplicate"
         else:
             number = sum(r.get("category") == category for r in records) + 1

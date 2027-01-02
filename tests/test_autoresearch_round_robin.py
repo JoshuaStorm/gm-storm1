@@ -31,6 +31,7 @@ class RoundRobin(unittest.TestCase):
         self.assertIn("even when line/instruction coverage is high", prompt)
         self.assertIn("physical hardware", prompt)
         self.assertIn("substantial Python logic is forbidden", prompt)
+        self.assertIn("Documentation-only proposals are not acceptable", prompt)
 
     def test_shared_stall_watchdog_resets_only_on_progress(self):
         schedule = self.root / "schedule.json"
@@ -54,6 +55,19 @@ class RoundRobin(unittest.TestCase):
         self.assertEqual(second["status"], "duplicate")
         self.assertTrue((folder / first["proposal"]).exists())
         self.assertEqual(len(runner.history(folder / "round-robin.jsonl")), 2)
+
+    def test_shared_digest_dedup_across_workers(self):
+        schedule = self.root / "schedule.json"
+        generate = Mock(return_value=("same proposal", 2))
+        with patch.object(runner, "context_for", return_value=""):
+            first = runner.propose(
+                "rust", self.root / "worker-0", "revision", generate, [], schedule
+            )
+            second = runner.propose(
+                "rust", self.root / "worker-1", "revision", generate, [], schedule
+            )
+        self.assertEqual(first["status"], "proposal")
+        self.assertEqual(second["status"], "duplicate")
 
     def test_offline_mode_does_not_contact_model(self):
         with (
