@@ -211,22 +211,21 @@ impl ZoneFocusState {
     const FOCAL_STEPS: [u8; 5] = [12, 14, 20, 25, 42];
     const DIST_STEPS_DM: [u16; 6] = [10, 15, 20, 30, 50, 0];
 
-    pub fn cycle_focal(&mut self, delta: i8) {
-        let cur = Self::FOCAL_STEPS
+    fn cycle_step<T: Copy + PartialEq>(steps: &[T], current: T, delta: i8, fallback: usize) -> T {
+        let cur = steps
             .iter()
-            .position(|&f| f == self.focal_len_mm)
-            .unwrap_or(2) as i32;
-        let next = (cur + delta as i32).rem_euclid(Self::FOCAL_STEPS.len() as i32) as usize;
-        self.focal_len_mm = Self::FOCAL_STEPS[next];
+            .position(|&step| step == current)
+            .unwrap_or(fallback) as i32;
+        let next = (cur + delta as i32).rem_euclid(steps.len() as i32) as usize;
+        steps[next]
+    }
+
+    pub fn cycle_focal(&mut self, delta: i8) {
+        self.focal_len_mm = Self::cycle_step(&Self::FOCAL_STEPS, self.focal_len_mm, delta, 2);
     }
 
     pub fn cycle_distance(&mut self, delta: i8) {
-        let cur = Self::DIST_STEPS_DM
-            .iter()
-            .position(|&d| d == self.focus_dist_dm)
-            .unwrap_or(2) as i32;
-        let next = (cur + delta as i32).rem_euclid(Self::DIST_STEPS_DM.len() as i32) as usize;
-        self.focus_dist_dm = Self::DIST_STEPS_DM[next];
+        self.focus_dist_dm = Self::cycle_step(&Self::DIST_STEPS_DM, self.focus_dist_dm, delta, 2);
     }
 
     /// Computes MFT `(hyperfocal_dm, near_dm, far_dm)` for the given `aperture_tenths`
