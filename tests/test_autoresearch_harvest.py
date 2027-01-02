@@ -1,0 +1,42 @@
+"""Offline tests for proposal harvesting bookkeeping."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tools.autoresearch import harvest
+
+
+class Harvest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_discovers_worker_proposals_and_ignores_failed_harvests(self):
+        folder = self.root / "build/autoresearch/round-robin-revision-model/worker-0"
+        folder.mkdir(parents=True)
+        proposal = folder / "proposals/rust-0001.md"
+        proposal.parent.mkdir()
+        proposal.write_text("proposal")
+        row = {
+            "at": "now",
+            "status": "proposal",
+            "proposal": "proposals/rust-0001.md",
+            "digest": "abc123",
+        }
+        (folder / "round-robin.jsonl").write_text(json.dumps(row) + "\n")
+        with patch.object(harvest, "ROOT", self.root):
+            self.assertEqual(harvest.proposals()[0][1], proposal)
+            harvest.record(
+                {"proposal_digest": "abc123", "status": "error", "error": "retry"}
+            )
+            self.assertEqual(harvest.harvested_digests(), set())
+            harvest.record({"proposal_digest": "abc123", "pr": "https://example/pr/1"})
+            self.assertEqual(harvest.harvested_digests(), {"abc123"})
+
+
+if __name__ == "__main__":
+    unittest.main()
