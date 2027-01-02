@@ -167,7 +167,9 @@ Return Markdown with exactly these sections:
 ### Target
 File paths and the specific logic involved.
 ### Proposal
-A small implementation plan and, where useful, a unified diff. Do not claim that tests ran.
+For a clear, unambiguous improvement, include exactly one complete unified diff in a
+```diff fenced block. If there is no clear improvement, say so rather than inventing a
+patch. Do not claim that tests ran.
 ### Validation
 Independent tests, equivalence/performance checks, and physical-hardware verification needed.
 ### Blind spots and risks

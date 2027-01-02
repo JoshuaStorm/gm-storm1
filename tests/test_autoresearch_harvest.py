@@ -15,6 +15,24 @@ class Harvest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_diff_policy_allows_rust_and_rejects_core_python(self):
+        rust = (
+            "diff --git a/crates/gm1-lut/src/lib.rs b/crates/gm1-lut/src/lib.rs\n"
+            "@@ -1 +1 @@\n-old\n+new\n"
+        )
+        self.assertEqual(
+            harvest.validate_diff(rust), ["crates/gm1-lut/src/lib.rs"]
+        )
+        python = rust.replace("gm1-lut/src/lib.rs", "gm1-firmware/src/lib.py")
+        with self.assertRaises(harvest.UnclearProposal):
+            harvest.validate_diff(python)
+
+    def test_extract_requires_one_explicit_diff(self):
+        with self.assertRaises(harvest.UnclearProposal):
+            harvest.extract_diff("no patch here")
+        with self.assertRaises(harvest.UnclearProposal):
+            harvest.extract_diff("```diff\nnot a diff\n```")
+
     def test_label_check_uses_github_api(self):
         with patch.object(harvest.subprocess, "run", return_value=Mock(returncode=0)) as run:
             harvest.ensure_label("owner/repo")

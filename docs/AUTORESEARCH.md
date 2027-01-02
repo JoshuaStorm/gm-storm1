@@ -100,19 +100,22 @@ modify the PR.
 
 ### Harvested proposals
 
-`tools/autoresearch/harvest.py` periodically turns proposal Markdown into isolated PRs
-based on `origin/main` (override with `--base` and `--base-branch`). These are deliberately
-**proposal-only PRs**: no model-supplied diff is applied automatically. Each PR is titled
-and labeled `[AUTORESEARCH]`/`AUTORESEARCH`, and requires human review and independent
-validation before any implementation is considered. Every harvested PR includes the
-Rust-only core-firmware/Python-tooling constraint; harvested files are Markdown only, so
-no Python firmware logic is introduced automatically.
+`tools/autoresearch/harvest.py` periodically turns clear, diff-bearing proposals into
+isolated code PRs based on `origin/main` (override with `--base` and `--base-branch`).
+A proposal must contain exactly one fenced unified diff and a validation plan; unclear
+proposals are skipped rather than turned into documentation-only PRs. The harvester
+checks paths and rejects Python changes under core firmware crates, applies the diff only
+in a temporary worktree, and runs the full repository CI hook before pushing. Each PR is
+titled and labeled `[AUTORESEARCH]`/`AUTORESEARCH` and still requires human review and
+any necessary physical-hardware validation. Every harvested PR includes the Rust-only
+core-firmware/Python-tooling constraint.
 
 ```sh
 .venv/bin/python -m tools.autoresearch.harvest --run --interval 3600 \
   --until 2027-01-02T10:00:00-05:00 --max-prs 3
 ```
 
-Harvest state and errors are recorded in `build/autoresearch/harvest.jsonl`. Failed
-harvests are retried; successful proposal digests are not duplicated. The harvester uses
-isolated worktrees and runs the repository commit hook/CI before pushing.
+Harvest state, skipped unclear proposals, and errors are recorded in
+`build/autoresearch/harvest.jsonl`. Failed validated harvests are retried; successful or
+deliberately skipped proposal digests are not duplicated. The harvester uses isolated
+worktrees and runs the repository commit hook/CI before pushing.

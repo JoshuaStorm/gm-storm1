@@ -1,7 +1,9 @@
-"""Harvest round-robin proposals into isolated, review-only GitHub PRs.
+"""Harvest clear autoresearch improvements into isolated, validated GitHub PRs.
 
-Only Markdown proposal documents are committed. Model-supplied diffs are never applied
-automatically. Each PR is based on ``origin/main`` by default and labeled AUTORESEARCH.
+A proposal must contain one explicit fenced unified diff. The diff is applied only in a
+temporary worktree, checked against path/policy rules, and committed only after the
+repository's full CI hook passes. Unclear proposals are skipped; no model text is treated
+as a security boundary.
 """
 
 import argparse
@@ -10,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -19,6 +22,13 @@ from .constraints import CORE_FIRMWARE_RULE
 
 ROOT = Path(__file__).resolve().parents[2]
 LABEL = "AUTORESEARCH"
+ALLOWED_ROOTS = ("crates/", "tools/", "tests/", "formal/", "docs/", "fuzz/")
+ALLOWED_FILES = {"Cargo.toml", "Cargo.lock", "README.md"}
+FORBIDDEN_ROOTS = ("vendor/", "firmware/", "build/", "notes/", ".git/")
+
+
+class UnclearProposal(ValueError):
+    """The proposal does not contain a clear, safe code improvement."""
 
 
 def digest(text):
@@ -48,7 +58,8 @@ def harvested_digests():
     return {
         row["proposal_digest"]
         for row in read_journal(path)
-        if row.get("pr") and row.get("proposal_digest")
+        if row.get("proposal_digest")
+        and (row.get("pr") or row.get("status") == "skipped")
     }
 
 
@@ -78,7 +89,7 @@ def ensure_label(repo):
                 "--repo",
                 repo,
                 "--description",
-                "Automated autoresearch proposal; human review required",
+                "Automated autoresearch improvement; human review required",
                 "--color",
                 "0E8A16",
             ],
@@ -90,8 +101,53 @@ def run(command, cwd, **kwargs):
     return subprocess.run(command, cwd=cwd, check=True, text=True, **kwargs)
 
 
+def extract_diff(text):
+    blocks = re.findall(r"```(?:diff|patch)\s*\n(.*?)```", text, re.DOTALL)
+    if len(blocks) != 1:
+        raise UnclearProposal("expected exactly one fenced unified diff")
+    diff = blocks[0].strip() + "\n"
+    if not re.search(r"^diff --git ", diff, re.MULTILINE) or "@@" not in diff:
+        raise UnclearProposal("fenced block is not a unified diff")
+    if "GIT binary patch" in diff or "Binary files " in diff:
+        raise UnclearProposal("binary patches are not allowed")
+    return diff
+
+
+def validate_diff(diff):
+    paths = set()
+    for line in diff.splitlines():
+        if not line.startswith("diff --git "):
+            continue
+        parts = line.split()
+        if len(parts) != 4 or not parts[2].startswith("a/") or not parts[3].startswith("b/"):
+            raise UnclearProposal(f"unsafe diff header: {line}")
+        old, new = parts[2][2:], parts[3][2:]
+        if old != new:
+            raise UnclearProposal("renames require explicit review")
+        path = new
+        if (
+            not path
+            or path.startswith("/")
+            or ".." in Path(path).parts
+            or path.startswith(FORBIDDEN_ROOTS)
+            or path in {"AGENTS.md", "CONTRIBUTING.md"}
+            or path.startswith(".github/")
+        ):
+            raise UnclearProposal(f"forbidden path: {path}")
+        if not (path.startswith(ALLOWED_ROOTS) or path in ALLOWED_FILES):
+            raise UnclearProposal(f"path outside allowed roots: {path}")
+        if path.startswith("crates/") and path.endswith(".py"):
+            raise UnclearProposal(CORE_FIRMWARE_RULE)
+        paths.add(path)
+    if not paths:
+        raise UnclearProposal("diff contains no file headers")
+    return sorted(paths)
+
+
 def harvest_one(row, path, args):
     text = path.read_text()
+    diff = extract_diff(text)
+    changed_paths = validate_diff(diff)
     proposal_digest = row.get("digest") or digest(text)
     branch = f"autoresearch/{proposal_digest[:12]}"
     temporary = Path(tempfile.mkdtemp(prefix="gm1-harvest-"))
@@ -107,22 +163,19 @@ def harvest_one(row, path, args):
         local_venv = ROOT / ".venv"
         if local_venv.exists() and not (worktree / ".venv").exists():
             (worktree / ".venv").symlink_to(local_venv, target_is_directory=True)
-        relative = Path("docs/autoresearch") / f"{proposal_digest[:12]}.md"
-        destination = worktree / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(
-            f"# [AUTORESEARCH] {row.get('category', 'proposal')}\n\n"
-            f"Source revision: `{row.get('revision', 'unknown')}`  \n"
-            f"Source journal: `{row.get('at', 'unknown')}`\n\n"
-            "This is a proposal only. No model-supplied diff was applied automatically. "
-            "Human review and independent validation are required.\n\n"
-            f"{CORE_FIRMWARE_RULE}\n\n"
-            + text
-        )
-        run(["git", "add", "--", str(relative)], worktree)
+        run(["git", "apply", "--check", "-"], worktree, input=diff)
+        run(["git", "apply", "-"], worktree, input=diff)
+        run(["git", "add", "-A"], worktree)
+        staged = run(
+            ["git", "diff", "--cached", "--name-only"],
+            worktree,
+            stdout=subprocess.PIPE,
+        ).stdout.splitlines()
+        if set(staged) != set(changed_paths):
+            raise RuntimeError(f"applied paths differ from reviewed diff: {staged}")
         environment = {**os.environ, "GM1_SKIP_PERF_LOG": "1"}
         run(
-            ["git", "commit", "-m", f"[AUTORESEARCH] {row.get('category', 'proposal')} proposal"],
+            ["git", "commit", "-m", f"[AUTORESEARCH] {row.get('category', 'improvement')}"],
             worktree,
             env=environment,
         )
@@ -131,14 +184,16 @@ def harvest_one(row, path, args):
             worktree,
             stdout=subprocess.PIPE,
         ).stdout.splitlines()
-        if changed != [str(relative)]:
-            raise RuntimeError(f"unexpected harvested files: {changed}")
+        if set(changed) != set(changed_paths):
+            raise RuntimeError(f"unexpected committed files: {changed}")
+        if run(["git", "status", "--porcelain"], worktree, stdout=subprocess.PIPE).stdout.strip():
+            raise RuntimeError("CI left tracked changes in the harvest worktree")
         run(["git", "push", "-u", "origin", f"HEAD:refs/heads/{branch}"], worktree)
-        title = f"[AUTORESEARCH] {row.get('category', 'proposal')}: {path.stem}"
+        title = f"[AUTORESEARCH] {row.get('category', 'improvement')}: {path.stem}"
         body = (
-            f"Automated proposal harvested from `{row.get('revision', 'unknown')}`.\n\n"
-            "**Proposal only; no implementation was applied automatically.** "
-            "Review the source and validation plan before treating this as a code change.\n\n"
+            f"Automated improvement harvested from `{row.get('revision', 'unknown')}`.\n\n"
+            "The commit hook ran the repository CI gate before this branch was pushed. "
+            "Human review and any required physical-hardware validation are still required.\n\n"
             f"{CORE_FIRMWARE_RULE}\n\n"
             + text
         )
@@ -170,6 +225,7 @@ def harvest_one(row, path, args):
                 "proposal_digest": proposal_digest,
                 "category": row.get("category"),
                 "branch": branch,
+                "files": changed_paths,
                 "pr": url,
             }
         )
@@ -203,6 +259,17 @@ def harvest_once(args):
             continue
         try:
             harvest_one(row, path, args)
+        except UnclearProposal as error:
+            record(
+                {
+                    "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "proposal_digest": proposal_digest,
+                    "status": "skipped",
+                    "error": str(error)[:800],
+                }
+            )
+            print(f"skipped unclear proposal: {error}", flush=True)
+            continue
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
             record(
                 {
