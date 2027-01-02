@@ -4,7 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools.autoresearch import harvest
 
@@ -14,6 +14,11 @@ class Harvest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+
+    def test_label_check_uses_github_api(self):
+        with patch.object(harvest.subprocess, "run", return_value=Mock(returncode=0)) as run:
+            harvest.ensure_label("owner/repo")
+        self.assertEqual(run.call_args.args[0][1], "api")
 
     def test_discovers_worker_proposals_and_ignores_failed_harvests(self):
         folder = self.root / "build/autoresearch/round-robin-revision-model/worker-0"

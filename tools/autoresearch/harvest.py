@@ -63,7 +63,7 @@ def record(row):
 
 def ensure_label(repo):
     result = subprocess.run(
-        ["gh", "label", "view", LABEL, "--repo", repo],
+        ["gh", "api", f"repos/{repo}/labels/{LABEL}"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
