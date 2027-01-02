@@ -37,29 +37,19 @@ pub fn tetrahedral_sample_q12(data: &[[u16; 3]], size: usize, rgb: [u16; 3]) -> 
     let sg = (rgb[1].min(Q12_MAX) as u32) * max_idx;
     let sb = (rgb[2].min(Q12_MAX) as u32) * max_idx;
 
-    let r0 = ((sr >> 12) as usize).min(size - 1);
-    let g0 = ((sg >> 12) as usize).min(size - 1);
-    let b0 = ((sb >> 12) as usize).min(size - 1);
+    let r0 = (sr >> 12) as usize;
+    let g0 = (sg >> 12) as usize;
+    let b0 = (sb >> 12) as usize;
 
     let r1 = (r0 + 1).min(size - 1);
     let g1 = (g0 + 1).min(size - 1);
     let b1 = (b0 + 1).min(size - 1);
 
-    let fr = if r0 == size - 1 {
-        0
-    } else {
-        (sr & 0xFFF) as i32
-    };
-    let fg = if g0 == size - 1 {
-        0
-    } else {
-        (sg & 0xFFF) as i32
-    };
-    let fb = if b0 == size - 1 {
-        0
-    } else {
-        (sb & 0xFFF) as i32
-    };
+    // At the upper cell boundary the scaled channel is a multiple of 4096,
+    // so its low 12 fraction bits are already zero.
+    let fr = (sr & 0xFFF) as i32;
+    let fg = (sg & 0xFFF) as i32;
+    let fb = (sb & 0xFFF) as i32;
 
     let stride_g = size;
     let stride_b = size * size;
