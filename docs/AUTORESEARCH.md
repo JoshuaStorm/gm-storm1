@@ -61,7 +61,9 @@ Each candidate must pass the static stack audit, arena and 365,000-byte payload 
 
 `tools/autoresearch/round_robin.py` provides a separate review-only loop for four rotating
 categories: moving Python logic into Rust, behavior-preserving performance work, dead-code
-cleanup/deduplication, and cosim/validation fidelity. The cosim category emphasizes a
+cleanup/deduplication, and cosim/validation fidelity. Core firmware logic must remain in
+Rust; Python is permitted only for thin tooling around firmware (packaging, research, and
+wrappers). The cosim category emphasizes a
 semantic coverage contract—required behaviors, transitions, ordering, timing/DMA, and
 failure modes—rather than treating a line or instruction percentage as proof of coverage.
 It writes proposals and JSONL journals under `build/autoresearch/`; it never edits tracked
@@ -80,7 +82,10 @@ lock-protected scheduler preserves round-robin order across workers; each worker
 own lock and journal. The pool lock still prevents concurrent runners from competing for
 the same inference queue. Choose a worker count based on available memory and Splash
 capacity. `--once` is useful for a smoke proposal; without `--run`, the command performs
-only offline checks.
+only offline checks. `--stall-hours 1` (the default) stops the pool after one hour without
+a new non-duplicate proposal; duplicates and failures do not reset the shared watchdog.
+This is a research-progress signal, not a claim of a validated code improvement. The
+10:00 AM deadline remains a hard stop.
 
 Monitor PR #132 independently every 30 minutes until the same deadline:
 
@@ -99,7 +104,9 @@ modify the PR.
 based on `origin/main` (override with `--base` and `--base-branch`). These are deliberately
 **proposal-only PRs**: no model-supplied diff is applied automatically. Each PR is titled
 and labeled `[AUTORESEARCH]`/`AUTORESEARCH`, and requires human review and independent
-validation before any implementation is considered.
+validation before any implementation is considered. Every harvested PR includes the
+Rust-only core-firmware/Python-tooling constraint; harvested files are Markdown only, so
+no Python firmware logic is introduced automatically.
 
 ```sh
 .venv/bin/python -m tools.autoresearch.harvest --run --interval 3600 \

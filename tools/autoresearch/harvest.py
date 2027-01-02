@@ -15,6 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from .constraints import CORE_FIRMWARE_RULE
+
 ROOT = Path(__file__).resolve().parents[2]
 LABEL = "AUTORESEARCH"
 
@@ -114,6 +116,7 @@ def harvest_one(row, path, args):
             f"Source journal: `{row.get('at', 'unknown')}`\n\n"
             "This is a proposal only. No model-supplied diff was applied automatically. "
             "Human review and independent validation are required.\n\n"
+            f"{CORE_FIRMWARE_RULE}\n\n"
             + text
         )
         run(["git", "add", "--", str(relative)], worktree)
@@ -136,6 +139,7 @@ def harvest_one(row, path, args):
             f"Automated proposal harvested from `{row.get('revision', 'unknown')}`.\n\n"
             "**Proposal only; no implementation was applied automatically.** "
             "Review the source and validation plan before treating this as a code change.\n\n"
+            f"{CORE_FIRMWARE_RULE}\n\n"
             + text
         )
         result = run(

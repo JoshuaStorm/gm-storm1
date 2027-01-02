@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from . import splash
+from .constraints import CORE_FIRMWARE_RULE
 
 ROOT = Path(__file__).resolve().parents[2]
 CATEGORIES = ("rust", "performance", "cleanup", "cosim")
@@ -109,10 +110,35 @@ def claim_category(path):
         sequence = int(state.get("sequence", 0))
         category = CATEGORIES[sequence % len(CATEGORIES)]
         state["sequence"] = sequence + 1
+        state.setdefault("last_progress", time.time())
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(state) + "\n")
         temporary.replace(path)
         return category
+
+
+def mark_progress(path):
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            state = json.loads(path.read_text()) if path.exists() else {"sequence": 0}
+        except (OSError, ValueError):
+            state = {"sequence": 0}
+        state["last_progress"] = time.time()
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(state) + "\n")
+        temporary.replace(path)
+
+
+def stalled(path, stall_hours):
+    if not stall_hours:
+        return False
+    try:
+        state = json.loads(path.read_text())
+        last_progress = float(state.get("last_progress", time.time()))
+    except (OSError, ValueError, TypeError):
+        return False
+    return time.time() - last_progress >= stall_hours * 3600
 
 
 def context_for(category, revision):
@@ -135,6 +161,7 @@ def prompt_for(category, revision, previous=""):
     return f"""Propose one concrete GM-STORM1 change for review. Do not edit files.
 Category: {category}
 {CATEGORY_PROMPTS[category]}
+{CORE_FIRMWARE_RULE}
 
 Return Markdown with exactly these sections:
 ### Target
@@ -156,7 +183,7 @@ Repository context:
 {context_for(category, revision)}"""
 
 
-def propose(category, folder, revision, generate, records):
+def propose(category, folder, revision, generate, records, schedule=None):
     journal = folder / "round-robin.jsonl"
     previous = next((r.get("draft", "") for r in reversed(records) if r.get("draft")), "")
     row = {
@@ -196,6 +223,8 @@ def propose(category, folder, revision, generate, records):
     ) as error:
         row["error"] = str(error)[:800]
     row["seconds"] = round(time.monotonic() - started, 3)
+    if row["status"] == "proposal" and schedule is not None:
+        mark_progress(schedule)
     append(journal, row)
     print(category, row["status"], row.get("error", "")[:160], flush=True)
     return row
@@ -254,6 +283,7 @@ def main():
     parser.add_argument("--tokens", type=int, default=24576)
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--stall-hours", type=float, default=1.0)
     parser.add_argument("--worker-id", type=int, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
@@ -265,6 +295,7 @@ def main():
         and 0 < args.thinking < args.tokens <= 131072
         and 1 <= args.timeout <= 3600
         and 1 <= args.workers <= 8
+        and 0 <= args.stall_hours <= 24
         and (args.worker_id is None or 0 <= args.worker_id < args.workers)
     ):
         parser.error("invalid port, token, timeout, or worker configuration")
@@ -332,8 +363,13 @@ def main():
 
         failures = 0
         while time.monotonic() < deadline:
+            if stalled(schedule, args.stall_hours):
+                print("Stopping: no new proposal for the stall horizon", flush=True)
+                break
             category = claim_category(schedule)
-            row = propose(category, worker_folder, revision, generate, records)
+            row = propose(
+                category, worker_folder, revision, generate, records, schedule=schedule
+            )
             records.append(row)
             if args.once:
                 break

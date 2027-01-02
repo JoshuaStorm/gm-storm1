@@ -1,5 +1,6 @@
 """Offline tests for round-robin proposals; no model or repository writes required."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,6 +30,18 @@ class RoundRobin(unittest.TestCase):
         self.assertIn("semantic coverage contract", prompt)
         self.assertIn("even when line/instruction coverage is high", prompt)
         self.assertIn("physical hardware", prompt)
+        self.assertIn("substantial Python logic is forbidden", prompt)
+
+    def test_shared_stall_watchdog_resets_only_on_progress(self):
+        schedule = self.root / "schedule.json"
+        runner.claim_category(schedule)
+        self.assertFalse(runner.stalled(schedule, 1))
+        state = json.loads(schedule.read_text())
+        state["last_progress"] -= 3601
+        schedule.write_text(json.dumps(state))
+        self.assertTrue(runner.stalled(schedule, 1))
+        runner.mark_progress(schedule)
+        self.assertFalse(runner.stalled(schedule, 1))
 
     def test_proposal_and_duplicate_are_journaled(self):
         folder = self.root / "suite"
