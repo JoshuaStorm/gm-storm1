@@ -3,10 +3,14 @@
 //!
 //! Zero heap allocation; scratch buffers use the shared `scratch::Lease` workspace.
 #![allow(clippy::too_many_arguments)]
-use crate::glitch::{GlitchLayer, GlitchRack};
+use crate::glitch::{
+    dct8x8_quantize_roundtrip, rgb_to_yuv_u8, GlitchLayer, GlitchRack, CONTOUR_PALETTE, FDBK_H,
+    FDBK_LEN, FDBK_W, RUTT_MAX_H, WARP_SIN_Q8,
+};
 use crate::verified_kernels::{
     glitch_lerp_u8 as lerp_u8, glitch_short_bus_byte as short_bus_byte,
-    glitch_triangle_fold_u8 as triangle_fold_u8, splitmix32 as hash32,
+    glitch_triangle_fold_u8 as triangle_fold_u8, glitch_twirl_angle_index as twirl_angle_index,
+    glitch_warp_wave as warp_wave, splitmix32 as hash32,
 };
 
 const MAX_W: usize = 8192;
@@ -91,15 +95,15 @@ fn apply_layer(
         GlitchLayer::VHoldRoll => glitch_vhold_roll(y, uv, ys, cs, w, h, amt, seed),
         GlitchLayer::WaveFold => glitch_wave_fold(y, uv, ys, cs, w, h, amt, seed),
         GlitchLayer::SludgeFold => glitch_sludge_fold(y, uv, ys, cs, w, h, amt, seed),
-        GlitchLayer::RuttEtra => {}
-        GlitchLayer::DctCrush => {}
-        GlitchLayer::Trinitron => {}
-        GlitchLayer::Feedback => {}
-        GlitchLayer::IsoContour => {}
-        GlitchLayer::LensWarp => {}
-        GlitchLayer::Ripple => {}
-        GlitchLayer::Twirl => {}
-        GlitchLayer::Mirror => {}
+        GlitchLayer::RuttEtra => glitch_rutt_etra(y, uv, ys, cs, w, h, amt, seed),
+        GlitchLayer::DctCrush => glitch_dct_crush(y, uv, ys, cs, w, h, amt, seed),
+        GlitchLayer::Trinitron => glitch_trinitron(y, uv, ys, cs, w, h, amt),
+        GlitchLayer::Feedback => glitch_feedback(y, uv, ys, cs, w, h, amt, seed),
+        GlitchLayer::IsoContour => glitch_iso_contour(y, uv, ys, cs, w, h, amt, seed),
+        GlitchLayer::LensWarp => glitch_lens_warp(y, uv, ys, cs, w, h, amt),
+        GlitchLayer::Ripple => glitch_ripple(y, uv, ys, cs, w, h, amt, seed),
+        GlitchLayer::Twirl => glitch_twirl(y, uv, ys, cs, w, h, amt, seed),
+        GlitchLayer::Mirror => glitch_mirror(y, uv, ys, cs, w, h, amt, seed),
     }
 }
 
@@ -678,6 +682,749 @@ fn glitch_sludge_fold(
     }
 }
 
+fn rutt_etra_nv16_pass(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+    col: &mut [[u8; 3]; RUTT_MAX_H],
+) {
+    let h_clamped = h.min(RUTT_MAX_H);
+    let stride = (h_clamped / 54).clamp(6, 26);
+    let beam_r = (stride / 3).clamp(2, 6);
+    let halo_r = beam_r + (beam_r >> 1).max(1);
+    let max_lift = (h_clamped * (12 + (amt * 16) / 100)) / 100;
+    let mix = ((amt as u32 * 300) / 100).min(256);
+    let void_yuv: [u8; 3] = [8, 134, 126];
+    let drift_amp = ((seed & 7) as usize) + 1;
+
+    for x in (0..w).step_by(2) {
+        for px in col.iter_mut().take(h_clamped) {
+            *px = void_yuv;
+        }
+        let x_ripple = (((x / 16) + (seed as usize)) & 3) % drift_amp;
+        let mut sy = 0usize;
+        while sy < h_clamped {
+            let yi = sy * ys + x;
+            let ci = sy * cs + x;
+            let luma = ((y[yi] as usize + y[yi + 1] as usize) >> 1) as u8;
+            let u = uv[ci];
+            let v = uv[ci + 1];
+            let lift = ((luma as usize * max_lift) >> 8) + x_ripple;
+            let dy = sy.saturating_sub(lift);
+
+            let occ_start = (dy + beam_r).min(h_clamped);
+            let occ_end = (sy + stride).min(h_clamped);
+            for px in col.iter_mut().take(occ_end).skip(occ_start) {
+                *px = void_yuv;
+            }
+
+            let beam_y = ((luma as u32 * 450) >> 8).clamp(88, 255) as u8;
+            let core = [beam_y, u, v];
+            let glow = [((beam_y as u32 * 165) >> 8) as u8, u, v];
+            let y_top = dy.saturating_sub(halo_r);
+            let y_bot = (dy + halo_r).min(h_clamped - 1);
+            for (yy, px) in col.iter_mut().enumerate().take(y_bot + 1).skip(y_top) {
+                let dist = yy.abs_diff(dy);
+                if dist < beam_r {
+                    *px = core;
+                } else if glow[0] > px[0] {
+                    *px = glow;
+                }
+            }
+            sy += stride;
+        }
+
+        for (row, px) in col.iter().enumerate().take(h_clamped) {
+            let yi = row * ys + x;
+            let ci = row * cs + x;
+            y[yi] = lerp_u8(y[yi], px[0], mix);
+            y[yi + 1] = lerp_u8(y[yi + 1], px[0], mix);
+            uv[ci] = lerp_u8(uv[ci], px[1], mix);
+            uv[ci + 1] = lerp_u8(uv[ci + 1], px[2], mix);
+        }
+    }
+}
+
+fn glitch_rutt_etra(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+) {
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: tightly packed integer array, fully overwritten before read.
+    let col = unsafe { lease.view::<[[u8; 3]; RUTT_MAX_H]>() };
+    rutt_etra_nv16_pass(y, uv, ys, cs, w, h, amt, seed, col);
+}
+
+fn glitch_dct_crush(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+) {
+    let q_scale_q4 = 16 + ((amt as i32 * 82) / 100);
+    let mix = ((amt as u32 * 256) / 100).min(256);
+    let cq = (6 + (amt as i32 / 8)).max(4);
+    let mut by = 0usize;
+    while by + 8 <= h {
+        let mut bx = 0usize;
+        while bx + 8 <= w {
+            let mut y_blk = [[0i32; 8]; 8];
+            let mut u_sum = 0i32;
+            let mut v_sum = 0i32;
+            for (dy, y_row) in y_blk.iter_mut().enumerate() {
+                let y_off = (by + dy) * ys + bx;
+                let c_off = (by + dy) * cs + bx;
+                for dx in (0..8).step_by(2) {
+                    y_row[dx] = y[y_off + dx] as i32 - 128;
+                    y_row[dx + 1] = y[y_off + dx + 1] as i32 - 128;
+                    u_sum += uv[c_off + dx] as i32;
+                    v_sum += uv[c_off + dx + 1] as i32;
+                }
+            }
+            let b_seed = hash32(seed ^ ((bx as u32) << 12) ^ (by as u32));
+            dct8x8_quantize_roundtrip(&mut y_blk, q_scale_q4, b_seed);
+            let avg_u = ((((u_sum >> 5) - 128) / cq) * cq + 128).clamp(0, 255) as u8;
+            let avg_v = ((((v_sum >> 5) - 128) / cq) * cq + 128).clamp(0, 255) as u8;
+
+            for (dy, y_row) in y_blk.iter().enumerate() {
+                let y_off = (by + dy) * ys + bx;
+                let c_off = (by + dy) * cs + bx;
+                for dx in (0..8).step_by(2) {
+                    let ny0 = (y_row[dx] + 128).clamp(0, 255) as u8;
+                    let ny1 = (y_row[dx + 1] + 128).clamp(0, 255) as u8;
+                    y[y_off + dx] = lerp_u8(y[y_off + dx], ny0, mix);
+                    y[y_off + dx + 1] = lerp_u8(y[y_off + dx + 1], ny1, mix);
+                    uv[c_off + dx] = lerp_u8(uv[c_off + dx], avg_u, mix);
+                    uv[c_off + dx + 1] = lerp_u8(uv[c_off + dx + 1], avg_v, mix);
+                }
+            }
+            bx += 8;
+        }
+        by += 8;
+    }
+}
+
+/// Exact Q8 BT.601 YCbCr linear transform `M_rgb2yuv * diag(kr, kg, kb) * M_yuv2rgb`
+/// for direct-YCbCr high-resolution (`>= 2048px`) Trinitron aperture-grille rendering.
+#[derive(Clone, Copy)]
+struct TrinitronYuvMat {
+    ay: i32,
+    by: i32,
+    cy: i32,
+    au: i32,
+    bu: i32,
+    cu: i32,
+    av: i32,
+    bv: i32,
+    cv: i32,
+}
+
+impl TrinitronYuvMat {
+    fn from_rgb_gains(kr: i32, kg: i32, kb: i32) -> Self {
+        Self {
+            ay: (77 * kr + 150 * kg + 29 * kb) >> 8,
+            by: (-150 * 88 * kg + 29 * 454 * kb) >> 16,
+            cy: (77 * 359 * kr - 150 * 183 * kg) >> 16,
+            au: (-43 * kr - 85 * kg + 128 * kb) >> 8,
+            bu: (85 * 88 * kg + 128 * 454 * kb) >> 16,
+            cu: (-43 * 359 * kr + 85 * 183 * kg) >> 16,
+            av: (128 * kr - 107 * kg - 21 * kb) >> 8,
+            bv: (107 * 88 * kg - 21 * 454 * kb) >> 16,
+            cv: (128 * 359 * kr + 107 * 183 * kg) >> 16,
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn apply_pair(&self, yp: *mut u8, cp: *mut u8) {
+        let y0 = i32::from(*yp);
+        let y1 = i32::from(*yp.add(1));
+        let u = i32::from(*cp) - 128;
+        let v = i32::from(*cp.add(1)) - 128;
+        let yb = self.by * u + self.cy * v;
+        *yp = ((self.ay * y0 + yb) >> 8).clamp(0, 255) as u8;
+        *yp.add(1) = ((self.ay * y1 + yb) >> 8).clamp(0, 255) as u8;
+        let y_avg = (y0 + y1) >> 1;
+        *cp = (128 + ((self.au * y_avg + self.bu * u + self.cu * v) >> 8)).clamp(0, 255) as u8;
+        *cp.add(1) =
+            (128 + ((self.av * y_avg + self.bv * u + self.cv * v) >> 8)).clamp(0, 255) as u8;
+    }
+}
+
+#[inline(never)]
+fn glitch_trinitron_hi_res_yuv(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    mix: u32,
+    scan_h: usize,
+) {
+    let m = mix as i32;
+    let inv_m = 256 - m;
+    let hi_norm = (inv_m * 256 + m * 330) >> 8;
+    let lo_norm = (inv_m * 256 + m * 135) >> 8;
+    let hi_gap = (inv_m * 256 + m * ((330 * 145) >> 8)) >> 8;
+    let lo_gap = (inv_m * 256 + m * ((135 * 145) >> 8)) >> 8;
+    let mats_norm = [
+        TrinitronYuvMat::from_rgb_gains(hi_norm, lo_norm, lo_norm),
+        TrinitronYuvMat::from_rgb_gains(lo_norm, hi_norm, lo_norm),
+        TrinitronYuvMat::from_rgb_gains(lo_norm, lo_norm, hi_norm),
+    ];
+    let mats_gap = [
+        TrinitronYuvMat::from_rgb_gains(hi_gap, lo_gap, lo_gap),
+        TrinitronYuvMat::from_rgb_gains(lo_gap, hi_gap, lo_gap),
+        TrinitronYuvMat::from_rgb_gains(lo_gap, lo_gap, hi_gap),
+    ];
+    let pairs = w / 2;
+    let y_base = y.as_mut_ptr();
+    let uv_base = uv.as_mut_ptr();
+    let mut scan_rem = 0usize;
+    for row in 0..h {
+        let is_gap = scan_rem + 1 == scan_h;
+        scan_rem += 1;
+        if scan_rem == scan_h {
+            scan_rem = 0;
+        }
+        let mats = if is_gap { &mats_gap } else { &mats_norm };
+        let mut yp = unsafe { y_base.add(row * ys) };
+        let mut cp = unsafe { uv_base.add(row * cs) };
+        let mut slot = 0usize;
+        let mut p = 0usize;
+        while p < pairs {
+            unsafe {
+                mats.get_unchecked(slot).apply_pair(yp, cp);
+                yp = yp.add(2);
+                cp = cp.add(2);
+            }
+            slot += 1;
+            if slot == 3 {
+                slot = 0;
+            }
+            p += 1;
+        }
+    }
+}
+
+#[inline(never)]
+fn glitch_trinitron(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+) {
+    let mix = ((amt as u32 * 245) / 100).min(256);
+    let scan_h = (h / 220).max(2);
+    if w >= 2048 {
+        glitch_trinitron_hi_res_yuv(y, uv, ys, cs, w, h, mix, scan_h);
+        return;
+    }
+    // Precompute bit-exact 256-entry phosphor triad + scanline-gap LUTs once per frame
+    // (`1 KiB` stack, zero per-pixel divisions or `lerp_u8` arithmetic across 15.8M pixels).
+    let mut lut_hi_norm = [0u8; 256];
+    let mut lut_lo_norm = [0u8; 256];
+    let mut lut_hi_gap = [0u8; 256];
+    let mut lut_lo_gap = [0u8; 256];
+    for i in 0..256u32 {
+        let b = i as u8;
+        let hi = (i * 330) >> 8;
+        let lo = (i * 135) >> 8;
+        lut_hi_norm[i as usize] = lerp_u8(b, hi.min(255) as u8, mix);
+        lut_lo_norm[i as usize] = lerp_u8(b, lo.min(255) as u8, mix);
+        lut_hi_gap[i as usize] = lerp_u8(b, ((hi * 145) >> 8).min(255) as u8, mix);
+        lut_lo_gap[i as usize] = lerp_u8(b, ((lo * 145) >> 8).min(255) as u8, mix);
+    }
+
+    let pairs = w / 2;
+    let mut scan_rem = 0usize;
+    for row in 0..h {
+        let is_gap = scan_rem + 1 == scan_h;
+        scan_rem += 1;
+        if scan_rem == scan_h {
+            scan_rem = 0;
+        }
+        let (hi_ptr, lo_ptr) = if is_gap {
+            (lut_hi_gap.as_ptr(), lut_lo_gap.as_ptr())
+        } else {
+            (lut_hi_norm.as_ptr(), lut_lo_norm.as_ptr())
+        };
+        let y_row = &mut y[row * ys..row * ys + w];
+        let uv_row = &mut uv[row * cs..row * cs + w];
+        let y_ptr = y_row.as_mut_ptr();
+        let uv_ptr = uv_row.as_mut_ptr();
+        let mut slot = 0u32;
+        let mut p = 0usize;
+        while p < pairs {
+            unsafe {
+                let x = p * 2;
+                let yp = y_ptr.add(x);
+                let cp = uv_ptr.add(x);
+                let yi0 = *yp as i32;
+                let yi1 = *yp.add(1) as i32;
+                let ui = *cp as i32 - 128;
+                let vi = *cp.add(1) as i32 - 128;
+                let dr = (359 * vi + 128) >> 8;
+                let dg = (88 * ui + 183 * vi + 128) >> 8;
+                let db = (454 * ui + 128) >> 8;
+                let r0 = (yi0 + dr).clamp(0, 255) as usize;
+                let g0 = (yi0 - dg).clamp(0, 255) as usize;
+                let b0 = (yi0 + db).clamp(0, 255) as usize;
+                let r1 = (yi1 + dr).clamp(0, 255) as usize;
+                let g1 = (yi1 - dg).clamp(0, 255) as usize;
+                let b1 = (yi1 + db).clamp(0, 255) as usize;
+
+                let (rp, gp, bp) = match slot {
+                    0 => (hi_ptr, lo_ptr, lo_ptr),
+                    1 => (lo_ptr, hi_ptr, lo_ptr),
+                    _ => (lo_ptr, lo_ptr, hi_ptr),
+                };
+                slot += 1;
+                if slot == 3 {
+                    slot = 0;
+                }
+                let nr0 = *rp.add(r0);
+                let ng0 = *gp.add(g0);
+                let nb0 = *bp.add(b0);
+                let nr1 = *rp.add(r1);
+                let ng1 = *gp.add(g1);
+                let nb1 = *bp.add(b1);
+
+                let (ny0, nu0, nv0) = rgb_to_yuv_u8(nr0, ng0, nb0);
+                let (ny1, nu1, nv1) = rgb_to_yuv_u8(nr1, ng1, nb1);
+                *yp = ny0;
+                *yp.add(1) = ny1;
+                *cp = ((nu0 as u16 + nu1 as u16) >> 1) as u8;
+                *cp.add(1) = ((nv0 as u16 + nv1 as u16) >> 1) as u8;
+            }
+            p += 1;
+        }
+    }
+}
+
+fn glitch_feedback(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+) {
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: tightly packed byte scratch, fully initialized before sampling.
+    let small = unsafe { lease.view::<[u8; FDBK_LEN]>() };
+
+    for fy in 0..FDBK_H {
+        let sy = (fy * h) / FDBK_H;
+        let y_row = sy * ys;
+        let c_row = sy * cs;
+        let dst_row = fy * FDBK_W * 3;
+        for fx in 0..FDBK_W {
+            let sx = ((fx * w) / FDBK_W) & !1;
+            let di = dst_row + fx * 3;
+            small[di] = y[y_row + sx];
+            small[di + 1] = uv[c_row + sx];
+            small[di + 2] = uv[c_row + sx + 1];
+        }
+    }
+
+    let bounces = 3 + (amt / 34).min(2);
+    let rot_sign: i32 = if (seed & 1) == 0 { 1 } else { -1 };
+    let base_gain = 100 + ((amt as u32 * 140) / 100);
+    let cx = (w as i32) >> 1;
+    let cy = (h as i32) >> 1;
+    let inv_w_q12 = ((FDBK_W as i32) << 12) / (w.max(1) as i32);
+    let inv_h_q12 = ((FDBK_H as i32) << 12) / (h.max(1) as i32);
+
+    for row in 0..h {
+        let dy = row as i32 - cy;
+        let y_off = row * ys;
+        let c_off = row * cs;
+        for x in (0..w).step_by(2) {
+            let dx = x as i32 - cx;
+            let mut acc_y = y[y_off + x] as u32;
+            let mut acc_u = uv[c_off + x];
+            let mut acc_v = uv[c_off + x + 1];
+
+            for k in 0..bounces {
+                let zoom_q8 = 256 + ((k as i32 + 1) * 26);
+                let sin_step = rot_sign * ((k as i32 + 1) * 16);
+                let sx = cx + ((dx * zoom_q8 - dy * sin_step) >> 8);
+                let sy = cy + ((dx * sin_step + dy * zoom_q8) >> 8);
+                if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
+                    continue;
+                }
+                let fx = ((sx * inv_w_q12) >> 12).clamp(0, (FDBK_W - 1) as i32) as usize;
+                let fy = ((sy * inv_h_q12) >> 12).clamp(0, (FDBK_H - 1) as i32) as usize;
+                let si = (fy * FDBK_W + fx) * 3;
+                let g = (base_gain * (210u32.saturating_sub((k as u32) * 34))) >> 8;
+                let ey = ((small[si] as u32) * g) >> 8;
+                if ey > acc_y {
+                    acc_y = ey.min(255);
+                    if (k & 1) == 0 {
+                        acc_u = 255u8.saturating_sub(small[si + 2]);
+                        acc_v = small[si + 1];
+                    } else {
+                        acc_u = small[si + 2];
+                        acc_v = 255u8.saturating_sub(small[si + 1]);
+                    }
+                }
+            }
+            y[y_off + x] = acc_y as u8;
+            y[y_off + x + 1] = acc_y.max(y[y_off + x + 1] as u32) as u8;
+            uv[c_off + x] = acc_u;
+            uv[c_off + x + 1] = acc_v;
+        }
+    }
+}
+
+fn glitch_iso_contour(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+) {
+    let levels = (5 + (amt / 14)) as u32;
+    let mix = ((amt as u32 * 250) / 100).min(256);
+    let step = ((w / 480).max(1) * 2).min(w.saturating_sub(2));
+    let pal_off = (seed as usize) & 7;
+
+    for row in (1..h).rev() {
+        let y_row = row * ys;
+        let y_up = (row - 1) * ys;
+        let c_row = row * cs;
+        let mut x = w - 2;
+        while x >= step {
+            let bc = (y[y_row + x] as u32 * levels) >> 8;
+            let bl = (y[y_row + x - step] as u32 * levels) >> 8;
+            let bu = (y[y_up + x] as u32 * levels) >> 8;
+            if bc != bl || bc != bu {
+                let c = CONTOUR_PALETTE[(bc as usize + pal_off) & 7];
+                let (cy, cu, cv) = rgb_to_yuv_u8(c[0], c[1], c[2]);
+                y[y_row + x] = lerp_u8(y[y_row + x], cy, mix);
+                y[y_row + x + 1] = lerp_u8(y[y_row + x + 1], cy, mix);
+                uv[c_row + x] = lerp_u8(uv[c_row + x], cu, mix);
+                uv[c_row + x + 1] = lerp_u8(uv[c_row + x + 1], cv, mix);
+            } else {
+                y[y_row + x] = lerp_u8(y[y_row + x], ((y[y_row + x] as u32 * 100) >> 8) as u8, mix);
+                y[y_row + x + 1] = lerp_u8(
+                    y[y_row + x + 1],
+                    ((y[y_row + x + 1] as u32 * 100) >> 8) as u8,
+                    mix,
+                );
+            }
+            if x < 2 {
+                break;
+            }
+            x -= 2;
+        }
+    }
+}
+
+fn glitch_lens_warp(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+) {
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: byte scratch is overwritten per row before sampling.
+    let buf = unsafe { lease.view::<[u8; MAX_W * 2]>() };
+    let (y_tmp, uv_tmp) = buf.split_at_mut(MAX_W);
+    let strength = (amt as i32).min(100) * 2;
+    let cx = (w as i32 - 1) / 2;
+    let cy = (h as i32 - 1) / 2;
+    for row in 0..h.min(MAX_W) {
+        let y_line = row_y_mut(y, ys, w, row);
+        let c_line = row_uv_mut(uv, cs, w, row);
+        y_tmp[..w].copy_from_slice(y_line);
+        uv_tmp[..w].copy_from_slice(c_line);
+        let ny = (row as i32 - cy) * 1024 / cy.max(1);
+        for pair in 0..w / 2 {
+            let x = pair * 2;
+            let nx = (x as i32 - cx) * 1024 / cx.max(1);
+            let r2 = (nx * nx + ny * ny) / 4096;
+            let factor = (1024 - r2 * strength / 512).max(128);
+            let sx = ((x as i32 - cx) * factor / 1024 + cx).clamp(0, w as i32 - 2) as usize & !1;
+            y_line[x] = y_tmp[sx];
+            y_line[x + 1] = y_tmp[sx + 1];
+            c_line[x] = uv_tmp[sx];
+            c_line[x + 1] = uv_tmp[sx + 1];
+        }
+    }
+}
+
+fn glitch_ripple(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+) {
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    // SAFETY: byte scratch is overwritten per row before sampling.
+    let buf = unsafe { lease.view::<[u8; MAX_W * 2]>() };
+    let (y_tmp, uv_tmp) = buf.split_at_mut(MAX_W);
+    let amp = ((w.min(MAX_W) as i32) * (amt.min(100) as i32) / 600).max(1);
+    let freq = 6 + ((seed as usize) & 7) as i32;
+    let phase = (seed as i32) & 511;
+    for row in 0..h.min(MAX_W) {
+        let y_line = row_y_mut(y, ys, w, row);
+        let c_line = row_uv_mut(uv, cs, w, row);
+        y_tmp[..w].copy_from_slice(y_line);
+        uv_tmp[..w].copy_from_slice(c_line);
+        let shift = warp_wave(row as i32 * freq + phase) * amp / 128
+            + warp_wave(row as i32 * (freq / 2 + 1) + phase * 3) * amp / 256;
+        for pair in 0..w / 2 {
+            let x = pair * 2;
+            let sx = ((x as i32 + shift).rem_euclid(w as i32) as usize) & !1;
+            y_line[x] = y_tmp[sx];
+            y_line[x + 1] = y_tmp[sx + 1];
+            c_line[x] = uv_tmp[sx];
+            c_line[x + 1] = uv_tmp[sx + 1];
+        }
+    }
+}
+
+fn glitch_twirl(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+) {
+    const B: usize = 16;
+    if w < B || h < B {
+        return;
+    }
+    let cx = w as i32 / 2;
+    let cy = h as i32 / 2;
+    let max_r = (cx * cx + cy * cy).max(1);
+    let mut cell_y = [0u8; B * B];
+    let mut cell_uv = [0u8; B * B];
+    let step = 4 + ((seed as usize) & 3);
+    for by in (0..h - B + 1).step_by(step) {
+        for bx in (0..w - B + 1).step_by(2 * step) {
+            let bx_i = bx as i32 + 8 - cx;
+            let by_i = by as i32 + 8 - cy;
+            let r2 = (bx_i * bx_i + by_i * by_i).min(max_r);
+            let idx = twirl_angle_index(r2, max_r, amt);
+            let (sn, cs_v) = (WARP_SIN_Q8[idx], WARP_SIN_Q8[(idx + 8) & 31]);
+            for dy in 0..B {
+                let y_off = (by + dy) * ys + bx;
+                let c_off = (by + dy) * cs + bx;
+                cell_y[dy * B..dy * B + B].copy_from_slice(&y[y_off..y_off + B]);
+                cell_uv[dy * B..dy * B + B].copy_from_slice(&uv[c_off..c_off + B]);
+            }
+            for dy in 0..B {
+                let y_off = (by + dy) * ys + bx;
+                let c_off = (by + dy) * cs + bx;
+                for pair in 0..B / 2 {
+                    let dx = pair as i32 * 2 - 8;
+                    let dy_i = dy as i32 - 8;
+                    let sx =
+                        (((dx * cs_v + dy_i * sn) / 256) + 8).clamp(0, B as i32 - 2) as usize & !1;
+                    let sy = (((dy_i * cs_v - dx * sn) / 256) + 8).clamp(0, B as i32 - 1) as usize;
+                    let si = sy * B + sx;
+                    let x = pair * 2;
+                    y[y_off + x] = cell_y[si];
+                    y[y_off + x + 1] = cell_y[si + 1];
+                    uv[c_off + x] = cell_uv[si];
+                    uv[c_off + x + 1] = cell_uv[si + 1];
+                }
+            }
+        }
+    }
+}
+
+fn glitch_mirror(
+    y: &mut [u8],
+    uv: &mut [u8],
+    ys: usize,
+    cs: usize,
+    w: usize,
+    h: usize,
+    amt: usize,
+    seed: u32,
+) {
+    let mix = ((amt.min(100) as u32) * 256 / 100).min(256);
+    if seed & 1 == 0 {
+        let Some(mut lease) = crate::scratch::Lease::acquire() else {
+            return;
+        };
+        // SAFETY: byte scratch is overwritten per row before sampling.
+        let buf = unsafe { lease.view::<[u8; MAX_W * 2]>() };
+        let (y_tmp, uv_tmp) = buf.split_at_mut(MAX_W);
+        let half = w / 2;
+        for row in 0..h.min(MAX_W) {
+            let y_line = row_y_mut(y, ys, w, row);
+            let c_line = row_uv_mut(uv, cs, w, row);
+            y_tmp[..w].copy_from_slice(y_line);
+            uv_tmp[..w].copy_from_slice(c_line);
+            for pair in 0..w / 2 {
+                let x = pair * 2;
+                let sx = if x < half { x } else { (w - 2 - x) & !1 };
+                y_line[x] = lerp_u8(y_line[x], y_tmp[sx + 1], mix);
+                y_line[x + 1] = lerp_u8(y_line[x + 1], y_tmp[sx], mix);
+                c_line[x] = lerp_u8(c_line[x], uv_tmp[sx], mix);
+                c_line[x + 1] = lerp_u8(c_line[x + 1], uv_tmp[sx + 1], mix);
+            }
+        }
+    } else {
+        let half_h = h / 2;
+        for row in half_h..h.min(MAX_W) {
+            let sy = h - 1 - row;
+            for x in 0..w {
+                y[row * ys + x] = lerp_u8(y[row * ys + x], y[sy * ys + x], mix);
+                uv[row * cs + x] = lerp_u8(uv[row * cs + x], uv[sy * cs + x], mix);
+            }
+        }
+    }
+}
+
+/// Converts between Panasonic UniPhier signed `i8` `CbCr` (`0x00` = neutral) and standard
+/// unsigned `u8` `CbCr` (`0x80` = neutral) in-place (involution: calling twice restores original).
+#[inline(never)]
+pub fn xor_chroma_sign_bit(uv: &mut [u8], uv_stride: usize, width: usize, height: usize) {
+    if uv_stride < width || uv.len() < uv_stride.saturating_mul(height) {
+        return;
+    }
+    const MASK: u32 = 0x8080_8080;
+    for row in 0..height {
+        let line = &mut uv[row * uv_stride..row * uv_stride + width];
+        // SAFETY: `u32` has no invalid bit patterns; `align_to_mut` yields strictly 4-byte
+        // aligned middle words so ARMv7-A emits native `LDR`/`EOR`/`STR` (never `__aeabi_uread4`).
+        let (head, words, tail) = unsafe { line.align_to_mut::<u32>() };
+        for b in head {
+            *b ^= 0x80;
+        }
+        for w in words {
+            *w ^= MASK;
+        }
+        for b in tail {
+            *b ^= 0x80;
+        }
+    }
+}
+
+fn permute_rows_in_place(
+    buf: &mut [u8],
+    row_stride: usize,
+    total_rows: usize,
+    next_dst: impl Fn(usize) -> usize,
+) -> bool {
+    const MAX_ROWS: usize = 9216; // Supports height up to 4608 (2 * 4608 = 9216)
+    if total_rows == 0
+        || total_rows > MAX_ROWS
+        || row_stride == 0
+        || row_stride > MAX_W
+        || buf.len() < row_stride.saturating_mul(total_rows)
+    {
+        return false;
+    }
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return false;
+    };
+    // SAFETY: byte scratch is overwritten before read for every cycle step.
+    let tmp = unsafe { lease.view::<[u8; MAX_W * 2]>() };
+    let (cur_buf, nxt_buf) = tmp.split_at_mut(MAX_W);
+    let mut visited = [0u32; MAX_ROWS / 32];
+
+    for start in 0..total_rows {
+        if (visited[start >> 5] & (1u32 << (start & 31))) != 0 {
+            continue;
+        }
+        let dst0 = next_dst(start);
+        if dst0 == start {
+            visited[start >> 5] |= 1u32 << (start & 31);
+            continue;
+        }
+        cur_buf[..row_stride].copy_from_slice(&buf[start * row_stride..(start + 1) * row_stride]);
+        let mut idx = start;
+        loop {
+            visited[idx >> 5] |= 1u32 << (idx & 31);
+            let dst = next_dst(idx);
+            let dst_off = dst * row_stride;
+            if dst == start {
+                buf[dst_off..dst_off + row_stride].copy_from_slice(&cur_buf[..row_stride]);
+                break;
+            }
+            nxt_buf[..row_stride].copy_from_slice(&buf[dst_off..dst_off + row_stride]);
+            buf[dst_off..dst_off + row_stride].copy_from_slice(&cur_buf[..row_stride]);
+            cur_buf[..row_stride].copy_from_slice(&nxt_buf[..row_stride]);
+            idx = dst;
+        }
+    }
+    true
+}
+
+/// Deinterleaves Panasonic `format == 1` line-interleaved YUV 4:2:2 (`[Y_0, UV_0, Y_1, UV_1, ...]`)
+/// in-place into contiguous semi-planar NV16 (`[Y_0..Y_{h-1}, UV_0..UV_{h-1}]`).
+#[inline(never)]
+pub fn deinterleave_line_yuv422_in_place(buf: &mut [u8], row_stride: usize, height: usize) -> bool {
+    permute_rows_in_place(buf, row_stride, height.saturating_mul(2), |src| {
+        if (src & 1) == 0 {
+            src >> 1
+        } else {
+            height + (src >> 1)
+        }
+    })
+}
+
+/// Reinterleaves contiguous semi-planar NV16 (`[Y_0..Y_{h-1}, UV_0..UV_{h-1}]`) back into
+/// Panasonic `format == 1` line-interleaved YUV 4:2:2 (`[Y_0, UV_0, Y_1, UV_1, ...]`).
+#[inline(never)]
+pub fn reinterleave_line_yuv422_in_place(buf: &mut [u8], row_stride: usize, height: usize) -> bool {
+    permute_rows_in_place(buf, row_stride, height.saturating_mul(2), |src| {
+        if src < height {
+            src << 1
+        } else {
+            ((src - height) << 1) + 1
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -720,21 +1467,6 @@ mod tests {
         assert_eq!(noop_y, y_src);
         assert_eq!(noop_uv, uv_src);
 
-        let supported = [
-            GlitchLayer::PixelSort,
-            GlitchLayer::BlockMosh,
-            GlitchLayer::SyncTear,
-            GlitchLayer::StairEcho,
-            GlitchLayer::BitBend,
-            GlitchLayer::PinMatrix,
-            GlitchLayer::ChromaBend,
-            GlitchLayer::RgbSplit,
-            GlitchLayer::BayerSlip,
-            GlitchLayer::NtscVhs,
-            GlitchLayer::VHoldRoll,
-            GlitchLayer::WaveFold,
-            GlitchLayer::SludgeFold,
-        ];
         for layer in GlitchLayer::ALL {
             let mut rack = GlitchRack::default();
             rack.set_layer(layer, true, 70);
@@ -758,13 +1490,11 @@ mod tests {
                 "layer {:?} UV guard",
                 layer
             );
-            if supported.contains(&layer) {
-                assert!(
-                    a_y != y_src || a_uv != uv_src,
-                    "layer {:?} should modify frame",
-                    layer
-                );
-            }
+            assert!(
+                a_y != y_src || a_uv != uv_src,
+                "layer {:?} should modify frame",
+                layer
+            );
         }
     }
 
@@ -866,5 +1596,122 @@ mod tests {
             crate::diffusion::DiffusionGrade::Grade1_2,
         );
         assert!(y != y_src || uv != uv_src);
+    }
+
+    #[test]
+    fn line_yuv422_deinterleave_reinterleave_and_chroma_xor_roundtrip() {
+        for &(h, stride) in &[(7usize, 16usize), (16, 24), (1080, 32)] {
+            let mut orig = vec![0u8; h * 2 * stride + 16];
+            for row in 0..h {
+                for x in 0..stride {
+                    orig[(row * 2) * stride + x] = ((row * 13 + x) & 0xFF) as u8;
+                    orig[(row * 2 + 1) * stride + x] = ((row * 29 + x + 0x80) & 0xFF) as u8;
+                }
+            }
+            for t in 0..16 {
+                orig[h * 2 * stride + t] = 0xCC;
+            }
+            let mut buf = orig.clone();
+            assert!(deinterleave_line_yuv422_in_place(&mut buf, stride, h));
+            for row in 0..h {
+                for x in 0..stride {
+                    assert_eq!(buf[row * stride + x], orig[(row * 2) * stride + x]);
+                    assert_eq!(
+                        buf[(h + row) * stride + x],
+                        orig[(row * 2 + 1) * stride + x]
+                    );
+                }
+            }
+            let uv_off = h * stride;
+            xor_chroma_sign_bit(&mut buf[uv_off..uv_off + h * stride], stride, stride - 2, h);
+            assert_eq!(
+                buf[uv_off],
+                orig[stride] ^ 0x80,
+                "signed<->unsigned chroma XOR"
+            );
+            xor_chroma_sign_bit(&mut buf[uv_off..uv_off + h * stride], stride, stride - 2, h);
+            assert!(reinterleave_line_yuv422_in_place(&mut buf, stride, h));
+            assert_eq!(buf, orig, "round-trip must be bit-exact (h={h})");
+        }
+    }
+
+    #[test]
+    fn glitch_trinitron_lut_fast_path_is_bit_exact_with_scalar_reference() {
+        use crate::glitch::yuv_to_rgb_u8;
+        for &(w, h, amt) in &[(14usize, 9usize, 50usize), (66, 480, 100), (128, 25, 17)] {
+            let ys = w + 6;
+            let cs = w + 10;
+            let mut y_fast = vec![0u8; ys * h];
+            let mut uv_fast = vec![0u8; cs * h];
+            for r in 0..h {
+                for x in 0..ys {
+                    y_fast[r * ys + x] = ((r * 37 + x * 19 + 11) & 0xFF) as u8;
+                }
+                for x in 0..cs {
+                    uv_fast[r * cs + x] = ((r * 53 + x * 23 + 90) & 0xFF) as u8;
+                }
+            }
+            let mut y_ref = y_fast.clone();
+            let mut uv_ref = uv_fast.clone();
+
+            glitch_trinitron(&mut y_fast, &mut uv_fast, ys, cs, w, h, amt);
+
+            let mix = ((amt as u32 * 245) / 100).min(256);
+            let scan_h = (h / 220).max(2);
+            for row in 0..h {
+                let y_off = row * ys;
+                let c_off = row * cs;
+                let is_gap = (row % scan_h) == scan_h - 1;
+                for x in (0..w).step_by(2) {
+                    let y0 = y_ref[y_off + x];
+                    let y1 = y_ref[y_off + x + 1];
+                    let u = uv_ref[c_off + x];
+                    let v = uv_ref[c_off + x + 1];
+                    let (r0, g0, b0) = yuv_to_rgb_u8(y0, u, v);
+                    let (r1, g1, b1) = yuv_to_rgb_u8(y1, u, v);
+                    let slot = (x >> 1) % 3;
+                    let apply_mask = |r: u8, g: u8, b: u8| -> (u8, u8, u8) {
+                        let (mut pr, mut pg, mut pb) = match slot {
+                            0 => (
+                                (r as u32 * 330) >> 8,
+                                (g as u32 * 135) >> 8,
+                                (b as u32 * 135) >> 8,
+                            ),
+                            1 => (
+                                (r as u32 * 135) >> 8,
+                                (g as u32 * 330) >> 8,
+                                (b as u32 * 135) >> 8,
+                            ),
+                            _ => (
+                                (r as u32 * 135) >> 8,
+                                (g as u32 * 135) >> 8,
+                                (b as u32 * 330) >> 8,
+                            ),
+                        };
+                        if is_gap {
+                            pr = (pr * 145) >> 8;
+                            pg = (pg * 145) >> 8;
+                            pb = (pb * 145) >> 8;
+                        }
+                        (
+                            lerp_u8(r, pr.min(255) as u8, mix),
+                            lerp_u8(g, pg.min(255) as u8, mix),
+                            lerp_u8(b, pb.min(255) as u8, mix),
+                        )
+                    };
+                    let (nr0, ng0, nb0) = apply_mask(r0, g0, b0);
+                    let (nr1, ng1, nb1) = apply_mask(r1, g1, b1);
+                    let (ny0, nu0, nv0) = rgb_to_yuv_u8(nr0, ng0, nb0);
+                    let (ny1, nu1, nv1) = rgb_to_yuv_u8(nr1, ng1, nb1);
+                    y_ref[y_off + x] = ny0;
+                    y_ref[y_off + x + 1] = ny1;
+                    uv_ref[c_off + x] = ((nu0 as u16 + nu1 as u16) >> 1) as u8;
+                    uv_ref[c_off + x + 1] = ((nv0 as u16 + nv1 as u16) >> 1) as u8;
+                }
+            }
+
+            assert_eq!(y_fast, y_ref, "Y mismatch at ({w}x{h}, amt={amt})");
+            assert_eq!(uv_fast, uv_ref, "UV mismatch at ({w}x{h}, amt={amt})");
+        }
     }
 }

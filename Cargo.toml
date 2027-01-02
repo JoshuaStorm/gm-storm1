@@ -9,6 +9,7 @@ members = [
     "crates/gm1-ui-theme",
     "crates/gm1-firmware",
     "crates/gm1-sim",
+    "crates/gm1-cosim",
 ]
 
 [workspace.package]
@@ -32,3 +33,7 @@ strip = true
 # Hot pixel/LUT inner loops have 400+ KiB of spare code cave; optimize gm1-lut for speed!
 [profile.release.package.gm1-lut]
 opt-level = 3
+
+# Keep Unicorn 16 MP FFI callbacks in `gm1-cosim` fast under `cargo test --workspace`.
+[profile.dev.package.gm1-cosim]
+opt-level = 2

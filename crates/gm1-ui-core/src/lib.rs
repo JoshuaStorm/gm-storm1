@@ -2007,6 +2007,9 @@ impl UiController {
                     .unwrap_or(0) as i32;
                 let next = (cur + d).rem_euclid(GrainStrength::ORDERED.len() as i32) as usize;
                 p.grain_strength = GrainStrength::ORDERED[next];
+                if p.grain_strength != GrainStrength::Off && p.grain_algo == GrainAlgorithm::Off {
+                    p.grain_algo = GrainAlgorithm::OrganicHalide;
+                }
             }
             LutEditorField::GrainSize => {
                 let p = &mut self.active_slot_mut().params;

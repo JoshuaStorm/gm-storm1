@@ -37,9 +37,10 @@ ordered observations, and the physical-hardware checks still required.
 
 - **Anneal MIR Profile v1 (`formal/anneal/{lut_v1,ui_v1,glitch_v1}/`):** 51 scalar targets
 - **Anneal MIR Profile v2 (`formal/anneal/ptr_v2/`):** 1 `unsafe` raw-pointer target (`SpecsV2` + `BehaviorV2`)
-- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 133 theorem declarations. The separate Lean build checks these proofs.
+- **Lean 4 `bv_decide` (`formal/Gm1Formal/`):** 135 theorem declarations. The separate Lean build checks these proofs.
 - **Z3 CEGIS & NEON ABI Auditor (`tools/superopt/cegis_arm.py`):** 28 `.fpu neon` `asm!` blocks audited (0 ABI violations)
 - **Miri in CI** covers UI core and selected LUT tests.
+
 - **Unicorn ARMv7-A Bare-Metal Reachability:** 43772/61735 `gm1_*` instructions (70.9%), 166/196 `gm1_*` functions executed
 
 ## Layer 1 — Host LLVM source coverage
@@ -110,11 +111,11 @@ ordered observations, and the physical-hardware checks still required.
 
 | Crate | `fn` | `unsafe fn` | `unsafe {}` | `asm!` | Anneal v1 | Anneal v2 |
 |---|---:|---:|---:|---:|---:|---:|
-| `gm1-hal` | 1 | 0 | 0 | 0 | 0 | 0 |
-| `gm1-lut` | 554 | 31 | 122 | 29 | 45 | 1 |
-| `gm1-ui-core` | 177 | 0 | 0 | 0 | 6 | 0 |
+| `gm1-hal` | 3 | 0 | 0 | 0 | 0 | 0 |
+| `gm1-lut` | 598 | 32 | 160 | 29 | 45 | 1 |
+| `gm1-ui-core` | 162 | 0 | 0 | 0 | 6 | 0 |
 | `gm1-ui-theme` | 54 | 3 | 0 | 0 | 0 | 0 |
-| `gm1-firmware` | 134 | 69 | 20 | 8 | 0 | 0 |
+| `gm1-firmware` | 154 | 76 | 23 | 8 | 0 | 0 |
 
 The Rust syntax inventory includes alternate platform branches and excludes test-only items. It counts functions with bodies before macro expansion. Anneal columns count selected source targets. CI validates the Linux receipts separately against the Rust and Lean inputs. A register audit does not prove full instruction semantics.
 
@@ -127,13 +128,13 @@ The Rust syntax inventory includes alternate platform branches and excludes test
 | `crates/gm1-lut/src/glitch_neon.rs:211` | `pin_span_8_base2` | ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean |
 | `crates/gm1-lut/src/glitch_neon.rs:297` | `pin_span_8_base3` | ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean |
 | `crates/gm1-lut/src/glitch_neon.rs:388` | `bayer_zipper_row_neon` | ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean |
-| `crates/gm1-lut/src/grain.rs:997` | `apply_grain_yuyv_8px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:1044` | `apply_grain_yuyv_16px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:1102` | `apply_grain_yuyv_8px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:1155` | `apply_grain_yuyv_16px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:1230` | `apply_grain_yuyv_8px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:1310` | `apply_grain_yuyv_16px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
-| `crates/gm1-lut/src/grain.rs:1634` | `apply_grain_yuyv_16px_quad_fuji_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1007` | `apply_grain_yuyv_8px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1054` | `apply_grain_yuyv_16px_quad_bell_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1112` | `apply_grain_yuyv_8px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1165` | `apply_grain_yuyv_16px_quad_asym_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1240` | `apply_grain_yuyv_8px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1320` | `apply_grain_yuyv_16px_quad_dye_neon` | NEON lane semantics in GrainNeon.lean |
+| `crates/gm1-lut/src/grain.rs:1644` | `apply_grain_yuyv_16px_quad_fuji_neon` | NEON lane semantics in GrainNeon.lean |
 | `crates/gm1-lut/src/halation_neon.rs:41` | `extract_yuyv_4x4_cine_neon` | ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean |
 | `crates/gm1-lut/src/halation_neon.rs:211` | `halation_blend_row_neon` | ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean |
 | `crates/gm1-lut/src/halation_neon.rs:332` | `iir_vert_row_arm` | ARMv7-A NEON lane semantics + Unicorn bit-exact goldens / Lean Effects.lean |
@@ -149,18 +150,36 @@ The Rust syntax inventory includes alternate platform branches and excludes test
 | `crates/gm1-lut/src/pipeline.rs:478` | `apply_mode_b_yuyv` | USAT instruction model in Tetrahedron.lean |
 | `crates/gm1-lut/src/pipeline.rs:498` | `apply_mode_b_yuyv` | USAT instruction model in Tetrahedron.lean |
 | `crates/gm1-lut/src/pipeline.rs:779` | `sat12` | USAT instruction model in Tetrahedron.lean |
-| `crates/gm1-lut/src/pipeline.rs:1045` | `bake_row_32_opacity_contrast_neon` | NEON lane bounds in Tetrahedron.lean |
-| `crates/gm1-lut/src/pipeline.rs:1184` | `clamp_q12` | USAT instruction model in Tetrahedron.lean |
-| `crates/gm1-firmware/src/lib.rs:358` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs |
-| `crates/gm1-firmware/src/lib.rs:373` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs |
-| `crates/gm1-firmware/src/lib.rs:380` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs |
-| `crates/gm1-firmware/src/lib.rs:492` | `fill_u32_neon` | NEON register audit + Lean CacheNeon.lean block-count proofs |
-| `crates/gm1-firmware/src/lib.rs:509` | `fill_u32_neon` | NEON register audit + Lean CacheNeon.lean block-count proofs |
+| `crates/gm1-lut/src/pipeline.rs:1040` | `bake_row_32_opacity_contrast_neon` | NEON lane bounds in Tetrahedron.lean |
+| `crates/gm1-lut/src/pipeline.rs:1179` | `clamp_q12` | USAT instruction model in Tetrahedron.lean |
 | `crates/gm1-firmware/src/ipc.rs:67` | `invalidate_l1_l2_sdram` | CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim + Lean CacheNeon.lean L2/L1 subsumption proofs |
 | `crates/gm1-firmware/src/ipc.rs:74` | `invalidate_l1_l2_sdram` | CP15 post-L2 DCIMVAC + barriers exercised in Unicorn dual-CPU co-sim + Lean CacheNeon.lean L2/L1 subsumption proofs |
+| `crates/gm1-firmware/src/lib.rs:362` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs |
+| `crates/gm1-firmware/src/lib.rs:377` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs |
+| `crates/gm1-firmware/src/lib.rs:384` | `clean_dcache_range` | CP15 cache and barriers exercised in Unicorn + Lean CacheNeon.lean range proofs |
+| `crates/gm1-firmware/src/osd.rs:134` | `fill_u32_neon` | NEON register audit + Lean CacheNeon.lean block-count proofs |
+| `crates/gm1-firmware/src/osd.rs:151` | `fill_u32_neon` | NEON register audit + Lean CacheNeon.lean block-count proofs |
 | `crates/gm1-firmware/src/peaking.rs:72` | `sobel8` | NEON Sobel lane semantics in Peaking.lean + Unicorn overlay parity |
 
 ### Remaining Verification Blind Spots (Tracked)
 
 1. **MIR loop-invariant proofs over raw slices (`LutArena::alloc_rgb_q12`, ARM `apply_mode_b_yuyv`, `peaking::sobel8`):** 32-bit alignment, overflow, and bounds contracts are machine-checked in `Gm1Formal.MemoryContracts` (`bv_decide`) and exercised under host Miri tests, but direct `cargo-anneal` Profile v2 MIR loop proofs over ARM raw slices remain future Anneal upstream work (Miri covers host paths only).
 2. **Hardware MMIO & RTOS hook addresses (`gm1-hal` / `gm1-firmware`):** stock call sites, memory ownership and DMA behavior require device evidence.
+
+## Layer 4 — Dual-CPU Co-Sim & Physical Hardware Testing Gaps (Engineering Roadmap)
+
+Every physical-flash bug to date came from an unmodeled boundary between AM33-2 (MN103), ARMv7-A, UniPhier AVIO/IPC MMIO, and µITRON task scheduling. Rather than treating co-sim tests as a "100% covered" checkbox, the Camera Capability Validation Matrix (`docs/media/camera_hw_validation.svg`) and the table below track **what is currently missing or unmodeled in automated testing** so contributors can close gaps where engineering ROI is highest:
+
+| Camera Capability | What Automated Tests Cover Today | What Is Missing in Testing (Unmodeled Hardware & Next Targets) |
+|---|---|---|
+| **Buttons, Dials & Stock Fallback** | AM33-2 `0x4014e707`/`0x40212957` GPIO & live-key hooks + Unicorn ARM keymap, hold-repeat hygiene, `StockFallbackMode` | Stock `0x40214c94` consumer task queue, multi-key chords, mode-dial rotation mid-menu, and power-off / lens-retract shutdown sequence (e.g. Service-Mode EEPROM `!` indicator) are unmodeled. |
+| **Live View HUD & Quick Menu (Q.MENU)** | AM33-2 draw/swap/flip gates, double-buffered `OSD1` flip/bake, `DISP` density cycle & stock yield | Co-sim inspects ARM's Plane 6 RGBA buffer directly; lacks a true 6-plane `0x9C01_6C00..6F00` AVIO scanout compositor blending Video + Plane 6 (`0x9C01_6D96`) + Plane 2/3 CLUT (`0x9C01_6E42`/`6E82`). |
+| **Exposure Modes (P / A / S / M) & Level** | Real AM33-2 `0x4022ff95`/`0x4014d972` exposure setters, M-mode Constant Preview & `0x700FC718` EV pill, `0x7092DAA0` level sensor | Bulb / long-shutter (`>1 s`) AE states, non-PASM mode-dial positions (`iA`, Scene, Creative), and uncontacted manual (`0 mm`) lens hot-swap are not exercised in co-sim. |
+| **Film Recipes & Real-Time ISP Grading** | Host Macbeth `mean ΔE₀₀ < 1.5`, AM33-2 `0x7bd9beab` 6-bank `9×9×9` ISP LUT copy decoupled from stock Photo Style | Preview color accuracy is checked against Python trilinear reference math rather than bit-exact YUV capture from the physical DMC-GM1 `9×9×9` hardware ISP ASIC. |
+| **SD Settings Save & Reboot Reload** | AM33-2 `SV51 -> A:\STORM1.CFG` writer, Stage 4a Task 9 `STORM1.CFG` boot loader + full `StormConfig::decode` FX restore | MN103 Stage 4a loads `STORM1.CFG` (`512 B`) only — `STORM1_EXT.BIN` & `STORM1_TOOLS.BIN` are not loaded on boot; FAT card-full / write-protect error paths are untested on MN103. |
+| **Clean Still Capture (4:3..ESHTR, RAW)** | All 6 Service-USB capture geometries (`4:3`, `16:9`, `1:1`, `RAW+Fine`, `ESHTR`) + `0 ms` `STILL_FX_ACTIVE == 0` bypass | Continuous burst drive (`SH`/`H`/`M`/`L`), auto-bracketing, self-timer, and concurrent `.RW2` + JPEG SD card DMA write contention are unmodeled. |
+| **Still Photo FX (Grain, Glitch, Stamp)** | Pure-Rust `gm1-cosim` + Python dual-CPU IPI `MN103_IPC_SEND(0x8013)` -> stock `0x00024028` GIC IRQ (`FPEXC=0` zero-VFP guard) -> `iwup_tsk(1)`/`os_tslp_ms` Task 1 wakeup, true `4592×3448` 16 MP time-coupled `5.625 s` AM33-2 watchdog + timeout negative control, `format == 1` signed-`i8` YUV422, `0x9C02_A000` firewall | Hardware GIC `0x9C01_3002` interrupt wire & full µITRON TCB timer queue (`0x1b2d4c -> 0x19a304`) are stubbed at `iwup_tsk`/`os_tslp_ms`; Task 27 JPEG bitstream is undecoded; `4592×3448` Pass 1 falls back to Y-only when `src_uv` overlaps `0x9300_0000`. |
+| **Live Histogram Layering & Splash** | Full 60 Hz parent OSD loop (`0x7bd25f6b -> 0x402cc98a -> 0x7bd5c17c -> 0x7bd250dc`) across dirty & idle (`0x7092ec1c == 0`) frames + real LCD/HDMI VSYNC ISRs (`0x7bc960e2`/`0x7bc97831`), 128 B L2-isolated `we_hid` (`0xB31F_ED80`), Playback/Stock-Menu/DISP-off guards | Dual-CPU cold-boot race (MN103 brings up Live View before ARM Task 1 renders Splash frame 0) lacks a boot-timeline model & pre-splash blanking (`0x88a6488f` guardrail); `0x7bd5c17c` zero-flicker Plane-2 hide awaits physical GM1 re-flash confirmation. |
+| **Autofocus Box & Capacitive Touch** | Service-USB `AF_BOX_SILICON_FIXTURE` (`0x700FC5C4`/`5DC..5E8`) & Unicorn ARM `gm1_hook_touch_hitbox` | **Unwired on MN103:** no MN103 touch ISR hook or MN103 → shared SDRAM AF-box mirror exists in firmware yet. |
+| **Video Recording Passthrough** | Service-USB `AVIO_VIDEO_ENABLE_BIT` fixture & standalone Unicorn `gm1_video_hook` buffer isolation | **Unwired in Movie pipeline:** `gm1_video_hook` is not hooked into MN103/ARM `movie_pool1`; 1080p60 frame/audio drop budgets are untested. |
+| **Live View Spatial FX Preview Tap** | Host `gm1-sim` desktop live preview | **Sim only:** zero firmware hook on the `0x7bce2d01` live viewfinder YUV ring, so Date Stamp / Grain / GlitchRack do not appear in Live View preview. |

@@ -296,6 +296,7 @@ fn profile_spec(p: DiffusionProfile) -> &'static ProfileSpec {
 }
 
 const MAX_EXP_W: usize = FW * 4;
+const MAX_STILL_W: usize = 6016;
 
 #[repr(C)]
 struct DiffScratch {
@@ -304,8 +305,11 @@ struct DiffScratch {
     outer: [u16; FN],
     exp_in: [[u16; MAX_EXP_W]; 2],
     exp_out: [[u16; MAX_EXP_W]; 2],
+    fx_q8: [u16; MAX_STILL_W],
+    gen_in: [[u16; MAX_STILL_W]; 2],
+    gen_out: [[u16; MAX_STILL_W]; 2],
 }
-// (3 * 21,600 + 4 * 720) * 2 = 135,360 bytes <= 302,400 bytes scratch capacity.
+// 135,360 + 60,160 = 195,520 bytes <= 302,400 bytes scratch capacity.
 const _: () = assert!(core::mem::size_of::<DiffScratch>() <= 90 * 60 * 14 * 4);
 
 /// Zero-phase separable 2D IIR cascade `H(z) * H(z^-1)` (zero halo centroid shift).
@@ -976,6 +980,37 @@ pub fn apply_diffusion_yuyv(
     }
 }
 
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn expand_diffusion_still_row(
+    frow: usize,
+    fx_q8: &[u16],
+    inner: &[u16; FN],
+    outer: &[u16; FN],
+    gen_in: &mut [u16],
+    gen_out: &mut [u16],
+    min_in: u32,
+    min_out: u32,
+) -> bool {
+    let i0 = frow * FW;
+    let mut any = false;
+    for (x, &fx_raw) in fx_q8.iter().enumerate() {
+        let fx = usize::from(fx_raw);
+        let x0 = (fx >> 8).min(FW - 1);
+        let x1 = (x0 + 1).min(FW - 1);
+        let tx = (fx & 0xFF) as u32;
+        let rx = 256 - tx;
+        let iv = ((u32::from(inner[i0 + x0]) * rx + u32::from(inner[i0 + x1]) * tx) >> 8) as u16;
+        let ov = ((u32::from(outer[i0 + x0]) * rx + u32::from(outer[i0 + x1]) * tx) >> 8) as u16;
+        gen_in[x] = iv;
+        gen_out[x] = ov;
+        if u32::from(iv) >= min_in || u32::from(ov) >= min_out {
+            any = true;
+        }
+    }
+    any
+}
+
 /// Applies a Package 15 diffusion/halation personality and grade in-place on an NV16 frame.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -1011,6 +1046,12 @@ pub fn apply_diffusion_nv16(
     let inv_span = inv_span_q16(span);
     let mut min_y = FH;
     let mut max_y = 0usize;
+    let ext_step = if width >= 2048 && height >= 1024 {
+        4usize
+    } else {
+        1usize
+    };
+    let y_base = y.as_ptr();
     for fy in 0..FH {
         let y0 = fy * height / FH;
         let y1 = ((fy + 1) * height / FH).max(y0 + 1).min(height);
@@ -1021,14 +1062,19 @@ pub fn apply_diffusion_nv16(
             let mut max_ex = 0u32;
             let mut sum_ex = 0u32;
             let mut cnt = 0u32;
-            for sy in y0..y1 {
-                for sx in x0..x1 {
-                    let yv = u32::from(y[sy * y_stride + sx]);
+            let mut sy = y0;
+            while sy < y1 {
+                let row_ptr = unsafe { y_base.add(sy * y_stride) };
+                let mut sx = x0;
+                while sx < x1 {
+                    let yv = u32::from(unsafe { *row_ptr.add(sx) });
                     let ex = yv.saturating_sub(thresh);
                     max_ex = max_ex.max(ex);
                     sum_ex += ex;
                     cnt += 1;
+                    sx += ext_step;
                 }
+                sy += ext_step;
             }
             let val = if max_ex == 0 {
                 0
@@ -1062,48 +1108,99 @@ pub fn apply_diffusion_nv16(
     ];
     let max_in_k = in_k[0].max(in_k[1]).max(in_k[2]).max(1);
     let max_out_k = out_k[0].max(out_k[1]).max(out_k[2]).max(1);
-    let params = BlendParams {
-        in_k,
-        out_k,
-        gain_q8,
-        min_in: (1u32 << 20).div_ceil(max_in_k),
-        min_out: (1u32 << 20).div_ceil(max_out_k),
-        preserve_blacks: spec.preserve_blacks,
-    };
+    let min_in = (1u32 << 20).div_ceil(max_in_k);
+    let min_out = (1u32 << 20).div_ceil(max_out_k);
+    // Pre-project diffusion inner/outer tint weights + `gain_q8` into Q12 BT.601 YCbCr once per frame.
+    let in_y = ((((77 * in_k[0] + 150 * in_k[1] + 29 * in_k[2]) >> 8) * gain_q8) >> 12) as i32;
+    let out_y = ((((77 * out_k[0] + 150 * out_k[1] + 29 * out_k[2]) >> 8) * gain_q8) >> 12) as i32;
+    let in_u = (((-43 * in_k[0] as i32 - 85 * in_k[1] as i32 + 128 * in_k[2] as i32) >> 8)
+        * gain_q8 as i32)
+        >> 12;
+    let out_u = (((-43 * out_k[0] as i32 - 85 * out_k[1] as i32 + 128 * out_k[2] as i32) >> 8)
+        * gain_q8 as i32)
+        >> 12;
+    let in_v = (((128 * in_k[0] as i32 - 107 * in_k[1] as i32 - 21 * in_k[2] as i32) >> 8)
+        * gain_q8 as i32)
+        >> 12;
+    let out_v_k = (((128 * out_k[0] as i32 - 107 * out_k[1] as i32 - 21 * out_k[2] as i32) >> 8)
+        * gain_q8 as i32)
+        >> 12;
+    let has_tint = (in_u | out_u | in_v | out_v_k) != 0;
+    let preserve_blacks = spec.preserve_blacks;
+    if width > MAX_STILL_W {
+        return;
+    }
+    for (x, dst) in sc.fx_q8.iter_mut().enumerate().take(width) {
+        *dst = field_coord(x, width, FW) as u16;
+    }
+    let mut cached = [usize::MAX; 2];
+    let mut active = [false; 2];
     for row in 0..height {
         let fy = field_coord(row, height, FH);
-        for p in 0..width / 2 {
-            let x = p * 2;
-            let fx0 = field_coord(x, width, FW);
-            let fx1 = field_coord(x + 1, width, FW);
-            let inn0 = sample_bilinear(&sc.inner, fx0, fy);
-            let out0 = sample_bilinear(&sc.outer, fx0, fy);
-            let inn1 = sample_bilinear(&sc.inner, fx1, fy);
-            let out1 = sample_bilinear(&sc.outer, fx1, fy);
-            if inn0 >= params.min_in
-                || out0 >= params.min_out
-                || inn1 >= params.min_in
-                || out1 >= params.min_out
-            {
-                let yi = row * y_stride + x;
-                let ci = row * uv_stride + x;
-                let u = uv[ci];
-                let v = uv[ci + 1];
-                let (y0, u0, v0) = if inn0 >= params.min_in || out0 >= params.min_out {
-                    blend_rgb_pixel(y[yi], u, v, inn0, out0, &params)
-                } else {
-                    (y[yi], u, v)
-                };
-                let (y1, u1, v1) = if inn1 >= params.min_in || out1 >= params.min_out {
-                    blend_rgb_pixel(y[yi + 1], u, v, inn1, out1, &params)
-                } else {
-                    (y[yi + 1], u, v)
-                };
-                y[yi] = y0;
-                y[yi + 1] = y1;
-                uv[ci] = u0.midpoint(u1);
-                uv[ci + 1] = v0.midpoint(v1);
+        let y0 = (fy >> 8).min(FH - 1);
+        let y1 = (y0 + 1).min(FH - 1);
+        for fy_row in [y0, y1] {
+            let s = fy_row & 1;
+            if cached[s] != fy_row {
+                cached[s] = fy_row;
+                active[s] = expand_diffusion_still_row(
+                    fy_row,
+                    &sc.fx_q8[..width],
+                    &sc.inner,
+                    &sc.outer,
+                    &mut sc.gen_in[s][..width],
+                    &mut sc.gen_out[s][..width],
+                    min_in,
+                    min_out,
+                );
             }
+        }
+        let s0 = y0 & 1;
+        let s1 = y1 & 1;
+        if !active[s0] && !active[s1] {
+            continue;
+        }
+        let ty = (fy & 0xFF) as u32;
+        let ry = 256 - ty;
+        let in0_ptr = sc.gen_in[s0].as_ptr();
+        let in1_ptr = sc.gen_in[s1].as_ptr();
+        let out0_ptr = sc.gen_out[s0].as_ptr();
+        let out1_ptr = sc.gen_out[s1].as_ptr();
+        let y_row_ptr = unsafe { y.as_mut_ptr().add(row * y_stride) };
+        let uv_row_ptr = unsafe { uv.as_mut_ptr().add(row * uv_stride) };
+        let pairs = width / 2;
+        let mut p = 0usize;
+        while p < pairs {
+            unsafe {
+                let x = p * 2;
+                let i00 = u32::from(*in0_ptr.add(x));
+                let i10 = u32::from(*in1_ptr.add(x));
+                let o00 = u32::from(*out0_ptr.add(x));
+                let o10 = u32::from(*out1_ptr.add(x));
+                if i00 >= min_in || i10 >= min_in || o00 >= min_out || o10 >= min_out {
+                    let inn = ((i00 * ry + i10 * ty) >> 8) as i32;
+                    let out_v = ((o00 * ry + o10 * ty) >> 8) as i32;
+                    let dy = (((inn * in_y + out_v * out_y) >> 12).clamp(0, 255)) as u32;
+                    if dy > 0 {
+                        let yp = y_row_ptr.add(x);
+                        let y0v = *yp;
+                        let y1v = *yp.add(1);
+                        *yp = screen_blend!(y0v, dy, preserve_blacks);
+                        *yp.add(1) = screen_blend!(y1v, dy, preserve_blacks);
+                        if has_tint {
+                            let du_raw = ((inn * in_u + out_v * out_u) >> 12).clamp(-127, 127);
+                            let dv_raw = ((inn * in_v + out_v * out_v_k) >> 12).clamp(-127, 127);
+                            let y_avg = (u32::from(y0v) + u32::from(y1v)) >> 1;
+                            let atten = (255 - ((y_avg * 245) >> 8)) as i32;
+                            let cp = uv_row_ptr.add(x);
+                            *cp = (i32::from(*cp) + ((du_raw * atten) >> 8)).clamp(0, 255) as u8;
+                            *cp.add(1) = (i32::from(*cp.add(1)) + ((dv_raw * atten) >> 8))
+                                .clamp(0, 255) as u8;
+                        }
+                    }
+                }
+            }
+            p += 1;
         }
     }
 }

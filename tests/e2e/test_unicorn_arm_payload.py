@@ -88,11 +88,15 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.mu.mem_map(CODE_BASE, CODE_SIZE)
         self.mu.mem_map(ARENA_BASE, ARENA_SIZE)
-        # Stub Panasonic stock UniPhier L1+L2 invalidate (0x00030ac8) & clean-invalidate (0x00030af2)
-        # with Thumb `bx lr` so Unicorn doesn't fault on unmapped 0x612c0000 L2 MMIO.
+        # Stub Panasonic stock UniPhier L1+L2 invalidate (0x00030ac8), clean-invalidate (0x00030af2),
+        # uITRON IRQ nest counter (0x002cf984 = 0), and iwup_tsk (0x0019bf08 = ARM `bx lr`).
         self.mu.mem_map(0x00030000, 0x1000)
         self.mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
         self.mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
+        self.mu.mem_map(0x002CF000, 0x1000)
+        self.mu.mem_write(0x002CF984, struct.pack("<I", 0))
+        self.mu.mem_map(0x0019B000, 0x1000)
+        self.mu.mem_write(0x0019BF08, struct.pack("<I", 0xE12FFF1E))
         self.mu.mem_map(CALLER_BASE, ARENA_SIZE)
         self.mu.mem_map(OSD_FB_BASE, OSD_FB_SIZE)
         self.mu.mem_write(CODE_BASE, self.payload)
@@ -2000,12 +2004,22 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertEqual(self._call(save_cfg, cfg_addr, 512), 512)
         cfg = bytearray(self.mu.mem_read(cfg_addr, 512))
         p0 = 16 + 2 + 24
-        cfg[p0 + 12] = 1                          # GrainAlgorithm::SilverHalide
-        cfg[p0 + 13] = 2 | (1 << 4)               # GrainStrength::Medium | GrainSize::Large
+        cfg[p0 + 12] = 3                          # GrainAlgorithm::OrganicHalide (luma + dye chroma)
+        cfg[p0 + 13] = 2 | (1 << 4)               # GrainStrength::Strong | GrainSize::Medium
         cfg[p0 + 14] = 1 | (1 << 4)               # Halation::Cine800T | LightLeak::WarmCorner
-        struct.pack_into("<H", cfg, p0 + 15, 0x1FFF)  # All 13 wired NV16 GlitchRack layers
-        cfg[p0 + 33] = 1                          # DateStampMode::ClassicRed
-        cfg[p0 + 36] = 1                          # Halation extended byte
+        struct.pack_into("<H", cfg, p0 + 15, 0xFFFF)  # GlitchRack layers 0..15
+        # Pack 50% (code=10) into all 22 5-bit GlitchRack amount slots (bytes p0+17..29 and p0+34..36)
+        packed = bytearray(14)
+        for idx in range(22):
+            bit = idx * 5
+            for b in range(5):
+                if (10 >> b) & 1:
+                    packed[(bit + b) // 8] |= 1 << ((bit + b) % 8)
+        cfg[p0 + 17 : p0 + 29] = packed[:12]
+        cfg[p0 + 34 : p0 + 36] = packed[12:14]
+        cfg[p0 + 33] = 1                          # DateStampMode::Quartz90s
+        cfg[p0 + 36] = 2                          # Halation::Cine800T extended byte
+        cfg[p0 + 37] = 0x3F | 0xC0                # GlitchRack layers 16..21 + packed amounts
         struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
         self.mu.mem_write(cfg_addr, bytes(cfg))
         self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
@@ -2146,6 +2160,120 @@ class TestUnicornArmPayload(unittest.TestCase):
         self.assertGreater(self._call(ipc_dispatch, 10, 0), 0)
         self.mu.mem_write(0x331FECC0, struct.pack("<12I", 1, 0x25, 2, 6, 0x25, 0, 0, 0, 0, 0, 0, 0))
         self.assertEqual(self._call(ipc_dispatch, 10, 0), 0)
+
+        # 5. Exercise `format == 1` line-interleaved YUV 4:2:2 (full FX + DateStamp-only ROI strip),
+        #    NV16 DateStamp-only ROI strip, RetroDither NV16 (`Mac1984Atkinson` & `GameBoy1998`),
+        #    high-res `Trinitron` (`w >= 2048`) + `GrainTexture::Paper` hi-res spans (`w = 2880`),
+        #    and hardware GIC IRQ mode `gm1_ipc_native_callback` (`*(0x002CF984) = 1` -> `iwup_tsk(1)`).
+        # 5a. format == 1 full FX (`deinterleave_line_yuv422_in_place` + `reinterleave_line_yuv422_in_place`)
+        fmt1_raw = raw_y + raw_uv
+        self.mu.mem_write(y_arm, fmt1_raw)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack("<14I", 0x59433531, y_mn103, stride, w, h, 1, 1, 0, 0, 0, 0, 0, 0, 0),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+        self.assertNotEqual(bytes(self.mu.mem_read(y_arm, len(fmt1_raw))), fmt1_raw)
+
+        # 5b. DateStamp-only ROI strip on both separate-plane NV16 (`format == 3`) and `format == 1`
+        cfg_stamp = bytearray(cfg)
+        cfg_stamp[p0 + 12] = 0
+        cfg_stamp[p0 + 13] = 0
+        cfg_stamp[p0 + 14] = 0
+        struct.pack_into("<H", cfg_stamp, p0 + 15, 0)
+        cfg_stamp[p0 + 36] = 0
+        cfg_stamp[p0 + 37] = 0xC0
+        cfg_stamp[p0 + 33] = 1  # DateStampMode::Quartz90s only
+        struct.pack_into("<I", cfg_stamp, 508, zlib.crc32(cfg_stamp[:508]) & 0xFFFFFFFF)
+        self.mu.mem_write(cfg_addr, bytes(cfg_stamp))
+        self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
+        self.mu.mem_write(y_arm, raw_y)
+        self.mu.mem_write(uv_arm, raw_uv)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack("<14I", 0x59433531, y_mn103, stride, w, h, 3, 1, 0, 0, 0, 0, 0, uv_mn103, stride),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+        self.assertEqual(struct.unpack("<I", self.mu.mem_read(desc_arm + 56, 4))[0], 1 << 8)
+        self.mu.mem_write(y_arm, fmt1_raw)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack("<14I", 0x59433531, y_mn103, stride, w, h, 1, 1, 0, 0, 0, 0, 0, 0, 0),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+        self.assertEqual(struct.unpack("<I", self.mu.mem_read(desc_arm + 56, 4))[0], 1 << 8)
+
+        # 5c. RetroDither NV16 (`Mac1984Atkinson` = recipe 13, `GameBoy1998` = recipe 14)
+        for recipe_idx in (13, 14):
+            cfg_retro = bytearray(cfg_stamp)
+            cfg_retro[16 + 0] = recipe_idx  # Slot 0 lut_index
+            cfg_retro[p0 + 33] = 0
+            struct.pack_into("<I", cfg_retro, 508, zlib.crc32(cfg_retro[:508]) & 0xFFFFFFFF)
+            self.mu.mem_write(cfg_addr, bytes(cfg_retro))
+            self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
+            self.mu.mem_write(y_arm, raw_y)
+            self.mu.mem_write(uv_arm, raw_uv)
+            self.mu.mem_write(
+                desc_arm,
+                struct.pack("<14I", 0x59433531, y_mn103, stride, w, h, 3, 1, 0, 0, 0, 0, 0, uv_mn103, stride),
+            )
+            self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+            self.assertEqual(struct.unpack("<I", self.mu.mem_read(desc_arm + 56, 4))[0], 1 << 2)
+
+        # 5d. High-res (`w = 2880, h = 64`) NV16 path: exercises `glitch_trinitron_hi_res_yuv`
+        #     (`w >= 2048`) and `grade_nv16_row_hi_res_spans` (`scale_div = 4` even).
+        hw, hh = 2880, 64
+        hy_arm, huv_arm = 0x36600000, 0x36700000
+        hy_mn, huv_mn = 0x16600000, 0x16700000
+        self.mu.mem_map(hy_arm, 0x100000)
+        self.mu.mem_map(huv_arm, 0x100000)
+        self.mu.mem_write(hy_arm, bytes([128] * (hw * hh)))
+        self.mu.mem_write(huv_arm, bytes([0] * (hw * hh)))
+        cfg_hr = bytearray(cfg_stamp)
+        cfg_hr[p0 + 33] = 0
+        struct.pack_into("<H", cfg_hr, p0 + 15, 1 << 15)  # GlitchLayer::Trinitron
+        struct.pack_into("<I", cfg_hr, 508, zlib.crc32(cfg_hr[:508]) & 0xFFFFFFFF)
+        self.mu.mem_write(cfg_addr, bytes(cfg_hr))
+        self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
+        stex_paper = bytearray(512)
+        stex_paper[0:4] = b"STEX"
+        stex_paper[4] = 1
+        struct.pack_into("<H", stex_paper, 6, 96)
+        stex_paper[8 + 0] = 6  # GrainTexture::Paper
+        stex_paper[8 + 1] = 2  # GrainStrength::Strong
+        struct.pack_into("<I", stex_paper, 508, zlib.crc32(stex_paper[:508]) & 0xFFFFFFFF)
+        self.mu.mem_write(cfg_addr, bytes(stex_paper))
+        self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
+        self.mu.mem_write(
+            desc_arm,
+            struct.pack("<14I", 0x59433531, hy_mn, hw, hw, hh, 3, 1, 0, 0, 0, 0, 0, huv_mn, hw),
+        )
+        self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+        self.assertEqual(struct.unpack("<I", self.mu.mem_read(desc_arm + 56, 4))[0], (1 << 5) | (1 << 7))
+
+        # Cover remaining GrainTexture variants (Pearl, DoubleCoat, Opal, Chrome, Velvet, Pushed) on 64x64
+        struct.pack_into("<H", cfg_hr, p0 + 15, 0)
+        struct.pack_into("<I", cfg_hr, 508, zlib.crc32(cfg_hr[:508]) & 0xFFFFFFFF)
+        self.mu.mem_write(cfg_addr, bytes(cfg_hr))
+        self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
+        for tex_id in (1, 2, 3, 4, 5, 7):
+            stex_paper[8 + 0] = tex_id
+            struct.pack_into("<I", stex_paper, 508, zlib.crc32(stex_paper[:508]) & 0xFFFFFFFF)
+            self.mu.mem_write(cfg_addr, bytes(stex_paper))
+            self.assertEqual(self._call(load_cfg, cfg_addr, 512), 0)
+            self.mu.mem_write(
+                desc_arm,
+                struct.pack("<14I", 0x59433531, y_mn103, stride, w, h, 3, 1, 0, 0, 0, 0, 0, uv_mn103, stride),
+            )
+            self.assertEqual(self._call(ipc_dispatch, 11, 0), 0)
+
+        # 5e. Hardware GIC IRQ mode (`*(0x002CF984) = 1`): `gm1_ipc_native_callback` wakes Task 1 via `iwup_tsk(1)`
+        ipc_native_cb = struct.unpack_from("<I", self.payload, 45 * 4)[0]
+        pkt_addr = CALLER_BASE + 0x500
+        self.mu.mem_write(pkt_addr, struct.pack("<III", 11, 0, 0))
+        self.mu.mem_write(0x002CF984, struct.pack("<I", 1))
+        self.assertEqual(self._call(ipc_native_cb, pkt_addr, 12), 0)
+        self.mu.mem_write(0x002CF984, struct.pack("<I", 0))
 
 
 if __name__ == "__main__":

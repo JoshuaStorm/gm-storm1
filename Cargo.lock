@@ -318,6 +318,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "gm1-cosim"
+version = "0.1.0"
+dependencies = [
+ "gm1-hal",
+ "gm1-lut",
+ "gm1-mn103",
+ "gm1-ui-core",
+ "libc",
+ "libloading",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "gm1-firmware"
 version = "0.1.0"
 dependencies = [
@@ -345,6 +360,8 @@ name = "gm1-mn103"
 version = "0.1.0"
 dependencies = [
  "gm1-hal",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -304,17 +304,21 @@ impl FieldAxis {
     }
 }
 
-/// Integrate every source pixel. A modest peak contribution preserves small
-/// lights without letting a single hot pixel light up a whole field cell.
-fn extract_field(
+/// Integrate every source pixel without per-pixel `/ width` or `% width` software divisions.
+/// A modest peak contribution preserves small lights without letting a single hot pixel light up
+/// a whole field cell.
+fn extract_field_xy(
     field: &mut HalationField,
     width: usize,
     height: usize,
-    energy: impl Fn(usize) -> u16,
+    energy_xy: impl Fn(usize, usize) -> u16,
 ) {
     if (width, height) == (FIELD_W, FIELD_H) {
-        for (i, dst) in field.inner.iter_mut().enumerate() {
-            *dst = energy(i);
+        for y in 0..FIELD_H {
+            let row_out = &mut field.inner[y * FIELD_W..(y + 1) * FIELD_W];
+            for (x, dst) in row_out.iter_mut().enumerate() {
+                *dst = energy_xy(y, x);
+            }
         }
         return;
     }
@@ -332,29 +336,48 @@ fn extract_field(
             let x1 = x_bounds[fx + 1].max(x0 + 1);
             let count = (x1 - x0) * dy;
             if count == 1 {
-                *dst = energy(y0 * width + x0);
+                *dst = energy_xy(y0, x0);
                 continue;
             }
+            let step = if width >= 2048 && height >= 1024 && (x1 - x0) >= 8 && dy >= 8 {
+                4usize
+            } else {
+                1usize
+            };
             let mut sum = 0u32;
             let mut peak = 0u16;
-            for y in y0..y1 {
-                let row_off = y * width;
-                for x in x0..x1 {
-                    let v = energy(row_off + x);
+            let mut sampled = 0u32;
+            let mut y = y0;
+            while y < y1 {
+                let mut x = x0;
+                while x < x1 {
+                    let v = energy_xy(y, x);
                     sum += u32::from(v);
                     if v > peak {
                         peak = v;
                     }
+                    sampled += 1;
+                    x += step;
                 }
+                y += step;
             }
-            let mean = if count.is_power_of_two() {
-                sum >> count.trailing_zeros()
+            let mean = if sampled.is_power_of_two() {
+                sum >> sampled.trailing_zeros()
             } else {
-                sum / count as u32
+                sum / sampled.max(1)
             };
             *dst = ((3 * mean + u32::from(peak)) >> 2) as u16;
         }
     }
+}
+
+fn extract_field(
+    field: &mut HalationField,
+    width: usize,
+    height: usize,
+    energy: impl Fn(usize) -> u16,
+) {
+    extract_field_xy(field, width, height, |y, x| energy(y * width + x));
 }
 
 /// Const-shift horizontal forward + backward exponential IIR pass over `FIELD_W × FIELD_H`.
@@ -1467,18 +1490,14 @@ pub fn apply_halation_nv16_tuned(
         *e = highlight_energy(i as u8, thresh);
     }
     if red_trigger {
-        extract_field(hal_field, width, height, |i| {
-            let row = i / width;
-            let x = (i % width) & !1;
+        extract_field_xy(hal_field, width, height, |row, x| {
             let yv = y[row * y_stride + x] as i32;
-            let v = uv[row * uv_stride + x + 1] as i32;
+            let v = uv[row * uv_stride + (x & !1) + 1] as i32;
             let eff = (yv + (((v - 128) * 3) >> 3)).clamp(0, 255) as usize;
             energy[eff]
         });
     } else {
-        extract_field(hal_field, width, height, |i| {
-            let row = i / width;
-            let x = i % width;
+        extract_field_xy(hal_field, width, height, |row, x| {
             energy[y[row * y_stride + x] as usize]
         });
     }
@@ -1489,49 +1508,37 @@ pub fn apply_halation_nv16_tuned(
     let (tin, tout) = tuning.tint_q8(mode);
     let in_gain = u32::from(inner_gain);
     let out_gain = u32::from(outer_gain);
-    let mut outer_lut = [(0u8, 0i8, 0i8); 256];
-    for (h, slot) in outer_lut.iter_mut().enumerate().skip(1) {
-        let h_out = h as u32;
-        let hr = ((h_out * tout[0]) >> 8).min(255) as i32;
-        let hg = ((h_out * tout[1]) >> 8).min(255) as i32;
-        let hb = ((h_out * tout[2]) >> 8).min(255) as i32;
-        *slot = (
-            ((77 * hr + 150 * hg + 29 * hb) >> 8) as u8,
-            ((-43 * hr - 85 * hg + 128 * hb) >> 8) as i8,
-            ((128 * hr - 107 * hg - 21 * hb) >> 8) as i8,
-        );
-    }
+    // Pre-fold `in_gain`/`out_gain` and BT.601 YCbCr tint weights into Q12 scalars once per frame
+    // (eliminates per-pair `h_in`/`h_out` multiplies and 1 KiB stack `outer_lut`).
+    let in_y = ((((77 * tin[0] + 150 * tin[1] + 29 * tin[2]) >> 8) * in_gain) >> 8) as i32;
+    let out_y = ((((77 * tout[0] + 150 * tout[1] + 29 * tout[2]) >> 8) * out_gain) >> 8) as i32;
+    let in_u = (((-43 * tin[0] as i32 - 85 * tin[1] as i32 + 128 * tin[2] as i32) >> 8)
+        * in_gain as i32)
+        >> 8;
+    let out_u = (((-43 * tout[0] as i32 - 85 * tout[1] as i32 + 128 * tout[2] as i32) >> 8)
+        * out_gain as i32)
+        >> 8;
+    let in_v = (((128 * tin[0] as i32 - 107 * tin[1] as i32 - 21 * tin[2] as i32) >> 8)
+        * in_gain as i32)
+        >> 8;
+    let out_v = (((128 * tout[0] as i32 - 107 * tout[1] as i32 - 21 * tout[2] as i32) >> 8)
+        * out_gain as i32)
+        >> 8;
     let blend_pair = |y0: u8, y1: u8, u: u8, v: u8, inner: u32, outer: u32| -> (u8, u8, u8, u8) {
-        let h_in = (inner * in_gain) >> 16;
-        let h_out = (outer * out_gain) >> 16;
-        let (dy, du_raw, dv_raw) = if h_in == 0 {
-            if h_out == 0 {
-                return (y0, y1, u, v);
-            }
-            let (d, du, dv) = outer_lut[h_out.min(255) as usize];
-            (d as u32, du as i32, dv as i32)
-        } else {
-            let hr = ((h_in * tin[0] + h_out * tout[0]) >> 8).min(255) as i32;
-            let hg = ((h_in * tin[1] + h_out * tout[1]) >> 8).min(255) as i32;
-            let hb = ((h_in * tin[2] + h_out * tout[2]) >> 8).min(255) as i32;
-            (
-                ((77 * hr + 150 * hg + 29 * hb) >> 8) as u32,
-                (-43 * hr - 85 * hg + 128 * hb) >> 8,
-                (128 * hr - 107 * hg - 21 * hb) >> 8,
-            )
-        };
+        let inn = inner as i32;
+        let out_i = outer as i32;
+        let dy = ((inn * in_y + out_i * out_y) >> 16).clamp(0, 255) as u32;
+        if dy == 0 {
+            return (y0, y1, u, v);
+        }
+        let du_raw = ((inn * in_u + out_i * out_u) >> 16).clamp(-127, 127);
+        let dv_raw = ((inn * in_v + out_i * out_v) >> 16).clamp(-127, 127);
         let ny0 = (y0 as u32 + (((255 - y0 as u32) * dy + 128) >> 8)) as u8;
         let ny1 = (y1 as u32 + (((255 - y1 as u32) * dy + 128) >> 8)) as u8;
         let y_avg = (y0 as u32 + y1 as u32) >> 1;
         let atten = (255 - ((y_avg * 245) >> 8)) as i32;
-        let mut nu = u;
-        let mut nv = v;
-        if du_raw != 0 {
-            nu = (u as i32 + ((du_raw * atten) >> 8).clamp(-127, 127)).clamp(0, 255) as u8;
-        }
-        if dv_raw != 0 {
-            nv = (v as i32 + ((dv_raw * atten) >> 8).clamp(-127, 127)).clamp(0, 255) as u8;
-        }
+        let nu = (u as i32 + ((du_raw * atten) >> 8)).clamp(0, 255) as u8;
+        let nv = (v as i32 + ((dv_raw * atten) >> 8)).clamp(0, 255) as u8;
         (ny0, ny1, nu, nv)
     };
     let horizontal = FieldAxis::new(FIELD_W, width);
@@ -1591,28 +1598,38 @@ pub fn apply_halation_nv16_tuned(
                 let fx_hi = t_hi.max(b_hi) as usize;
                 ((fx_lo * 2).saturating_sub(1), (fx_hi * 2 + 3).min(pairs))
             } else {
-                (0, pairs)
+                let fx_lo = t_lo.min(b_lo) as usize;
+                let fx_hi = t_hi.max(b_hi) as usize;
+                let lo = (fx_lo.saturating_sub(1) * pairs) / FIELD_W;
+                let hi = (((fx_hi + 2) * pairs).div_ceil(FIELD_W)).min(pairs);
+                (lo, hi)
             };
             let f = (fy_q8 & 0xFF) as u32;
             let inv_f = 256 - f;
-            let row_a = &rows[top & 1][p_lo..p_hi];
-            let row_b = &rows[bottom & 1][p_lo..p_hi];
-            for p in p_lo..p_hi {
-                let a = row_a[p];
-                let b = row_b[p];
-                if a[0] < in_min && b[0] < in_min && a[1] < out_min && b[1] < out_min {
-                    continue;
+            let row_a_ptr = rows[top & 1].as_ptr();
+            let row_b_ptr = rows[bottom & 1].as_ptr();
+            let y_row_ptr = unsafe { y.as_mut_ptr().add(row * y_stride) };
+            let uv_row_ptr = unsafe { uv.as_mut_ptr().add(row * uv_stride) };
+            let mut p = p_lo;
+            while p < p_hi {
+                unsafe {
+                    let a = *row_a_ptr.add(p);
+                    let b = *row_b_ptr.add(p);
+                    if a[0] >= in_min || b[0] >= in_min || a[1] >= out_min || b[1] >= out_min {
+                        let inner = (u32::from(a[0]) * inv_f + u32::from(b[0]) * f) >> 8;
+                        let outer = (u32::from(a[1]) * inv_f + u32::from(b[1]) * f) >> 8;
+                        let x = p * 2;
+                        let yp = y_row_ptr.add(x);
+                        let cp = uv_row_ptr.add(x);
+                        let (ny0, ny1, nu, nv) =
+                            blend_pair(*yp, *yp.add(1), *cp, *cp.add(1), inner, outer);
+                        *yp = ny0;
+                        *yp.add(1) = ny1;
+                        *cp = nu;
+                        *cp.add(1) = nv;
+                    }
                 }
-                let inner = (u32::from(a[0]) * inv_f + u32::from(b[0]) * f) >> 8;
-                let outer = (u32::from(a[1]) * inv_f + u32::from(b[1]) * f) >> 8;
-                let yi = row * y_stride + p * 2;
-                let ci = row * uv_stride + p * 2;
-                let (ny0, ny1, nu, nv) =
-                    blend_pair(y[yi], y[yi + 1], uv[ci], uv[ci + 1], inner, outer);
-                y[yi] = ny0;
-                y[yi + 1] = ny1;
-                uv[ci] = nu;
-                uv[ci + 1] = nv;
+                p += 1;
             }
         } else {
             for p in 0..pairs {

@@ -244,6 +244,30 @@ fn accumulate_glyph_energy(
     }
 }
 
+#[inline(always)]
+fn eval_film_emulsion_from_base(base: [u8; 3], x: usize, y: usize) -> (u32, u32, u32) {
+    if (base[0] | base[1] | base[2]) == 0 {
+        return (0, 0, 0);
+    }
+    let g_noise = emulsion_grain_i32(x, y); // -128..127
+    let core = u32::from(base[0]);
+    let mid_base = i32::from(base[1]);
+    let wide_base = i32::from(base[2]);
+
+    // Modulate bloom & wide halation with subtle film-grain texture so it lives in the emulsion
+    let mid = ((mid_base * (256 + (g_noise >> 2))) >> 8).clamp(0, 255) as u32;
+    let wide = ((wide_base * (256 + ((g_noise * 3) >> 3))) >> 8).clamp(0, 255) as u32;
+
+    // Authentic back-projected film spectrum:
+    // - Wide halation: deep crimson-red (R-dominant, trace G/B)
+    // - Mid bloom: rich fiery vermilion-orange
+    // - Hot micro-LED core: luminous warm tangerine-amber
+    let r = ((core * 255 + mid * 245 + wide * 230) >> 8).min(255);
+    let g = ((core * 176 + mid * 58 + wide * 14) >> 8).min(255);
+    let b = ((core * 46 + mid * 6 + wide * 3) >> 8).min(255);
+    (r, g, b)
+}
+
 /// Maps accumulated 3-layer optical energies `(e_core, e_mid, e_wide)` + pixel grain into
 /// authentic back-exposed 90s red-orange quartz-date `(r, g, b)` light (`0..=255`).
 #[inline(always)]
@@ -254,28 +278,15 @@ fn eval_film_emulsion_rgb(
     x: usize,
     y: usize,
 ) -> (u32, u32, u32) {
-    if e_core == 0 && e_mid == 0 && e_wide == 0 {
+    if (e_core | e_mid | e_wide) == 0 {
         return (0, 0, 0);
     }
-    let g_noise = emulsion_grain_i32(x, y); // -128..127
-
-    // Film-emulsion shoulder roll-off on each optical layer
-    let core = film_shoulder_u8(e_core, 78);
-    let mid_base = film_shoulder_u8(e_mid, 130);
-    let wide_base = film_shoulder_u8(e_wide, 165);
-
-    // Modulate bloom & wide halation with subtle film-grain texture so it lives in the emulsion
-    let mid = (((mid_base as i32) * (256 + (g_noise >> 2))) >> 8).clamp(0, 255) as u32;
-    let wide = (((wide_base as i32) * (256 + ((g_noise * 3) >> 3))) >> 8).clamp(0, 255) as u32;
-
-    // Authentic back-projected film spectrum:
-    // - Wide halation: deep crimson-red (R-dominant, trace G/B)
-    // - Mid bloom: rich fiery vermilion-orange
-    // - Hot micro-LED core: luminous warm tangerine-amber
-    let r = ((core * 255 + mid * 245 + wide * 230) >> 8).min(255);
-    let g = ((core * 176 + mid * 58 + wide * 14) >> 8).min(255);
-    let b = ((core * 46 + mid * 6 + wide * 3) >> 8).min(255);
-    (r, g, b)
+    let base = [
+        film_shoulder_u8(e_core, 78).min(255) as u8,
+        film_shoulder_u8(e_mid, 130).min(255) as u8,
+        film_shoulder_u8(e_wide, 165).min(255) as u8,
+    ];
+    eval_film_emulsion_from_base(base, x, y)
 }
 
 /// Computes ROI and normalized glyph scale for the bottom-right 1990s quartz-date stamp.
@@ -371,6 +382,288 @@ pub fn apply_date_stamp_rgb8(
     }
 }
 
+const MAX_STAMP_ROI_W: usize = 2048;
+const SHOULDER_LUT_MAX: usize = 2048;
+const GX_MIN: i32 = -64;
+const GX_MAX: i32 = 140;
+const GX_BINS: usize = (GX_MAX - GX_MIN + 1) as usize; // 205
+
+#[repr(C)]
+struct StampScratch {
+    gx_energy: [[[u32; 3]; GX_BINS]; 12],
+    psf_core: [u16; 260],
+    psf_mid: [u16; 1150],
+    psf_wide: [u16; 4200],
+    shoulder_78: [u8; SHOULDER_LUT_MAX],
+    shoulder_130: [u8; SHOULDER_LUT_MAX],
+    shoulder_165: [u8; SHOULDER_LUT_MAX],
+    row_base: [[u8; 3]; MAX_STAMP_ROI_W],
+}
+const _: () = assert!(core::mem::size_of::<StampScratch>() <= crate::scratch::BYTES);
+
+#[inline(never)]
+fn fill_shoulder_lut(dst: &mut [u8; SHOULDER_LUT_MAX], knee: u32) {
+    dst[0] = 0;
+    let mut y = 0u32;
+    let mut lhs = 0u32;
+    let mut e = 1usize;
+    while e < SHOULDER_LUT_MAX {
+        lhs += 255;
+        let denom = e as u32 + knee;
+        while (y + 1) * denom <= lhs {
+            y += 1;
+        }
+        dst[e] = y.min(255) as u8;
+        e += 1;
+    }
+}
+
+#[inline(never)]
+fn init_stamp_psf_luts(sc: &mut StampScratch) {
+    for (d2, dst) in sc.psf_core.iter_mut().enumerate() {
+        *dst = psf_gauss_q8(d2 as i32, 48) as u16;
+    }
+    for (d2, dst) in sc.psf_mid.iter_mut().enumerate() {
+        *dst = psf_gauss_q8(d2 as i32, 185) as u16;
+    }
+    for (d2, dst) in sc.psf_wide.iter_mut().enumerate() {
+        *dst = psf_gauss_q8(d2 as i32, 820) as u16;
+    }
+    fill_shoulder_lut(&mut sc.shoulder_78, 78);
+    fill_shoulder_lut(&mut sc.shoulder_130, 130);
+    fill_shoulder_lut(&mut sc.shoulder_165, 165);
+}
+
+#[inline(always)]
+fn lookup_shoulder(lut: &[u8; SHOULDER_LUT_MAX], e: u32, knee: u32) -> u8 {
+    if (e as usize) < SHOULDER_LUT_MAX {
+        lut[e as usize]
+    } else {
+        film_shoulder_u8(e, knee).min(255) as u8
+    }
+}
+
+#[inline(never)]
+fn isqrt_u32(mut n: u32) -> i32 {
+    // Division-free exact integer floor square root for `n < 4500` (max 7 iterations).
+    let mut bit = 1u32 << 12;
+    let mut res = 0u32;
+    while bit > n {
+        bit >>= 2;
+    }
+    while bit != 0 {
+        let sum = res + bit;
+        if n >= sum {
+            n -= sum;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    res as i32
+}
+
+#[inline(never)]
+fn splat_glyph_row_lut(sc: &mut StampScratch, ch: u8, ci: usize, gy: i32) {
+    sc.gx_energy[ci].fill([0; 3]);
+    let rows = glyph_5x7(ch);
+    let lean = (54 - gy) >> 4;
+    let gx_buf = sc.gx_energy[ci].as_mut_ptr();
+    let psf_core = sc.psf_core.as_ptr();
+    let psf_mid = sc.psf_mid.as_ptr();
+    let psf_wide = sc.psf_wide.as_ptr();
+    let mut r = 0usize;
+    while r < 7 {
+        let bits = rows[r];
+        if bits != 0 {
+            let dot_y = (r as i32) * 16 + 6;
+            let dy = gy - dot_y;
+            let dy2 = dy * dy;
+            if dy2 <= 4_400 {
+                let dy_w = dy - 3;
+                let dy_w2 = dy_w * dy_w;
+                let rx_core = if dy2 < 260 {
+                    isqrt_u32((259 - dy2) as u32)
+                } else {
+                    -1
+                };
+                let rx_mid = if dy2 < 1_150 {
+                    isqrt_u32((1_149 - dy2) as u32)
+                } else {
+                    -1
+                };
+                // Wide halo only fires when BOTH `dx^2 + dy^2 < 4500` AND `(dx-2)^2 + dy_w^2 < 4200`.
+                let rx_d2 = isqrt_u32((4_499 - dy2) as u32);
+                let rx_wide = if dy_w2 < 4_200 {
+                    isqrt_u32((4_199 - dy_w2) as u32)
+                } else {
+                    -1
+                };
+                let mut c = 0usize;
+                while c < 5 {
+                    if (bits & (1u8 << (4 - c))) != 0 {
+                        let dot_x = (c as i32) * 14 + 10;
+                        let center_gx = dot_x - lean;
+                        let led_gain = 228 + ((((ci * 31 + r * 13 + c * 7) as u32) % 9) * 5);
+                        if rx_core >= 0 {
+                            let mut gx = GX_MIN.max(center_gx - rx_core);
+                            let gx1 = GX_MAX.min(center_gx + rx_core);
+                            while gx <= gx1 {
+                                let dx = gx - center_gx;
+                                let d2 = (dx * dx + dy2) as usize;
+                                unsafe {
+                                    let bin = &mut *gx_buf.add((gx - GX_MIN) as usize);
+                                    bin[0] += (u32::from(*psf_core.add(d2)) * led_gain) >> 8;
+                                }
+                                gx += 1;
+                            }
+                        }
+                        if rx_mid >= 0 {
+                            let mut gx = GX_MIN.max(center_gx - rx_mid);
+                            let gx1 = GX_MAX.min(center_gx + rx_mid);
+                            while gx <= gx1 {
+                                let dx = gx - center_gx;
+                                let d2 = (dx * dx + dy2) as usize;
+                                unsafe {
+                                    let bin = &mut *gx_buf.add((gx - GX_MIN) as usize);
+                                    bin[1] += (u32::from(*psf_mid.add(d2)) * led_gain) >> 9;
+                                }
+                                gx += 1;
+                            }
+                        }
+                        if rx_wide >= 0 {
+                            let lo = GX_MIN.max(center_gx - rx_d2).max(center_gx + 2 - rx_wide);
+                            let hi = GX_MAX.min(center_gx + rx_d2).min(center_gx + 2 + rx_wide);
+                            let mut gx = lo;
+                            while gx <= hi {
+                                let dx_w = gx - center_gx - 2;
+                                let d2_w = (dx_w * dx_w + dy_w2) as usize;
+                                unsafe {
+                                    let bin = &mut *gx_buf.add((gx - GX_MIN) as usize);
+                                    bin[2] += (u32::from(*psf_wide.add(d2_w)) * led_gain) >> 10;
+                                }
+                                gx += 1;
+                            }
+                        }
+                    }
+                    c += 1;
+                }
+            }
+        }
+        r += 1;
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn fill_stamp_row_base(
+    sc: &mut StampScratch,
+    chars: &[u8; 12],
+    len: usize,
+    origin_x: usize,
+    advance: usize,
+    inv_dw: u32,
+    roi_x0: usize,
+    roi_w: usize,
+    gy: i32,
+) {
+    let mut ci = 0usize;
+    while ci < len {
+        let ch = chars[ci];
+        if ch != b' ' {
+            splat_glyph_row_lut(sc, ch, ci, gy);
+        }
+        ci += 1;
+    }
+    let adv_i = advance as i32;
+    let mut rel_x = roi_x0 as i32 - origin_x as i32;
+    // Step `approx_idx = (rel_x / adv_i).clamp(0, len - 1)` without per-pixel signed division.
+    let mut quot = rel_x.div_euclid(adv_i);
+    let mut rem = rel_x.rem_euclid(adv_i);
+    let mut idx = 0usize;
+    while idx < roi_w {
+        let raw_q = if rel_x < 0 && rem != 0 {
+            quot + 1
+        } else {
+            quot
+        };
+        let approx_idx = raw_q.clamp(0, len as i32 - 1) as usize;
+        let mut c_cur = approx_idx.saturating_sub(1);
+        let c_end = (approx_idx + 1).min(len - 1);
+        let mut e0 = 0u32;
+        let mut e1 = 0u32;
+        let mut e2 = 0u32;
+        while c_cur <= c_end {
+            if chars[c_cur] != b' ' {
+                let cx = rel_x - (c_cur * advance) as i32;
+                let gx = ((cx * inv_dw as i32) >> 12).clamp(GX_MIN, GX_MAX);
+                let ce = sc.gx_energy[c_cur][(gx - GX_MIN) as usize];
+                e0 += ce[0];
+                e1 += ce[1];
+                e2 += ce[2];
+            }
+            c_cur += 1;
+        }
+        sc.row_base[idx] = if (e0 | e1 | e2) == 0 {
+            [0; 3]
+        } else {
+            [
+                lookup_shoulder(&sc.shoulder_78, e0, 78),
+                lookup_shoulder(&sc.shoulder_130, e1, 130),
+                lookup_shoulder(&sc.shoulder_165, e2, 165),
+            ]
+        };
+        rel_x += 1;
+        rem += 1;
+        if rem == adv_i {
+            rem = 0;
+            quot += 1;
+        }
+        idx += 1;
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn blend_stamp_yuv_pair(
+    y0_u8: u8,
+    y1_u8: u8,
+    u_u8: u8,
+    v_u8: u8,
+    r0: u32,
+    g0: u32,
+    b0: u32,
+    r1: u32,
+    g1: u32,
+    b1: u32,
+) -> (u8, u8, u8, u8) {
+    let y0 = y0_u8 as i32;
+    let u = u_u8 as i32 - 128;
+    let y1 = y1_u8 as i32;
+    let v = v_u8 as i32 - 128;
+    let dr0 = (y0 + ((359 * v) >> 8)).clamp(0, 255) as u8;
+    let dg0 = (y0 - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
+    let db0 = (y0 + ((454 * u) >> 8)).clamp(0, 255) as u8;
+    let dr1 = (y1 + ((359 * v) >> 8)).clamp(0, 255) as u8;
+    let dg1 = (y1 - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
+    let db1 = (y1 + ((454 * u) >> 8)).clamp(0, 255) as u8;
+    let nr0 = screen_u8(dr0, r0) as i32;
+    let ng0 = screen_u8(dg0, g0) as i32;
+    let nb0 = screen_u8(db0, b0) as i32;
+    let nr1 = screen_u8(dr1, r1) as i32;
+    let ng1 = screen_u8(dg1, g1) as i32;
+    let nb1 = screen_u8(db1, b1) as i32;
+    let ny0 = ((77 * nr0 + 150 * ng0 + 29 * nb0) >> 8).clamp(0, 255) as u8;
+    let ny1 = ((77 * nr1 + 150 * ng1 + 29 * nb1) >> 8).clamp(0, 255) as u8;
+    let ar = (nr0 + nr1) >> 1;
+    let ag = (ng0 + ng1) >> 1;
+    let ab = (nb0 + nb1) >> 1;
+    let nu = (((-43 * ar - 85 * ag + 128 * ab) >> 8) + 128).clamp(0, 255) as u8;
+    let nv = (((128 * ar - 107 * ag - 21 * ab) >> 8) + 128).clamp(0, 255) as u8;
+    (ny0, ny1, nu, nv)
+}
+
 /// Applies the nostalgic 1990s `5×7` micro-LED quartz-date stamp with red-orange film halation
 /// in-place to `YUYV`.
 pub fn apply_date_stamp_yuyv(
@@ -401,72 +694,62 @@ pub fn apply_date_stamp_yuyv(
 
     let inv_dw = (76u32 << 12) / digit_w.max(1) as u32;
     let inv_dh = (108u32 << 12) / digit_h.max(1) as u32;
-
-    let eval_at = |x: usize, y: usize, gy: i32| -> (u32, u32, u32) {
-        let rel_x = x as i32 - origin_x as i32;
-        let approx_idx = (rel_x / advance as i32).clamp(0, len as i32 - 1) as usize;
-        let c_start = approx_idx.saturating_sub(1);
-        let c_end = (approx_idx + 1).min(len - 1);
-        let mut e_core = 0u32;
-        let mut e_mid = 0u32;
-        let mut e_wide = 0u32;
-        for (ci, &ch) in chars.iter().enumerate().take(c_end + 1).skip(c_start) {
-            if ch == b' ' {
-                continue;
+    let roi_w = roi_x1.saturating_sub(roi_x0);
+    if roi_w > 0 && roi_w <= MAX_STAMP_ROI_W {
+        if let Some(mut lease) = crate::scratch::Lease::acquire() {
+            let sc = unsafe { lease.view::<StampScratch>() };
+            init_stamp_psf_luts(sc);
+            let mut cached_gy = i32::MIN;
+            for y in roi_y0..roi_y1 {
+                let gy = (((y as i32 - origin_y as i32) * inv_dh as i32) >> 12).clamp(-64, 172);
+                if gy != cached_gy {
+                    cached_gy = gy;
+                    fill_stamp_row_base(
+                        sc, &chars, len, origin_x, advance, inv_dw, roi_x0, roi_w, gy,
+                    );
+                }
+                let row = y * width * 2;
+                let mut i = 0usize;
+                while i + 1 < roi_w {
+                    let x = roi_x0 + i;
+                    let b0 = sc.row_base[i];
+                    let b1 = sc.row_base[i + 1];
+                    if (b0[0] | b0[1] | b0[2] | b1[0] | b1[1] | b1[2]) != 0 {
+                        let (r0, g0, g_b0) = eval_film_emulsion_from_base(b0, x, y);
+                        let (r1, g1, g_b1) = eval_film_emulsion_from_base(b1, x + 1, y);
+                        if r0 > 0 || r1 > 0 {
+                            let off = row + x * 2;
+                            let (ny0, ny1, nu, nv) = blend_stamp_yuv_pair(
+                                yuyv[off],
+                                yuyv[off + 2],
+                                yuyv[off + 1],
+                                yuyv[off + 3],
+                                r0,
+                                g0,
+                                g_b0,
+                                r1,
+                                g1,
+                                g_b1,
+                            );
+                            yuyv[off] = ny0;
+                            yuyv[off + 1] = nu;
+                            yuyv[off + 2] = ny1;
+                            yuyv[off + 3] = nv;
+                        }
+                    }
+                    i += 2;
+                }
             }
-            let cx = rel_x - (ci * advance) as i32;
-            let gx = ((cx * inv_dw as i32) >> 12).clamp(-64, 140);
-            accumulate_glyph_energy(ch, ci, gx, gy, &mut e_core, &mut e_mid, &mut e_wide);
-        }
-        eval_film_emulsion_rgb(e_core, e_mid, e_wide, x, y)
-    };
-
-    for y in roi_y0..roi_y1 {
-        let gy = (((y as i32 - origin_y as i32) * inv_dh as i32) >> 12).clamp(-64, 172);
-        let row = y * width * 2;
-        let mut x = roi_x0;
-        while x + 1 < roi_x1 {
-            let (r0, g0, b0) = eval_at(x, y, gy);
-            let (r1, g1, b1) = eval_at(x + 1, y, gy);
-            if r0 > 0 || r1 > 0 {
-                let off = row + x * 2;
-                let y0 = yuyv[off] as i32;
-                let u = yuyv[off + 1] as i32 - 128;
-                let y1 = yuyv[off + 2] as i32;
-                let v = yuyv[off + 3] as i32 - 128;
-
-                let dr0 = (y0 + ((359 * v) >> 8)).clamp(0, 255) as u8;
-                let dg0 = (y0 - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
-                let db0 = (y0 + ((454 * u) >> 8)).clamp(0, 255) as u8;
-
-                let dr1 = (y1 + ((359 * v) >> 8)).clamp(0, 255) as u8;
-                let dg1 = (y1 - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
-                let db1 = (y1 + ((454 * u) >> 8)).clamp(0, 255) as u8;
-
-                let nr0 = screen_u8(dr0, r0) as i32;
-                let ng0 = screen_u8(dg0, g0) as i32;
-                let nb0 = screen_u8(db0, b0) as i32;
-
-                let nr1 = screen_u8(dr1, r1) as i32;
-                let ng1 = screen_u8(dg1, g1) as i32;
-                let nb1 = screen_u8(db1, b1) as i32;
-
-                let ny0 = ((77 * nr0 + 150 * ng0 + 29 * nb0) >> 8).clamp(0, 255) as u8;
-                let ny1 = ((77 * nr1 + 150 * ng1 + 29 * nb1) >> 8).clamp(0, 255) as u8;
-                let ar = (nr0 + nr1) >> 1;
-                let ag = (ng0 + ng1) >> 1;
-                let ab = (nb0 + nb1) >> 1;
-                let nu = (((-43 * ar - 85 * ag + 128 * ab) >> 8) + 128).clamp(0, 255) as u8;
-                let nv = (((128 * ar - 107 * ag - 21 * ab) >> 8) + 128).clamp(0, 255) as u8;
-
-                yuyv[off] = ny0;
-                yuyv[off + 1] = nu;
-                yuyv[off + 2] = ny1;
-                yuyv[off + 3] = nv;
-            }
-            x += 2;
         }
     }
+}
+
+/// Returns the first row (`roi_y0`) touched by the bottom-right quartz date stamp for a frame of
+/// `full_height` rows, allowing Date-Stamp-only still capture to DMA-invalidate and flush only the
+/// bottom `~11%` strip of a 16 MP frame (`< 15 ms` on Cortex-A9).
+#[inline]
+pub fn date_stamp_roi_y0(full_height: usize) -> usize {
+    stamp_layout(64, full_height, 11).6
 }
 
 /// Applies the nostalgic 1990s `5×7` quartz-date stamp with red-orange halation to an NV16 frame.
@@ -481,14 +764,64 @@ pub fn apply_date_stamp_nv16(
     mode: DateStampMode,
     dt: StampDate,
 ) {
+    apply_date_stamp_nv16_strip(y, uv, y_stride, uv_stride, width, height, 0, mode, dt);
+}
+
+/// Applies the 1990s `5×7` quartz-date stamp to a bottom sub-strip `[strip_y0..full_height)` of an
+/// NV16 frame while preserving full-frame `full_height` glyph scale, margins, and grain coordinates.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_date_stamp_nv16_strip(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    full_height: usize,
+    strip_y0: usize,
+    mode: DateStampMode,
+    dt: StampDate,
+) {
+    apply_date_stamp_nv16_strip_chroma_xor(
+        y,
+        uv,
+        y_stride,
+        uv_stride,
+        width,
+        full_height,
+        strip_y0,
+        0x00,
+        mode,
+        dt,
+    );
+}
+
+/// Applies the 1990s `5×7` quartz-date stamp directly to a raw NV16 sub-strip whose `CbCr` plane
+/// is XOR-biased by `chroma_xor` (`0x00` for unsigned `u8` chroma, `0x80` for Panasonic signed-`i8`
+/// hardware ISP/JPEG chroma — avoiding full-strip chroma XOR passes on Date-Stamp-only shots).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn apply_date_stamp_nv16_strip_chroma_xor(
+    y: &mut [u8],
+    uv: &mut [u8],
+    y_stride: usize,
+    uv_stride: usize,
+    width: usize,
+    full_height: usize,
+    strip_y0: usize,
+    chroma_xor: u8,
+    mode: DateStampMode,
+    dt: StampDate,
+) {
+    let strip_rows = full_height.saturating_sub(strip_y0);
     if mode == DateStampMode::Off
         || width < 64
-        || height < 48
+        || full_height < 48
+        || strip_rows == 0
         || !width.is_multiple_of(2)
         || y_stride < width
         || uv_stride < width
-        || y.len() < y_stride * height
-        || uv.len() < uv_stride * height
+        || y.len() < y_stride * strip_rows
+        || uv.len() < uv_stride * strip_rows
     {
         return;
     }
@@ -498,64 +831,64 @@ pub fn apply_date_stamp_nv16(
         return;
     }
     let (digit_w, digit_h, advance, origin_x, origin_y, roi_x0_raw, roi_y0, roi_x1_raw, roi_y1) =
-        stamp_layout(width, height, len);
+        stamp_layout(width, full_height, len);
     let roi_x0 = roi_x0_raw & !1;
     let roi_x1 = (roi_x1_raw + 1).min(width) & !1;
     let inv_dw = (76u32 << 12) / digit_w.max(1) as u32;
     let inv_dh = (108u32 << 12) / digit_h.max(1) as u32;
-    let eval_at = |x: usize, row: usize, gy: i32| -> (u32, u32, u32) {
-        let rel_x = x as i32 - origin_x as i32;
-        let approx_idx = (rel_x / advance as i32).clamp(0, len as i32 - 1) as usize;
-        let c_start = approx_idx.saturating_sub(1);
-        let c_end = (approx_idx + 1).min(len - 1);
-        let mut e_core = 0u32;
-        let mut e_mid = 0u32;
-        let mut e_wide = 0u32;
-        for (ci, &ch) in chars.iter().enumerate().take(c_end + 1).skip(c_start) {
-            if ch == b' ' {
-                continue;
-            }
-            let cx = rel_x - (ci * advance) as i32;
-            let gx = ((cx * inv_dw as i32) >> 12).clamp(-64, 140);
-            accumulate_glyph_energy(ch, ci, gx, gy, &mut e_core, &mut e_mid, &mut e_wide);
-        }
-        eval_film_emulsion_rgb(e_core, e_mid, e_wide, x, row)
+    let roi_w = roi_x1.saturating_sub(roi_x0);
+    if roi_w == 0 || roi_w > MAX_STAMP_ROI_W {
+        return;
+    }
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
     };
-    for row in roi_y0..roi_y1 {
+    let sc = unsafe { lease.view::<StampScratch>() };
+    init_stamp_psf_luts(sc);
+    let mut cached_gy = i32::MIN;
+    let mut row = roi_y0.max(strip_y0);
+    let row_end = roi_y1.min(full_height);
+    while row < row_end {
+        let srow = row - strip_y0;
         let gy = (((row as i32 - origin_y as i32) * inv_dh as i32) >> 12).clamp(-64, 172);
-        let mut x = roi_x0;
-        while x + 1 < roi_x1 {
-            let (r0, g0, b0) = eval_at(x, row, gy);
-            let (r1, g1, b1) = eval_at(x + 1, row, gy);
-            if r0 > 0 || r1 > 0 {
-                let yi = row * y_stride + x;
-                let ci = row * uv_stride + x;
-                let y0 = y[yi] as i32;
-                let u = uv[ci] as i32 - 128;
-                let y1 = y[yi + 1] as i32;
-                let v = uv[ci + 1] as i32 - 128;
-                let dr0 = (y0 + ((359 * v) >> 8)).clamp(0, 255) as u8;
-                let dg0 = (y0 - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
-                let db0 = (y0 + ((454 * u) >> 8)).clamp(0, 255) as u8;
-                let dr1 = (y1 + ((359 * v) >> 8)).clamp(0, 255) as u8;
-                let dg1 = (y1 - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
-                let db1 = (y1 + ((454 * u) >> 8)).clamp(0, 255) as u8;
-                let nr0 = screen_u8(dr0, r0) as i32;
-                let ng0 = screen_u8(dg0, g0) as i32;
-                let nb0 = screen_u8(db0, b0) as i32;
-                let nr1 = screen_u8(dr1, r1) as i32;
-                let ng1 = screen_u8(dg1, g1) as i32;
-                let nb1 = screen_u8(db1, b1) as i32;
-                y[yi] = ((77 * nr0 + 150 * ng0 + 29 * nb0) >> 8).clamp(0, 255) as u8;
-                y[yi + 1] = ((77 * nr1 + 150 * ng1 + 29 * nb1) >> 8).clamp(0, 255) as u8;
-                let ar = (nr0 + nr1) >> 1;
-                let ag = (ng0 + ng1) >> 1;
-                let ab = (nb0 + nb1) >> 1;
-                uv[ci] = (((-43 * ar - 85 * ag + 128 * ab) >> 8) + 128).clamp(0, 255) as u8;
-                uv[ci + 1] = (((128 * ar - 107 * ag - 21 * ab) >> 8) + 128).clamp(0, 255) as u8;
-            }
-            x += 2;
+        if gy != cached_gy {
+            cached_gy = gy;
+            fill_stamp_row_base(
+                sc, &chars, len, origin_x, advance, inv_dw, roi_x0, roi_w, gy,
+            );
         }
+        let mut i = 0usize;
+        while i + 1 < roi_w {
+            let x = roi_x0 + i;
+            let b0 = sc.row_base[i];
+            let b1 = sc.row_base[i + 1];
+            if (b0[0] | b0[1] | b0[2] | b1[0] | b1[1] | b1[2]) != 0 {
+                let (r0, g0, g_b0) = eval_film_emulsion_from_base(b0, x, row);
+                let (r1, g1, g_b1) = eval_film_emulsion_from_base(b1, x + 1, row);
+                if r0 > 0 || r1 > 0 {
+                    let yi = srow * y_stride + x;
+                    let ci = srow * uv_stride + x;
+                    let (ny0, ny1, nu, nv) = blend_stamp_yuv_pair(
+                        y[yi],
+                        y[yi + 1],
+                        uv[ci] ^ chroma_xor,
+                        uv[ci + 1] ^ chroma_xor,
+                        r0,
+                        g0,
+                        g_b0,
+                        r1,
+                        g1,
+                        g_b1,
+                    );
+                    y[yi] = ny0;
+                    y[yi + 1] = ny1;
+                    uv[ci] = nu ^ chroma_xor;
+                    uv[ci + 1] = nv ^ chroma_xor;
+                }
+            }
+            i += 2;
+        }
+        row += 1;
     }
 }
 
@@ -616,6 +949,130 @@ mod tests {
                 warmed > 15,
                 "Expected warm red-orange YUYV quartz stamp pixels for {mode:?}, got {warmed}"
             );
+        }
+    }
+
+    #[test]
+    fn test_splatted_scratch_and_nv16_strip_are_bit_exact_with_direct_reference() {
+        let dt = StampDate {
+            year: 2027,
+            month: 1,
+            day: 1,
+            hour: 22,
+            minute: 9,
+        };
+        for (w, h) in [(240usize, 160usize), (720, 480), (1440, 1080)] {
+            for mode in [
+                DateStampMode::Quartz90s,
+                DateStampMode::FullIso,
+                DateStampMode::DateTime,
+            ] {
+                let mut yuyv_fast = vec![0u8; w * h * 2];
+                let mut y_plane = vec![0u8; w * h];
+                let mut uv_plane = vec![0u8; w * h];
+                for py in 0..h {
+                    for px in (0..w).step_by(2) {
+                        let y0 = ((py * 5 + px * 3 + 17) & 0xFF) as u8;
+                        let y1 = ((py * 5 + (px + 1) * 3 + 17) & 0xFF) as u8;
+                        let u = (((py + px) & 0x7F) + 64) as u8;
+                        let v = (((py * 2 + px) & 0x7F) + 64) as u8;
+                        let off = (py * w + px) * 2;
+                        yuyv_fast[off] = y0;
+                        yuyv_fast[off + 1] = u;
+                        yuyv_fast[off + 2] = y1;
+                        yuyv_fast[off + 3] = v;
+                        y_plane[py * w + px] = y0;
+                        y_plane[py * w + px + 1] = y1;
+                        uv_plane[py * w + px] = u;
+                        uv_plane[py * w + px + 1] = v;
+                    }
+                }
+                let mut yuyv_ref = yuyv_fast.clone();
+                let mut y_strip = y_plane.clone();
+                let mut uv_strip = uv_plane.clone();
+
+                // 1. Direct uncached reference evaluation (accumulate_glyph_energy + film_shoulder_u8)
+                let mut chars = [b' '; 12];
+                let len = format_stamp(mode, dt, &mut chars);
+                let (dw, dh, adv, ox, oy, rx0_raw, ry0, rx1_raw, ry1) = stamp_layout(w, h, len);
+                let rx0 = rx0_raw & !1;
+                let rx1 = (rx1_raw + 1).min(w) & !1;
+                let inv_dw = (76u32 << 12) / dw.max(1) as u32;
+                let inv_dh = (108u32 << 12) / dh.max(1) as u32;
+                for y in ry0..ry1 {
+                    let gy = (((y as i32 - oy as i32) * inv_dh as i32) >> 12).clamp(-64, 172);
+                    for x in (rx0..rx1).step_by(2) {
+                        let eval_px = |px: usize| -> (u32, u32, u32) {
+                            let rel_x = px as i32 - ox as i32;
+                            let approx = (rel_x / adv as i32).clamp(0, len as i32 - 1) as usize;
+                            let cs = approx.saturating_sub(1);
+                            let ce = (approx + 1).min(len - 1);
+                            let (mut ec, mut em, mut ew) = (0u32, 0u32, 0u32);
+                            for (ci, &ch) in chars.iter().enumerate().take(ce + 1).skip(cs) {
+                                if ch != b' ' {
+                                    let cx = rel_x - (ci * adv) as i32;
+                                    let gx = ((cx * inv_dw as i32) >> 12).clamp(-64, 140);
+                                    accumulate_glyph_energy(
+                                        ch, ci, gx, gy, &mut ec, &mut em, &mut ew,
+                                    );
+                                }
+                            }
+                            eval_film_emulsion_rgb(ec, em, ew, px, y)
+                        };
+                        let (r0, g0, b0) = eval_px(x);
+                        let (r1, g1, b1) = eval_px(x + 1);
+                        if r0 > 0 || r1 > 0 {
+                            let off = (y * w + x) * 2;
+                            let (ny0, ny1, nu, nv) = blend_stamp_yuv_pair(
+                                yuyv_ref[off],
+                                yuyv_ref[off + 2],
+                                yuyv_ref[off + 1],
+                                yuyv_ref[off + 3],
+                                r0,
+                                g0,
+                                b0,
+                                r1,
+                                g1,
+                                b1,
+                            );
+                            yuyv_ref[off] = ny0;
+                            yuyv_ref[off + 1] = nu;
+                            yuyv_ref[off + 2] = ny1;
+                            yuyv_ref[off + 3] = nv;
+                        }
+                    }
+                }
+
+                // 2. Fast splatted YUYV, full NV16, and bottom-strip NV16
+                apply_date_stamp_yuyv(&mut yuyv_fast, w, h, mode, dt);
+                assert_eq!(
+                    yuyv_fast, yuyv_ref,
+                    "Splatted YUYV mismatch for {mode:?} @ {w}x{h}"
+                );
+
+                apply_date_stamp_nv16(&mut y_plane, &mut uv_plane, w, w, w, h, mode, dt);
+                let sy0 = date_stamp_roi_y0(h);
+                assert!(sy0 <= ry0, "date_stamp_roi_y0({h})={sy0} > ry0={ry0}");
+                apply_date_stamp_nv16_strip(
+                    &mut y_strip[sy0 * w..],
+                    &mut uv_strip[sy0 * w..],
+                    w,
+                    w,
+                    w,
+                    h,
+                    sy0,
+                    mode,
+                    dt,
+                );
+                assert_eq!(
+                    y_strip, y_plane,
+                    "NV16 strip Y mismatch for {mode:?} @ {w}x{h}"
+                );
+                assert_eq!(
+                    uv_strip, uv_plane,
+                    "NV16 strip UV mismatch for {mode:?} @ {w}x{h}"
+                );
+            }
         }
     }
 }

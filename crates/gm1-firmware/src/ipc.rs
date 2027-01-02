@@ -199,46 +199,33 @@ unsafe fn ipc_reload_stage3b_config(arm_addr: u32) -> u32 {
     };
     invalidate_l1_l2_sdram(arm_addr, STORM_CFG_BYTES as u32);
     let raw = core::slice::from_raw_parts(arm_addr as usize as *const u8, STORM_CFG_BYTES);
-    // Validate magic "STM1", version 1, and IEEE CRC32 in-place with ZERO 512B stack decode copy
-    // so we stay strictly inside ARM ring_poll (0x00024281)'s 4 KiB stack and finish in < 5 ms!
-    if raw[0..4] != *b"STM1" || raw[4] != 1 {
+    let Some(cfg) = gm1_ui_core::StormConfig::decode(raw) else {
         return 1;
-    }
-    let stored_crc = u32::from_le_bytes([raw[508], raw[509], raw[510], raw[511]]);
-    if gm1_ui_core::crc32_ieee(&raw[..508]) != stored_crc {
-        return 1;
-    }
-    let active_slot = (raw[5] as usize).min(gm1_ui_core::CUSTOM_SLOT_COUNT - 1);
+    };
     let rt = runtime_mut();
-    rt.ui.config.active_slot = active_slot as u8;
+    rt.ui.load_config(cfg);
     for (idx, slot) in rt.ui.config.slots.iter_mut().enumerate() {
-        let pos = 16 + idx * 80;
-        let lut_index = raw[pos];
-        let p = pos + 26;
-        let opacity_pct = raw[p].min(100);
-        let contrast = raw[p + 1] as i8;
-        let saturation = raw[p + 4] as i8;
-        let engine_mode = gm1_lut::LutEngineMode::from_u8(raw[p + 10]);
-        slot.lut_index = lut_index;
-        slot.params.opacity_pct = opacity_pct;
-        slot.params.contrast = contrast;
-        slot.params.saturation = saturation;
-        slot.engine_mode = engine_mode;
         #[cfg(target_os = "none")]
-        if (lut_index as usize) < FilmRecipe::ALL.len() {
+        if (slot.lut_index as usize) < FilmRecipe::ALL.len() {
+            let recipe = FilmRecipe::ALL[slot.lut_index as usize];
+            if slot.lut_name.as_str().is_empty() {
+                slot.lut_name = gm1_ui_core::FixedName::new(recipe.name());
+            }
             let bank_off = (idx as u32) * STAGE3B_ISP_BANK_STRIDE;
             let arm_dst = (STAGE3B_ISP_BANK_ARM_BASE + bank_off) as usize
                 as *mut [u8; isp_lut::GM1_ISP_LUT_BYTES];
             let mn103_dst = STAGE3B_ISP_BANK_MN103_BASE + bank_off;
             isp_lut::pack_gm1_isp_lut_recipe_9x9x9(
-                FilmRecipe::ALL[lut_index as usize],
-                opacity_pct,
-                contrast,
-                saturation,
+                recipe,
+                slot.params.opacity_pct,
+                slot.params.contrast,
+                slot.params.saturation,
                 &mut *arm_dst,
                 mn103_dst,
             );
         }
+        #[cfg(not(target_os = "none"))]
+        let _ = (idx, slot);
     }
     // Mark working_lut_33 dirty so ModeB still capture lazily re-bakes if needed.
     rt.slot_baked = false;
@@ -247,6 +234,7 @@ unsafe fn ipc_reload_stage3b_config(arm_addr: u32) -> u32 {
     {
         flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 6 * STAGE3B_ISP_BANK_STRIDE);
         publish_active_bank(rt);
+        still_fx::sync_still_fx_active_flag(rt);
     }
     0
 }
@@ -376,7 +364,10 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
             rt.ui.config.slots[arg as usize].lut_index = arg as u8;
             rebake_active_slot(rt, true);
             #[cfg(target_os = "none")]
-            publish_active_bank(rt);
+            {
+                publish_active_bank(rt);
+                still_fx::sync_still_fx_active_flag(rt);
+            }
             arg
         }
         IPC_CMD_SET_FALLBACK => {
@@ -393,7 +384,10 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
                 ShellMode::StockFallbackMode
             };
             #[cfg(target_os = "none")]
-            publish_active_bank(rt);
+            {
+                publish_active_bank(rt);
+                still_fx::sync_still_fx_active_flag(rt);
+            }
             arg
         }
         IPC_CMD_EXPORT_GM1_ISP_LUT => {
@@ -460,10 +454,22 @@ pub unsafe extern "C" fn gm1_ipc_dispatch(cmd: u32, arg: u32) -> u32 {
 /// `payload_ptr` must be readable for `payload_len` bytes when non-null and `payload_len >= 8`.
 /// When `payload_len >= 12` and `reply_ptr_mn103 != 0`, the translated address must point to 8
 /// writable bytes of caller-owned shared SDRAM outside `pool10`.
-/// Stock GM1 `03_armcode` `os_sleep_ms(uint32_t ms)` Thumb entry (`0x000e1d1e | 1`):
-/// computes `(ms + 9) / 10` ticks, invokes µITRON `dly_tsk` (`0x001a76ac`), and returns `0`.
+/// Stock GM1 `03_armcode` `os_tslp_ms(int32_t ms)` Thumb entry (`0x000e1d30 | 1`):
+/// computes `(ms + 9) / 10` ticks, invokes µITRON `tslp_tsk` (`0x001b2594`), and returns `0`.
+/// Unlike `dly_tsk` (`0x000e1d1f`), `tslp_tsk` wakes immediately (`< 5 µs`) whenever
+/// `iwup_tsk(1)` (`0x0019bf08`) is called from hardware GIC IRQ `0x00024281` (or consumes a
+/// queued `tcb->wupcnt` token in `0 µs` if Task 1 was mid-iteration when the IRQ fired).
 #[cfg(target_os = "none")]
-const GM1_STOCK_OS_SLEEP_MS_THUMB: u32 = 0x000E_1D1F;
+const GM1_STOCK_OS_TSLP_MS_THUMB: u32 = 0x000E_1D31;
+/// Stock GM1 `03_armcode` µITRON `iwup_tsk(ID tskid)` ARM-mode entry (`0x0019bf08`, bit 0 = 0):
+/// ISR-safe wakeup for Task 1 (`tskid = 1`, `itskpri = 1`, 8 KiB stack `0x00437640..0x00439640`).
+#[cfg(target_os = "none")]
+const GM1_STOCK_UITRON_IWUP_TSK_ARM: usize = 0x0019_BF08;
+/// Stock GM1 `03_armcode` µITRON hardware ISR nesting counter (`!= 0` inside GIC IRQ handlers
+/// such as `0x00024281`, where stock IRQ exit `0x0019a2f4` does NOT save/restore VFP/NEON
+/// `d0..d31` unless a task preemption occurs).
+#[cfg(target_os = "none")]
+const GM1_UITRON_ISR_NEST_ADDR: u32 = 0x002C_F984;
 /// MN103 Stage 4a checkpoint word (`0xB31FF020` uncached -> `0x331FF020` cached ARM).
 #[cfg(target_os = "none")]
 const STAGE4A_CKPT_ARM_ADDR: u32 = gm1_hal::ipc_layout::SD_CKPT_ARM_ADDR;
@@ -475,17 +481,20 @@ pub(crate) const STAGE4A_CFG_ARM_ADDR: u32 = gm1_hal::ipc_layout::CFG_STAGING_AR
 #[cfg(target_os = "none")]
 const SDRAM_CMD_MBOX_ARM_ADDR: u32 = gm1_hal::ipc_layout::SDRAM_CMD_MBOX_ARM_ADDR;
 
-/// Background 20 Hz µITRON Task 1 mailbox poller entered after stock `0x0000a040` (`act_tsk(47)`).
+/// Background µITRON Task 1 (`tskid = 1`, `itskpri = 1`, full VFP context) mailbox loop entered
+/// after stock `0x0000a040` (`act_tsk(47)`).
 ///
-/// Sleeps via stock `0x000e1d1f` (`os_sleep_ms` -> `dly_tsk`), invalidates `0x331FF020..0x331FF040`
-/// via stock `0x0003_0AC9`, and services:
-/// 1. Stage 4a `A:\STORM1.CFG` reload (`*(0x331FF020) == 5` -> re-bake 5 ISP banks -> `6`), and
-/// 2. Generic MN103 -> ARM SDRAM command mailbox at `0x331FF024` (`[cmd, arg, reply_mn103, seq]`).
+/// Sleeps via stock `0x000e1d31` (`os_tslp_ms` -> `tslp_tsk`, woken immediately by `iwup_tsk(1)`
+/// from hardware GIC IRQ `0x00024281`), and services:
+/// 1. Stage 5 `"YC51"` pre-JPEG full-res still grading (`0x331FED00`, highest priority),
+/// 2. Stage 4a `A:\STORM1.CFG` reload (`*(0x331FF020) == 5` -> re-bake 6 ISP banks -> `6`),
+/// 3. Generic MN103 -> ARM SDRAM command mailbox at `0x331FF024`, and
+/// 4. Stage 6 interactive GM-STORM1 shell & boot startup splash.
 #[inline(never)]
 #[cfg(target_os = "none")]
 unsafe fn task1_mailbox_loop() -> u32 {
     let sleep_ms: unsafe extern "C" fn(u32) -> u32 =
-        core::mem::transmute(GM1_STOCK_OS_SLEEP_MS_THUMB as usize);
+        core::mem::transmute(GM1_STOCK_OS_TSLP_MS_THUMB as usize);
     let mut last_seq: u32 = 0;
     let mut splash_frame: u8 = 0;
     let mut splash_active = false;
@@ -498,6 +507,15 @@ unsafe fn task1_mailbox_loop() -> u32 {
     }
 
     loop {
+        // 1. Stage 5 pre-JPEG full-res still grading FIRST: woken in < 5 µs by `iwup_tsk(1)` from
+        //    GIC IRQ `0x00024281` with full Task 1 8 KiB stack and saved VFP/NEON context.
+        invalidate_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
+        if core::ptr::read_volatile(STAGE5_STILL_DESC_ARM_BASE as *const u32)
+            == STAGE5_STILL_DESC_MAGIC
+        {
+            still_fx::grade_still_nv16(STAGE5_STILL_DESC_ARM_BASE);
+        }
+
         invalidate_l1_l2_sdram(STAGE4A_CKPT_ARM_ADDR, 32);
 
         let ckpt_ptr = STAGE4A_CKPT_ARM_ADDR as *mut u32;
@@ -526,15 +544,6 @@ unsafe fn task1_mailbox_loop() -> u32 {
                     flush_l1_l2_sdram(reply_arm, 8);
                 }
             }
-        }
-
-        // 3. Stage 5 pre-JPEG full-res still grading: MN103 writes "YC51" at 0xB31FEC80
-        //    right before hardware JPEG encode (0x7bd554ca -> 0x7bd2eb49) and waits for STR1.
-        invalidate_l1_l2_sdram(STAGE5_STILL_DESC_ARM_BASE, 64);
-        if core::ptr::read_volatile(STAGE5_STILL_DESC_ARM_BASE as *const u32)
-            == STAGE5_STILL_DESC_MAGIC
-        {
-            still_fx::grade_still_nv16(STAGE5_STILL_DESC_ARM_BASE);
         }
 
         // 4. Stage 6 interactive GM-STORM1 shell & non-blocking one-shot boot startup splash.
@@ -614,20 +623,8 @@ unsafe fn task1_mailbox_loop() -> u32 {
     0
 }
 
-/// Native GM1 `03_armcode` IPC callback adapter (dispatch word 45).
-///
-/// # Safety
-/// `payload_ptr` must be readable for `payload_len` bytes when non-null and `payload_len >= 8`.
-/// Passing `(null, DISPATCH_MAGIC)` enters the Stage 4a+ Task 1 background mailbox loop on target.
-#[no_mangle]
-#[cfg_attr(target_os = "none", link_section = ".text.gm1_ipc_native_callback")]
-pub unsafe extern "C" fn gm1_ipc_native_callback(payload_ptr: *const u32, payload_len: u32) -> u32 {
-    if payload_ptr.is_null() {
-        if payload_len == DISPATCH_MAGIC {
-            return task1_mailbox_loop();
-        }
-        return IPC_INVALID;
-    }
+#[inline(never)]
+unsafe fn ipc_native_callback_thread(payload_ptr: *const u32, payload_len: u32) -> u32 {
     if payload_len < 8 {
         return IPC_INVALID;
     }
@@ -654,4 +651,43 @@ pub unsafe extern "C" fn gm1_ipc_native_callback(payload_ptr: *const u32, payloa
         flush_l1_l2_sdram(arm_addr, 8);
     }
     status
+}
+
+/// Native GM1 `03_armcode` IPC callback adapter (dispatch word 45).
+///
+/// On hardware silicon, `0x00024281 -> 0x00024028 -> 0x00024376` invokes registered `0x8013`
+/// callbacks in **hardware GIC IRQ mode** (`*(const u32*)0x002C_F984 != 0`), where stock ARM IRQ
+/// exit (`0x0019a2f4..0x0019a300`) does NOT save/restore VFP/NEON `d0..d31` unless a µITRON task
+/// preemption occurs. Therefore, when `*(0x002C_F984) != 0`, this entry executes **zero VFP/NEON
+/// instructions** and simply invokes stock µITRON `iwup_tsk(1)` (`0x0019bf08`) to preempt/wake
+/// Task 1 (`tskid = 1`, `itskpri = 1`, 8 KiB stack, full saved VFP context) in `< 5 µs`.
+///
+/// # Safety
+/// `payload_ptr` must be readable for `payload_len` bytes when non-null and `payload_len >= 8`.
+/// Passing `(null, DISPATCH_MAGIC)` enters the Stage 4a+ Task 1 background mailbox loop on target.
+#[no_mangle]
+#[cfg_attr(target_os = "none", link_section = ".text.gm1_ipc_native_callback")]
+pub unsafe extern "C" fn gm1_ipc_native_callback(payload_ptr: *const u32, payload_len: u32) -> u32 {
+    if payload_ptr.is_null() {
+        if payload_len == DISPATCH_MAGIC {
+            return task1_mailbox_loop();
+        }
+        return IPC_INVALID;
+    }
+    #[cfg(target_os = "none")]
+    {
+        let isr_nest = core::ptr::read_volatile(GM1_UITRON_ISR_NEST_ADDR as *const u32);
+        // Before µITRON `sta_ker` starts, `*(0x002C_F984)` holds sentinel `0xF0F0_F0F0`; after boot
+        // it is `0` in task mode and `1..16` inside hardware GIC IRQ handlers (`0x0019a3d4`).
+        if isr_nest != 0 && isr_nest < 0x0001_0000 {
+            if payload_len < 8 {
+                return IPC_INVALID;
+            }
+            let iwup_tsk: unsafe extern "C" fn(i32) -> i32 =
+                core::mem::transmute(GM1_STOCK_UITRON_IWUP_TSK_ARM);
+            let _ = iwup_tsk(1);
+            return 0;
+        }
+    }
+    ipc_native_callback_thread(payload_ptr, payload_len)
 }

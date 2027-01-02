@@ -6,7 +6,6 @@
 //! curves, exposure-sensitive clumping, independent chroma dye strength, gentle spatial
 //! emulsion variation, resolution-matched scale, clean black/white endpoints, and Boil/Plate.
 
-use crate::glitch::{rgb_to_yuv_u8, yuv_to_rgb_u8};
 use crate::grain::{GrainSize, GrainStrength};
 use crate::verified_kernels::grain_textures_hash3 as hash3;
 
@@ -300,37 +299,541 @@ pub fn apply_grain_texture_yuyv(
     {
         return;
     }
-    for y in 0..height {
-        let mut prev_l = 128i32;
-        for x in (0..width).step_by(2) {
-            let i = (y * width + x) * 2;
-            let (u, v) = (yuyv[i + 1], yuyv[i + 3]);
-            let p0: [u8; 3] = yuv_to_rgb_u8(yuyv[i], u, v).into();
-            let p1: [u8; 3] = yuv_to_rgb_u8(yuyv[i + 2], u, v).into();
-            let e0 = i32::from(yuyv[i]) - prev_l;
-            let e1 = i32::from(yuyv[i + 2]) - i32::from(yuyv[i]);
-            prev_l = i32::from(yuyv[i + 2]);
+    let ref_w = usize::from(cfg.reference_width.clamp(64, 1024));
+    let scale_div = (width / ref_w).max(1);
+    let sx_count = width.div_ceil(scale_div);
+    if width <= MAX_TEX_IMAGE_W && sx_count <= MAX_TEX_CELLS {
+        if let Some(mut lease) = crate::scratch::Lease::acquire() {
+            let sc = unsafe { lease.view::<GrainTexScratch>() };
+            init_grain_tex_scratch(sc, width, scale_div, cfg);
+            let mut state = GrainRowStepper::new(scale_div, cfg);
+            let use_edge = cfg.edge_integrate_pct > 0 && scale_div < 4;
+            for row in 0..height {
+                state.prepare_row(sc, sx_count, cfg);
+                let row_slice = &mut yuyv[row * width * 2..(row + 1) * width * 2];
+                grade_yuyv_row_cached(
+                    row_slice,
+                    width,
+                    &sc.cells[..sx_count],
+                    &sc.col_cell[..width],
+                    &sc.resp_lut,
+                    &sc.edge_lut,
+                    state.is_pushed,
+                    state.is_opal,
+                    state.chroma_base,
+                    use_edge,
+                );
+            }
+        }
+    }
+}
 
-            let d0 = eval_texture_delta(cfg, x, y, width, p0, e0);
-            let d1 = eval_texture_delta(cfg, x + 1, y, width, p1, e1);
-            let q0 = [
-                (i32::from(p0[0]) + d0[0]).clamp(0, 255) as u8,
-                (i32::from(p0[1]) + d0[1]).clamp(0, 255) as u8,
-                (i32::from(p0[2]) + d0[2]).clamp(0, 255) as u8,
-            ];
-            let q1 = [
-                (i32::from(p1[0]) + d1[0]).clamp(0, 255) as u8,
-                (i32::from(p1[1]) + d1[1]).clamp(0, 255) as u8,
-                (i32::from(p1[2]) + d1[2]).clamp(0, 255) as u8,
-            ];
-            let (y0, u0, v0) = rgb_to_yuv_u8(q0[0], q0[1], q0[2]);
-            let (y1, u1, v1) = rgb_to_yuv_u8(q1[0], q1[1], q1[2]);
-            yuyv[i..i + 4].copy_from_slice(&[y0, u0.midpoint(u1), y1, v0.midpoint(v1)]);
+const MAX_TEX_CELLS: usize = 2048;
+const MAX_TEX_IMAGE_W: usize = 4608;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct TextureCell {
+    /// Pre-scaled `(luma_n_hi * amp * spatial) >> 8` (max `±6,400`, fits `i16`).
+    scaled_hi: i16,
+    /// Pre-scaled `(luma_n_lo * amp * spatial) >> 8` (used by `Pushed` when `Y < 110`).
+    scaled_lo: i16,
+    /// Pre-scaled BT.601 Cb (`U`) chroma grain unit (fits `i16`).
+    du_unit: i16,
+    /// Pre-scaled BT.601 Cr (`V`) chroma grain unit (fits `i16`).
+    dv_unit: i16,
+}
+
+#[repr(C)]
+struct GrainTexScratch {
+    /// Single-byte (`0..=255`) density response LUT at offset 0 for single-instruction `LDRB [base, y]`.
+    resp_lut: [u8; 256],
+    /// Precomputed `256 + ((delta.clamp(-32, 32) * edge_pct) >> 7)` indexed by `255 + y - prev_l`.
+    edge_lut: [i16; 512],
+    cells: [TextureCell; MAX_TEX_CELLS],
+    /// Cached vertical fiber noise row for `GrainTexture::Paper` (recomputed only when `sy3` advances).
+    vert_row: [i16; MAX_TEX_CELLS],
+    col_cell: [u16; MAX_TEX_IMAGE_W],
+}
+const _: () = assert!(core::mem::size_of::<GrainTexScratch>() <= crate::scratch::BYTES);
+
+#[derive(Clone, Copy)]
+struct DivStepper {
+    quot: u32,
+    rem: u32,
+    div: u32,
+}
+
+impl DivStepper {
+    #[inline(always)]
+    const fn new(div: u32) -> Self {
+        Self {
+            quot: 0,
+            rem: 0,
+            div,
+        }
+    }
+
+    #[inline(always)]
+    fn step(&mut self) -> u32 {
+        let q = self.quot;
+        self.rem += 1;
+        if self.rem == self.div {
+            self.rem = 0;
+            self.quot += 1;
+        }
+        q
+    }
+}
+
+#[inline(always)]
+const fn texture_chroma_base(texture: GrainTexture) -> i32 {
+    match texture {
+        GrainTexture::Silk => 12,
+        GrainTexture::Pearl => 28,
+        GrainTexture::DoubleCoat => 42,
+        GrainTexture::Opal => 55,
+        GrainTexture::Chrome => 18,
+        GrainTexture::Velvet => 30,
+        GrainTexture::Paper => 10,
+        GrainTexture::Pushed => 52,
+    }
+}
+
+#[inline(never)]
+fn init_grain_tex_scratch(
+    sc: &mut GrainTexScratch,
+    width: usize,
+    scale_div: usize,
+    cfg: GrainTextureConfig,
+) {
+    for (l, dst) in sc.resp_lut.iter_mut().enumerate() {
+        *dst = density_response(cfg.texture, l as i32).min(255) as u8;
+    }
+    let edge_pct = i32::from(cfg.edge_integrate_pct.min(100));
+    for (idx, dst) in sc.edge_lut.iter_mut().enumerate() {
+        let delta = (idx as i32 - 255).clamp(-32, 32);
+        *dst = (256 + ((delta * edge_pct) >> 7)) as i16;
+    }
+    let mut sx_step = DivStepper::new(scale_div as u32);
+    for dst in sc.col_cell[..width].iter_mut() {
+        *dst = sx_step.step() as u16;
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn fill_texture_row_cells(
+    cells: &mut [TextureCell],
+    vert_row: &mut [i16],
+    refresh_vert: bool,
+    cfg: GrainTextureConfig,
+    sy: u32,
+    cy: u32,
+    coarse_y: u32,
+    sy3: u32,
+) {
+    let size_div = match cfg.size {
+        GrainSize::Small => 1,
+        GrainSize::Medium => 2,
+        GrainSize::Large => 3,
+    };
+    let coarse_div = (size_div * 2).max(2);
+    let amp = cfg.strength.amplitude();
+    let chroma_base = texture_chroma_base(cfg.texture);
+    let is_opal = cfg.texture == GrainTexture::Opal;
+    let chroma_amp = if is_opal {
+        i32::from(cfg.chroma_pct.min(100)) * amp
+    } else {
+        (i32::from(cfg.chroma_pct.min(100)) * amp * chroma_base) >> 11
+    };
+    let need_fine = cfg.texture != GrainTexture::Velvet;
+    let need_cluster = !matches!(cfg.texture, GrainTexture::DoubleCoat | GrainTexture::Paper);
+    let need_coarse = matches!(
+        cfg.texture,
+        GrainTexture::DoubleCoat | GrainTexture::Velvet | GrainTexture::Pushed
+    );
+    let is_paper = cfg.texture == GrainTexture::Paper;
+    let spatial_pct = i32::from(cfg.spatial_var_pct.min(100));
+    let mut cx_step = DivStepper::new(size_div);
+    let mut coarse_x_step = DivStepper::new(coarse_div);
+    let mut sx3_step = DivStepper::new(3);
+    let mut prev_cx = u32::MAX;
+    let mut cluster = 0i32;
+    let mut du_unit = 0i16;
+    let mut dv_unit = 0i16;
+    let mut prev_coarse_x = u32::MAX;
+    let mut coarse = 0i32;
+    let mut prev_sx3 = u32::MAX;
+    let mut horiz = 0i32;
+    let mut prev_blk_x = u32::MAX;
+    let mut spatial_amp = 256 * amp;
+
+    for (idx, dst) in cells.iter_mut().enumerate() {
+        let sx = idx as u32;
+        let cx = cx_step.step();
+        let coarse_x = coarse_x_step.step();
+        let sx3 = sx3_step.step();
+        let fine = if need_fine {
+            gauss3(sx, sy, cfg.seed)
+        } else {
+            0
+        };
+        if cx != prev_cx {
+            prev_cx = cx;
+            if need_cluster {
+                cluster = gauss3(cx, cy, cfg.seed ^ 0xA5A5_1234);
+            }
+            if chroma_amp != 0 {
+                let dc_r_g = gauss3(cx, cy, cfg.seed ^ 0x1111_2222);
+                let dc_b_g = gauss3(cx, cy, cfg.seed ^ 0x3333_4444);
+                // Direct BT.601 Cb/Cr linear projection of `[dc_r, -(dc_r+dc_b)>>2, dc_b]`.
+                let shift = if is_opal { 12 } else { 7 };
+                let raw_u = (((-22 * dc_r_g + 149 * dc_b_g) * chroma_amp) >> shift)
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
+                let raw_v = (((155 * dc_r_g + 6 * dc_b_g) * chroma_amp) >> shift)
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
+                // Sub-LSB chroma noise (`|d| < 128` -> `0` at max `r_sum = 510`) would only
+                // introduce negative floor-shift bias; zeroing it lets the NV16 span kernel
+                // skip chroma plane traffic cleanly on neutral cells.
+                du_unit = if !is_opal && raw_u.abs() < 128 {
+                    0
+                } else {
+                    raw_u
+                };
+                dv_unit = if !is_opal && raw_v.abs() < 128 {
+                    0
+                } else {
+                    raw_v
+                };
+            }
+        }
+        if need_coarse && coarse_x != prev_coarse_x {
+            prev_coarse_x = coarse_x;
+            coarse = gauss3(coarse_x, coarse_y, cfg.seed ^ 0x55AA_7711);
+        }
+        if is_paper && sx3 != prev_sx3 {
+            prev_sx3 = sx3;
+            horiz = gauss3(sx3, sy, cfg.seed ^ 0x7711_2233);
+        }
+        if spatial_pct > 0 {
+            let blk_x = sx >> 4;
+            if blk_x != prev_blk_x {
+                prev_blk_x = blk_x;
+                let v = hash3(blk_x, sy >> 4, cfg.seed ^ 0x3C3C_0001);
+                spatial_amp = (256 + ((v * spatial_pct) >> 9)) * amp;
+            }
+        }
+        let (luma_n_hi, luma_n_lo) = match cfg.texture {
+            GrainTexture::Silk => {
+                let n = (fine * 7 + cluster) >> 3;
+                (n, n)
+            }
+            GrainTexture::Pearl => {
+                let n = (fine * 3 + cluster * 5) >> 3;
+                (n, n)
+            }
+            GrainTexture::DoubleCoat => {
+                let sparse = if coarse.abs() > 36 { coarse } else { 0 };
+                let n = (fine * 5 + sparse * 3) >> 3;
+                (n, n)
+            }
+            GrainTexture::Opal => {
+                let n = (fine * 4 + cluster * 4) >> 3;
+                (n, n)
+            }
+            GrainTexture::Chrome => {
+                let n = ((fine - (cluster >> 1)) * 6) >> 3;
+                (n, n)
+            }
+            GrainTexture::Velvet => {
+                let n = (cluster * 5 + coarse * 3) >> 3;
+                (n, n)
+            }
+            GrainTexture::Paper => {
+                let vert = if refresh_vert {
+                    let v = gauss3(sx, sy3, cfg.seed ^ 0x1122_7788);
+                    vert_row[idx] = v as i16;
+                    v
+                } else {
+                    i32::from(vert_row[idx])
+                };
+                let n = (fine * 2 + horiz * 3 + vert * 3) >> 3;
+                (n, n)
+            }
+            GrainTexture::Pushed => (
+                (fine * 4 + cluster * 4) >> 3,
+                (coarse * 5 + cluster * 3) >> 3,
+            ),
+        };
+        *dst = TextureCell {
+            scaled_hi: ((luma_n_hi * spatial_amp) >> 8)
+                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            scaled_lo: ((luma_n_lo * spatial_amp) >> 8)
+                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            du_unit,
+            dv_unit,
+        };
+    }
+}
+
+struct GrainRowStepper {
+    sy_step: DivStepper,
+    cy_step: DivStepper,
+    coarse_y_step: DivStepper,
+    sy3_step: DivStepper,
+    cached_sy: u32,
+    cached_sy3: u32,
+    is_pushed: bool,
+    is_opal: bool,
+    chroma_base: i32,
+}
+
+impl GrainRowStepper {
+    fn new(scale_div: usize, cfg: GrainTextureConfig) -> Self {
+        let size_div = match cfg.size {
+            GrainSize::Small => 1,
+            GrainSize::Medium => 2,
+            GrainSize::Large => 3,
+        };
+        let coarse_div = (size_div * 2).max(2);
+        Self {
+            sy_step: DivStepper::new(scale_div as u32),
+            cy_step: DivStepper::new(size_div),
+            coarse_y_step: DivStepper::new(coarse_div),
+            sy3_step: DivStepper::new(3),
+            cached_sy: u32::MAX,
+            cached_sy3: u32::MAX,
+            is_pushed: cfg.texture == GrainTexture::Pushed,
+            is_opal: cfg.texture == GrainTexture::Opal,
+            chroma_base: texture_chroma_base(cfg.texture),
+        }
+    }
+
+    #[inline(always)]
+    fn prepare_row(&mut self, sc: &mut GrainTexScratch, sx_count: usize, cfg: GrainTextureConfig) {
+        let sy = self.sy_step.step();
+        if sy != self.cached_sy {
+            self.cached_sy = sy;
+            let cy = self.cy_step.step();
+            let coarse_y = self.coarse_y_step.step();
+            let sy3 = self.sy3_step.step();
+            let refresh_vert = sy3 != self.cached_sy3;
+            self.cached_sy3 = sy3;
+            fill_texture_row_cells(
+                &mut sc.cells[..sx_count],
+                &mut sc.vert_row[..sx_count],
+                refresh_vert,
+                cfg,
+                sy,
+                cy,
+                coarse_y,
+                sy3,
+            );
+        }
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn eval_yuv_pair_fast(
+    y0: u8,
+    y1: u8,
+    u: u8,
+    v: u8,
+    c0: &TextureCell,
+    c1: &TextureCell,
+    resp_ptr: *const u8,
+    edge_ptr: *const i16,
+    is_pushed: bool,
+    is_opal: bool,
+    chroma_base: i32,
+    use_edge: bool,
+    prev_l: &mut i32,
+) -> (u8, u8, u8, u8) {
+    let yi0 = i32::from(y0);
+    let yi1 = i32::from(y1);
+    let pl = *prev_l;
+    *prev_l = yi1;
+
+    // SAFETY: `y0`, `y1` are `u8` (`0..=255`), `resp_ptr` points to `[u8; 256]`,
+    // and `255 + yi - pl` is in `0..=510` (`< 512`, `edge_ptr` points to `[i16; 512]`).
+    let r0 = i32::from(unsafe { *resp_ptr.add(yi0 as usize) });
+    let r1 = i32::from(unsafe { *resp_ptr.add(yi1 as usize) });
+    if (r0 | r1) == 0 {
+        return (y0, y1, u, v);
+    }
+
+    let sc0 = i32::from(if is_pushed && yi0 < 110 {
+        c0.scaled_lo
+    } else {
+        c0.scaled_hi
+    });
+    let sc1 = i32::from(if is_pushed && yi1 < 110 {
+        c1.scaled_lo
+    } else {
+        c1.scaled_hi
+    });
+    let (dl0, dl1) = if use_edge {
+        let em0 = i32::from(unsafe { *edge_ptr.add((255 + yi0 - pl) as usize) });
+        let em1 = i32::from(unsafe { *edge_ptr.add((255 + yi1 - yi0) as usize) });
+        (
+            (((sc0 * r0) >> 13) * em0) >> 8,
+            (((sc1 * r1) >> 13) * em1) >> 8,
+        )
+    } else {
+        ((sc0 * r0) >> 13, (sc1 * r1) >> 13)
+    };
+    let ny0 = (yi0 + dl0).clamp(0, 255) as u8;
+    let ny1 = (yi1 + dl1).clamp(0, 255) as u8;
+
+    let (du, dv) = if is_opal {
+        let c_scale = chroma_base + ((i32::from(v) - i32::from(u)).max(0) >> 2);
+        let u0 = (i32::from(c0.du_unit) * c_scale) >> 6;
+        let u1 = (i32::from(c1.du_unit) * c_scale) >> 6;
+        let v0 = (i32::from(c0.dv_unit) * c_scale) >> 6;
+        let v1 = (i32::from(c1.dv_unit) * c_scale) >> 6;
+        ((u0 * r0 + u1 * r1) >> 16, (v0 * r0 + v1 * r1) >> 16)
+    } else {
+        (
+            (i32::from(c0.du_unit) * r0 + i32::from(c1.du_unit) * r1) >> 16,
+            (i32::from(c0.dv_unit) * r0 + i32::from(c1.dv_unit) * r1) >> 16,
+        )
+    };
+    let nu = (i32::from(u) + du).clamp(0, 255) as u8;
+    let nv = (i32::from(v) + dv).clamp(0, 255) as u8;
+    (ny0, ny1, nu, nv)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn grade_yuyv_row_cached(
+    yuyv_row: &mut [u8],
+    width: usize,
+    cells: &[TextureCell],
+    col_cell: &[u16],
+    resp_lut: &[u8; 256],
+    edge_lut: &[i16; 512],
+    is_pushed: bool,
+    is_opal: bool,
+    chroma_base: i32,
+    use_edge: bool,
+) {
+    assert!(yuyv_row.len() >= width * 2 && col_cell.len() >= width);
+    let mut prev_l = 128i32;
+    let yuyv_ptr = yuyv_row.as_mut_ptr();
+    let col_ptr = col_cell.as_ptr();
+    let cells_ptr = cells.as_ptr();
+    let resp_ptr = resp_lut.as_ptr();
+    let edge_ptr = edge_lut.as_ptr();
+    let pairs = width / 2;
+    let mut p = 0usize;
+    while p < pairs {
+        unsafe {
+            let x = p * 2;
+            let c0 = &*cells_ptr.add(*col_ptr.add(x) as usize);
+            let c1 = &*cells_ptr.add(*col_ptr.add(x + 1) as usize);
+            let ptr = yuyv_ptr.add(p * 4);
+            let (ny0, ny1, nu, nv) = eval_yuv_pair_fast(
+                *ptr,
+                *ptr.add(2),
+                *ptr.add(1),
+                *ptr.add(3),
+                c0,
+                c1,
+                resp_ptr,
+                edge_ptr,
+                is_pushed,
+                is_opal,
+                chroma_base,
+                use_edge,
+                &mut prev_l,
+            );
+            *ptr = ny0;
+            *ptr.add(1) = nu;
+            *ptr.add(2) = ny1;
+            *ptr.add(3) = nv;
+        }
+        p += 1;
+    }
+}
+
+/// Ultra-low-register-pressure cell-span NV16 row kernel for high-res stills (`scale_div >= 4`,
+/// even `scale_div` e.g. `4592×3448`, `!is_pushed && !is_opal`): `LDRB [resp_ptr, y]` +
+/// `SMULBB` + `USAT` (~14 ARMv7 instructions per pixel pair when chroma is zero).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn grade_nv16_row_hi_res_spans(
+    y_row: &mut [u8],
+    uv_row: &mut [u8],
+    pairs: usize,
+    cell_pairs: usize,
+    cells: &[TextureCell],
+    resp_lut: &[u8; 256],
+) {
+    let mut yp = y_row.as_mut_ptr();
+    let mut cp = uv_row.as_mut_ptr();
+    let resp_ptr = resp_lut.as_ptr();
+    let mut rem_pairs = pairs;
+    for cell in cells {
+        if rem_pairs == 0 {
+            break;
+        }
+        let span = cell_pairs.min(rem_pairs);
+        rem_pairs -= span;
+        let sc = i32::from(cell.scaled_hi);
+        let du_u = i32::from(cell.du_unit);
+        let dv_u = i32::from(cell.dv_unit);
+        let has_chroma = (du_u | dv_u) != 0;
+        if sc == 0 && !has_chroma {
+            unsafe {
+                yp = yp.add(span * 2);
+                cp = cp.add(span * 2);
+            }
+            continue;
+        }
+        let mut k = 0usize;
+        if !has_chroma {
+            while k < span {
+                unsafe {
+                    let yi0 = i32::from(*yp);
+                    let yi1 = i32::from(*yp.add(1));
+                    let r0 = i32::from(*resp_ptr.add(yi0 as usize));
+                    let r1 = i32::from(*resp_ptr.add(yi1 as usize));
+                    *yp = (yi0 + ((sc * r0) >> 13)).clamp(0, 255) as u8;
+                    *yp.add(1) = (yi1 + ((sc * r1) >> 13)).clamp(0, 255) as u8;
+                    yp = yp.add(2);
+                }
+                k += 1;
+            }
+            cp = unsafe { cp.add(span * 2) };
+        } else {
+            while k < span {
+                unsafe {
+                    let yi0 = i32::from(*yp);
+                    let yi1 = i32::from(*yp.add(1));
+                    let r0 = i32::from(*resp_ptr.add(yi0 as usize));
+                    let r1 = i32::from(*resp_ptr.add(yi1 as usize));
+                    *yp = (yi0 + ((sc * r0) >> 13)).clamp(0, 255) as u8;
+                    *yp.add(1) = (yi1 + ((sc * r1) >> 13)).clamp(0, 255) as u8;
+                    let r_sum = r0 + r1;
+                    let du = (du_u * r_sum) >> 16;
+                    let dv = (dv_u * r_sum) >> 16;
+                    *cp = (i32::from(*cp) + du).clamp(0, 255) as u8;
+                    *cp.add(1) = (i32::from(*cp.add(1)) + dv).clamp(0, 255) as u8;
+                    yp = yp.add(2);
+                    cp = cp.add(2);
+                }
+                k += 1;
+            }
         }
     }
 }
 
 /// Applies one of the 8 density-responsive grain textures in-place on an NV16 frame.
+#[inline(never)]
 pub fn apply_grain_texture_nv16(
     y: &mut [u8],
     uv: &mut [u8],
@@ -351,36 +854,74 @@ pub fn apply_grain_texture_nv16(
     {
         return;
     }
+    let ref_w = usize::from(cfg.reference_width.clamp(64, 1024));
+    let scale_div = (width / ref_w).max(1);
+    let sx_count = width.div_ceil(scale_div);
+    if width > MAX_TEX_IMAGE_W || sx_count > MAX_TEX_CELLS {
+        return;
+    }
+    let Some(mut lease) = crate::scratch::Lease::acquire() else {
+        return;
+    };
+    let sc = unsafe { lease.view::<GrainTexScratch>() };
+    init_grain_tex_scratch(sc, width, scale_div, cfg);
+    let mut state = GrainRowStepper::new(scale_div, cfg);
+    let pairs = width / 2;
+    let use_edge = cfg.edge_integrate_pct > 0 && scale_div < 4;
+    let use_hi_res_spans =
+        !use_edge && scale_div.is_multiple_of(2) && !state.is_pushed && !state.is_opal;
+    let cell_pairs = scale_div / 2;
     for row in 0..height {
+        state.prepare_row(sc, sx_count, cfg);
+        let y_row = &mut y[row * y_stride..row * y_stride + width];
+        let uv_row = &mut uv[row * uv_stride..row * uv_stride + width];
+        if use_hi_res_spans {
+            grade_nv16_row_hi_res_spans(
+                y_row,
+                uv_row,
+                pairs,
+                cell_pairs,
+                &sc.cells[..sx_count],
+                &sc.resp_lut,
+            );
+            continue;
+        }
+        let y_ptr = y_row.as_mut_ptr();
+        let uv_ptr = uv_row.as_mut_ptr();
+        let col_ptr = sc.col_cell.as_ptr();
+        let cells_ptr = sc.cells.as_ptr();
+        let resp_ptr = sc.resp_lut.as_ptr();
+        let edge_ptr = sc.edge_lut.as_ptr();
         let mut prev_l = 128i32;
-        for p in 0..width / 2 {
-            let x = p * 2;
-            let yi = row * y_stride + x;
-            let ci = row * uv_stride + x;
-            let (u, v) = (uv[ci], uv[ci + 1]);
-            let p0: [u8; 3] = yuv_to_rgb_u8(y[yi], u, v).into();
-            let p1: [u8; 3] = yuv_to_rgb_u8(y[yi + 1], u, v).into();
-            let e0 = i32::from(y[yi]) - prev_l;
-            let e1 = i32::from(y[yi + 1]) - i32::from(y[yi]);
-            prev_l = i32::from(y[yi + 1]);
-            let d0 = eval_texture_delta(cfg, x, row, width, p0, e0);
-            let d1 = eval_texture_delta(cfg, x + 1, row, width, p1, e1);
-            let q0 = [
-                (i32::from(p0[0]) + d0[0]).clamp(0, 255) as u8,
-                (i32::from(p0[1]) + d0[1]).clamp(0, 255) as u8,
-                (i32::from(p0[2]) + d0[2]).clamp(0, 255) as u8,
-            ];
-            let q1 = [
-                (i32::from(p1[0]) + d1[0]).clamp(0, 255) as u8,
-                (i32::from(p1[1]) + d1[1]).clamp(0, 255) as u8,
-                (i32::from(p1[2]) + d1[2]).clamp(0, 255) as u8,
-            ];
-            let (ny0, nu0, nv0) = rgb_to_yuv_u8(q0[0], q0[1], q0[2]);
-            let (ny1, nu1, nv1) = rgb_to_yuv_u8(q1[0], q1[1], q1[2]);
-            y[yi] = ny0;
-            y[yi + 1] = ny1;
-            uv[ci] = nu0.midpoint(nu1);
-            uv[ci + 1] = nv0.midpoint(nv1);
+        let mut p = 0usize;
+        while p < pairs {
+            unsafe {
+                let x = p * 2;
+                let c0 = &*cells_ptr.add(*col_ptr.add(x) as usize);
+                let c1 = &*cells_ptr.add(*col_ptr.add(x + 1) as usize);
+                let yp = y_ptr.add(x);
+                let cp = uv_ptr.add(x);
+                let (ny0, ny1, nu, nv) = eval_yuv_pair_fast(
+                    *yp,
+                    *yp.add(1),
+                    *cp,
+                    *cp.add(1),
+                    c0,
+                    c1,
+                    resp_ptr,
+                    edge_ptr,
+                    state.is_pushed,
+                    state.is_opal,
+                    state.chroma_base,
+                    use_edge,
+                    &mut prev_l,
+                );
+                *yp = ny0;
+                *yp.add(1) = ny1;
+                *cp = nu;
+                *cp.add(1) = nv;
+            }
+            p += 1;
         }
     }
 }
@@ -472,5 +1013,69 @@ mod tests {
         let mut yuyv = vec![128u8; 64 * 48 * 2];
         apply_grain_texture_yuyv(&mut yuyv, 64, 48, plate_cfg);
         mid.clear();
+    }
+
+    #[test]
+    fn nv16_cached_cell_fast_path_is_bit_exact_with_yuyv_across_all_textures_and_sizes() {
+        // Test both odd `scale_div = 3` (196/64) and even `scale_div = 6` (392/64, including
+        // non-multiple-of-6 tail width!) so both `grade_nv16_row_even_spans` and the generic
+        // path are verified bit-exact with `apply_grain_texture_yuyv`.
+        for &(w, h) in &[(196usize, 74usize), (392, 24)] {
+            let ys = w + 12;
+            let cs = w + 16;
+            let mut src_yuyv = vec![0u8; w * h * 2];
+            for r in 0..h {
+                for p in 0..w / 2 {
+                    let x = p * 2;
+                    let i = (r * w + x) * 2;
+                    src_yuyv[i] = ((x * 9 + r * 7) % 256) as u8;
+                    src_yuyv[i + 1] = ((x * 3 + r * 11 + 40) % 256) as u8;
+                    src_yuyv[i + 2] = ((x * 5 + r * 13 + 17) % 256) as u8;
+                    src_yuyv[i + 3] = ((x * 7 + r * 17 + 90) % 256) as u8;
+                }
+            }
+            for tex in GrainTexture::ALL {
+                for size in [GrainSize::Small, GrainSize::Medium, GrainSize::Large] {
+                    let cfg = GrainTextureConfig {
+                        texture: tex,
+                        strength: GrainStrength::Extra,
+                        size,
+                        chroma_pct: 65,
+                        edge_integrate_pct: 40,
+                        spatial_var_pct: 55,
+                        reference_width: 64,
+                        seed: 0xDEAD_BEEF,
+                    };
+                    let mut ref_yuyv = src_yuyv.clone();
+                    apply_grain_texture_yuyv(&mut ref_yuyv, w, h, cfg);
+
+                    let mut y_plane = vec![0xAAu8; ys * h];
+                    let mut uv_plane = vec![0x55u8; cs * h];
+                    for r in 0..h {
+                        for p in 0..w / 2 {
+                            let x = p * 2;
+                            let i = (r * w + x) * 2;
+                            y_plane[r * ys + x] = src_yuyv[i];
+                            y_plane[r * ys + x + 1] = src_yuyv[i + 2];
+                            uv_plane[r * cs + x] = src_yuyv[i + 1];
+                            uv_plane[r * cs + x + 1] = src_yuyv[i + 3];
+                        }
+                    }
+                    apply_grain_texture_nv16(&mut y_plane, &mut uv_plane, ys, cs, w, h, cfg);
+                    for r in 0..h {
+                        for p in 0..w / 2 {
+                            let x = p * 2;
+                            let i = (r * w + x) * 2;
+                            assert_eq!(y_plane[r * ys + x], ref_yuyv[i]);
+                            assert_eq!(uv_plane[r * cs + x], ref_yuyv[i + 1]);
+                            assert_eq!(y_plane[r * ys + x + 1], ref_yuyv[i + 2]);
+                            assert_eq!(uv_plane[r * cs + x + 1], ref_yuyv[i + 3]);
+                        }
+                        assert!(y_plane[r * ys + w..r * ys + ys].iter().all(|&b| b == 0xAA));
+                        assert!(uv_plane[r * cs + w..r * cs + cs].iter().all(|&b| b == 0x55));
+                    }
+                }
+            }
+        }
     }
 }

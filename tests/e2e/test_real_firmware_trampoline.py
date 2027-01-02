@@ -239,6 +239,8 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         patched_arm, records = trampoline.apply_hook_trampolines(bytes(self.armcode), self.payload)
         self.assertEqual([r["name"] for r in records], ["touch_hitbox"])
         self.mu.mem_write(0x00000000, patched_arm)
+        self.mu.mem_write(0x00030AC8, struct.pack("<H", 0x4770))
+        self.mu.mem_write(0x00030AF2, struct.pack("<H", 0x4770))
 
         fn_on_input = struct.unpack_from("<12I", self.payload, 0)[4]
         sp_init = CALLER_BASE + ARENA_SIZE - 0x200
@@ -833,9 +835,9 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
         mu.mem_write(CODE_CAVE_BASE, self.payload)
 
         # Stub stock cache helpers (0x00030ac8 inv, 0x00030af2 clean+inv), register_ipc_handler
-        # (0x000154ac), act_tsk(47) (0x0000a040), and os_sleep_ms (0x000e1d1e) as Thumb bx lr.
+        # (0x000154ac), act_tsk(47) (0x0000a040), and os_tslp_ms (0x000e1d30) as Thumb bx lr.
         bx_lr = struct.pack("<HH", 0x2000, 0x4770)  # movs r0, #0; bx lr
-        for stub_addr in (0x00030AC8, 0x00030AF2, 0x000154AC, 0x0000A040, 0x000E1D1E):
+        for stub_addr in (0x00030AC8, 0x00030AF2, 0x000154AC, 0x0000A040, 0x000E1D30):
             mu.mem_write(stub_addr, bx_lr)
 
         events: list[tuple] = []
@@ -866,7 +868,7 @@ class TestRealFirmwareTrampoline(unittest.TestCase):
 
         mu.hook_add(UC_HOOK_CODE, on_reg, begin=0x000154AC, end=0x000154AC)
         mu.hook_add(UC_HOOK_CODE, on_a040, begin=0x0000A040, end=0x0000A040)
-        mu.hook_add(UC_HOOK_CODE, on_sleep, begin=0x000E1D1E, end=0x000E1D1E)
+        mu.hook_add(UC_HOOK_CODE, on_sleep, begin=0x000E1D30, end=0x000E1D30)
         mu.hook_add(UC_HOOK_CODE, on_inv, begin=0x00030AC8, end=0x00030AC8)
         mu.hook_add(UC_HOOK_CODE, on_cln, begin=0x00030AF2, end=0x00030AF2)
 

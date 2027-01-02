@@ -614,6 +614,38 @@ class TestFirmwarePatcher(unittest.TestCase):
         self.assertEqual(ret4, mn103_bridge.MN103_OSD_CALLER1_RETURN)
         self.assertEqual(len(calls4), 0, "Stage 6 shell_active=1 must suppress stock AVIO flip")
 
+    def test_stage4b_mn103_osd_hook_gnu_disasm(self) -> None:
+        import subprocess
+        import mn103_bridge  # type: ignore
+
+        code = mn103_bridge.encode_mn103_stage4b_osd_hook()
+        base = mn103_bridge.MN103_STAGE4B_OSD_ADDR
+        self.assertLessEqual(len(code), mn103_bridge.MN103_STAGE4B_OSD_MAX)
+        self.assertNotIn(b"\x01\x9c", code, "OSD hook must not write raw 0x9C01_xxxx AVIO MMIO")
+
+        mn103_dis = ROOT / "build" / "toolchain" / "mn10300" / "mn103-dis"
+        if mn103_dis.is_file():
+            code_end = code.index(b"A:\\STORM1.CFG")
+            with tempfile.NamedTemporaryFile(suffix=".bin") as tf:
+                tf.write(code[:code_end])
+                tf.flush()
+                dis_out = subprocess.check_output(
+                    [str(mn103_dis), tf.name, hex(base), hex(base), hex(base + code_end), "am33-2"],
+                    text=True,
+                )
+            for required in (
+                "mov\t(0x7092ebd4),d0",
+                "mov\t(0x7092ec0c),d0",
+                "mov\td0,(0x7092ec0c)",
+                "mov\td0,(0x7092ec10)",
+                "movbu\t(0x70930224),d0",
+                "call\t0x7bd250dc,[],0",
+                "jmp\t0x7bd5c183",
+            ):
+                self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
+            for forbidden in (".byte", "unknown", "0x9c01"):
+                self.assertNotIn(forbidden, dis_out, f"Unexpected `{forbidden}` in GNU AM33-2:\n{dis_out}")
+
     def test_stage5_mn103_still_hook_gnu_disasm(self) -> None:
         import subprocess
         import mn103_bridge  # type: ignore
@@ -650,10 +682,11 @@ class TestFirmwarePatcher(unittest.TestCase):
                 "mov\t(16,a0),d0",
                 "mov\t(52,a0),d0",
                 "cmp\t1398034993,d0",
-                "ret\t[],0",
+                "call\t0x7bc15cd5,[d2,d3,a2,a3],24",
+                "ret\t[],4",
             ):
                 self.assertIn(required, dis_out, f"Missing GNU AM33-2 insn `{required}`:\n{dis_out}")
-            for forbidden in (".byte", "unknown", "inc\t"):
+            for forbidden in (".byte", "unknown", "inc\t", "ret\t[],0"):
                 self.assertNotIn(forbidden, dis_out, f"Unexpected `{forbidden}` in GNU AM33-2:\n{dis_out}")
 
     def test_stage6_mn103_input_hook_gnu_disasm(self) -> None:

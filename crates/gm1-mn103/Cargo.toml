@@ -7,3 +7,5 @@ description = "Host AM33-2 (MN103) hook emitter sharing gm1-hal::ipc_layout with
 
 [dependencies]
 gm1-hal = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

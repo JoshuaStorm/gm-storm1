@@ -533,6 +533,7 @@ pub(crate) unsafe fn stage6_poll_step() -> u32 {
         return BUSY;
     };
     let rt = runtime_mut();
+    crate::still_fx::sync_still_fx_active_flag(rt);
     let mut save_ack_changed = false;
     if save_ack == STAGE6_SAVE_ACK_OK || save_ack == STAGE6_SAVE_ACK_ERR {
         let ok = save_ack == STAGE6_SAVE_ACK_OK;
@@ -930,6 +931,7 @@ pub(crate) unsafe fn stage6_poll_step() -> u32 {
                 };
                 if let Some(event) = ev {
                     let eff = rt.ui.handle_event(event);
+                    crate::still_fx::sync_still_fx_active_flag(rt);
                     if matches!(eff, UiSideEffect::SaveCustomLutAndConfig { .. }) {
                         stage6_request_config_save(rt);
                     }

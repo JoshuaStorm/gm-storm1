@@ -333,6 +333,10 @@ fn rebake_active_slot(rt: &mut FirmwareRuntime, reload_recipe: bool) {
         &mut rt.base_hybrid,
     );
     rt.ui.set_auto_recommend_l1_17(fit.recommend_l1_17);
+    #[cfg(target_os = "none")]
+    unsafe {
+        still_fx::sync_still_fx_active_flag(rt);
+    }
 }
 
 /// ARMv7-A hardware cache controller using `DCCMVAC` + `DSB` + `ISB`.
@@ -492,6 +496,10 @@ fn route_input(event_kind: u32, arg0: i32, arg1: i32) -> u32 {
     // SAFETY: The dispatch lease excludes reentry.
     let rt = unsafe { runtime_mut() };
     let eff = rt.ui.handle_event(event);
+    #[cfg(target_os = "none")]
+    unsafe {
+        still_fx::sync_still_fx_active_flag(rt);
+    }
 
     let shell_bits: u32 = match rt.ui.shell_mode {
         ShellMode::CustomShellActive => 0,
@@ -1148,6 +1156,8 @@ unsafe fn load_config_bytes(ptr: *const u8, len: usize) -> u32 {
         if let Some(ext) = gm1_ui_core::ext::ExtToolkit::decode(&slice[..STORM_CFG_BYTES]) {
             let rt = runtime_mut();
             rt.ui.ext = ext;
+            #[cfg(target_os = "none")]
+            still_fx::sync_still_fx_active_flag(rt);
             0
         } else {
             1
@@ -1280,6 +1290,10 @@ fn sync_camera_telemetry(exposure_packed: u32, lens_focus_packed: u32, rtc_packe
             hour,
             minute,
         };
+    }
+    #[cfg(target_os = "none")]
+    unsafe {
+        still_fx::sync_still_fx_active_flag(rt);
     }
     0
 }
@@ -1643,8 +1657,10 @@ pub unsafe extern "C" fn gm1_cold_start() -> u32 {
         let reply = IPC_MAILBOX_ARM_BASE as *mut u32;
         reply.write_volatile(0);
         reply.add(1).write_volatile(DISPATCH_MAGIC);
-        // Publish active GM-STORM1 slot bank (0..5; 0xFF = Stock bypass) to 0x331F_F01C.
+        // Publish active GM-STORM1 slot bank (0..5; 0xFF = Stock bypass) to 0x331F_F01C
+        // and initialize the wait-free Stage 5 still-FX snapshot + STILL_FX_ACTIVE flag.
         publish_active_bank(rt);
+        still_fx::sync_still_fx_active_flag(rt);
         // Flush ONLY the 6 ISP LUT banks (0x331F_B000..0x331F_E600) and the 64 B IPC reply
         // mailbox (0x331F_F000) — NEVER flush across 0x331F_EC40 (OSD1), which MN103 populates!
         flush_l1_l2_sdram(STAGE3B_ISP_BANK_ARM_BASE, 6 * STAGE3B_ISP_BANK_STRIDE);

@@ -2114,62 +2114,141 @@ pub fn apply_grain_nv16(
     let is_dye = uses_chroma_tiles(cfg.algo);
     let amp_chroma = ((cfg.strength.amplitude().max(8) >> 2) * 11) >> 3;
     let scale_c = build_asymmetric_film_lut(amp_chroma.max(2));
+    let scale_y_ptr = scale_y.as_ptr();
+    let scale_c_ptr = scale_c.as_ptr();
     let pairs = width / 2;
+    let y_base = y.as_mut_ptr();
+    let uv_base = uv.as_mut_ptr();
     for row in 0..height {
-        let r0 = &tiles.luma[0][(row % LUMA_DIMS[0]) * LUMA_DIMS[0]..][..LUMA_DIMS[0]];
-        let r1 = &tiles.luma[1][(row % LUMA_DIMS[1]) * LUMA_DIMS[1]..][..LUMA_DIMS[1]];
-        let r2 = &tiles.luma[2][(row % LUMA_DIMS[2]) * LUMA_DIMS[2]..][..LUMA_DIMS[2]];
-        let r3 = &tiles.luma[3][(row % LUMA_DIMS[3]) * LUMA_DIMS[3]..][..LUMA_DIMS[3]];
-        let ru0 =
-            &tiles.chroma_u[0][(row % CHROMA_U_DIMS[0]) * CHROMA_U_DIMS[0]..][..CHROMA_U_DIMS[0]];
-        let ru1 =
-            &tiles.chroma_u[1][(row % CHROMA_U_DIMS[1]) * CHROMA_U_DIMS[1]..][..CHROMA_U_DIMS[1]];
-        let rv0 =
-            &tiles.chroma_v[0][(row % CHROMA_V_DIMS[0]) * CHROMA_V_DIMS[0]..][..CHROMA_V_DIMS[0]];
-        let rv1 =
-            &tiles.chroma_v[1][(row % CHROMA_V_DIMS[1]) * CHROMA_V_DIMS[1]..][..CHROMA_V_DIMS[1]];
+        let r0 = tiles.luma[0][(row % LUMA_DIMS[0]) * LUMA_DIMS[0]..].as_ptr();
+        let r1 = tiles.luma[1][(row % LUMA_DIMS[1]) * LUMA_DIMS[1]..].as_ptr();
+        let r2 = tiles.luma[2][(row % LUMA_DIMS[2]) * LUMA_DIMS[2]..].as_ptr();
+        let r3 = tiles.luma[3][(row % LUMA_DIMS[3]) * LUMA_DIMS[3]..].as_ptr();
+        let mut yp = unsafe { y_base.add(row * y_stride) };
         let mut tx0 = 0usize;
         let mut tx1 = 0usize;
         let mut tx2 = 0usize;
         let mut tx3 = 0usize;
-        let mut txu0 = 0usize;
-        let mut txu1 = 0usize;
-        let mut txv0 = 0usize;
-        let mut txv1 = 0usize;
-        for p in 0..pairs {
-            let yi = row * y_stride + p * 2;
-            let ci = row * uv_stride + p * 2;
-            let y0 = y[yi];
-            let y1 = y[yi + 1];
-            let g0 = quad_avg(
-                r0[tx0] as i32,
-                r1[tx1] as i32,
-                r2[tx2] as i32,
-                r3[tx3] as i32,
-            );
-            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
-            let g1 = quad_avg(
-                r0[tx0] as i32,
-                r1[tx1] as i32,
-                r2[tx2] as i32,
-                r3[tx3] as i32,
-            );
-            advance4(&mut tx0, &mut tx1, &mut tx2, &mut tx3, 1);
-            let sy0 = scale_y[y0 as usize] as i32;
-            let sy1 = scale_y[y1 as usize] as i32;
-            y[yi] = (y0 as i32 + ((g0 * sy0) >> 11)).clamp(0, 255) as u8;
-            y[yi + 1] = (y1 as i32 + ((g1 * sy1) >> 11)).clamp(0, 255) as u8;
-            if is_dye {
-                let u = pair_avg(ru0[txu0] as i32, ru1[txu1] as i32);
-                let v = pair_avg(rv0[txv0] as i32, rv1[txv1] as i32);
-                let cu = (u * scale_c[y0 as usize] as i32) >> 11;
-                let cv = (v * scale_c[y1 as usize] as i32) >> 11;
-                uv[ci] = (uv[ci] as i32 + cu).clamp(0, 255) as u8;
-                uv[ci + 1] = (uv[ci + 1] as i32 + cv).clamp(0, 255) as u8;
-                step_tx(&mut txu0, 1, CHROMA_U_DIMS[0]);
-                step_tx(&mut txu1, 1, CHROMA_U_DIMS[1]);
-                step_tx(&mut txv0, 1, CHROMA_V_DIMS[0]);
-                step_tx(&mut txv1, 1, CHROMA_V_DIMS[1]);
+        let mut rem_px = width;
+        // Chunk-span luma loop: amortizes tile wrap checks across ~12 contiguous pixels with zero bounds checks.
+        while rem_px > 0 {
+            let chunk = rem_px
+                .min(LUMA_DIMS[0] - tx0)
+                .min(LUMA_DIMS[1] - tx1)
+                .min(LUMA_DIMS[2] - tx2)
+                .min(LUMA_DIMS[3] - tx3);
+            unsafe {
+                let p0 = r0.add(tx0);
+                let p1 = r1.add(tx1);
+                let p2 = r2.add(tx2);
+                let p3 = r3.add(tx3);
+                let mut i = 0usize;
+                while i + 1 < chunk {
+                    let g0 = (i32::from(*p0.add(i))
+                        + i32::from(*p1.add(i))
+                        + i32::from(*p2.add(i))
+                        + i32::from(*p3.add(i))
+                        + 2)
+                        >> 2;
+                    let g1 = (i32::from(*p0.add(i + 1))
+                        + i32::from(*p1.add(i + 1))
+                        + i32::from(*p2.add(i + 1))
+                        + i32::from(*p3.add(i + 1))
+                        + 2)
+                        >> 2;
+                    let y0 = i32::from(*yp.add(i));
+                    let y1 = i32::from(*yp.add(i + 1));
+                    let sy0 = i32::from(*scale_y_ptr.add(y0 as usize));
+                    let sy1 = i32::from(*scale_y_ptr.add(y1 as usize));
+                    *yp.add(i) = (y0 + ((g0 * sy0) >> 11)).clamp(0, 255) as u8;
+                    *yp.add(i + 1) = (y1 + ((g1 * sy1) >> 11)).clamp(0, 255) as u8;
+                    i += 2;
+                }
+                if i < chunk {
+                    let g = (i32::from(*p0.add(i))
+                        + i32::from(*p1.add(i))
+                        + i32::from(*p2.add(i))
+                        + i32::from(*p3.add(i))
+                        + 2)
+                        >> 2;
+                    let yv = i32::from(*yp.add(i));
+                    let sy = i32::from(*scale_y_ptr.add(yv as usize));
+                    *yp.add(i) = (yv + ((g * sy) >> 11)).clamp(0, 255) as u8;
+                }
+                yp = yp.add(chunk);
+            }
+            rem_px -= chunk;
+            tx0 += chunk;
+            if tx0 == LUMA_DIMS[0] {
+                tx0 = 0;
+            }
+            tx1 += chunk;
+            if tx1 == LUMA_DIMS[1] {
+                tx1 = 0;
+            }
+            tx2 += chunk;
+            if tx2 == LUMA_DIMS[2] {
+                tx2 = 0;
+            }
+            tx3 += chunk;
+            if tx3 == LUMA_DIMS[3] {
+                tx3 = 0;
+            }
+        }
+        if is_dye {
+            let ru0 = tiles.chroma_u[0][(row % CHROMA_U_DIMS[0]) * CHROMA_U_DIMS[0]..].as_ptr();
+            let ru1 = tiles.chroma_u[1][(row % CHROMA_U_DIMS[1]) * CHROMA_U_DIMS[1]..].as_ptr();
+            let rv0 = tiles.chroma_v[0][(row % CHROMA_V_DIMS[0]) * CHROMA_V_DIMS[0]..].as_ptr();
+            let rv1 = tiles.chroma_v[1][(row % CHROMA_V_DIMS[1]) * CHROMA_V_DIMS[1]..].as_ptr();
+            let mut yp_c = unsafe { y_base.add(row * y_stride) };
+            let mut cp = unsafe { uv_base.add(row * uv_stride) };
+            let mut txu0 = 0usize;
+            let mut txu1 = 0usize;
+            let mut txv0 = 0usize;
+            let mut txv1 = 0usize;
+            let mut rem_pairs = pairs;
+            while rem_pairs > 0 {
+                let chunk = rem_pairs
+                    .min(CHROMA_U_DIMS[0] - txu0)
+                    .min(CHROMA_U_DIMS[1] - txu1)
+                    .min(CHROMA_V_DIMS[0] - txv0)
+                    .min(CHROMA_V_DIMS[1] - txv1);
+                unsafe {
+                    let pu0 = ru0.add(txu0);
+                    let pu1 = ru1.add(txu1);
+                    let pv0 = rv0.add(txv0);
+                    let pv1 = rv1.add(txv1);
+                    let mut i = 0usize;
+                    while i < chunk {
+                        let u = (i32::from(*pu0.add(i)) + i32::from(*pu1.add(i)) + 1) >> 1;
+                        let v = (i32::from(*pv0.add(i)) + i32::from(*pv1.add(i)) + 1) >> 1;
+                        let x = i * 2;
+                        let sc = i32::from(*scale_c_ptr.add(*yp_c.add(x) as usize));
+                        *cp.add(x) = (i32::from(*cp.add(x)) + ((u * sc) >> 11)).clamp(0, 255) as u8;
+                        *cp.add(x + 1) =
+                            (i32::from(*cp.add(x + 1)) + ((v * sc) >> 11)).clamp(0, 255) as u8;
+                        i += 1;
+                    }
+                    yp_c = yp_c.add(chunk * 2);
+                    cp = cp.add(chunk * 2);
+                }
+                rem_pairs -= chunk;
+                txu0 += chunk;
+                if txu0 == CHROMA_U_DIMS[0] {
+                    txu0 = 0;
+                }
+                txu1 += chunk;
+                if txu1 == CHROMA_U_DIMS[1] {
+                    txu1 = 0;
+                }
+                txv0 += chunk;
+                if txv0 == CHROMA_V_DIMS[0] {
+                    txv0 = 0;
+                }
+                txv1 += chunk;
+                if txv1 == CHROMA_V_DIMS[1] {
+                    txv1 = 0;
+                }
             }
         }
     }
