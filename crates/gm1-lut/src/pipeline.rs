@@ -134,7 +134,7 @@ pub fn tetrahedral_sample_q12(data: &[[u16; 3]], size: usize, rgb: [u16; 3]) -> 
             + w1 * (v1[c] as i32)
             + w2 * (v2[c] as i32)
             + w3 * (c111[c] as i32);
-        out[c] = ((acc + 2048) >> 12).clamp(0, Q12_MAX as i32) as u16;
+        out[c] = ((acc + 2048) >> 12).min(Q12_MAX as i32) as u16;
     }
     out
 }
