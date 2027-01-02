@@ -164,14 +164,11 @@ def run_layer2_unicorn_arm_cov() -> dict:
     re_insn = re.compile(r"^\s*([0-9a-f]+):\s+[0-9a-f]{4,8}\s+")
     func_pcs: dict[str, set[int]] = {}
     all_pcs: set[int] = set()
-    sym_addrs: dict[str, int] = {}
     cur_fn: str | None = None
     for line in disasm.splitlines():
         mh = re_hdr.match(line)
         if mh:
-            addr = int(mh.group(1), 16)
             cur_fn = mh.group(2)
-            sym_addrs[cur_fn] = addr
             func_pcs[cur_fn] = set()
             continue
         if cur_fn is not None:
