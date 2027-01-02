@@ -465,55 +465,17 @@ class Gm1DualCpuMachine:
         self._tmp = tempfile.TemporaryDirectory(prefix="gm1-dualcpu-")
         tmp = Path(self._tmp.name)
 
-        # 1. Patch real 00_program + 02_program2 with Stage 3b + Stage 4b (draw/swap/flip) + Stage 6
-        prog = bytearray(PROG_BIN.read_bytes()[:0x880000])
-        prog2 = bytearray(PROG2_BIN.read_bytes())
-
-        s3b_stub = mn103_bridge.encode_mn103_stage3b_photo_style_bridge()
-        prog[mn103_bridge.MN103_BRIDGE_ADDR - 0x40000000 : mn103_bridge.MN103_BRIDGE_ADDR - 0x40000000 + len(s3b_stub)] = s3b_stub
-
-        osd_stub = mn103_bridge.encode_mn103_stage4b_osd_hook()
-        off_osd = mn103_bridge.MN103_STAGE4B_OSD_ADDR - 0x40000000
-        prog[off_osd : off_osd + len(osd_stub)] = osd_stub
-        for site, target in (
-            (mn103_bridge.MN103_OSD_CALLER1_SITE, mn103_bridge.MN103_STAGE4B_OSD_ADDR),
-            (mn103_bridge.MN103_OSD_CALLER2_SITE, mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_ENTRY2_OFF),
-            (mn103_bridge.MN103_OSD_FLIP1_SITE, mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_FLIP1_OFF),
-            (mn103_bridge.MN103_OSD_FLIP2_SITE, mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_FLIP2_OFF),
-        ):
-            off = site - 0x7BC00000
-            prog2[off : off + 7] = mn103_bridge.encode_mn103_jmp7_nop2(site, target)
-        for site, target in (
-            (mn103_bridge.MN103_OSD_DRAW_SITE, mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_DRAW_OFF),
-            (mn103_bridge.MN103_OSD_SWAP_SITE, mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_SWAP_OFF),
-        ):
-            off = site - 0x7BC00000
-            prog2[off : off + 5] = mn103_bridge.encode_mn103_jmp5(site, target)
-
-        s5_stub = mn103_bridge.encode_mn103_stage5_still_hook()
-        off_s5 = mn103_bridge.MN103_STAGE5_STILL_ADDR - 0x40000000
-        prog[off_s5 : off_s5 + len(s5_stub)] = s5_stub
-        j40_off = mn103_bridge.MN103_STILL_JPEG40_CALL_SITE - 0x7BC00000
-        prog2[j40_off : j40_off + 5] = mn103_bridge.encode_mn103_jmp5(
-            mn103_bridge.MN103_STILL_JPEG40_CALL_SITE,
-            mn103_bridge.MN103_STAGE5_STILL_ADDR,
-        )
-
-        s6_stub = mn103_bridge.encode_mn103_stage6_input_hook()
-        off_s6 = mn103_bridge.MN103_STAGE6_INPUT_ADDR - 0x40000000
-        prog[off_s6 : off_s6 + len(s6_stub)] = s6_stub
-        for site, target in (
-            (mn103_bridge.MN103_KEY_SITE1, mn103_bridge.MN103_STAGE6_INPUT_ADDR),
-        ):
-            off = site - 0x40000000
-            prog[off : off + 7] = mn103_bridge.encode_mn103_jmp5(site, target) + b"\xcb\xcb"
-        # Entry 3: Live View shooting button dispatcher (0x40212957 -> 0x40830D80), as in build_fw.py
-        lv_off = mn103_bridge.MN103_LIVE_KEYS_SITE - 0x40000000
-        if bytes(prog[lv_off : lv_off + 5]) != bytes.fromhex("cd5e0bf02c"):
-            raise ValueError(f"Unexpected stock bytes at 0x{mn103_bridge.MN103_LIVE_KEYS_SITE:08x}")
-        prog[lv_off : lv_off + 5] = mn103_bridge.encode_mn103_jmp5(
-            mn103_bridge.MN103_LIVE_KEYS_SITE,
-            mn103_bridge.MN103_STAGE6_INPUT_ADDR + mn103_bridge.MN103_STAGE6_LIVE_KEYS_OFF,
+        # 1. Patch real 00_program + 02_program2 via Rust `gm1-mn103 patch-mn103` (single source of truth!)
+        prog, prog2, _ = mn103_bridge.patch_mn103_binaries(
+            PROG_BIN.read_bytes()[:0x880000],
+            PROG2_BIN.read_bytes(),
+            isp_lut_bridge=True,
+            stage4a_sd_loader=False,
+            stage4b_osd_hook=True,
+            stage5_still_hook=True,
+            stage6_input_hook=True,
+            stage6_key_probe=False,
+            require_unsigned_policy=False,
         )
 
         self.prog_path = tmp / "00_program_stage6.bin"
@@ -636,6 +598,7 @@ class Gm1DualCpuMachine:
             self.cache.check_dma_read("mn103_mbox", 0x331FECC0, 64)
             mbox = bytes(self.mu.mem_read(0x331FECC0, 64))
             osd1 = bytes(self.mu.mem_read(0x331FEC40, 40))
+            mn103_osd_state = bytes(self.mu.mem_read(0x331FED80, 16))
             lines = [
                 "MAP 0x40000000 0x00880000",
                 f"LOAD 0x40000000 {self.prog_path}",
@@ -647,6 +610,7 @@ class Gm1DualCpuMachine:
                 f"BYTES 0x70101252 {bytes([self.photo_style]).hex()}",
                 f"BYTES 0x{mn103_bridge.MN103_STAGE4B_OSD_DESC:08x} {osd1.hex()}",
                 f"BYTES 0x{mn103_bridge.MN103_STAGE6_INPUT_MBOX:08x} {mbox.hex()}",
+                f"BYTES 0x{mn103_bridge.MN103_STAGE6_WE_HID_LAYER1_ADDR:08x} {mn103_osd_state.hex()}",
             ]
             for addr, data in (extra_mem or {}).items():
                 lines.append(f"BYTES 0x{addr:08x} {data.hex()}")

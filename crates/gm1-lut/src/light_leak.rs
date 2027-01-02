@@ -470,17 +470,32 @@ pub fn apply_light_leak_nv16(
         if wobble_q4 >= span_q4 {
             return;
         }
+        let max_dist = (span_q4 - wobble_q4) >> 4;
+        let mut prev_dist = u32::MAX;
+        let mut active = false;
+        let mut inv_ly = 256u32;
+        let mut du = 0u8;
+        let mut dv = 0u8;
         for p in 0..pairs {
             let nx = ((p as u32).wrapping_mul(nx_step_q16) >> 16).min(255);
             let dist = nx.abs_diff(spec.center_x);
-            let (active, inv_ly, du, dv) = eval_yuyv_deltas(
-                dist,
-                span_q4,
-                spec.inv_span_q16,
-                wobble_q4,
-                v_mod,
-                spec.hot_core,
-            );
+            if dist > max_dist {
+                if !spec.from_right && nx >= spec.center_x {
+                    break;
+                }
+                continue;
+            }
+            if dist != prev_dist {
+                prev_dist = dist;
+                (active, inv_ly, du, dv) = eval_yuyv_deltas(
+                    dist,
+                    span_q4,
+                    spec.inv_span_q16,
+                    wobble_q4,
+                    v_mod,
+                    spec.hot_core,
+                );
+            }
             if !active {
                 continue;
             }

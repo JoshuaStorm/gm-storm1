@@ -24,6 +24,7 @@ DEFAULT_LOG = ROOT / "notes" / "COVERAGE_LOG.json"
 DEFAULT_OUT = ROOT / "docs" / "media" / "verification_coverage.svg"
 DEFAULT_HW_MATRIX_OUT = ROOT / "docs" / "media" / "camera_hw_validation.svg"
 DEFAULT_COSIM_TEST = ROOT / "tests" / "e2e" / "test_mn103_arm_cosim.py"
+DEFAULT_RUST_COSIM_TEST = ROOT / "crates" / "gm1-cosim" / "tests" / "hardware_qualification.rs"
 DEFAULT_HW_PROFILES = ROOT / "tools" / "cosim" / "hw_profiles.py"
 
 # Camera Capability Validation Matrix (auto-generated into docs/media/camera_hw_validation.svg).
@@ -112,11 +113,16 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
             "test_p2_stage5_format1_line_interleaved_yuv422_and_signed_chroma_cosim",
             "test_p2_stage5_pass1_4592_pool10_guard_and_no_blocking_rtos_calls_am33",
             "test_p2_stage5_hardware_ipi_preemption_reboot_cfg_and_multi_pass_shot_cosim",
+            "test_p2_arm_gic_irq_fpexc_zero_vfp_guard_and_uitron_iwup_tslp_wakeup_cosim",
+            "test_p2_stage5_16mp_arm_cycle_budget_fits_inside_am33_watchdog_cosim",
+            "gic_irq_fpexc_zero_vfp_trap_negative_control_and_uitron_iwup_tslp_task1_wakeup",
+            "true_16mp_4592x3448_time_coupled_watchdog_all_fx_and_timeout_negative_control",
+            "uniphier_memprot_firewall_drops_locked_writes_and_passes_unlocked_capture",
         ),
         ("STAGE5_CAPTURE_PROFILES", "MEMPROT_SILICON_DEFAULTS"),
         "partial",
         "Reflash Ready",
-        "MN103_IPC_SEND intercepted at 0x7bc15cd5 (skips shared ring/GIC IRQ & uITRON scheduler timing); Task 27 JPEG bitstream undecoded; 16 MP Pass 1 Y-only when UV overlaps pool10.",
+        "GIC 0x9C01_3002 IRQ line & full uITRON TCB timer queue (0x1b2d4c -> 0x19a304) stubbed at iwup_tsk/os_tslp_ms; Task 27 JPEG bitstream undecoded; 16 MP Pass 1 Y-only when UV overlaps pool10.",
     ),
     (
         "Live Histogram Layering & Splash",
@@ -125,11 +131,14 @@ CAMERA_CAPABILITIES: list[tuple[str, bool, tuple[str, ...], tuple[str, ...], str
             "test_p3_startup_splash_gate_and_instant_dismiss_cosim",
             "test_hw_profiles_pasm_modes_avio_histogram_and_playback_cosim",
             "test_p2_official_ec0c_lcd_histogram_hide_and_real_vsync_isr_am33",
+            "test_p2_parent_60hz_osd_loop_dirty_and_idle_frames_zero_flicker_am33",
+            "uniphier_128b_l2_monitor_catches_sub128b_flush_and_l2_false_sharing",
+            "parent_60hz_osd_loop_reproduces_8cb0823_flicker_and_proves_zero_flicker_across_all_modes",
         ),
         ("AVIO_MMIO_PROFILES", "AVIO_HISTO_ENABLE_BIT"),
         "partial",
         "Reflash Ready",
-        "Cold-boot dual-CPU race (MN103 enables Live View before ARM draws Splash frame 0) lacks timeline model & pre-splash blanking; EC0C Plane-2 hide awaits GM1 flash.",
+        "Cold-boot dual-CPU race (MN103 enables Live View before ARM draws Splash frame 0) lacks timeline model & pre-splash blanking; 0x7bd5c17c zero-flicker Plane-2 hide awaits GM1 flash.",
     ),
     (
         "Autofocus Box & Capacitive Touch",
@@ -170,10 +179,14 @@ HW_MATRIX_MAX_MISSING_LINES = 3
 def compute_camera_hw_matrix(
     cosim_test_path: Path = DEFAULT_COSIM_TEST,
     hw_profiles_path: Path = DEFAULT_HW_PROFILES,
+    rust_cosim_test_path: Path = DEFAULT_RUST_COSIM_TEST,
 ) -> list[dict]:
     """Compute live camera capability validation tiers & documented testing gaps."""
     cosim_src = cosim_test_path.read_text(encoding="utf-8") if cosim_test_path.is_file() else ""
     found_tests = set(re.findall(r"^\s*def\s+(test_[a-zA-Z0-9_]+)\s*\(", cosim_src, re.M))
+    if rust_cosim_test_path.is_file():
+        rust_src = rust_cosim_test_path.read_text(encoding="utf-8")
+        found_tests.update(re.findall(r"#\[test\]\s*fn\s+([a-zA-Z0-9_]+)\s*\(", rust_src))
     hw_src = hw_profiles_path.read_text(encoding="utf-8") if hw_profiles_path.is_file() else ""
     rows: list[dict] = []
     for name, sim_done, cosim_tests, hw_syms, phys_status, phys_label, missing_gap in CAMERA_CAPABILITIES:

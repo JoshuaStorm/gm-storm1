@@ -4,6 +4,7 @@
 //! ARMv7-A Rust (`gm1-firmware`) and MN103 AM33-2 hooks can never drift out of sync.
 
 pub mod asm;
+pub mod patch;
 
 pub use asm::{encode_call_rel32, encode_jmp5, encode_jmp7_nop2, Am33Emitter};
 use gm1_hal::ipc_layout;
@@ -36,6 +37,7 @@ pub const MN103_OSD_FLIP1_OFF: usize = 0xB0;
 pub const MN103_OSD_FLIP2_OFF: usize = 0xF0;
 pub const MN103_OSD_DRAW_OFF: usize = 0x180;
 pub const MN103_OSD_SWAP_OFF: usize = 0x1C0;
+pub const MN103_OSD_CLUT_HIDE_OFF: usize = 0x360;
 pub const MN103_OSD_HOOK_MAX: usize = 0x0400;
 pub const MN103_AVIO_SET_GFX_SOURCE: u32 = 0x7BCE_16A7;
 pub const MN103_OSD_CALLER1_SITE: u32 = 0x7BD2_63D8;
@@ -54,6 +56,9 @@ pub const MN103_OSD_SWAP_TARGET: u32 = 0x7BD2_6E17;
 pub const MN103_OSD_SWAP_SITE: u32 = 0x7BD2_5FB3;
 pub const MN103_OSD_SWAP_RETURN: u32 = 0x7BD2_5FB8;
 pub const MN103_OSD_SWAP_SKIP_RETURN: u32 = 0x7BD2_600E;
+pub const MN103_OSD_SET_CLUT_HIDE_TARGET: u32 = 0x7BD2_50DC;
+pub const MN103_OSD_CLUT_HIDE_SITE: u32 = 0x7BD5_C17C;
+pub const MN103_OSD_CLUT_HIDE_RETURN: u32 = 0x7BD5_C183;
 pub const MN103_OSD_PLAYBACK_FLAG: u32 = 0x7092_EBD4;
 /// Official `OSD_SetClutOverlayHide(hide, disp_id)` (`0x7bd250dc`) flags consumed at `0x7bd26029 ->
 /// 0x7bd26a01 -> 0x7bce098f`: `disp_id=0` (`0x7092_EC0C`) hides LCD CLUT Planes 2 (`0x9C01_6E42`,
@@ -84,11 +89,17 @@ pub const MN103_STILL_21090_CALL_RETURN: u32 = 0x7BD2_E9F4;
 pub const MN103_NATIVE_JPEG_UNPACK_1SLOT: u32 = 0x7BD2_F055;
 pub const MN103_STILL_1SLOT_CALL_SITE: u32 = 0x7BD2_EBB7;
 pub const MN103_STILL_1SLOT_CALL_RETURN: u32 = 0x7BD2_EBBC;
-/// Stage 5 bounded post-IPI watchdog: `8,000` outer polls × `1,024` pure-register backoff
-/// iterations (~0.7 s max fail-safe per pass; ARM's hardware GIC IPI wakes `0x00024376` in <10 µs
-/// and finishes NEON still FX in ~200–450 ms, exiting immediately on `"STR1"`).
-pub const STILL_WAIT_OUTER: u16 = 8_000;
-pub const STILL_WAIT_BACKOFF: u16 = 1_024;
+/// Stage 5 bounded post-IPI watchdog: `30,000` outer polls × `30,000` pure-register backoff
+/// iterations (`~5.625 s` fail-safe ceiling per pass on 240 MHz AM33-2, `~188 µs` `"STR1"` poll
+/// latency; ARM's hardware GIC IPI calls `iwup_tsk(1)` -> Task 1 `grade_still_nv16`, exiting
+/// immediately once `"STR1"` is published). Both immediates MUST remain strictly `< 0x8000`
+/// because AM33-2 `mov imm16, Dn` (`0x2C`/`0x2D`) sign-extends 16-bit immediates to 32 bits.
+pub const STILL_WAIT_OUTER: u16 = 30_000;
+pub const STILL_WAIT_BACKOFF: u16 = 30_000;
+const _: () = {
+    assert!(STILL_WAIT_OUTER > 0 && STILL_WAIT_OUTER < 0x8000);
+    assert!(STILL_WAIT_BACKOFF > 0 && STILL_WAIT_BACKOFF < 0x8000);
+};
 pub const MN103_HW_CONST_PREVIEW_ADDR: u32 = 0x7010_156C;
 pub const MN103_HW_CONST_PREVIEW_APPLY: u32 = 0x700F_C960;
 
@@ -542,6 +553,33 @@ pub fn encode_osd_hook(base_addr: u32) -> Vec<u8> {
     e.emit_i16(32);
     e.emit(b"\xdf\x00\x04");
 
+    e.pad_nop_to(MN103_OSD_CLUT_HIDE_OFF, "osd save_storm1_cfg");
+    // Entry 7 (+0x360, jumped from 0x7bd5c17c: `call 0x7bd250dc,[],0`, sole caller of
+    // `OSD_SetClutOverlayHide(hide=d0, disp_id=d1)` in `00_program` + `02_program2`).
+    // Intercepts `0x7bd25f6b -> 0x7bd5c253 -> 0x402caf53 -> 0x402cc98a` on EVERY 60 Hz frame
+    // (including idle frames `*(0x7092ec1c) == 0` where `0x7bd25f7c` skips `0x7bd25fb3`) so
+    // `0x7092_EC0C` / `0x7092_EC10` never ping-pong `0 <-> 1` while GM-STORM1 UI is active.
+    e.emit_with_u32(b"\xfc\xa0", MN103_OSD_PLAYBACK_FLAG); // mov (0x7092ebd4), a0
+    e.emit(b"\xb0\x01"); // cmp 1, a0
+    e.br8(0xC8, "clut_hide_stock"); // beq clut_hide_stock (Playback active)
+    e.emit_with_u32(b"\xfc\xa0", ipc_layout::INPUT_MBOX_MN103_BASE); // mov (0xB31FECC0), a0
+    e.emit(b"\xb0\x00"); // cmp 0, a0
+    e.br8(0xC8, "clut_hide_stock"); // beq clut_hide_stock (shell_active == 0)
+    e.emit(b"\x80\x01"); // mov 1, d0 (force hide = 1)
+    e.emit_with_u32(b"\xfc\xdc", ipc_layout::INPUT_WE_HID_LAYER1_MN103_ADDR); // mov WE_HID, a0
+    e.emit(b"\x60"); // mov d0, (a0)
+    e.call_rel32(MN103_OSD_SET_CLUT_HIDE_TARGET, 0, 0);
+    e.jmp_rel32(MN103_OSD_CLUT_HIDE_RETURN);
+    e.label("clut_hide_stock");
+    e.call_rel32(MN103_OSD_SET_CLUT_HIDE_TARGET, 0, 0);
+    e.emit(b"\xa5\x00"); // cmp 0, d1 (`0x7bd250dc` shifted disp_id: 0 -> 0, 1 -> 4)
+    e.br8(0xC8, "clut_hide_ret"); // beq clut_hide_ret
+    e.emit(b"\x00"); // clr d0
+    e.emit_with_u32(b"\xfc\x81", ipc_layout::INPUT_WE_HID_LAYER1_MN103_ADDR); // mov d0, (WE_HID)
+    e.label("clut_hide_ret");
+    e.jmp_rel32(MN103_OSD_CLUT_HIDE_RETURN);
+
+    e.emit_u8(0x00);
     e.align4_zero();
     e.label("str_cfg_path");
     e.emit(b"A:\\STORM1.CFG\0");

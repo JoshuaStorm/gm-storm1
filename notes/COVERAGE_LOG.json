@@ -766,5 +766,25 @@
       "asm_total": 37,
       "no_std_fns": 920
     }
+  },
+  {
+    "timestamp": "2027-01-02 11:39",
+    "sha": "8cb0823",
+    "layer1_crates": {},
+    "layer2_hook_groups": {},
+    "layer2_overall_insn_pct": 0.0,
+    "layer3_formal_pct": {
+      "gm1-lut NEON asm! Lean %": 100.0,
+      "All Firmware asm! Lean %": 100.0,
+      "Lean Proofs / no_std fn %": 13.9,
+      "Anneal MIR / no_std fn %": 5.4
+    },
+    "layer3_counts": {
+      "lean_thms": 135,
+      "anneal_total": 52,
+      "asm_lean": 37,
+      "asm_total": 37,
+      "no_std_fns": 971
+    }
   }
 ]

@@ -39,18 +39,15 @@ pub const OSD_DESC_ARM_BASE: u32 = 0x331F_EC40;
 pub const OSD_DESC_MN103_BASE: u32 = arm_to_mn103(OSD_DESC_ARM_BASE);
 
 /// `64 B` physical button/dial input mailbox (`0x331F_ECC0..0x331F_ED00`):
-/// `[shell_active, key_code, key_seq, ring[8], probe_magic, hud_focus, save_req, save_ack, we_hid_layer1]`.
+/// `[shell_active, key_code, key_seq, ring[8], probe_magic, hud_focus, save_req, save_ack, rsv]`.
 pub const INPUT_MBOX_ARM_BASE: u32 = 0x331F_ECC0;
 pub const INPUT_MBOX_MN103_BASE: u32 = arm_to_mn103(INPUT_MBOX_ARM_BASE);
 pub const INPUT_HUD_FOCUS_MN103_ADDR: u32 = INPUT_MBOX_MN103_BASE + 48;
-/// MN103-owned latch (`1` when our Swap gate set `0x7092_EC10 = 1` to hide Layer 1 live histogram,
-/// `0` otherwise so Stock Menu's own `0x7092_EC10 = 1` is never prematurely cleared).
-pub const INPUT_WE_HID_LAYER1_MN103_ADDR: u32 = INPUT_MBOX_MN103_BASE + 60;
 
 /// `64 B` pre-JPEG full-res still descriptor (`0x331F_ED00..0x331F_ED40`), strictly on its own
 /// 128 B UniPhier L2 cache line disjoint from `OSD_DESC`, `INPUT_MBOX`, and `IPC_MAILBOX`:
 /// `[magic="YC51", src_y, y_stride, width, height, format_u16, active_slot_plus1, done_magic,
-///   cnt_90, cnt_21090, cnt_91, status, src_uv, uv_stride, stages, rsv]`.
+///   cnt_90, cnt_21090, cnt_91, status, src_uv, uv_stride, stages, still_fx_active]`.
 pub const STILL_DESC_ARM_BASE: u32 = 0x331F_ED00;
 pub const STILL_DESC_MN103_BASE: u32 = arm_to_mn103(STILL_DESC_ARM_BASE);
 pub const STILL_CNT_90_MN103_ADDR: u32 = STILL_DESC_MN103_BASE + 32;
@@ -59,6 +56,12 @@ pub const STILL_CNT_91_MN103_ADDR: u32 = STILL_DESC_MN103_BASE + 40;
 /// `1` when any Stage 5 still FX is enabled in the active slot, `0` for zero-lag bypass.
 pub const STILL_FX_ACTIVE_ARM_ADDR: u32 = STILL_DESC_ARM_BASE + 60;
 pub const STILL_FX_ACTIVE_MN103_ADDR: u32 = STILL_DESC_MN103_BASE + 60;
+
+/// Dedicated `64 B` MN103-only OSD state scratch (`0x331F_ED80..0x331F_EDC0`, MN103 `0xB31F_ED80`),
+/// strictly on its own 128 B UniPhier L2 cache line so ARM flushes of `INPUT_MBOX` (`0x331F_ECC0`)
+/// or `STILL_DESC` (`0x331F_ED00`) can never overwrite MN103's CLUT-overlay hide latch.
+pub const MN103_OSD_STATE_ARM_BASE: u32 = 0x331F_ED80;
+pub const INPUT_WE_HID_LAYER1_MN103_ADDR: u32 = arm_to_mn103(MN103_OSD_STATE_ARM_BASE);
 
 /// `64 B` IPC reply & control mailbox (`0x331F_F000..0x331F_F040`):
 /// - `+0x00`: reply status (`0` = OK)
@@ -116,13 +119,19 @@ const _: () = {
     assert!(IPC_PKT_ARM_BASE + 64 <= OSD_DESC_ARM_BASE);
     assert!(OSD_DESC_ARM_BASE + 64 <= INPUT_MBOX_ARM_BASE);
     assert!(INPUT_MBOX_ARM_BASE + 64 <= STILL_DESC_ARM_BASE);
-    assert!(STILL_DESC_ARM_BASE + 64 <= IPC_MAILBOX_ARM_BASE);
+    assert!(STILL_DESC_ARM_BASE + 64 <= MN103_OSD_STATE_ARM_BASE);
+    assert!(MN103_OSD_STATE_ARM_BASE + 64 <= IPC_MAILBOX_ARM_BASE);
     assert!(IPC_MAILBOX_ARM_BASE + 64 <= 0x3320_0000);
 
     // Still descriptor (`0x331F_ED00`) must NEVER share an L2 line with OSD/Input or IPC mailbox.
     assert!(l2_line(STILL_DESC_ARM_BASE) != l2_line(OSD_DESC_ARM_BASE));
     assert!(l2_line(STILL_DESC_ARM_BASE) != l2_line(INPUT_MBOX_ARM_BASE));
     assert!(l2_line(STILL_DESC_ARM_BASE) != l2_line(IPC_MAILBOX_ARM_BASE));
+    // MN103-only OSD state (`0x331F_ED80`) must NEVER share an L2 line with ARM-flushed mailboxes.
+    assert!(l2_line(MN103_OSD_STATE_ARM_BASE) != l2_line(OSD_DESC_ARM_BASE));
+    assert!(l2_line(MN103_OSD_STATE_ARM_BASE) != l2_line(INPUT_MBOX_ARM_BASE));
+    assert!(l2_line(MN103_OSD_STATE_ARM_BASE) != l2_line(STILL_DESC_ARM_BASE));
+    assert!(l2_line(MN103_OSD_STATE_ARM_BASE) != l2_line(IPC_MAILBOX_ARM_BASE));
     // IPC mailbox (`0x331F_F000`) must NEVER share an L2 line with OSD/Input/CFG.
     assert!(l2_line(IPC_MAILBOX_ARM_BASE) != l2_line(CFG_STAGING_ARM_BASE));
     assert!(l2_line(IPC_MAILBOX_ARM_BASE) != l2_line(OSD_DESC_ARM_BASE));

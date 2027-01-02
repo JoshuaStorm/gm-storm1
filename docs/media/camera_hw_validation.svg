@@ -71,22 +71,22 @@
 <line x1="25" y1="435.0" x2="1115.0" y2="435.0" stroke="#21262d" stroke-width="0.8"/>
 <text x="36.0" y="467.0" fill="#e6edf3" font-size="11.3" font-weight="600">Still Photo FX (Grain, Glitch, Stamp)</text>
 <rect x="284.0" y="452.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="466.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
-<rect x="349.0" y="452.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="466.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">6 tests</text>
+<rect x="349.0" y="452.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="466.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">11 tests</text>
 <rect x="434.0" y="452.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="466.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
 <rect x="520.0" y="452.0" width="112.0" height="22" rx="11" fill="#2c2210" stroke="#9e6a03" stroke-width="1"/><text x="576.0" y="466.8" fill="#e3b341" font-size="10" font-weight="600" text-anchor="middle">Reflash Ready</text>
-<text x="656.0" y="453.0" fill="#c9d1d9" font-size="10.2">MN103_IPC_SEND intercepted at 0x7bc15cd5 (skips shared ring/GIC</text>
-<text x="656.0" y="466.5" fill="#c9d1d9" font-size="10.2">IRQ &amp; uITRON scheduler timing); Task 27 JPEG bitstream undecoded;</text>
-<text x="656.0" y="480.0" fill="#c9d1d9" font-size="10.2">16 MP Pass 1 Y-only when UV overlaps pool10.</text>
+<text x="656.0" y="453.0" fill="#c9d1d9" font-size="10.2">GIC 0x9C01_3002 IRQ line &amp; full uITRON TCB timer queue (0x1b2d4c</text>
+<text x="656.0" y="466.5" fill="#c9d1d9" font-size="10.2">-&gt; 0x19a304) stubbed at iwup_tsk/os_tslp_ms; Task 27 JPEG</text>
+<text x="656.0" y="480.0" fill="#c9d1d9" font-size="10.2">bitstream undecoded; 16 MP Pass 1 Y-only when UV overlaps pool10.</text>
 <rect x="25" y="491.0" width="1090.0" height="56.0" fill="#131820"/>
 <line x1="25" y1="491.0" x2="1115.0" y2="491.0" stroke="#21262d" stroke-width="0.8"/>
 <text x="36.0" y="523.0" fill="#e6edf3" font-size="11.3" font-weight="600">Live Histogram Layering &amp; Splash</text>
 <rect x="284.0" y="508.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="522.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>
-<rect x="349.0" y="508.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="522.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">3 tests</text>
+<rect x="349.0" y="508.0" width="74.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="386.0" y="522.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">6 tests</text>
 <rect x="434.0" y="508.0" width="76.0" height="22" rx="11" fill="#0f2438" stroke="#1f6feb" stroke-width="1"/><text x="472.0" y="522.8" fill="#58a6ff" font-size="10" font-weight="600" text-anchor="middle">HW Dump</text>
 <rect x="520.0" y="508.0" width="112.0" height="22" rx="11" fill="#2c2210" stroke="#9e6a03" stroke-width="1"/><text x="576.0" y="522.8" fill="#e3b341" font-size="10" font-weight="600" text-anchor="middle">Reflash Ready</text>
 <text x="656.0" y="509.0" fill="#c9d1d9" font-size="10.2">Cold-boot dual-CPU race (MN103 enables Live View before ARM draws</text>
-<text x="656.0" y="522.5" fill="#c9d1d9" font-size="10.2">Splash frame 0) lacks timeline model &amp; pre-splash blanking; EC0C</text>
-<text x="656.0" y="536.0" fill="#c9d1d9" font-size="10.2">Plane-2 hide awaits GM1 flash.</text>
+<text x="656.0" y="522.5" fill="#c9d1d9" font-size="10.2">Splash frame 0) lacks timeline model &amp; pre-splash blanking;</text>
+<text x="656.0" y="536.0" fill="#c9d1d9" font-size="10.2">0x7bd5c17c zero-flicker Plane-2 hide awaits GM1 flash.</text>
 <line x1="25" y1="547.0" x2="1115.0" y2="547.0" stroke="#21262d" stroke-width="0.8"/>
 <text x="36.0" y="579.0" fill="#e6edf3" font-size="11.3" font-weight="600">Autofocus Box &amp; Capacitive Touch</text>
 <rect x="284.0" y="564.0" width="52.0" height="22" rx="11" fill="#12261e" stroke="#238636" stroke-width="1"/><text x="310.0" y="578.8" fill="#3fb950" font-size="10" font-weight="600" text-anchor="middle">E2E</text>

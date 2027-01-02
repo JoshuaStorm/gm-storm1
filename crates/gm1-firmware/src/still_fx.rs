@@ -35,6 +35,20 @@ struct StillFxSnapshot {
 }
 
 #[cfg(target_os = "none")]
+impl StillFxSnapshot {
+    fn only_date_stamp(&self) -> bool {
+        self.params.date_stamp != DateStampMode::Off
+            && self.params.halation == HalationMode::Off
+            && self.ext.diffusion_grade == gm1_lut::diffusion::DiffusionGrade::Off
+            && self.retro == RetroDitherMode::Off
+            && self.ext.grain_texture_strength == GrainStrength::Off
+            && self.params.grain_strength == GrainStrength::Off
+            && self.params.light_leak == LightLeakMode::Off
+            && !self.params.glitch_rack.is_active()
+    }
+}
+
+#[cfg(target_os = "none")]
 static mut STILL_FX_SNAPS: [MaybeUninit<StillFxSnapshot>; 2] =
     [MaybeUninit::uninit(), MaybeUninit::uninit()];
 /// `0` = uninitialized (after `.bss` zeroing), `1` = `STILL_FX_SNAPS[0]`, `2` = `STILL_FX_SNAPS[1]`.
@@ -274,6 +288,8 @@ fn stamp_glyph_5x7(ch: u8) -> [u8; 7] {
 /// Full-resolution NV16 still effect pipeline on disjoint `Y` and Panasonic signed-`i8` `CbCr` slices.
 /// Hardware ISP already applied the active Photo Style `9x9x9` color LUT before JPEG unpack.
 #[cfg(target_os = "none")]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
 unsafe fn stage5_apply_nv16_slices(
     snap: &StillFxSnapshot,
     mut y: &mut [u8],
@@ -334,6 +350,11 @@ unsafe fn stage5_apply_nv16_slices(
         );
         stages |= 1 << 5;
     } else if params.grain_strength != GrainStrength::Off {
+        let algo = if params.grain_algo == gm1_lut::GrainAlgorithm::Off {
+            gm1_lut::GrainAlgorithm::OrganicHalide
+        } else {
+            params.grain_algo
+        };
         gm1_lut::grain::apply_grain_nv16(
             &mut y,
             &mut uv,
@@ -342,7 +363,7 @@ unsafe fn stage5_apply_nv16_slices(
             width,
             height,
             GrainConfig {
-                algo: params.grain_algo,
+                algo,
                 strength: params.grain_strength,
                 size: params.grain_size,
                 seed: resolve_motion_seed(snap.freeze_motion, seed),
@@ -407,6 +428,39 @@ unsafe fn stage5_apply_nv16_pipeline(
 ) -> u32 {
     if !snap.any_fx {
         return 0;
+    }
+    if snap.only_date_stamp() && width >= 64 && height >= 48 && width.is_multiple_of(2) {
+        let strip_y0 = gm1_lut::date_stamp::date_stamp_roi_y0(height).min(height);
+        let strip_rows = height - strip_y0;
+        if strip_rows > 0 {
+            let y_sub_arm = y_arm.wrapping_add((strip_y0 * y_stride) as u32);
+            let uv_sub_arm = uv_arm.wrapping_add((strip_y0 * uv_stride) as u32);
+            let y_sub_len = (strip_rows * y_stride) as u32;
+            let uv_sub_len = (strip_rows * uv_stride) as u32;
+            invalidate_range_chunks(y_sub_arm, y_sub_len);
+            invalidate_range_chunks(uv_sub_arm, uv_sub_len);
+            let y =
+                core::slice::from_raw_parts_mut(y_sub_arm as usize as *mut u8, y_sub_len as usize);
+            let uv = core::slice::from_raw_parts_mut(
+                uv_sub_arm as usize as *mut u8,
+                uv_sub_len as usize,
+            );
+            gm1_lut::date_stamp::apply_date_stamp_nv16_strip_chroma_xor(
+                y,
+                uv,
+                y_stride,
+                uv_stride,
+                width,
+                height,
+                strip_y0,
+                0x80,
+                snap.params.date_stamp,
+                snap.rtc_date,
+            );
+            flush_range_chunks(y_sub_arm, y_sub_len);
+            flush_range_chunks(uv_sub_arm, uv_sub_len);
+            return 1 << 8;
+        }
     }
     let y_len = (y_stride.saturating_mul(height)) as u32;
     let uv_len = (uv_stride.saturating_mul(height)) as u32;
@@ -548,6 +602,46 @@ pub(crate) unsafe fn grade_still_nv16(desc_arm: u32) -> u32 {
                     POOL10_GUARD_LEN,
                 )
             {
+                if snap.only_date_stamp() && width >= 64 && height >= 48 && width.is_multiple_of(2)
+                {
+                    let strip_y0 = gm1_lut::date_stamp::date_stamp_roi_y0(height).min(height);
+                    let strip_rows = height - strip_y0;
+                    let strip_plane = strip_rows * y_stride;
+                    let strip_packed = strip_plane * 2;
+                    let strip_arm = y_arm.wrapping_add((strip_y0 * y_stride * 2) as u32);
+                    if strip_rows > 0 {
+                        invalidate_range_chunks(strip_arm, strip_packed as u32);
+                        let strip_buf = core::slice::from_raw_parts_mut(
+                            strip_arm as usize as *mut u8,
+                            strip_packed,
+                        );
+                        let mut stages = 0u32;
+                        if gm1_lut::nv16::deinterleave_line_yuv422_in_place(
+                            strip_buf, y_stride, strip_rows,
+                        ) {
+                            let (y_plane, uv_plane) = strip_buf.split_at_mut(strip_plane);
+                            gm1_lut::date_stamp::apply_date_stamp_nv16_strip_chroma_xor(
+                                y_plane,
+                                uv_plane,
+                                y_stride,
+                                y_stride,
+                                width,
+                                height,
+                                strip_y0,
+                                0x80,
+                                snap.params.date_stamp,
+                                snap.rtc_date,
+                            );
+                            let _ = gm1_lut::nv16::reinterleave_line_yuv422_in_place(
+                                strip_buf, y_stride, strip_rows,
+                            );
+                            stages = 1 << 8;
+                        }
+                        flush_range_chunks(strip_arm, strip_packed as u32);
+                        core::ptr::write_volatile(d.add(14), stages);
+                        return finish(0);
+                    }
+                }
                 invalidate_range_chunks(y_arm, packed_bytes as u32);
                 let buf = core::slice::from_raw_parts_mut(y_arm as usize as *mut u8, packed_bytes);
                 let mut stages = 0u32;

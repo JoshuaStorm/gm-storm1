@@ -1094,7 +1094,10 @@ pub unsafe extern "C" fn gm1_tools_io(service: Option<ConfigIo>, write: u32) -> 
             let Some(_lease) = RuntimeLease::acquire() else {
                 return BUSY;
             };
-            runtime_mut().ui.ext = ext;
+            let rt = runtime_mut();
+            rt.ui.ext = ext;
+            #[cfg(target_os = "none")]
+            crate::still_fx::sync_still_fx_active_flag(rt);
         } else {
             let Some(settings) = gm1_ui_core::studio::Toolkit::decode(&bytes) else {
                 return 1;
@@ -1106,6 +1109,8 @@ pub unsafe extern "C" fn gm1_tools_io(service: Option<ConfigIo>, write: u32) -> 
             rt.ui.tools = settings;
             rt.ui.sync_shooting();
             rebake_active_slot(rt, false);
+            #[cfg(target_os = "none")]
+            crate::still_fx::sync_still_fx_active_flag(rt);
         }
     }
     0

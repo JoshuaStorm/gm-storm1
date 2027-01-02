@@ -19,25 +19,127 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def gm1_mn103_bin() -> Path:
+    """Ensure `target/debug/gm1-mn103` is up to date with `gm1-mn103` + `gm1-hal` Rust sources."""
+    bin_path = ROOT / "target" / "debug" / "gm1-mn103"
+    srcs = list((ROOT / "crates" / "gm1-mn103" / "src").glob("*.rs")) + list(
+        (ROOT / "crates" / "gm1-hal" / "src").glob("*.rs")
+    )
+    need_build = (not bin_path.is_file()) or any(
+        p.stat().st_mtime > bin_path.stat().st_mtime for p in srcs
+    )
+    if need_build:
+        subprocess.run(["cargo", "build", "-q", "-p", "gm1-mn103"], cwd=ROOT, check=True)
+    return bin_path
+
+
 @functools.lru_cache(maxsize=1)
 def _rust_manifest() -> dict:
     """Invoke `gm1-mn103` once per process and return its SDRAM map + hex hook blobs."""
-    bin_path = ROOT / "target" / "debug" / "gm1-mn103"
-    if bin_path.is_file():
-        # Rebuild if any Rust source in gm1-mn103 or gm1-hal is newer than the binary.
-        bin_mtime = bin_path.stat().st_mtime
-        srcs = list((ROOT / "crates" / "gm1-mn103" / "src").glob("*.rs")) + list(
-            (ROOT / "crates" / "gm1-hal" / "src").glob("*.rs")
-        )
-        if all(p.stat().st_mtime <= bin_mtime for p in srcs):
-            out = subprocess.check_output([str(bin_path)], text=True)
-            return json.loads(out)
-    out = subprocess.check_output(
-        ["cargo", "run", "-q", "-p", "gm1-mn103"],
-        cwd=ROOT,
-        text=True,
-    )
+    out = subprocess.check_output([str(gm1_mn103_bin())], text=True)
     return json.loads(out)
+
+
+def patch_mn103_binaries(
+    program_bytes: bytes,
+    program2_bytes: bytes,
+    *,
+    isp_lut_bridge: bool = True,
+    stage4a_sd_loader: bool = False,
+    stage4b_osd_hook: bool = False,
+    stage5_still_hook: bool = False,
+    stage6_input_hook: bool = False,
+    stage6_key_probe: bool = False,
+    eshutter_wav: Path | None = None,
+    eshutter_label: str | None = None,
+    require_unsigned_policy: bool = False,
+) -> tuple[bytes, bytes, dict | None]:
+    """Delegate MN103 `00_program` + `02_program2` binary patching to Rust `gm1-mn103 patch-mn103`."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="gm1-mn103-patch-") as td:
+        tmp = Path(td)
+        p1_in = tmp / "p1_in.bin"
+        p2_in = tmp / "p2_in.bin"
+        p1_out = tmp / "p1_out.bin"
+        p2_out = tmp / "p2_out.bin"
+        p1_in.write_bytes(program_bytes)
+        p2_in.write_bytes(program2_bytes)
+        cmd = [
+            str(gm1_mn103_bin()),
+            "patch-mn103",
+            "--program",
+            str(p1_in),
+            "--program2",
+            str(p2_in),
+            "--out-program",
+            str(p1_out),
+            "--out-program2",
+            str(p2_out),
+        ]
+        if isp_lut_bridge:
+            cmd.append("--isp-bridge")
+        if stage4a_sd_loader:
+            cmd.append("--sd-loader")
+        if stage4b_osd_hook:
+            cmd.append("--osd-hook")
+        if stage5_still_hook:
+            cmd.append("--still-hook")
+        if stage6_input_hook:
+            cmd.append("--input-hook")
+        if stage6_key_probe:
+            cmd.append("--key-probe")
+        if require_unsigned_policy:
+            cmd.append("--require-unsigned-policy")
+        if eshutter_wav is not None:
+            cmd.extend(["--eshutter-wav", str(eshutter_wav)])
+            if eshutter_label is not None:
+                cmd.extend(["--eshutter-label", eshutter_label])
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise ValueError(proc.stderr.strip() or "gm1-mn103 patch-mn103 failed")
+        summary = json.loads(proc.stdout)
+        return p1_out.read_bytes(), p2_out.read_bytes(), summary
+
+
+def patch_armcode_binary(
+    armcode_bytes: bytes,
+    payload_bytes: bytes,
+    *,
+    inject_offset: int,
+    cave_max_bytes: int,
+    hook_names: list[str],
+) -> tuple[bytes, dict]:
+    """Delegate ARMv7-A `03_armcode` payload + trampoline patching to Rust `gm1-mn103 patch-arm`."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="gm1-arm-patch-") as td:
+        tmp = Path(td)
+        arm_in = tmp / "arm_in.bin"
+        pay_in = tmp / "payload.bin"
+        arm_out = tmp / "arm_out.bin"
+        arm_in.write_bytes(armcode_bytes)
+        pay_in.write_bytes(payload_bytes)
+        cmd = [
+            str(gm1_mn103_bin()),
+            "patch-arm",
+            "--armcode",
+            str(arm_in),
+            "--payload",
+            str(pay_in),
+            "--out-armcode",
+            str(arm_out),
+            "--inject-offset",
+            hex(inject_offset),
+            "--cave-max",
+            str(cave_max_bytes),
+        ]
+        if hook_names:
+            cmd.extend(["--hooks", ",".join(hook_names)])
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise ValueError(proc.stderr.strip() or "gm1-mn103 patch-arm failed")
+        return arm_out.read_bytes(), json.loads(proc.stdout)
 
 
 _MANIFEST = _rust_manifest()
@@ -56,6 +158,8 @@ MN103_STAGE5_STILL_DESC = int(_SDRAM["still_desc"])
 MN103_MBOX_REPLY = int(_SDRAM["ipc_mailbox"])
 MN103_STAGE3B_ACTIVE_BANK = int(_SDRAM["active_bank"])
 MN103_SDRAM_CMD_MBOX = int(_SDRAM["sdram_cmd_mbox"])
+MN103_STILL_WAIT_OUTER = int(_SDRAM["still_wait_outer"])
+MN103_STILL_WAIT_BACKOFF = int(_SDRAM["still_wait_backoff"])
 
 # Magic tokens & verified DMC-GM1 v1.1 MN103 ROM/RAM hook addresses
 IPC_MAGIC_STR1 = 0x53545231
@@ -89,6 +193,7 @@ MN103_STAGE4B_OSD_FLIP1_OFF = 0xB0
 MN103_STAGE4B_OSD_FLIP2_OFF = 0xF0
 MN103_STAGE4B_OSD_DRAW_OFF = 0x180
 MN103_STAGE4B_OSD_SWAP_OFF = 0x1C0
+MN103_STAGE4B_OSD_CLUT_HIDE_OFF = 0x360
 MN103_STAGE4B_OSD_MAX = 0x0400
 MN103_AVIO_SET_GFX_SOURCE = 0x7BCE16A7
 MN103_OSD_CALLER1_SITE = 0x7BD263D8
@@ -107,6 +212,9 @@ MN103_OSD_SWAP_TARGET = 0x7BD26E17
 MN103_OSD_SWAP_SITE = 0x7BD25FB3
 MN103_OSD_SWAP_RETURN = 0x7BD25FB8
 MN103_OSD_SWAP_SKIP_RETURN = 0x7BD2600E
+MN103_OSD_SET_CLUT_HIDE_TARGET = 0x7BD250DC
+MN103_OSD_CLUT_HIDE_SITE = 0x7BD5C17C
+MN103_OSD_CLUT_HIDE_RETURN = 0x7BD5C183
 MN103_OSD_PLAYBACK_FLAG = 0x7092EBD4
 MN103_OSD_LAYER0_HIDE_FLAG = 0x7092EC0C
 MN103_OSD_LAYER1_HIDE_FLAG = 0x7092EC10

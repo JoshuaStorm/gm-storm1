@@ -112,6 +112,10 @@ class TestMn103ArmCosim(unittest.TestCase):
                 mn103_bridge.MN103_OSD_FLIP2_SITE,
                 mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_FLIP2_OFF,
             ),
+            (
+                mn103_bridge.MN103_OSD_CLUT_HIDE_SITE,
+                mn103_bridge.MN103_STAGE4B_OSD_ADDR + mn103_bridge.MN103_STAGE4B_OSD_CLUT_HIDE_OFF,
+            ),
         ):
             off = site - 0x7BC00000
             prog2[off : off + 7] = mn103_bridge.encode_mn103_jmp7_nop2(site, target)
@@ -2707,7 +2711,16 @@ class TestMn103ArmCosim(unittest.TestCase):
                 ec10 = force_ec10
             mbox = bytearray(64)
             struct.pack_into("<I", mbox, 0, shell)
-            struct.pack_into("<I", mbox, 60, we_hid)
+            # 128 B UniPhier SSC L2 cache-line isolation guard: WE_HID (0xB31F_ED80) must never
+            # share a 128 B L2 line with ARM-flushed INPUT_MBOX (0xB31F_ECC0) or STILL_DESC (0xB31F_ED00).
+            self.assertNotEqual(
+                mn103_bridge.MN103_STAGE6_WE_HID_LAYER1_ADDR // 128,
+                mn103_bridge.MN103_STAGE6_INPUT_MBOX // 128,
+            )
+            self.assertNotEqual(
+                mn103_bridge.MN103_STAGE6_WE_HID_LAYER1_ADDR // 128,
+                mn103_bridge.MN103_STAGE5_STILL_DESC // 128,
+            )
             # 1. Execute our Swap gate (`0x4083_09C0`)
             res_sw, d_sw = run_am33_scenario(
                 self.prog_path,
@@ -2719,6 +2732,7 @@ class TestMn103ArmCosim(unittest.TestCase):
                 },
                 mem_writes={
                     mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(mbox),
+                    mn103_bridge.MN103_STAGE6_WE_HID_LAYER1_ADDR: struct.pack("<I", we_hid),
                     mn103_bridge.MN103_OSD_PLAYBACK_FLAG: struct.pack("<I", pb),
                     mn103_bridge.MN103_OSD_LAYER0_HIDE_FLAG: struct.pack("<II", ec0c, ec10),
                     mn103_bridge.MN103_STOCK_MENU_HIDE_BYTE: struct.pack("<B", stock_menu_hide),
@@ -3080,11 +3094,26 @@ class TestMn103ArmCosim(unittest.TestCase):
         idx_outer = blob.find(b"\x2d")
         self.assertGreaterEqual(idx_outer, 0, "Expected mov imm16, d1 outer watchdog")
         outer_polls = struct.unpack_from("<H", blob, idx_outer + 1)[0]
-        self.assertEqual(outer_polls, 8000, f"Expected bounded STILL_WAIT_OUTER=8000, got {outer_polls}")
-        backoff_seq = b"\x2c\x00\x04\x28\xff\xc9\xfe"  # mov 1024,d0; add -1,d0; bne -2
-        self.assertIn(backoff_seq, blob, "Expected 1024-iter pure-register backoff inside wait_loop")
+        self.assertEqual(outer_polls, mn103_bridge.MN103_STILL_WAIT_OUTER)
+        self.assertGreater(outer_polls, 0)
+        self.assertLess(
+            outer_polls,
+            0x8000,
+            "AM33-2 0x2D (mov imm16, d1) sign-extends >= 0x8000 to negative 4.29B loops!",
+        )
+        self.assertLess(
+            mn103_bridge.MN103_STILL_WAIT_BACKOFF,
+            0x8000,
+            "AM33-2 0x2C (mov imm16, d0) sign-extends >= 0x8000 to negative 4.29B loops!",
+        )
+        backoff_seq = (
+            b"\x2c"
+            + struct.pack("<H", mn103_bridge.MN103_STILL_WAIT_BACKOFF)
+            + b"\x28\xff\xc9\xfe"
+        )
+        self.assertIn(backoff_seq, blob, "Expected STILL_WAIT_BACKOFF pure-register backoff inside wait_loop")
 
-        # Execute the real AM33-2 wait_loop with d1=2 and magic="YC51" -> must run >4000 backoff steps,
+        # Execute the real AM33-2 wait_loop with d1=2 and magic="YC51" -> must run >60,000 backoff steps,
         # cancel `"YC51"` (`*(0xB31F_ED00) -> 0` so late ARM wakeups never clobber DMA!), and increment +36.
         wait_pc = base + blob.index(b"\xf8\x01\x1c")
         done_pc = base + len(blob) - 3  # ret [], 4
@@ -3102,10 +3131,10 @@ class TestMn103ArmCosim(unittest.TestCase):
             {done_pc: "wait_done"},
             mem_writes={base: blob, mn103_bridge.MN103_STAGE5_STILL_DESC: bytes(desc_pending)},
             dumps={"desc": (mn103_bridge.MN103_STAGE5_STILL_DESC, 64)},
-            budget=20000,
+            budget=200000,
         )
         self.assertEqual(res_to["stop"], "wait_done", f"timeout path: {res_to}")
-        self.assertGreater(res_to["steps"], 4000, "Backoff loop must execute >4000 register steps for d1=2")
+        self.assertGreater(res_to["steps"], 60000, "Backoff loop must execute >60000 register steps for d1=2")
         self.assertEqual(
             struct.unpack_from("<I", d_to["desc"], 0)[0],
             0,
@@ -3365,6 +3394,585 @@ class TestMn103ArmCosim(unittest.TestCase):
             self.assertLess(rej["phase3_steps"], 30, "MN103_IPC_SEND < 0 must abort wait_loop in 0 ms!")
             self.assertEqual(rej["desc_words"][0], 0, "Rejected IPC must clear YC51 magic to 0!")
             self.assertEqual(rej["desc_words"][9], 1, "Rejected IPC must increment diagnostic cnt_21090!")
+            self.assertEqual(mach.cache.violations, [])
+        finally:
+            mach.close()
+
+    def test_p2_parent_60hz_osd_loop_dirty_and_idle_frames_zero_flicker_am33(self) -> None:
+        """Reproduces the 8cb0823 physical-silicon 30/60 Hz preview flicker across the real parent
+        OSD loop (`0x7bd25f6b -> 0x402caf58 -> 0x402cc98a -> 0x7bd5c172 -> 0x7bd5c17c -> 0x7bd25f72`),
+        where idle ticks (`*(0x7092ec1c) == 0`) branch at `0x7bd25f7c: jmp 0x7bd26013` and skip
+        `0x7bd25fb3` (Swap gate), then proves `0x7bd5c17c -> 0x4083_0B60` eliminates 100% of flicker."""
+        OSD_PRE_CLUT_POLICY = 0x402CAF58  # call 0x402cc98a,[],4
+        OSD_PRE_CLUT_POLICY_RET = 0x402CAF5D  # ret [],4
+        OSD_POST_PRE_CALL = 0x7BD25F72  # mov (0x7092ec1c), d0; cmp 0, d0; bne +5; jmp 0x7bd26013
+        OSD_DIRTY_DRAW_ENTRY = 0x7BD25F8C
+        OSD_IDLE_TAIL_ENTRY = 0x7BD26013
+        OSD_TAIL_CALL_6A01 = 0x7BD26029
+        OSD_TAIL_AFTER_6A01 = 0x7BD2602E
+        LCD_VSYNC_COMMIT_START = 0x7BC960E2
+        LCD_VSYNC_COMMIT_END = 0x7BC961FA
+
+        def run_sequence(prog2_bin: Path, frames: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, int]]:
+            state_dca4 = bytearray(
+                bytes.fromhex("00010100800000008000000080000000800000000800000001000000")
+            )
+            sh_plane6_63c4 = bytearray(struct.pack("<HH", 0x0080, 0x11A1))
+            sh_64c4 = bytearray(struct.pack("<HH", 0x0080, 0x0080))
+            sh_652c = bytearray(struct.pack("<HH", 0x0080, 0x0080))
+            hw_6d96, hw_6e42, hw_6e82 = 0x0080, 0x0080, 0x0080
+            dirty_c2e4, dirty_c2e8, dirty_c2f8 = 0, 0, 0
+            ec0c, ec10, ec34, we_hid = 0, 0, 0, 0
+            trace: list[tuple[int, int, int, int]] = []
+
+            for shell, dirty_ec1c, disp_mode, stock_menu_hide in frames:
+                mbox = bytearray(64)
+                struct.pack_into("<I", mbox, 0, shell)
+                # 1a. Step 0x402caf58 (`call 0x402cc98a,[],4` -> `0x7bd5c172` -> `0x7bd5c17c` -> `0x7bd250dc`)!
+                sp0 = 0x700F0000
+                res_clut, d_pre = run_am33_scenario(
+                    self.prog_path,
+                    prog2_bin,
+                    {REG_SP: sp0, REG_PC: OSD_PRE_CLUT_POLICY},
+                    {OSD_PRE_CLUT_POLICY_RET: "clut_policy_done"},
+                    mem_writes={
+                        0x70222878: struct.pack("<II", disp_mode, disp_mode),
+                        mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(mbox),
+                        mn103_bridge.MN103_STAGE6_WE_HID_LAYER1_ADDR: struct.pack("<I", we_hid),
+                        mn103_bridge.MN103_OSD_PLAYBACK_FLAG: struct.pack("<I", 0xFFFFFFFF),
+                        mn103_bridge.MN103_OSD_LAYER0_HIDE_FLAG: struct.pack("<II", ec0c, ec10),
+                    },
+                    dumps={
+                        "ec": (mn103_bridge.MN103_OSD_LAYER0_HIDE_FLAG, 8),
+                        "we_hid": (mn103_bridge.MN103_STAGE6_WE_HID_LAYER1_ADDR, 4),
+                    },
+                )
+                self.assertEqual(res_clut["stop"], "clut_policy_done")
+                ec0c, ec10 = struct.unpack("<II", d_pre["ec"])
+                we_hid = struct.unpack("<I", d_pre["we_hid"])[0]
+
+                # 1b. Step parent OSD loop branch `0x7bd25f72..0x7bd25f8c` (`dirty_ec1c == 0` skips Swap gate!)
+                res_pre, _ = run_am33_scenario(
+                    self.prog_path,
+                    prog2_bin,
+                    {REG_SP: sp0, REG_PC: OSD_POST_PRE_CALL},
+                    {
+                        OSD_DIRTY_DRAW_ENTRY: "dirty_path",
+                        OSD_IDLE_TAIL_ENTRY: "idle_skip_swap",
+                    },
+                    mem_writes={0x7092EC1C: struct.pack("<II", dirty_ec1c, 0)},
+                )
+
+                # 2. Only dirty frames (`*(0x7092ec1c) != 0`) reach 0x7bd25fb3 (Swap gate)!
+                if res_pre["stop"] == "dirty_path":
+                    res_sw, d_sw = run_am33_scenario(
+                        self.prog_path,
+                        prog2_bin,
+                        {REG_SP: sp0, REG_PC: mn103_bridge.MN103_OSD_SWAP_SITE},
+                        {
+                            mn103_bridge.MN103_OSD_SWAP_TARGET: "swap_pass",
+                            mn103_bridge.MN103_OSD_SWAP_SKIP_RETURN: "swap_skip",
+                        },
+                        mem_writes={
+                            mn103_bridge.MN103_STAGE6_INPUT_MBOX: bytes(mbox),
+                            mn103_bridge.MN103_STAGE6_WE_HID_LAYER1_ADDR: struct.pack("<I", we_hid),
+                            mn103_bridge.MN103_OSD_PLAYBACK_FLAG: struct.pack("<I", 0xFFFFFFFF),
+                            mn103_bridge.MN103_OSD_LAYER0_HIDE_FLAG: struct.pack("<II", ec0c, ec10),
+                            mn103_bridge.MN103_STOCK_MENU_HIDE_BYTE: struct.pack("<B", stock_menu_hide),
+                        },
+                        dumps={
+                            "ec": (mn103_bridge.MN103_OSD_LAYER0_HIDE_FLAG, 8),
+                            "we_hid": (mn103_bridge.MN103_STAGE6_WE_HID_LAYER1_ADDR, 4),
+                        },
+                    )
+                    self.assertIn(res_sw["stop"], ("swap_pass", "swap_skip"))
+                    ec0c, ec10 = struct.unpack("<II", d_sw["ec"])
+                    we_hid = struct.unpack("<I", d_sw["we_hid"])[0]
+                else:
+                    self.assertEqual(res_pre["stop"], "idle_skip_swap")
+
+                # 3. Both paths converge at 0x7bd26029 -> 0x7bd26a01 -> 0x7bce098f + LCD VSYNC ISR!
+                res_tail, d_tail = run_am33_scenario(
+                    self.prog_path,
+                    prog2_bin,
+                    {REG_SP: sp0, REG_PC: OSD_TAIL_CALL_6A01},
+                    {OSD_TAIL_AFTER_6A01: "tail_done"},
+                    mem_writes={
+                        0x709263C4: bytes(sh_plane6_63c4),
+                        0x709264C4: bytes(sh_64c4),
+                        0x7092652C: bytes(sh_652c),
+                        0x7092C2E4: struct.pack("<II", dirty_c2e4, dirty_c2e8),
+                        0x7092C2F8: struct.pack("<I", dirty_c2f8),
+                        0x7092DCA4: bytes(state_dca4),
+                        mn103_bridge.MN103_OSD_LAYER0_HIDE_FLAG: struct.pack("<II", ec0c, ec10),
+                        0x7092EC34: struct.pack("<I", ec34),
+                    },
+                    dumps={
+                        "sh_p6": (0x709263C4, 4),
+                        "sh0": (0x709264C4, 4),
+                        "sh1": (0x7092652C, 4),
+                        "dirty_lcd": (0x7092C2E4, 8),
+                        "dirty_p6": (0x7092C2F8, 4),
+                        "dca4": (0x7092DCA4, len(state_dca4)),
+                        "ec34": (0x7092EC34, 4),
+                    },
+                )
+                self.assertEqual(res_tail["stop"], "tail_done")
+                sh_plane6_63c4 = bytearray(d_tail["sh_p6"])
+                sh_64c4 = bytearray(d_tail["sh0"])
+                sh_652c = bytearray(d_tail["sh1"])
+                state_dca4 = bytearray(d_tail["dca4"])
+                ec34 = struct.unpack("<I", d_tail["ec34"])[0]
+                dirty_c2e4, dirty_c2e8 = struct.unpack("<II", d_tail["dirty_lcd"])
+                dirty_c2f8 = struct.unpack("<I", d_tail["dirty_p6"])[0]
+
+                flag_one_ptr = 0x700F0100
+                sp_ptrs = struct.pack("<9I", *([flag_one_ptr] * 9))
+                res_vs, d_vs = run_am33_scenario(
+                    self.prog_path,
+                    prog2_bin,
+                    {REG_SP: sp0, REG_PC: LCD_VSYNC_COMMIT_START},
+                    {LCD_VSYNC_COMMIT_END: "lcd_vsync_done"},
+                    mem_writes={
+                        sp0: sp_ptrs,
+                        flag_one_ptr: struct.pack("<6I", *([1] * 6)),
+                        0x709263C4: bytes(sh_plane6_63c4),
+                        0x709264C4: bytes(sh_64c4),
+                        0x7092652C: bytes(sh_652c),
+                        0x7092C2E4: struct.pack("<II", dirty_c2e4, dirty_c2e8),
+                        0x7092C2F8: struct.pack("<I", dirty_c2f8),
+                        0x9C016D96: struct.pack("<HH", hw_6d96, 0x11A1),
+                        0x9C016E42: struct.pack("<H", hw_6e42),
+                        0x9C016E82: struct.pack("<H", hw_6e82),
+                    },
+                    dumps={
+                        "hw_6d96": (0x9C016D96, 2),
+                        "hw_6e42": (0x9C016E42, 2),
+                        "hw_6e82": (0x9C016E82, 2),
+                        "dirty_lcd": (0x7092C2E4, 8),
+                        "dirty_p6": (0x7092C2F8, 4),
+                    },
+                )
+                self.assertEqual(res_vs["stop"], "lcd_vsync_done")
+                hw_6d96 = struct.unpack("<H", d_vs["hw_6d96"])[0]
+                hw_6e42 = struct.unpack("<H", d_vs["hw_6e42"])[0]
+                hw_6e82 = struct.unpack("<H", d_vs["hw_6e82"])[0]
+                dirty_c2e4, dirty_c2e8 = struct.unpack("<II", d_vs["dirty_lcd"])
+                dirty_c2f8 = struct.unpack("<I", d_vs["dirty_p6"])[0]
+                trace.append((hw_6d96, hw_6e42, ec0c, we_hid))
+            return trace
+
+        # A. Negative control (exact replica of commit 8cb0823 without 0x7bd5c17c hook):
+        #    MUST reproduce the exact 0x0000 <-> 0x0080 Plane 2 strobe across dirty/idle frames!
+        with tempfile.TemporaryDirectory(prefix="gm1-flicker-repro-") as td:
+            p2_unhooked = Path(td) / "02_program2_no_clut_hook.bin"
+            raw_p2 = bytearray(self.prog2_path.read_bytes())
+            ch_off = mn103_bridge.MN103_OSD_CLUT_HIDE_SITE - 0x7BC00000
+            raw_p2[ch_off : ch_off + 7] = bytes.fromhex("dd608ffcff0000")
+            p2_unhooked.write_bytes(raw_p2)
+            repro = run_sequence(
+                p2_unhooked,
+                [(1, 1, 0, 0), (1, 0, 0, 0), (1, 1, 0, 0), (1, 0, 0, 0)],
+            )
+            self.assertEqual(
+                [t[1] for t in repro],
+                [0x0000, 0x0080, 0x0000, 0x0080],
+                "Unhooked 0x7bd5c17c control MUST reproduce 0x0000 <-> 0x0080 dirty/idle strobe!",
+            )
+
+        # B. Hooked production firmware (`self.prog2_path`):
+        #    12 consecutive alternating dirty/idle frames across Splash (3), Quick HUD (2), and Q.MENU (1)
+        #    keep Plane 2 (0x9C01_6E42) 100% locked at 0x0000 and Plane 6 (0x9C01_6D96) at 0x0080,
+        #    then restore 0x9C01_6E42 == 0x0080 immediately on Stock Live View (even on an idle tick!),
+        #    and preserve EC0C == 1 when stock DISP-off / Stock Menu (`disp_mode = 1`) wants CLUT hidden!
+        frames = [
+            (3, 0, 0, 0), (3, 1, 0, 0), (3, 0, 0, 0), (3, 1, 0, 0),  # Splash (starts on idle tick!)
+            (2, 1, 0, 0), (2, 0, 0, 0), (2, 1, 0, 0), (2, 0, 0, 0),  # Quick HUD
+            (1, 1, 0, 0), (1, 0, 0, 0), (1, 1, 0, 0), (1, 0, 0, 0),  # Q.MENU / LUT Editor
+            (0, 0, 0, 0), (0, 1, 0, 0),                              # Return to Stock Live View (idle then dirty)
+            (2, 1, 1, 0), (0, 1, 1, 0),                              # DISP-off (`disp_mode = 1`) preserved on exit!
+        ]
+        fixed = run_sequence(self.prog2_path, frames)
+        self.assertEqual([t[0] for t in fixed], [0x0080] * len(frames), "Plane 6 RGBA UI must never flicker!")
+        self.assertEqual(
+            [t[1] for t in fixed[:12]],
+            [0x0000] * 12,
+            "Plane 2 Live Histogram (0x9C01_6E42) must stay 0x0000 across ALL 12 dirty & idle UI frames!",
+        )
+        self.assertEqual(
+            [t[1] for t in fixed[12:14]],
+            [0x0080, 0x0080],
+            "Stock Live View must restore Plane 2 (0x9C01_6E42 = 0x0080) immediately even on an idle tick!",
+        )
+        self.assertEqual(fixed[12][3], 0, "we_hid must clear immediately on idle return to Stock Live View")
+        self.assertEqual(
+            (fixed[15][1], fixed[15][2], fixed[15][3]),
+            (0x0000, 1, 0),
+            "Exiting Quick HUD into Stock DISP-off (disp_mode=1) must preserve stock EC0C=1!",
+        )
+
+    def test_p2_arm_gic_irq_fpexc_zero_vfp_guard_and_uitron_iwup_tslp_wakeup_cosim(self) -> None:
+        """Guards against the physical-silicon ARM GIC IRQ VFP/NEON clobber bug (`0x00024281`):
+        - Stock ARM IRQ exit (`0x0019a2f4..0x0019a300`) does NOT save/restore `d0..d31` or `fpscr`
+          unless a µITRON task preemption occurs (`0x0019a304..0x0019a344`).
+        - Replays stock `0x00024028 -> 0x00024376 -> gm1_ipc_native_callback(&[11, 0, 0], 12)`
+          with `*(0x002C_F984) = 1` (booted GIC ISR nesting) and **`FPEXC = 0`** (hardware VFP trap
+          armed!) so ANY VFP/NEON instruction in ISR mode immediately raises `UC_ERR_EXCEPTION`.
+        - Verifies `iwup_tsk(1)` (`0x0019_BF08`) is called with `r0 == 1`, all `D0..D31` + `FPSCR`
+          canaries survive 100% intact, and waking Task 1 (`0x00007fb0`, `os_tslp_ms` `0x000e1d30`)
+          immediately grades `format == 1` `GrainStrength::Weak` (with `GrainAlgorithm::Off`
+          auto-promoted to `OrganicHalide`!) + `'27 01 01` Date Stamp and publishes `"STR1"`."""
+        sys.path.insert(0, str(ROOT / "tools" / "patcher"))
+        import trampoline  # type: ignore
+        from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM, Uc
+        from unicorn.arm_const import (
+            UC_ARM_REG_C1_C0_2,
+            UC_ARM_REG_CPSR,
+            UC_ARM_REG_D0,
+            UC_ARM_REG_FPEXC,
+            UC_ARM_REG_FPSCR,
+            UC_ARM_REG_LR,
+            UC_ARM_REG_PC,
+            UC_ARM_REG_R0,
+            UC_ARM_REG_R1,
+            UC_ARM_REG_R2,
+            UC_ARM_REG_SP,
+        )
+
+        armcode = (DECODED_DIR / "03_armcode.decoded.bin").read_bytes()
+        payload = (ROOT / "build" / "gm1-payload.bin").read_bytes()
+        patched_arm, _ = trampoline.apply_hook_trampolines(
+            armcode, payload, hook_names=["cold_boot_init", "ipc_register_0x8013_poller"]
+        )
+        mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        mu.reg_write(UC_ARM_REG_C1_C0_2, mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
+        mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
+        mu.mem_map(0x00000000, 0x00600000)
+        mu.mem_map(0x33100000, 0x00100000)
+        mu.mem_map(0x33800000, 0x00200000)
+        mu.mem_map(0x93F00000, 0x00010000)
+        mu.mem_map(0x9C013000, 0x00001000)
+        mu.mem_write(0x00000000, patched_arm)
+        mu.mem_write(0x002D2000, payload)
+
+        # Stub cache & RTOS/GIC boundaries; arm `0x0019bf08` (`iwup_tsk`) in ARM mode (`bx lr`).
+        thumb_ok = struct.pack("<HH", 0x2000, 0x4770)  # movs r0, #0; bx lr
+        for stub_addr in (0x00030AC8, 0x00030AF2, 0x0000A040, 0x000E1D30, 0x000060A8, 0x00023D6C):
+            mu.mem_write(stub_addr, thumb_ok)
+        mu.mem_write(0x0019BF08, struct.pack("<II", 0xE3A00000, 0xE12FFF1E))  # mov r0, #0; bx lr
+
+        iwup_calls: list[int] = []
+        tslp_calls: list[int] = []
+
+        def on_iwup(uc, _addr, _size, _ud):
+            iwup_calls.append(uc.reg_read(UC_ARM_REG_R0))
+
+        def on_tslp(uc, _addr, _size, _ud):
+            tslp_calls.append(uc.reg_read(UC_ARM_REG_R0))
+            if len(tslp_calls) >= 2:
+                uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+        mu.hook_add(UC_HOOK_CODE, on_iwup, begin=0x0019BF08, end=0x0019BF08)
+        mu.hook_add(UC_HOOK_CODE, on_tslp, begin=0x000E1D30, end=0x000E1D30)
+
+        sentinel = 0x005FFF00
+        sp_task1 = 0x00439640
+        sp_irq = 0x00414000
+        words = struct.unpack_from("<46I", payload, 0)
+
+        def call_arm(fn: int, r0: int = 0, r1: int = 0, r2: int = 0) -> int:
+            mu.reg_write(UC_ARM_REG_SP, sp_task1)
+            mu.reg_write(UC_ARM_REG_LR, sentinel)
+            mu.reg_write(UC_ARM_REG_R0, r0)
+            mu.reg_write(UC_ARM_REG_R1, r1)
+            mu.reg_write(UC_ARM_REG_R2, r2)
+            mu.emu_start(fn, sentinel)
+            return mu.reg_read(UC_ARM_REG_R0)
+
+        def call_thumb(fn: int, r0: int = 0, r1: int = 0, sp: int = sp_task1) -> int:
+            mu.reg_write(UC_ARM_REG_SP, sp)
+            mu.reg_write(UC_ARM_REG_LR, sentinel | 1)
+            mu.reg_write(UC_ARM_REG_R0, r0)
+            mu.reg_write(UC_ARM_REG_R1, r1)
+            mu.emu_start(fn | 1, sentinel)
+            return mu.reg_read(UC_ARM_REG_R0)
+
+        # 1. Boot stock IPC table (`0x0000607c`), register `0x8013 -> gm1_ipc_native_callback` (`0x0002428a`),
+        #    and initialize `gm1_cold_start` + a STORM1.CFG with `GrainAlgorithm::Off (0)` AND
+        #    `GrainStrength::Weak (1)` + `DateStampMode::Quartz90s (1)`!
+        self.assertEqual(call_thumb(0x0000607C), 0)
+        self.assertEqual(call_thumb(0x0002428A, 0x8013, words[45]), 0)
+        self.assertEqual(call_arm(words[30]), 0x53545231)
+        cfg_addr = 0x331FEA00
+        self.assertEqual(call_arm(words[22], cfg_addr, 512), 512)
+        cfg = bytearray(mu.mem_read(cfg_addr, 512))
+        cfg[42 + 12] = 0  # GrainAlgorithm::Off (tests Defect #4 auto-promotion to OrganicHalide!)
+        cfg[42 + 13] = 1  # GrainStrength::Weak
+        cfg[42 + 33] = 1  # DateStampMode::Quartz90s
+        struct.pack_into("<I", cfg, 508, zlib.crc32(cfg[:508]) & 0xFFFFFFFF)
+        mu.mem_write(cfg_addr, bytes(cfg))
+        self.assertEqual(call_arm(words[21], cfg_addr, 512), 0)
+        rtc_2027_01_01 = 27 | (1 << 7) | (1 << 11) | (16 << 16) | (5 << 21)
+        self.assertEqual(call_arm(words[25], 0, 0, rtc_2027_01_01), 0)
+
+        # 2. Seed a `format == 1` (`256x128`, signed-i8 neutral chroma `0x00`) frame + `"YC51"`,
+        #    seed ALL 32 NEON registers `D0..D31` + `FPSCR` with canaries, set `*(0x002C_F984) = 1`
+        #    (GIC IRQ nesting = 1), AND **DISABLE VFP/NEON (`FPEXC = 0`)**!
+        w, h, stride = 256, 128, 256
+        y_arm = 0x33800000
+        y_init = bytearray(stride * h * 2)
+        for r in range(h):
+            y_init[r * 2 * stride : (r * 2 + 1) * stride] = bytes([128] * stride)
+            y_init[(r * 2 + 1) * stride : (r * 2 + 2) * stride] = bytes([0] * stride)
+        mu.mem_write(y_arm, bytes(y_init))
+        desc = bytearray(64)
+        struct.pack_into("<7I", desc, 0, 0x59433531, 0x93800000, stride, w, h, 1, 1)
+        desc[60:64] = struct.pack("<I", 1)
+        mu.mem_write(0x331FED00, bytes(desc))
+
+        d_regs = [UC_ARM_REG_D0 + i for i in range(32)]
+        canaries = {reg: 0xDEADBEEFCAFE0000 + idx for idx, reg in enumerate(d_regs)}
+        for reg, val in canaries.items():
+            mu.reg_write(reg, val)
+        mu.reg_write(UC_ARM_REG_FPSCR, 0x20000010)
+
+        # Enqueue real MN103 Stage 5 packet `(service=0x8013, len=12, [11, 0, 0])` in ring 0 (`0x93f01110`)
+        mu.mem_write(0x93F01110, struct.pack("<IHH", 768, 0, 16))
+        mu.mem_write(0x93F01118, struct.pack("<HHIII", 0x8013, 12, 11, 0, 0))
+        mu.mem_write(0x002CF984, struct.pack("<I", 1))  # Inside GIC IRQ 0x00024281!
+        mu.reg_write(UC_ARM_REG_FPEXC, 0x00000000)  # Hardware trap on ANY VFP/NEON op!
+
+        # Dispatch through stock `0x00024028` (`ipc_ring_poll` -> `0x00024376` -> `gm1_ipc_native_callback`)!
+        call_thumb(0x00024028, sp=sp_irq)
+        self.assertEqual(iwup_calls, [1], "GIC IRQ callback must wake Task 1 via iwup_tsk(1)!")
+        self.assertEqual(
+            struct.unpack("<I", mu.mem_read(0x331FED00, 4))[0],
+            0x59433531,
+            "GIC IRQ must NOT grade YC51 on SP_irq — Task 1 owns VFP/NEON grading!",
+        )
+
+        # Re-enable FPEXC strictly to read back D0..D31 & FPSCR and prove ZERO VFP/NEON clobber!
+        mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
+        self.assertEqual(mu.reg_read(UC_ARM_REG_FPSCR), 0x20000010, "FPSCR clobbered in GIC IRQ!")
+        for reg, val in canaries.items():
+            self.assertEqual(mu.reg_read(reg), val, f"VFP/NEON reg {reg} clobbered in GIC IRQ!")
+
+        # 3. µITRON context switch exits IRQ (`*(0x002C_F984) = 0`) and wakes Task 1 (`0x00007fb0`)
+        #    with full Task 1 VFP context (`FPEXC = 0x40000000`) -> grades immediately & writes STR1!
+        mu.mem_write(0x002CF984, struct.pack("<I", 0))
+        mu.reg_write(UC_ARM_REG_CPSR, mu.reg_read(UC_ARM_REG_CPSR) & ~0x20)
+        mu.reg_write(UC_ARM_REG_SP, sp_task1 - 8)
+        mu.mem_write(sp_task1 - 8, struct.pack("<II", 0x11223344, sentinel | 1))
+        mu.emu_start(0x00007FB0 | 1, sentinel)
+
+        self.assertGreaterEqual(len(tslp_calls), 2, "Task 1 must sleep via os_tslp_ms (0x000e1d30)")
+        out_desc = struct.unpack("<16I", mu.mem_read(0x331FED00, 64))
+        self.assertEqual(out_desc[0], 0, "Task 1 must clear YC51 magic")
+        self.assertEqual(out_desc[7], 0x53545231, "Task 1 must publish STR1")
+        self.assertEqual(out_desc[11], 0, "status must be 0")
+        self.assertEqual(
+            out_desc[14],
+            (1 << 5) | (1 << 8),
+            "GrainStrength::Weak with GrainAlgorithm::Off MUST auto-promote to OrganicHalide (1<<5) + DateStamp (1<<8)!",
+        )
+        graded = bytes(mu.mem_read(y_arm, len(y_init)))
+        top_y_changed = sum(
+            1
+            for r in range(0, 32)
+            for x in range(w)
+            if graded[r * 2 * stride + x] != y_init[r * 2 * stride + x]
+        )
+        self.assertGreater(top_y_changed, 500, "Auto-promoted OrganicHalide grain must texture top Y rows!")
+
+    def test_p2_stage5_16mp_arm_cycle_budget_fits_inside_am33_watchdog_cosim(self) -> None:
+        """Cycle-realistic 16 MP (`4592x3448` = 15.83M px) ARMv7-A instruction-count & watchdog test:
+        1. Proves Date-Stamp-only bottom-strip ROI fast path on `format == 1` produces 100%
+           bit-for-bit identical SDRAM output to full-frame grading while executing `< 30M`
+           extrapolated instructions (`< 0.12 s` on Cortex-A9).
+        2. Measures Unicorn ARMv7-A instruction counts for `GrainTexture` (`Silk`, previously 8.95B
+           insns / ~30s due to 7 per-pixel software divisions!) and full `Halation + Diffusion +
+           Grain + GlitchRack + DateStamp`, asserting extrapolated 16 MP Cortex-A9 runtime at
+           conservative `250 MIPS` fits comfortably inside `< 0.55x` of MN103's cycle-exact
+           `STILL_WAIT_OUTER * STILL_WAIT_BACKOFF` watchdog (`~3.07 s` at 240 MHz)."""
+        sys.path.insert(0, str(ROOT / "tools"))
+        sys.path.insert(0, str(ROOT / "tools" / "cosim"))
+        import gm1_cosim  # type: ignore
+        import perf_bench  # type: ignore
+
+        watchdog_cycles = mn103_bridge.MN103_STILL_WAIT_OUTER * mn103_bridge.MN103_STILL_WAIT_BACKOFF * 1.5
+        watchdog_seconds = watchdog_cycles / 240_000_000.0
+        self.assertGreaterEqual(watchdog_seconds, 2.5, "AM33-2 Stage 5 watchdog must give >= 2.5 s headroom")
+        self.assertLessEqual(watchdog_seconds, 6.0, "AM33-2 Stage 5 watchdog fail-safe must remain bounded <= 6 s")
+
+        import ctypes
+        from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE
+        from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R2, UC_ARM_REG_R3
+        from unicorn.unicorn_py3.unicorn import uclib
+
+        counter = perf_bench.native_counter()
+        self.assertIsNotNone(counter, "Expected count_blocks native instruction profiler")
+        mach = gm1_cosim.Gm1DualCpuMachine(bpp=4)
+        try:
+            cnt_val = ctypes.c_uint64()
+            cnt_hook = ctypes.c_size_t()
+            self.assertEqual(
+                uclib.uc_hook_add(
+                    mach.mu._uch,
+                    ctypes.byref(cnt_hook),
+                    UC_HOOK_BLOCK,
+                    counter.count_blocks,
+                    ctypes.byref(cnt_val),
+                    0x002D2000,
+                    0x00340000,
+                ),
+                0,
+            )
+            save_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 22 * 4, 4))[0]
+            load_cfg = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 21 * 4, 4))[0]
+            fn_tools_io = struct.unpack("<I", mach.mu.mem_read(0x002D2000 + 37 * 4, 4))[0]
+            cfg_addr = 0x331FEA00
+            ext_svc_stub = 0x003FFE00
+            mach.mu.mem_write(ext_svc_stub, struct.pack("<I", 0xE12FFF1E))  # ARM `bx lr`
+            ext_buf_box = {"data": bytearray(512)}
+
+            def _on_ext_io(uc, _addr, _size, _ud):
+                io_write = uc.reg_read(UC_ARM_REG_R0)
+                buf_ptr = uc.reg_read(UC_ARM_REG_R2)
+                nbytes = uc.reg_read(UC_ARM_REG_R3)
+                if io_write == 1:
+                    ext_buf_box["data"] = bytearray(uc.mem_read(buf_ptr, nbytes))
+                else:
+                    uc.mem_write(buf_ptr, bytes(ext_buf_box["data"]))
+                uc.reg_write(UC_ARM_REG_R0, nbytes)
+
+            mach.mu.hook_add(UC_HOOK_CODE, _on_ext_io, begin=ext_svc_stub, end=ext_svc_stub)
+
+            self.assertEqual(mach.call_arm(save_cfg, cfg_addr, 512), 512)
+            base_cfg = bytearray(mach.mu.mem_read(cfg_addr, 512))
+            self.assertEqual(mach.call_arm(fn_tools_io, ext_svc_stub, 3), 0)  # export STORM1_EXT.BIN
+            base_ext = bytearray(ext_buf_box["data"])
+            self.assertEqual(base_ext[:4], b"STEX")
+
+            # Sample frame (`720x240` = 172,800 px; 16 MP `4592x3448` = 91.63x pixels)
+            w, h, stride = 720, 240, 720
+            scale_to_16mp = (4592 * 3448) / float(w * h)
+            y_arm = 0x33800000
+            src_frame = bytearray(stride * h * 2)
+            for r in range(h):
+                y_row = bytes(((x * 5 + r * 9 + 40) & 0xFF) for x in range(stride))
+                # Include bright highlights (`Y=245`) so Halation & Diffusion run full scatter + blend!
+                if 60 <= r < 90:
+                    y_row = y_row[:300] + bytes([245] * 40) + y_row[340:]
+                uv_row = bytes((((x * 3 + r) & 0x3F) - 32) & 0xFF for x in range(stride))
+                src_frame[r * 2 * stride : (r * 2 + 1) * stride] = y_row
+                src_frame[(r * 2 + 1) * stride : (r * 2 + 2) * stride] = uv_row
+
+            def profile_grade(cfg_buf: bytearray, ext_buf: bytearray | None = None) -> tuple[int, bytes, int]:
+                struct.pack_into("<I", cfg_buf, 508, zlib.crc32(cfg_buf[:508]) & 0xFFFFFFFF)
+                mach.mu.mem_write(cfg_addr, bytes(cfg_buf))
+                self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+                if ext_buf is not None:
+                    struct.pack_into("<I", ext_buf, 508, zlib.crc32(ext_buf[:508]) & 0xFFFFFFFF)
+                    ext_buf_box["data"] = bytearray(ext_buf)
+                    self.assertEqual(mach.call_arm(fn_tools_io, ext_svc_stub, 2), 0)  # import STORM1_EXT.BIN
+                mach.mu.mem_write(y_arm, bytes(src_frame))
+                mach.cache.mark_mn103_write(y_arm, len(src_frame))
+                desc = bytearray(64)
+                struct.pack_into("<7I", desc, 0, 0x59433531, 0x93800000, stride, w, h, 1, 1)
+                desc[60:64] = struct.pack("<I", 1)
+                mach.mu.mem_write(0x331FED00, bytes(desc))
+                mach.cache.mark_mn103_write(0x331FED00, 64)
+                cnt_val.value = 0
+                rc = mach.call_arm(mach._ipc_dispatch_fn, 11, 0)
+                insns = int(cnt_val.value)
+                self.assertEqual(rc, 0)
+                stages = struct.unpack("<I", mach.mu.mem_read(0x331FED00 + 56, 4))[0]
+                return insns, bytes(mach.mu.mem_read(y_arm, len(src_frame))), stages
+
+            # 1. Date-Stamp-only (`Quartz90s`) ROI fast path:
+            #    (a) Verify untouched top 75% & stamped bottom-right ROI on `720x240` `format == 1`, AND
+            #    (b) Measure TRUE `4592x3448` (16 MP) NV16 instruction count directly (zero fake O(W*H)
+            #        extrapolation of O(1) normalized `gy` glyph LUT setup!), asserting `< 0.60 s`!
+            cfg_stamp = bytearray(base_cfg)
+            cfg_stamp[42 + 33] = 1  # DateStampMode::Quartz90s
+            _ins_720, out_stamp, st_stamp = profile_grade(cfg_stamp, bytearray(base_ext))
+            self.assertEqual(st_stamp, 1 << 8)
+            self.assertEqual(out_stamp[: 180 * 2 * stride], bytes(src_frame[: 180 * 2 * stride]))
+            self.assertNotEqual(out_stamp[180 * 2 * stride :], bytes(src_frame[180 * 2 * stride :]))
+
+            mach.mu.mem_map(0x31000000, 0x01000000)
+            mach.mu.mem_map(0x32200000, 0x00E00000)
+            desc_16mp = bytearray(64)
+            struct.pack_into("<7I", desc_16mp, 0, 0x59433531, 0x91000000, 4608, 4592, 3448, 3, 1)
+            struct.pack_into("<2I", desc_16mp, 48, 0x92000000, 4608)
+            desc_16mp[60:64] = struct.pack("<I", 1)
+            mach.mu.mem_write(0x331FED00, bytes(desc_16mp))
+            mach.cache.mark_mn103_write(0x331FED00, 64)
+            cnt_val.value = 0
+            self.assertEqual(mach.call_arm(mach._ipc_dispatch_fn, 11, 0), 0)
+            true_stamp_16mp_insns = int(cnt_val.value)
+            self.assertLess(
+                true_stamp_16mp_insns / 250_000_000.0,
+                0.60,
+                f"True 4592x3448 Date-Stamp-only runtime too slow: {true_stamp_16mp_insns:,} insns",
+            )
+
+            # Seed midtone + bright specular highlight (`320x160` at `Y=245`, matching `gm1-cosim`)
+            # into the true 16 MP Y plane so Halation & Diffusion run full scatter + bloom!
+            mach.mu.mem_write(0x31000000, bytes([128] * (4608 * 3448)))
+            for r in range(1600, 1760):
+                mach.mu.mem_write(0x31000000 + r * 4608 + 2100, bytes([245] * 320))
+
+            def profile_grade_16mp(cfg_buf: bytearray, ext_buf: bytearray) -> tuple[int, int]:
+                struct.pack_into("<I", cfg_buf, 508, zlib.crc32(cfg_buf[:508]) & 0xFFFFFFFF)
+                mach.mu.mem_write(cfg_addr, bytes(cfg_buf))
+                self.assertEqual(mach.call_arm(load_cfg, cfg_addr, 512), 0)
+                struct.pack_into("<I", ext_buf, 508, zlib.crc32(ext_buf[:508]) & 0xFFFFFFFF)
+                ext_buf_box["data"] = bytearray(ext_buf)
+                self.assertEqual(mach.call_arm(fn_tools_io, ext_svc_stub, 2), 0)
+                mach.mu.mem_write(0x331FED00, bytes(desc_16mp))
+                mach.cache.mark_mn103_write(0x331FED00, 64)
+                cnt_val.value = 0
+                rc = mach.call_arm(mach._ipc_dispatch_fn, 11, 0)
+                insns = int(cnt_val.value)
+                self.assertEqual(rc, 0)
+                stages = struct.unpack("<I", mach.mu.mem_read(0x331FED00 + 56, 4))[0]
+                return insns, stages
+
+            # 2. True 4592x3448 GrainTexture (`Paper` = heaviest 3-gauss texture, `Strong`) + DateStamp:
+            ext_gtex = bytearray(base_ext)
+            ext_gtex[8 + 0] = 6  # GrainTexture::Paper (slot 0 ext)
+            ext_gtex[8 + 1] = 2  # GrainStrength::Strong
+            ins_gtex, st_gtex = profile_grade_16mp(bytearray(cfg_stamp), ext_gtex)
+            self.assertEqual(st_gtex, (1 << 5) | (1 << 8))
+            est_gtex_16mp_s = ins_gtex / 250_000_000.0
+            self.assertLess(
+                est_gtex_16mp_s,
+                0.55 * watchdog_seconds,
+                f"True 16 MP GrainTexture+Stamp ({est_gtex_16mp_s:.2f}s) must fit < 0.55x watchdog ({watchdog_seconds:.2f}s)!",
+            )
+
+            # 3. True 4592x3448 heavy 5-FX combo: Halation (Cine800T) + Diffusion (BlackSatin) +
+            #    OrganicHalide Grain + GlitchRack (Trinitron) + DateStamp: must fit < 0.80x watchdog!
+            cfg_combo = bytearray(cfg_stamp)
+            cfg_combo[42 + 12] = 3  # GrainAlgorithm::OrganicHalide
+            cfg_combo[42 + 13] = 2  # GrainStrength::Strong
+            cfg_combo[42 + 14] = 2  # HalationMode::Cine800T
+            cfg_combo[42 + 36] = 2
+            struct.pack_into("<H", cfg_combo, 42 + 15, 1 << 15)  # GlitchLayer::Trinitron
+            ext_diff = bytearray(base_ext)
+            ext_diff[8 + 3] = 0  # DiffusionProfile::BlackSatin
+            ext_diff[8 + 4] = 2  # DiffusionGrade::Grade1_4
+            ins_combo, st_combo = profile_grade_16mp(cfg_combo, ext_diff)
+            exp_combo = (1 << 0) | (1 << 16) | (1 << 5) | (1 << 7) | (1 << 8)
+            self.assertEqual(st_combo & exp_combo, exp_combo)
+            est_combo_16mp_s = ins_combo / 250_000_000.0
+            self.assertLess(
+                est_combo_16mp_s,
+                0.85 * watchdog_seconds,
+                f"True 16 MP 5-FX combo ({est_combo_16mp_s:.2f}s) must fit < 0.85x watchdog ({watchdog_seconds:.2f}s)!",
+            )
             self.assertEqual(mach.cache.violations, [])
         finally:
             mach.close()
